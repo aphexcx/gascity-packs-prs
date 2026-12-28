@@ -353,16 +353,20 @@ type recoverySubmission struct {
 	Windows          []injectionWindow      `json:"windows,omitempty"`
 	Direct           bool                   `json:"direct,omitempty"`
 	Started          time.Time              `json:"started,omitempty"`
+	Lines            []postLine             `json:"lines,omitempty"` // of a post that holds more than one
 }
 
 func captureRecoverySubmission(msg externalInboundMessage) *recoverySubmission {
-	return &recoverySubmission{Inbound: msg, Windows: msg.injectionWindows, Direct: msg.injectionDirect, Started: msg.injectionStartedAt, TrustedFilePaths: append([]string(nil), msg.trustedFilePaths...)}
+	return &recoverySubmission{Inbound: msg, Windows: msg.injectionWindows, Direct: msg.injectionDirect, Started: msg.injectionStartedAt, TrustedFilePaths: append([]string(nil), msg.trustedFilePaths...), Lines: msg.lines}
 }
 
 func (s *recoverySubmission) message() externalInboundMessage {
 	msg := s.Inbound
 	msg.injectionWindows, msg.injectionDirect, msg.injectionStartedAt = s.Windows, s.Direct, s.Started
 	msg.trustedFilePaths = s.TrustedFilePaths
+	if linesFit(s.Lines, msg.Text, msg.Attachments, msg.trustedFilePaths) {
+		msg.lines = s.Lines
+	}
 	return msg
 }
 
@@ -1655,6 +1659,8 @@ func (r *inboundRecovery) observe(receipt deliveryReceipt) {
 	}
 }
 
+// redact takes a deleted line out of the held entries, which hold one line each, and
+// out of the stored carries, where the other lines of the same post stay.
 func (r *inboundRecovery) redact(channel, ts string) {
 	if r == nil {
 		return
@@ -1674,13 +1680,19 @@ func (r *inboundRecovery) redact(channel, ts string) {
 		r.state.Entries[key] = e
 	}
 	for key, carry := range r.state.HandoffCarry {
-		if carry.Channel != channel || carry.MessageTS != ts {
+		if carry.Channel != channel {
 			continue
 		}
-		carry.Inbound.Text, carry.Inbound.Attachments = deletedBySenderNotice, nil
-		carry.TrustedFilePaths, carry.Inbound.trustedFilePaths = nil, nil
-		if carry.DirectBody != "" {
-			carry.DirectBody = deletedBySenderNotice
+		if !carry.takeOut(ts) {
+			if carry.MessageTS != ts {
+				continue
+			}
+			carry.Inbound.Text, carry.Inbound.Attachments = deletedBySenderNotice, nil
+			carry.TrustedFilePaths, carry.Inbound.trustedFilePaths = nil, nil
+			carry.Lines = nil
+			if carry.DirectBody != "" {
+				carry.DirectBody = deletedBySenderNotice
+			}
 		}
 		r.state.HandoffCarry[key] = carry
 	}

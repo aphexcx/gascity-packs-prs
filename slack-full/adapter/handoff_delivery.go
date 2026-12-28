@@ -36,6 +36,7 @@ type inboundHandoffCarry struct {
 	DirectBody         string                 `json:"direct_body,omitempty"`
 	Inbound            externalInboundMessage `json:"inbound"`
 	TrustedFilePaths   []string               `json:"trusted_file_paths,omitempty"`
+	Lines              []postLine             `json:"lines,omitempty"` // of a post that holds more than one
 	DeliveredAt        time.Time              `json:"delivered_at"`
 	ObservedConvID     string                 `json:"observed_conv_id,omitempty"`
 	ObservedEnding     bool                   `json:"observed_ending,omitempty"`
@@ -577,6 +578,7 @@ func (r *inboundRecovery) rememberHandoffCarry(cfg config, msg externalInboundMe
 			DirectBody:        directBody,
 			Inbound:           cleanMsg,
 			TrustedFilePaths:  append([]string(nil), msg.trustedFilePaths...),
+			Lines:             cleanMsg.lines,
 			DeliveredAt:       now,
 		}
 		changed = true
@@ -627,8 +629,10 @@ func (r *inboundRecovery) forgetHandoffCarry(rec inboundJournalRecord) {
 // carryProof looks for a carried line that its record does not find. An adapter
 // before gp-wdnbu counted the control characters in the record's digest, and this
 // one replays the line without them. The carry has the line's text, so its digest
-// by today's rule is known. The record stays as it is: its digest is part of the
-// key by which the journal and the carry know the line.
+// by today's rule is known. A post of several lines of which one was deleted since
+// is replayed with the notice in its place, and the carry has that text too. The
+// record stays as it is: its digest is part of the key by which the journal and the
+// carry know the line.
 func (r *inboundRecovery) carryProof(messages []json.RawMessage, rec inboundJournalRecord) *ingestionEvidence {
 	if r == nil || len(rec.TargetSessions) == 0 {
 		return nil
@@ -641,10 +645,11 @@ func (r *inboundRecovery) carryProof(messages []json.RawMessage, rec inboundJour
 		text = redactInboundMessage(carry.Inbound).Text
 		payload = ingestionSanitize(text)
 	}
-	if withoutControls(text) == text {
-		return nil // both rules agree on it, or its sender deleted it since
+	digest := lineDigest(payload)
+	if withoutControls(text) == text && (len(carry.Lines) == 0 || digest == rec.PayloadSHA256) {
+		return nil // both rules agree on it, or it is one line that its sender deleted since
 	}
-	rec.PayloadSHA256 = lineDigest(payload)
+	rec.PayloadSHA256 = digest
 	return ingestionTranscriptProof(messages, rec)
 }
 

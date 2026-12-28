@@ -35,6 +35,13 @@ func contextReadPointer(channel, thread string) string {
 // minimalReminder is also the replay seam: callers supply the original body
 // and attachment description, never a previously decorated full reminder.
 func minimalReminder(cfg config, msg externalInboundMessage, body, files, anchor string) string {
+	text, _ := minimalReminderLine(cfg, msg, body, files, anchor)
+	return text
+}
+
+// minimalReminderLine also says where the line's words lie: all between its header
+// and its read pointer.
+func minimalReminderLine(cfg config, msg externalInboundMessage, body, files, anchor string) (string, postLine) {
 	// On one line: a look goes by the end of the header (mentionOnlyMatch).
 	sender := strings.Join(strings.Fields(msg.Actor.DisplayName), " ")
 	if sender == "" {
@@ -42,6 +49,7 @@ func minimalReminder(cfg config, msg externalInboundMessage, body, files, anchor
 	}
 	header := fmt.Sprintf("[%s; %s (%s); ts=%s]", channelDisplay(cfg, msg.Conversation.ConversationID), sender, msg.Actor.ID, msg.ProviderMessageID)
 	header = neutralizeMarkupBoundaries(header)
+	line := postLine{TS: msg.ProviderMessageID, Start: len(header) + 1}
 	if anchor != "" {
 		header += "\n" + anchor
 	}
@@ -59,7 +67,8 @@ func minimalReminder(cfg config, msg externalInboundMessage, body, files, anchor
 		budget = max(1, budget-len(pointer))
 	}
 	text, _, _, _, _ := composeChannelReminderText(parts, "", "", budget)
-	return text + pointer
+	line.End = len(text)
+	return text + pointer, line
 }
 
 // Cached parents let minimal mode orient a reply without a history fetch.

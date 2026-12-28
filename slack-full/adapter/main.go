@@ -1576,6 +1576,7 @@ type externalInboundMessage struct {
 	// Adapter-only provenance for paths retained after gc rejects attachments.
 	// Never accepted from or serialized to the gc wire message.
 	trustedFilePaths  []string
+	lines             []postLine // of a post that holds more than one
 	ProviderMessageID string               `json:"provider_message_id"`
 	Conversation      conversationRef      `json:"conversation"`
 	Actor             externalActor        `json:"actor"`

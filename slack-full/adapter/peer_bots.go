@@ -325,6 +325,11 @@ func (b *peerContextBuffer) count(channel string) int {
 }
 
 func formatPeerContextLine(item peerContextItem) string {
+	text, _ := peerContextLine(item)
+	return text
+}
+
+func peerContextLine(item peerContextItem) (string, postLine) {
 	msg := externalInboundMessage{
 		Conversation:      conversationRef{ConversationID: item.Channel},
 		Actor:             externalActor{ID: item.ActorID, DisplayName: item.Label, IsBot: true},
@@ -334,7 +339,7 @@ func formatPeerContextLine(item peerContextItem) string {
 	if item.ThreadTS != "" && item.ThreadTS != item.TS {
 		anchor = formatThreadReplyAnchor(item.ThreadTS, "", "")
 	}
-	return minimalReminder(config{}, msg, item.Text, item.Files, anchor)
+	return minimalReminderLine(config{}, msg, item.Text, item.Files, anchor)
 }
 
 func formatPeerContextBlock(items []peerContextItem, _ int) string {
@@ -389,6 +394,7 @@ func postWithPeerRecovery(cfg config, base externalInboundMessage, items []peerC
 	env := base
 	env.Text, items = peerRecovery(cfg, channel, base.Text, items)
 	attachRecoveredPeers(&env, items)
+	env.lines = linesWithRiders(base, items)
 	receipt, err := post(env)
 	if !permanentDeliveryFailure(err) || len(items) == 0 {
 		return env, items, receipt, err
