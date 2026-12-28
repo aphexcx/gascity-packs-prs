@@ -17,11 +17,15 @@ import (
 // single target, and the seat's own token for every Slack call in the channel.
 // (People's names are read with the switchboard's, as on that road.)
 //
-// The seat's copy never leaves this road. The switchboard's app may sit in the
-// same channel and receives its own copy of the line, so nothing here may enter
-// the old path, the mention-only lane, a directory room's routing or the
+// The switchboard's app may sit in the same channel and receives its own copy of
+// the line, so nothing here may enter the old path, the mention-only lane or the
 // quick-reaction service, whose durable markers are kept per line and not per
 // app: whichever copy came first would use up the other's.
+//
+// One kind of channel has a road of its own: a directory room whose row lists the
+// seat. There the row says who wakes, and the seat's copy shares the room's one
+// receipt with the switchboard's (admitSeatCopyOfRoomLine, takeOverSeatCopy;
+// gp-0c48l).
 
 // seatChannelSlackbot is Slackbot's fixed user id. Its lines can arrive with no
 // bot_id, and nobody wrote them.
@@ -49,6 +53,7 @@ func (g *companyGateway) tryHandleSeatEvent(w http.ResponseWriter, r *http.Reque
 		if ev.ChannelType == "im" || ev.ChannelType == "mpim" || (ev.ChannelType == "" && strings.HasPrefix(ev.Channel, "D")) {
 			return false
 		}
+		g.ears.heard(env.APIAppID, ev.TS)
 		g.admitSeatChannelMessage(w, r, env, ev)
 		return true
 	}
@@ -57,7 +62,8 @@ func (g *companyGateway) tryHandleSeatEvent(w http.ResponseWriter, r *http.Reque
 }
 
 // admitSeatChannelMessage applies the direct-message road's admission gates to
-// a channel line and records it under the seat's own receipt key.
+// a channel line and records it: under the seat's own receipt key, or as the
+// room's line where a directory room lists the seat.
 func (g *companyGateway) admitSeatChannelMessage(w http.ResponseWriter, r *http.Request, env slackEventEnvelope, ev slackMessageEvent) {
 	if !AdmissibleSubtype(ev.Subtype) {
 		w.WriteHeader(http.StatusOK)
@@ -75,17 +81,17 @@ func (g *companyGateway) admitSeatChannelMessage(w http.ResponseWriter, r *http.
 		w.WriteHeader(http.StatusOK)
 		return
 	}
-	// A directory room whose row lists this agent decides alone when the agent
-	// wakes there: the switchboard's copy carries the line to it, or the row
-	// keeps it quiet. This copy would wake it a second time.
-	if room, ok := dir.RoomByChannel(env.TeamID, ev.Channel); ok && slices.Contains(room.Members, owner.Name) {
-		g.seatChannelLeftToRoom.Add(1)
-		w.WriteHeader(http.StatusOK)
-		return
-	}
 	store := g.store()
 	if !g.barrier.Load() || store == nil {
 		w.WriteHeader(http.StatusServiceUnavailable)
+		return
+	}
+	// A directory room whose row lists this agent decides alone who wakes there.
+	// The line is the room's, whichever of our apps brought it: the two copies
+	// share the room's one receipt, so it is delivered once, and it is delivered
+	// too where the switchboard's app does not sit.
+	if room, ok := dir.RoomByChannel(env.TeamID, ev.Channel); ok && slices.Contains(room.Members, owner.Name) {
+		g.admitSeatCopyOfRoomLine(w, r, env, ev, store)
 		return
 	}
 
@@ -112,6 +118,93 @@ func (g *companyGateway) admitSeatChannelMessage(w http.ResponseWriter, r *http.
 	if created {
 		g.triggerDelivery(origin)
 	}
+}
+
+// admitSeatCopyOfRoomLine records a directory room's line that a seat's own app
+// brought. The receipt is the room's, so a copy that came before or comes after
+// finds it. What the switchboard does beside the delivery (the mention-only
+// lane, the quick reaction) is left to the switchboard's own copy: where its app
+// does not sit, nobody but the row's seats hears the line.
+func (g *companyGateway) admitSeatCopyOfRoomLine(w http.ResponseWriter, r *http.Request, env slackEventEnvelope, ev slackMessageEvent, store *IngressReceiptStore) {
+	receipt := g.newRoomReceipt(r, env, ev)
+	created, _, err := store.Admit(receipt)
+	if err != nil {
+		log.Printf("company: admit failed origin=%+v: %v", receipt.Origin, err)
+		w.WriteHeader(http.StatusServiceUnavailable)
+		return
+	}
+	w.WriteHeader(http.StatusOK)
+	if created {
+		g.triggerDelivery(receipt.Origin)
+	}
+}
+
+// seatOfRoomCopy returns the agent whose own app brought the room line of r, or
+// "" when the switchboard's copy has come (takeOverSeatCopy).
+func (g *companyGateway) seatOfRoomCopy(r *IngressReceipt) string {
+	if r == nil || isDMFamilyKind(r.Kind) || !g.isSeatApp(slackEventEnvelope{APIAppID: r.APIAppID}, g.agentAppsSnapshot()) {
+		return ""
+	}
+	if a, ok := g.dirStore.Snapshot().AgentByAppID(r.APIAppID); ok {
+		return a.Name
+	}
+	return ""
+}
+
+// takeOverSeatCopy runs when the switchboard's copy of a room line finds a
+// receipt, before that copy is acknowledged. first: a seat's copy made it, and
+// this is the first one of the switchboard's. The receipt is the switchboard's
+// from here on, with the intent of the mention-only lane its admission would
+// have written. An error means the caller answers 503.
+func (g *companyGateway) takeOverSeatCopy(env slackEventEnvelope, ev slackMessageEvent, room *CompanyRoom, existing *IngressReceipt) (first bool, err error) {
+	if g.seatOfRoomCopy(existing) == "" {
+		return false, nil
+	}
+	err = g.commitReceipt(existing, func(cur *IngressReceipt) {
+		if first = g.seatOfRoomCopy(cur) != ""; first {
+			cur.APIAppID, cur.EventID = env.APIAppID, env.EventID
+			cur.MentionOnlyLane = g.mentionOnlyAdmissionIntent(env, ev, room)
+		}
+	})
+	return first, err
+}
+
+// hydrateRoomLine fetches a room line's context with the switchboard's token, as
+// ever. Where that app cannot read the room and a seat's own app brought the
+// line, the seat's token reads it, and the bundle says so.
+func (g *companyGateway) hydrateRoomLine(r *IngressReceipt, msg CompanyMessage) companyHydration {
+	h := g.hydrate(msg)
+	seat := g.seatOfRoomCopy(r)
+	if h.ContextStatus == companyContextAvailable || seat == "" {
+		return h
+	}
+	token, err := g.ownerTokenFor(seat)
+	if err != nil || token == "" {
+		return h
+	}
+	own := g.hydrateDM(token, msg)
+	if own.ContextStatus != companyContextAvailable {
+		return h
+	}
+	own.ReadBy = seat
+	return own
+}
+
+// roomAckAgent returns the seat whose app places the marks on a room line, or ""
+// for the switchboard: the seat whose token read the room for this line. When
+// nobody could read it, the seat whose copy alone has come.
+func (g *companyGateway) roomAckAgent(r *IngressReceipt) string {
+	if r == nil {
+		return ""
+	}
+	var h companyHydration
+	if len(r.Hydration) > 0 {
+		_ = json.Unmarshal(r.Hydration, &h)
+	}
+	if h.ReadBy != "" || h.ContextStatus == companyContextAvailable {
+		return h.ReadBy
+	}
+	return g.seatOfRoomCopy(r)
 }
 
 // deliverSeatChannelReceipt is the delivery worker of a seat-channel receipt,
@@ -205,10 +298,10 @@ func renderSeatChannelReminder(owner *CompanyAgent, msg CompanyMessage, in compa
 
 // seatChannelHealthz is the /healthz part of this road. It is empty until a
 // seat's app has heard a channel, so an install without one reads as before.
-func seatChannelHealthz(c dmReceiptStatusCounts, leftToRoom uint64) string {
-	if c == (dmReceiptStatusCounts{}) && leftToRoom == 0 {
+func seatChannelHealthz(c dmReceiptStatusCounts) string {
+	if c == (dmReceiptStatusCounts{}) {
 		return ""
 	}
-	return fmt.Sprintf("company_seat_channel_receipts_received=%d\ncompany_seat_channel_receipts_routing=%d\ncompany_seat_channel_receipts_delivered=%d\ncompany_seat_channel_receipts_no_delivery=%d\ncompany_seat_channel_receipts_failed=%d\ncompany_seat_channel_left_to_room=%d\n",
-		c.Received, c.Routing, c.Delivered, c.NoDelivery, c.Failed, leftToRoom)
+	return fmt.Sprintf("company_seat_channel_receipts_received=%d\ncompany_seat_channel_receipts_routing=%d\ncompany_seat_channel_receipts_delivered=%d\ncompany_seat_channel_receipts_no_delivery=%d\ncompany_seat_channel_receipts_failed=%d\n",
+		c.Received, c.Routing, c.Delivered, c.NoDelivery, c.Failed)
 }

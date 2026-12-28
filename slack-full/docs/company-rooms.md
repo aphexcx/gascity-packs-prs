@@ -67,10 +67,11 @@ apps at 10 workspace-wide; on paid plans bots are not billed member seats
 (switchboard, two agents) fits a Free workspace if slots remain.
 
 The switchboard model satisfies the durable-request-ledger drafts'
-single-admission-owner constraint: per-agent apps observe nothing in
-directory rooms that list them, so one event stream exists per visibility
-boundary and one receipt per message. (A seat's regular app also hears other
-channels, on a road of its own: see "A Seat's Own App in Channels".)
+single-admission-owner constraint: a directory room has one receipt per
+message, whichever of our apps brought it. (A seat's regular app hears the
+rooms that list it beside the switchboard, or alone where the switchboard does
+not sit, and other channels on a road of its own: see "A Seat's Own App in
+Channels".)
 If an enclave must not be visible to the shared switchboard, that
 enclave gets its own switchboard app and directory.
 
@@ -83,8 +84,11 @@ channel requires membership (private channels always; public unless
 behave identically). Membership is therefore part of the room contract:
 
 - The switchboard bot and every directory member's bot must be invited to
-  each directory room. A directory room the switchboard has not joined
-  produces zero events — an invisible failure unless surfaced.
+  each directory room. A directory room the switchboard has not joined is
+  heard only through a member seat's regular app, when that app subscribes to
+  channel messages ("A Seat's Own App in Channels"). With neither it produces
+  zero events — an invisible failure unless surfaced. The importer's warning
+  that such a room is inert knows the switchboard only.
 - `gc slack import-company-directory` and `gc slack peers` verify
   switchboard membership per room (`conversations.info` /
   `conversations.members`; scopes `channels:read`, `groups:read` added to
@@ -659,9 +663,16 @@ seat's own post wake nobody.
   warning sign say so. The one road this cannot see is gc's own: do not also
   bind the seat's session to the channel with `bind-room`, or it gets each line
   twice.
-- **Directory rooms are unchanged.** In a room whose row lists the seat, the
-  row alone decides when it wakes, and the seat's own copy is dropped
-  (`company_seat_channel_left_to_room` on `/healthz`).
+- **In a directory room the row decides.** Where a room's row lists the seat,
+  the row alone says who wakes, on the room's own binding. The seat's copy and
+  the switchboard's share the room's one receipt, so the line is delivered once
+  when both apps sit there, and is delivered too when only the seat's app does.
+  The switchboard's copy keeps what only it does beside the delivery (the
+  mention-only sessions, `ACK_REACTION`), in either order. In a room the
+  switchboard does not sit in, a mention-only session hears nothing. Context is
+  read with the switchboard's token as before, and with the seat's where the
+  switchboard cannot read the room; the visible marks and the failure reply then
+  come from the seat's app too.
 - **Its own token.** Context, the visible marks and the failure reply use only
   the seat's token. Without one the line arrives with a
   `[channel context unavailable — …]` notice. `gc slack react`,
@@ -679,6 +690,19 @@ seat's own post wake nobody.
 - **By origin.** A line both apps heard has two receipts. `company-status
   --origin` lists both; `company-redrive` and `company-redact` ask for
   `--receipt` then.
+- **Has it gone deaf?** `/healthz` has one line for each seat's app that has
+  heard a channel, or should have:
+  `seat_app_ears=ok|deaf|never_heard agent=… last_room_line=… missed=N`, with
+  `missed_since=…` when lines are missing. A line is missed when the switchboard
+  heard a person in a directory room that lists the seat and the seat's own copy
+  did not come within ten minutes, which is longer than Slack's quick retries.
+  Three in a row say `deaf`; `never_heard` when no channel line of that app is
+  known, as with an app that subscribes to direct messages only. Any later line
+  the app brings ends the row. One subscription serves all of an app's channels,
+  so the rooms with both apps speak for those with the seat's alone. Where no
+  room has both, only the age of `last_room_line` tells. Nothing is asked of
+  Slack for it. A restart starts the count again and takes `last_room_line` from
+  the receipts on disk, at the first sweep, a minute after the start.
 - **Limits.** A line written while the adapter is down rests on Slack's own
   retries (turn on Delayed Events for the app): the switchboard's backfill
   does not read for seat apps. `ACK_REACTION` marks no seat-channel line, since

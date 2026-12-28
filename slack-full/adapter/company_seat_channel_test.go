@@ -462,7 +462,7 @@ func TestSeatChannelHealthzCountsOnlyOnceASeatHears(t *testing.T) {
 	h.gw.sweepOnce()
 	h.wait()
 	d := h.gw.healthzDetail()
-	for _, want := range []string{"company_seat_channel_receipts_delivered=1\n", "company_seat_channel_left_to_room=1\n"} {
+	for _, want := range []string{"company_seat_channel_receipts_delivered=1\n", "company_seat_channel_receipts_failed=0\n"} {
 		if !strings.Contains(d, want) {
 			t.Errorf("healthz lacks %q: %q", want, d)
 		}

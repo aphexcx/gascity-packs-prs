@@ -430,7 +430,8 @@ type IngressReceipt struct {
 // MentionOnlyLaneIntent keeps the delivering identity selection reads and
 // the receipt does not otherwise hold: the app whose copy the startup replay
 // runs as, and the bot user of that app's authorization (switchboardBot).
-// The receipt's own APIAppID names the copy that CREATED it; when that was a
+// The receipt's own APIAppID names the copy that CREATED it (or the
+// switchboard's, once it took over a seat's: takeOverSeatCopy); when that was a
 // persona app's, the switchboard's duplicate copy takes the intent over
 // before its ack (adoptMentionOnlyIntent, round 9). AppID is empty on a
 // round-8 receipt — the replay then falls back to the receipt's APIAppID.
@@ -1015,11 +1016,12 @@ func (c *dmReceiptStatusCounts) add(status string) {
 
 // tally folds one dm-family receipt into the /healthz gauge by kind and status:
 // a "dm" receipt into the DM breakdown (company_dm_receipts), an "mpim" receipt
-// into the group-DM breakdown (company_mpim_receipts). Non-dm-family receipts
-// are ignored. It rides the single SweepAndPending scan (which already decodes
-// every receipt) so the gauge costs no extra I/O and no extra time under the
-// store mutex the HTTP admission hot path contends for (m8: the former
-// DMReceiptStatusCounts second full scan is gone).
+// into the group-DM breakdown (company_mpim_receipts). A room's receipt counts in
+// none and only says when its app last brought a line (HeardBy). It rides the
+// single SweepAndPending scan (which already decodes every receipt) so the gauge
+// costs no extra I/O and no extra time under the store mutex the HTTP admission
+// hot path contends for (m8: the former DMReceiptStatusCounts second full scan
+// is gone).
 func (c *dmFamilyReceiptCounts) tally(r *IngressReceipt) {
 	if r == nil {
 		return
@@ -1031,6 +1033,12 @@ func (c *dmFamilyReceiptCounts) tally(r *IngressReceipt) {
 		c.Mpim.add(r.Status)
 	case receiptKindSeatChannel:
 		c.SeatChannel.add(r.Status)
+	}
+	if r.Kind != receiptKindDM && r.Kind != receiptKindMpim && r.ReceivedAt.After(c.HeardBy[r.APIAppID]) {
+		if c.HeardBy == nil {
+			c.HeardBy = map[string]time.Time{}
+		}
+		c.HeardBy[r.APIAppID] = r.ReceivedAt
 	}
 }
 

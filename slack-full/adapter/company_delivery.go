@@ -270,9 +270,9 @@ type companyGateway struct {
 	// missing — /healthz company_dm_token_missing.
 	dmSigRejects   atomic.Uint64
 	dmTokenMissing atomic.Uint64
-	// seatChannelLeftToRoom counts seat copies dropped because the channel is a
-	// directory room whose row lists the seat.
-	seatChannelLeftToRoom atomic.Uint64
+	// ears remembers when each seat's own app last heard a channel
+	// (company_seat_ears.go).
+	ears seatEars
 	// seatLines makes one line wake a seat once (company_seat_lines.go).
 	seatLines *seatLineLedger
 	// dmStatusCounts is the sweep-computed gauge of dm-family receipts by kind
@@ -372,6 +372,9 @@ type dmFamilyReceiptCounts struct {
 	Mpim dmReceiptStatusCounts
 	// SeatChannel counts channel lines heard by a seat's own app.
 	SeatChannel dmReceiptStatusCounts
+	// HeardBy is when each app last brought a channel line, by the receipts that
+	// name it.
+	HeardBy map[string]time.Time
 }
 
 // Company delivery tunables. Retention is Discord parity (7 days); the
@@ -703,24 +706,11 @@ func (g *companyGateway) tryHandleEvent(w http.ResponseWriter, r *http.Request, 
 		return true
 	}
 
-	origin := ReceiptOrigin{TeamID: env.TeamID, ChannelID: ev.Channel, TS: ev.TS}
-	retryNum, retryReason := parseSlackRetryHeaders(r.Header)
-	receipt := &IngressReceipt{
-		Origin:      origin,
-		EventID:     env.EventID,
-		APIAppID:    env.APIAppID,
-		RetryNum:    retryNum,
-		RetryReason: retryReason,
-		Status:      ingressStatusReceived,
-		// Freeze the human root at admission (thread_ts, else origin ts) so every
-		// root-keyed derivation survives a later body redaction/loss (C7).
-		ThreadRootTS: deriveHumanRootTS(decodeCompanyMessage(origin, env.Event)),
-		Event:        append(json.RawMessage(nil), env.Event...),
-		// The mention-only lane runs after the ack below; its replay intent
-		// is durable BEFORE it (citadel gate r7).
-		MentionOnlyLane: g.mentionOnlyAdmissionIntent(env, ev, room),
-	}
-	receipt.NeverSilent = g.neverSilentAdmission(env, ev)
+	receipt := g.newRoomReceipt(r, env, ev)
+	origin := receipt.Origin
+	// The mention-only lane runs after the ack below; its replay intent
+	// is durable BEFORE it (citadel gate r7).
+	receipt.MentionOnlyLane = g.mentionOnlyAdmissionIntent(env, ev, room)
 	created, existing, err := store.Admit(receipt)
 	if err != nil {
 		// Receipt-store write failure. 503 WITHOUT x-slack-no-retry so
@@ -731,7 +721,18 @@ func (g *companyGateway) tryHandleEvent(w http.ResponseWriter, r *http.Request, 
 		w.WriteHeader(http.StatusServiceUnavailable)
 		return true
 	}
+	first := created
 	if !created {
+		// A seat's own app can have brought the line first: then this is the
+		// switchboard's first copy of it, and no redelivery.
+		if first, err = g.takeOverSeatCopy(env, ev, room, existing); err != nil {
+			log.Printf("company: receipt of origin=%+v not taken over from a seat's copy: %v", origin, err)
+			w.WriteHeader(http.StatusServiceUnavailable)
+			return true
+		}
+		receipt = existing
+	}
+	if !first {
 		// Duplicate origin — an x-slack-retry redelivery of an already
 		// admitted event terminates here: ack, no second delivery. The
 		// mention-only lane still runs: its claim skips delivered
@@ -754,13 +755,36 @@ func (g *companyGateway) tryHandleEvent(w http.ResponseWriter, r *http.Request, 
 	// no dispatch slot is free the receipt stays pending and the sweep
 	// recovers it — backpressure, never a silent drop.
 	w.WriteHeader(http.StatusOK)
+	g.expectSeatCopies(env, ev, room)
 	g.observeArrival(env, ev, receipt)
-	g.triggerDelivery(origin)
+	if created {
+		g.triggerDelivery(origin)
+	}
 	// Mention-only sessions outside company membership get their copy
 	// from the gateway too (jg-vobf70 round 5): the legacy dispatcher
 	// never sees this event, so its mention-only block cannot.
 	g.mentionOnlyForCompanyRoom(env, ev, room)
 	return true
+}
+
+// newRoomReceipt is the receipt of a company room's line as it is admitted,
+// whichever of our apps brought it.
+func (g *companyGateway) newRoomReceipt(r *http.Request, env slackEventEnvelope, ev slackMessageEvent) *IngressReceipt {
+	origin := ReceiptOrigin{TeamID: env.TeamID, ChannelID: ev.Channel, TS: ev.TS}
+	retryNum, retryReason := parseSlackRetryHeaders(r.Header)
+	return &IngressReceipt{
+		Origin:      origin,
+		EventID:     env.EventID,
+		APIAppID:    env.APIAppID,
+		RetryNum:    retryNum,
+		RetryReason: retryReason,
+		Status:      ingressStatusReceived,
+		// Freeze the human root at admission (thread_ts, else origin ts) so every
+		// root-keyed derivation survives a later body redaction/loss (C7).
+		ThreadRootTS: deriveHumanRootTS(decodeCompanyMessage(origin, env.Event)),
+		Event:        append(json.RawMessage(nil), env.Event...),
+		NeverSilent:  g.neverSilentAdmission(env, ev),
+	}
 }
 
 // logOtherTeamsEnvelope says that a company room did not take a message, because
@@ -994,7 +1018,10 @@ func (g *companyGateway) deliverReceipt(origin ReceiptOrigin) deliverOutcome {
 				// could not see this wake. Start it now (it waits on nothing);
 				// a second observation is absorbed by the attempt marker and
 				// the stopwatch's first-only line.
-				g.observeAdmittedArrival(r, body)
+				// A seat's copy leaves it to the switchboard's (takeOverSeatCopy).
+				if g.seatOfRoomCopy(r) == "" {
+					g.observeAdmittedArrival(r, body)
+				}
 			} else {
 				// Admitted but nobody woken (bot author, empty ambient set,
 				// mentioned-but-ineligible with no live-member drift, …): terminal
@@ -1093,7 +1120,7 @@ func (g *companyGateway) deliverReceipt(origin ReceiptOrigin) deliverOutcome {
 	// the target pending (frozen-byte identity preserved) so the sweep refetches
 	// and re-persists before any POST.
 	hydration, herr := g.freezeCompanyRender(r, dir, msg, "company", func() companyHydration {
-		return g.hydrate(msg)
+		return g.hydrateRoomLine(r, msg)
 	})
 	if herr != nil {
 		return deliverError
@@ -2821,5 +2848,5 @@ func (g *companyGateway) healthzDetail() string {
 		body.Missing,
 		body.Redacted,
 		bodyDigestMismatch,
-	) + seatChannelHealthz(dm.SeatChannel, g.seatChannelLeftToRoom.Load())
+	) + seatChannelHealthz(dm.SeatChannel) + g.seatEarsHealthz(apps, dm.HeardBy)
 }

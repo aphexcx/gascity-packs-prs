@@ -169,9 +169,9 @@ identity app** — one minimal Slack app per named directory agent (see
 `<@U…>` identity in company rooms, and its bot token is the agent's
 outbound sending identity for `gc slack delegate` / `reply-current`.
 It is deliberately minimal: bot user, App Home Messages tab enabled,
-interactivity/Socket Mode/token rotation off. For **room** traffic the
-switchboard (`app.json`) stays the single admission owner — the agent app
-observes no room events.
+interactivity/Socket Mode/token rotation off. An app made from this template
+asks Slack for no channel messages: it hears **rooms** only through the
+switchboard (`app.json`).
 
 **A seat that should hear channels** gets a regular app instead: create it
 from [`app.json`](./app.json), unchanged, and give it the seat's name. Then
@@ -181,6 +181,21 @@ Delayed Events and `bind-company-dm`. Invite it into any channel; each line a
 person writes there wakes the seat's one session. No room entry is needed.
 Set `SLACK_APP_ID` to the switchboard's app so the two are never confused.
 See `docs/company-rooms.md`, "A Seat's Own App in Channels".
+
+**An app made from `agent-app.json` can learn to hear channels** and keep its
+token, its members and its direct messages. With this version of the adapter
+running, on the app's pages:
+
+1. **Event Subscriptions → Subscribe to bot events**: add `message.channels`
+   (public channels) and `message.groups` (private ones). Not `app_mention`: the
+   message carries the tag. Switch **Delayed Events** on, if it is not.
+2. **OAuth & Permissions → Bot Token Scopes**: `channels:history`,
+   `groups:history`, and `files:read` for the files people post there.
+3. **Reinstall to Workspace**. If Slack shows a new bot token, replace
+   `bot-token-<agent>.txt`.
+
+From then on the app hears every channel it sits in. The `seat_app_ears` line of
+`/healthz` says so after the first message there.
 
 The **per-agent DM phase (Phase 4)** turns each agent app into the
 admission owner of its own DMs. The template now declares:
