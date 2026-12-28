@@ -239,28 +239,24 @@ func TestOwnerChangeKeepsDeliveryState(t *testing.T) {
 						}
 					}
 				}
-				want := 1
-				reason := "interrupted POST; delivery unknown"
-				attempts := 1
-				if outcome == "partial" {
-					want = 0
-					reason = reasonExhausted
-					attempts = firstPOSTs
-				}
-				if accepted != want || count > firstPOSTs {
-					t.Errorf("survivor POSTs=%d accepted=%d want accepted=%d, at most %d POSTs", count, accepted, want, firstPOSTs)
-				}
 				a, b := f.l.Changes[space+"/messages/m001"], f.l.Changes[space+"/messages/m002"]
 				if outcome == "unsaved" {
-					// An attempt with no answer keeps its own id and ends unknown; the
-					// withdrawal only clears what could be replayed.
-					if a.Status != "committed" || a.Reason != "coalesced" || a.MemberOf != b.ID {
-						t.Errorf("member state: %+v", a)
+					// The survivor owns the turn, with its count, its doubt and its
+					// waits. It is refused at each POST, so no copy is accepted.
+					if accepted != 1 || count != a.Attempts || count < 3 {
+						t.Errorf("survivor POSTs=%d accepted=%d, its count %d", count, accepted, a.Attempts)
 					}
-					if b.Status != "unresolved" || b.Reason != reason || b.Attempts != attempts || b.Fragment || b.Event != "" {
-						t.Errorf("unanswered owner state: %+v", b)
+					if a.Status != "intent" || a.UnansweredAt.IsZero() || a.Fragment || a.Event == "" {
+						t.Errorf("survivor in doubt: %+v", a)
+					}
+					if b.Status != "unresolved" || b.Reason != reasonWithdrawn || b.Attempts != 1 || !b.UnansweredAt.IsZero() || b.Event != "" {
+						t.Errorf("retired owner state: %+v", b)
 					}
 					return
+				}
+				reason, attempts := reasonExhausted, firstPOSTs
+				if accepted != 0 || count > firstPOSTs {
+					t.Errorf("survivor POSTs=%d accepted=%d want none accepted, at most %d POSTs", count, accepted, firstPOSTs)
 				}
 				if a.Status != "unresolved" || a.Reason != reason || a.Attempts != attempts || a.Fragment != (outcome == "partial") || a.Event == "" {
 					t.Errorf("survivor state: %+v", a)
@@ -289,20 +285,28 @@ func TestOwnerChangeDeliveryClass(t *testing.T) {
 						t.Errorf("turn used %d POSTs across all keys", turnPosts)
 					}
 					for _, body := range []string{"body-001", "body-002"} {
-						accepted, count := 0, 0
+						doubted := outcome == "unsaved" || outcome == "pre_post_crash" || outcome == "answer_lost"
+						withdrawn := (body == "body-001") == (withdrawal == "member_deleted")
+						accepted, copies, count := 0, 0, 0
 						for _, p := range posts {
 							if strings.Contains(p.Message.Text, body) {
 								count++
-								if p.Accepted {
+								if p.Accepted && marked(p.Message) {
+									copies++
+								}
+								if doubted && marked(p.Message) != (count > 1) {
+									t.Errorf("copy %d of %s after a lost answer is marked: %t", count, body, marked(p.Message))
+								}
+								if p.Accepted && !marked(p.Message) {
 									accepted++
 								}
 							}
 						}
-						if accepted > 1 {
-							t.Errorf("%s accepted %d times", body, accepted)
+						if accepted > 1 || copies > 1 {
+							t.Errorf("%s accepted %d times, and %d times as a marked copy", body, accepted, copies)
 						}
-						if (outcome == "unsaved" || outcome == "pre_post_crash" || outcome == "answer_lost") && count != 1 {
-							t.Errorf("ambiguous %s was automatically POSTed again: %d attempts", body, count)
+						if doubted && (count == 1) != withdrawn {
+							t.Errorf("%s after a lost answer: %d POSTs, withdrawn: %t", body, count, withdrawn)
 						}
 						if outcome == "partial" && count > firstPOSTs {
 							t.Errorf("%s in %d POSTs after a fragment", body, count)

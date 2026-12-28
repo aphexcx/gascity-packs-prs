@@ -30,6 +30,8 @@ columns and writes:
 | `gchat-linux-arm64-<short-commit>` | `gc-gchat-adapter` |
 | `slack-full-linux-amd64-<short-commit>` | `gc-slack-adapter`, `gc-slack-cli` |
 | `slack-full-linux-arm64-<short-commit>` | `gc-slack-adapter`, `gc-slack-cli` |
+| `teams-linux-amd64-<short-commit>` | `gc-teams-adapter` |
+| `teams-linux-arm64-<short-commit>` | `gc-teams-adapter` |
 | `gchat-darwin-arm64-<short-commit>` (`--os darwin`) | `gc-gchat-adapter` |
 | `slack-full-darwin-arm64-<short-commit>` (`--os darwin`) | `gc-slack-adapter`, `gc-slack-cli` |
 

@@ -128,7 +128,9 @@ func TestEvaluateInstallCheckVerdicts(t *testing.T) {
 			want:         installVerdictOwnOrg,
 		},
 		{
-			name: "workspace_scoped_sibling_not_org_install_refused",
+			// gp-331c D2: SLACK_ENTERPRISE_ID admits every installation inside
+			// its org, a workspace-level install on a sibling too.
+			name: "workspace_scoped_sibling_with_enterprise_id_own_org",
 			env: slackEventEnvelope{
 				TeamID: "T0SIBLG01",
 				Authorizations: []slackEventAuthorization{{
@@ -137,7 +139,32 @@ func TestEvaluateInstallCheckVerdicts(t *testing.T) {
 			},
 			workspaceID:  "T0OWN0001",
 			enterpriseID: "E0ORG0001",
-			want:         installVerdictForeign,
+			want:         installVerdictOwnOrg,
+		},
+		{
+			name: "workspace_scoped_sibling_without_enterprise_id_refused",
+			env: slackEventEnvelope{
+				TeamID: "T0SIBLG01",
+				Authorizations: []slackEventAuthorization{{
+					TeamID: "T0SIBLG01", EnterpriseID: "E0ORG0001", IsEnterpriseInstall: false,
+				}},
+			},
+			workspaceID: "T0OWN0001",
+			want:        installVerdictForeign,
+		},
+		{
+			// gp-331c D1: an org install that names an org and no team is
+			// another installation unless SLACK_ENTERPRISE_ID names that org,
+			// even under this workspace's envelope team.
+			name: "org_install_no_team_own_envelope_no_setting_refused",
+			env: slackEventEnvelope{
+				TeamID: "T0OWN0001",
+				Authorizations: []slackEventAuthorization{{
+					TeamID: "", EnterpriseID: "E0ORG0001", IsEnterpriseInstall: true,
+				}},
+			},
+			workspaceID: "T0OWN0001",
+			want:        installVerdictForeign,
 		},
 		{
 			name: "other_org_install_even_with_own_envelope_refused",
@@ -402,11 +429,13 @@ func TestInstallCheckHealthzAndClipping(t *testing.T) {
 	}
 	ic.wait(2 * time.Second)
 	wantClipped := clipTeamIDForLog(longID)
-	entries, err := os.ReadDir(cfg.installCheckDir)
+	// The folder also holds mail-limits.json once a mail is due (gp-331c
+	// item 4); the record is the one .jsonl file.
+	entries, err := filepath.Glob(filepath.Join(cfg.installCheckDir, "*.jsonl"))
 	if err != nil || len(entries) != 1 {
-		t.Fatalf("record dir entries = %v err=%v", entries, err)
+		t.Fatalf("record files = %v err=%v", entries, err)
 	}
-	b, err := os.ReadFile(filepath.Join(cfg.installCheckDir, entries[0].Name()))
+	b, err := os.ReadFile(entries[0])
 	if err != nil {
 		t.Fatal(err)
 	}

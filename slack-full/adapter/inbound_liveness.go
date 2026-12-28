@@ -128,6 +128,9 @@ const (
 	// 25 probes, a probe every 2 to 2.5 minutes while any is owed, so 50 to 60
 	// minutes, about the default one-hour backfill window.
 	livenessMaxRememberedThreads = 500
+	// livenessHardMaxRememberedThreads bounds the list while threads owed a
+	// read outlast the cap: about 240 KB of the state file.
+	livenessHardMaxRememberedThreads = 2 * livenessMaxRememberedThreads
 	// livenessRememberedThreadTTL is how long a thread is remembered after
 	// the last message in it either way. It trades the age of the thread an
 	// outage's answer can still be recovered from against the threads every

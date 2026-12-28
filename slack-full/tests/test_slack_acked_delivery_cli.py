@@ -311,3 +311,96 @@ def test_commands_and_template_opt_in_note_present() -> None:
     assert "acked-delivery" in tmpl
     assert "gc slack ack" in tmpl
     assert "gc slack drain-unacked" in tmpl
+
+
+# ---- gc slack context-reset: the compaction / clear hook verb ----------------
+
+
+def test_context_reset_no_arguments_posts_the_calling_session(tmp_path: pathlib.Path) -> None:
+    received: list[tuple[str, dict[str, Any]]] = []
+
+    class OKHandler(http.server.BaseHTTPRequestHandler):
+        def do_POST(self) -> None:
+            length = int(self.headers.get("Content-Length", "0"))
+            raw = self.rfile.read(length) if length > 0 else b"{}"
+            received.append((self.path, json.loads(raw.decode("utf-8"))))
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.end_headers()
+            self.wfile.write(json.dumps({"ok": True, "session_id": "session-example", "company": 2, "channel": 1}).encode("utf-8"))
+
+        def log_message(self, *args: Any) -> None:
+            return
+
+    srv = _start_http_server(OKHandler)
+    try:
+        host, port = srv.server_address
+        res = _run_cmd(
+            "slack_chat_ack.py",
+            ["context-reset"],
+            env={
+                "GC_CITY_NAME": "test-city",
+                "GC_CITY_PATH": str(tmp_path),
+                "GC_SESSION_ID": "session-example",
+                "SLACK_ADAPTER_URL": f"http://{host}:{port}",
+            },
+        )
+        assert res.returncode == 0, res.stderr
+        assert res.stdout.strip() == "slack context-reset: ok session=session-example company=2 channel=1"
+        assert received == [("/internal/session/context-reset", {"session_id": "session-example"})]
+    finally:
+        srv.shutdown()
+        srv.server_close()
+
+
+@pytest.mark.parametrize("case", ["adapter-down", "refused", "no-session", "bad-flag", "odd-answer"])
+def test_context_reset_prints_one_line_and_exits_zero(tmp_path: pathlib.Path, disconnected_adapter, case: str) -> None:
+    class RefuseHandler(http.server.BaseHTTPRequestHandler):
+        def do_POST(self) -> None:
+            if case == "odd-answer":
+                # An adapter that answers ok with a count that is not a number.
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.end_headers()
+                self.wfile.write(b'{"ok":true,"company":"several"}')
+                return
+            self.send_response(400)
+            self.send_header("Content-Type", "application/json")
+            self.end_headers()
+            self.wfile.write(b'{"ok":false,"error":"session_id is required"}')
+
+        def log_message(self, *args: Any) -> None:
+            return
+
+    srv = _start_http_server(RefuseHandler)
+    try:
+        host, port = srv.server_address
+        env = {
+            "GC_CITY_NAME": "test-city",
+            "GC_CITY_PATH": str(tmp_path),
+            "GC_SESSION_ID": "session-example",
+            "SLACK_ADAPTER_URL": f"http://{host}:{port}",
+        }
+        args = ["context-reset"]
+        if case == "adapter-down":
+            env["SLACK_ADAPTER_URL"] = f"http://127.0.0.1:{disconnected_adapter}"
+        elif case == "no-session":
+            del env["GC_SESSION_ID"]
+        elif case == "bad-flag":
+            args.append("--no-such-flag")
+        start = time.monotonic()
+        res = _run_cmd("slack_chat_ack.py", args, env=env)
+        assert res.returncode == 0, f"{case}: must fail open with exit 0; stderr={res.stderr!r}"
+        lines = [ln for ln in res.stdout.strip().splitlines() if ln.strip()]
+        prefix = "slack context-reset: ok" if case == "odd-answer" else "slack context-reset: fail-open"
+        assert len(lines) == 1 and lines[0].startswith(prefix), lines
+        assert time.monotonic() - start < 2.5
+    finally:
+        srv.shutdown()
+        srv.server_close()
+
+
+def test_context_reset_command_present() -> None:
+    assert (COMMANDS_DIR / "context-reset" / "command.toml").is_file()
+    assert (COMMANDS_DIR / "context-reset" / "help.md").is_file()
+    assert (COMMANDS_DIR / "context-reset.sh").is_file()

@@ -19,6 +19,7 @@ import (
 	"cloud.google.com/go/pubsub/v2/apiv1/pubsubpb"
 	"cloud.google.com/go/pubsub/v2/pstest"
 	"gchat-adapter/internal/fakes/fakegoogle"
+	"gchat-adapter/internal/fakes/wall"
 	chat "google.golang.org/api/chat/v1"
 	"google.golang.org/api/option"
 	events "google.golang.org/api/workspaceevents/v1"
@@ -32,7 +33,7 @@ func TestMain(m *testing.M) {
 	// pstest's minimum is process-global. Set it once so independent servers
 	// can exercise nack/ack scenarios concurrently without changing it in flight.
 	pstest.SetMinAckDeadline(time.Second)
-	code := m.Run()
+	code := wall.Run(m)
 	pstest.ResetMinAckDeadline()
 	os.Exit(code)
 }

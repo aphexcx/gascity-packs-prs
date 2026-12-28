@@ -224,13 +224,13 @@ func TestParseCompanyBindings_PostsOnlyOfTheWrongTypeIsDroppedAlone(t *testing.T
 		t.Fatal(err)
 	}
 	for posts, warned := range map[string]int{`null`: 0, `{}`: 1, `"back"`: 1, `[1]`: 1, `[{"agent":"boxes-intake","session":7}]`: 1} {
-		raw := `{"schema_version":1,"bindings":[{"room":"dynasty","agent":"boxes-intake","session":"front"}],"posts_only":` + posts + `}`
+		raw := `{"schema_version":1,"bindings":[{"room":"example-room","agent":"boxes-intake","session":"front"}],"posts_only":` + posts + `}`
 		b, warnings, err := ParseCompanyBindings([]byte(raw), dir)
 		if err != nil || len(warnings) != warned || len(b.postsOnly) != 0 {
 			t.Errorf("posts_only %s: err = %v, warnings = %q; want no error and %d warning(s)", posts, err, warnings, warned)
 			continue
 		}
-		if s, ok := b.SessionFor("dynasty", "boxes-intake"); !ok || s != "front" {
+		if s, ok := b.SessionFor("example-room", "boxes-intake"); !ok || s != "front" {
 			t.Errorf("posts_only %s: room wake = %q %v, want front", posts, s, ok)
 		}
 	}

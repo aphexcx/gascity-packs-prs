@@ -110,17 +110,17 @@ func TestParseSubteamMentionPrefix(t *testing.T) {
 		// --- unlabeled form (gpk-hmr.2 new behavior) -------------------
 		{
 			name:          "unlabeled token with space remainder",
-			text:          "<!subteam^S0B4MUNDZCH> please ack",
+			text:          "<!subteam^S0EXAMPLE1> please ack",
 			wantHandle:    "",
-			wantSubteamID: "S0B4MUNDZCH",
+			wantSubteamID: "S0EXAMPLE1",
 			wantRemainder: "please ack",
 			wantOK:        true,
 		},
 		{
 			name:          "unlabeled token with colon-space remainder",
-			text:          "<!subteam^S0B4MUNDZCH>: status?",
+			text:          "<!subteam^S0EXAMPLE1>: status?",
 			wantHandle:    "",
-			wantSubteamID: "S0B4MUNDZCH",
+			wantSubteamID: "S0EXAMPLE1",
 			wantRemainder: "status?",
 			wantOK:        true,
 		},

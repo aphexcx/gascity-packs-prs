@@ -92,10 +92,10 @@ def test_reaction_vocabulary_contract() -> None:
     assert "latest message routed to your session" not in section
     assert (
         "Take both values from the reminder of the message you are answering: "
-        "the channel id, and that message's own timestamp (`origin_ts`, "
-        "`Slack ts`, `Message id` or `ts=`), never its thread root. In a batch "
+        "the channel id, and that message's own timestamp (`Slack ts`, "
+        "`ts=` or `Message id`), never its thread root. In a batch "
         "of several messages, a message's own timestamp is the one in brackets "
-        "at the start of its line; `Message id` names only the newest. Never "
+        "at the start of its line; the `ts=` line names only the newest. Never "
         "react without both values, even where a reminder prints a react "
         "command that leaves them out: the command then reacts to the latest "
         "message it can find for your session, which may be another one, and "

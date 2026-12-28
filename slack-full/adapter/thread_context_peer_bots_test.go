@@ -46,7 +46,7 @@ func citadelShape(ts, text string) slackThreadMessage {
 func ownShape(ts, text string) slackThreadMessage {
 	return slackThreadMessage{
 		User: tcSelfBotUserID, BotID: tcOwnBotID, AppID: tcSelfAppID, TS: ts, Text: text,
-		BotProfile: json.RawMessage(`{"id":"` + tcOwnBotID + `","name":"Sinan Mayor","app_id":"` + tcSelfAppID + `","user_id":"` + tcSelfBotUserID + `"}`),
+		BotProfile: json.RawMessage(`{"id":"` + tcOwnBotID + `","name":"Example Mayor","app_id":"` + tcSelfAppID + `","user_id":"` + tcSelfBotUserID + `"}`),
 	}
 }
 

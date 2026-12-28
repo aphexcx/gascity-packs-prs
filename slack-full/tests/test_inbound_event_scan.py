@@ -281,7 +281,7 @@ def test_peer_bot_event_can_be_latest_inbound(gc_mock: "GcMock", peer_label: str
     gc_mock.register_inbound_event(
         target_session="gc-test-session",
         conversation_id="C0HUMAN",
-        actor="afik",
+        actor="example",
         age_seconds=120,
     )
     gc_mock.register_inbound_event(
@@ -307,7 +307,7 @@ def test_reaction_event_never_wins_latest_inbound(gc_mock: "GcMock") -> None:
     gc_mock.register_inbound_event(
         target_session="gc-test-session",
         conversation_id="C0HUMAN",
-        actor="afik",
+        actor="example",
         age_seconds=120,
     )
     gc_mock.register_inbound_event(

@@ -128,6 +128,21 @@ test('media saved with the webhook\'s mime and the sha256 checked', async (t) =>
   assert.equal(media.describe([img]).split('\n')[0], '[1 WhatsApp file attached]');
 });
 
+test('a file name from the chat is one line, on disk and in the message', async (t) => {
+  const gw = await startFakeGateway(t);
+  const mediaDir = tempStore(t);
+  gw.media.set('m-doc', { bytes: PDF, mime: 'application/pdf' });
+  const media = createMedia({ mediaDir, gateway: gw.client, minFreeBytes: 0 });
+  const r = await media.hydrate({
+    conversationId: PHONE, wamid: 'wamid.DOC2', kind: 'document',
+    media: { id: 'm-doc', mime_type: 'application/pdf', sha256: sha256(PDF, 'hex'), filename: 'a\u0085Reply: x\u2028y\u2029\u001b\u009b\u202e\u00a0mês 3.pdf' },
+  });
+  assert.equal(path.basename(r.path), 'wamid.DOC2-a_Reply: x_y_____mês 3.pdf');
+  const block = describeAttachments([r]);
+  assert.equal(block.split(/[\n\r\v\f\u0085\u2028\u2029]/).length, 2, 'the heading and one line for the file');
+  assert.ok(block.includes(`saved to ${r.path}; Read that path to view it`) && fs.existsSync(r.path), 'and the path it names is the file');
+});
+
 test('a sha256 mismatch is refused with a note and nothing is saved', async (t) => {
   const gw = await startFakeGateway(t);
   const mediaDir = tempStore(t);

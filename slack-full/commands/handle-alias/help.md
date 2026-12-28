@@ -40,5 +40,5 @@ gc slack handle-alias --handle mayor --session ""   # tear down
 ## Persistence
 
 Aliases are stored at
-`${HANDLE_ALIAS_STORE_PATH:-/tmp/gc-slack-adapter/handle-aliases.json}`
-and survive adapter restarts.
+`${HANDLE_ALIAS_STORE_PATH:-$GC_CITY_PATH/.gc/slack/handle-aliases.json}`
+and survive adapter restarts and reboots.

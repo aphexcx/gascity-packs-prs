@@ -165,12 +165,13 @@ func serve(ctx context.Context, cfg config.Config, log *slog.Logger, send notice
 	runCtx, stopRun := context.WithCancel(ctx)
 	reader := inbound.New(cfg, source, log)
 	sender := outbound.New(runCtx, source, cfg.GraphBase, cfg.StateFile)
+	chats := outbound.NewChats(runCtx, kh, sender, cfg.StateFile)
 	registered := make(chan struct{})
 	go func() {
 		defer close(registered)
 		server.Register(runCtx, cfg, source, sender, log)
 	}()
-	srv := &http.Server{Handler: server.WithInbound(source.Status, reader.Status, cfg.CityName, sender), ReadHeaderTimeout: 5 * time.Second,
+	srv := &http.Server{Handler: server.WithInbound(source.Status, reader.Status, cfg.CityName, sender, chats), ReadHeaderTimeout: 5 * time.Second,
 		ReadTimeout: 10 * time.Second, IdleTimeout: time.Minute}
 	served := make(chan error, 1)
 	go func() { served <- srv.Serve(ln) }()

@@ -69,8 +69,10 @@ type claims struct {
 	Authorized string `json:"azp"`
 }
 
-// Every token must verify against the same account used to create the subscription.
-func (r *Reader) validate(ctx context.Context, tokens []string) (bool, error) {
+// validate returns the check that failed, in fixed words, or "" for good
+// tokens. Every token must verify against the same account used to create the
+// subscription.
+func (r *Reader) validate(ctx context.Context, tokens []string) (string, error) {
 	for _, raw := range tokens {
 		c := &claims{}
 		_, err := jwt.ParseWithClaims(raw, c, func(t *jwt.Token) (any, error) {
@@ -82,25 +84,46 @@ func (r *Reader) validate(ctx context.Context, tokens []string) (bool, error) {
 		}, jwt.WithValidMethods([]string{"RS256"}), jwt.WithExpirationRequired(), jwt.WithTimeFunc(r.now), jwt.WithAudience(r.account.ClientID))
 		// Keep the row on a signing-key server outage.
 		if errors.Is(err, errRemote) {
-			return false, errRemote
+			return "", errRemote
 		}
-		if err != nil || c.Tenant != r.account.Tenant {
-			return false, nil
+		if err != nil {
+			return tokenFault(err, c), nil
 		}
+		if c.Tenant != r.account.Tenant {
+			return "token company", nil
+		}
+		var publisher, issuer string
 		switch c.Version {
 		case "1.0":
-			if c.AppID != graphPublisher || c.Issuer != "https://sts.windows.net/"+r.account.Tenant+"/" {
-				return false, nil
-			}
+			publisher, issuer = c.AppID, "https://sts.windows.net/"+r.account.Tenant+"/"
 		case "2.0":
-			if c.Authorized != graphPublisher || c.Issuer != "https://login.microsoftonline.com/"+r.account.Tenant+"/v2.0" {
-				return false, nil
-			}
-		default:
-			return false, nil
+			publisher, issuer = c.Authorized, "https://login.microsoftonline.com/"+r.account.Tenant+"/v2.0"
+		}
+		if issuer == "" || c.Issuer != issuer {
+			return "token issuer or version", nil
+		}
+		if publisher != graphPublisher {
+			return "token publisher", nil
 		}
 	}
-	return len(tokens) > 0, nil
+	if len(tokens) == 0 {
+		return "token missing", nil
+	}
+	return "", nil
+}
+
+// tokenFault names the check of the library that failed. Its own words may
+// quote the token.
+func tokenFault(err error, c *claims) string {
+	switch {
+	case errors.Is(err, jwt.ErrTokenUnverifiable), errors.Is(err, jwt.ErrTokenSignatureInvalid):
+		return "token key or signature"
+	case errors.Is(err, jwt.ErrTokenMalformed):
+		return "token unreadable"
+	case errors.Is(err, jwt.ErrTokenExpired), errors.Is(err, jwt.ErrTokenNotValidYet), c.ExpiresAt == nil:
+		return "token time"
+	}
+	return "token audience"
 }
 
 func (r *Reader) matches(state string) bool {
