@@ -539,8 +539,9 @@ type mentionOnlyDelivery struct {
 	ThreadTS   string    `json:"thread_ts,omitempty"`
 	Reason     string    `json:"reason"`
 	ReceivedAt time.Time `json:"received_at"`
-	// PostedAt is the time of the post that gc took. It can refuse the first
-	// ones, so the session has the line from here on, not from ReceivedAt.
+	// PostedAt is when the line was last tried, looked for or confirmed. gc can
+	// refuse the first tries, long after ReceivedAt. A command that names no room
+	// asks for it (rooms_heard in the pack's scripts).
 	PostedAt time.Time `json:"posted_at,omitzero"`
 	// Provisional: logged ahead of the POST, gc has not concluded the
 	// injection yet (it does so at the session's next idle boundary). The
@@ -590,14 +591,15 @@ func (l *mentionOnlyDeliveryLog) confirm(b mentionOnlyBinding, channel, ts strin
 	for _, k := range keys {
 		for i := range l.bySession[k] {
 			if d := &l.bySession[k][i]; d.ChannelID == channel && d.TS == ts {
-				d.Provisional = false
+				d.Provisional, d.PostedAt = false, mentionOnlyNow().UTC()
 			}
 		}
 	}
 }
 
-// posted dates the (channel, ts) record by the post of it that gc took.
-func (l *mentionOnlyDeliveryLog) posted(b mentionOnlyBinding, channel, ts string, at time.Time) {
+// tried dates the (channel, ts) record of a line that is posted again or looked
+// for: until its end is known the session may read it at any moment.
+func (l *mentionOnlyDeliveryLog) tried(b mentionOnlyBinding, channel, ts string) {
 	if l == nil {
 		return
 	}
@@ -607,7 +609,7 @@ func (l *mentionOnlyDeliveryLog) posted(b mentionOnlyBinding, channel, ts string
 	for _, k := range keys {
 		for i := range l.bySession[k] {
 			if d := &l.bySession[k][i]; d.ChannelID == channel && d.TS == ts {
-				d.PostedAt = at.UTC()
+				d.PostedAt = mentionOnlyNow().UTC()
 			}
 		}
 	}
@@ -1214,18 +1216,30 @@ func mentionOnlyScanMinRefetch(limit int) int {
 	return limit
 }
 
-// recordAliasDeliveryForMentionOnly logs an alias-leg injection under any
-// mention-only binding for the same session, so the pack scripts' latest-
-// inbound resolution sees it (the alias leg skipped the lane's own
-// injection, and no gc event exists for a non-member; codex r1 P2).
+// aliasRecords names the records of an alias-leg injection: under the session's
+// mention-only bindings of the room, or under the session alone. Without one
+// the pack's commands do not know that the session heard the room.
+func aliasRecords(bindings []mentionOnlyBinding, session string) []mentionOnlyBinding {
+	var own []mentionOnlyBinding
+	for _, b := range bindings {
+		if b.matchesSession(session) {
+			own = append(own, b)
+		}
+	}
+	if own == nil {
+		own = []mentionOnlyBinding{{SessionID: session}}
+	}
+	return own
+}
+
+// recordAliasDeliveryForMentionOnly logs an alias-leg injection, so the pack
+// scripts' latest-inbound resolution sees it (the alias leg skipped the lane's
+// own injection, and no gc event exists for a non-member; codex r1 P2).
 func recordAliasDeliveryForMentionOnly(cfg config, bindings []mentionOnlyBinding, aliasedSessionID string, inbound externalInboundMessage, provisional ...bool) {
 	if cfg.mentionOnlyDeliveries == nil || aliasedSessionID == "" {
 		return
 	}
-	for _, b := range bindings {
-		if !b.matchesSession(aliasedSessionID) {
-			continue
-		}
+	for _, b := range aliasRecords(bindings, aliasedSessionID) {
 		cfg.mentionOnlyDeliveries.record(b, mentionOnlyDelivery{
 			SessionID:   b.SessionID,
 			ChannelID:   inbound.Conversation.ConversationID,
@@ -1244,10 +1258,8 @@ func forgetAliasDeliveryForMentionOnly(cfg config, bindings []mentionOnlyBinding
 	if cfg.mentionOnlyDeliveries == nil || aliasedSessionID == "" {
 		return
 	}
-	for _, b := range bindings {
-		if b.matchesSession(aliasedSessionID) {
-			cfg.mentionOnlyDeliveries.remove(b, inbound.Conversation.ConversationID, inbound.ProviderMessageID)
-		}
+	for _, b := range aliasRecords(bindings, aliasedSessionID) {
+		cfg.mentionOnlyDeliveries.remove(b, inbound.Conversation.ConversationID, inbound.ProviderMessageID)
 	}
 }
 
@@ -1357,6 +1369,7 @@ func deliverMentionOnlyEach(cfg config, targets []mentionOnlyTarget, inbound ext
 			out.settled = append(out.settled, t)
 			continue
 		}
+		cfg.mentionOnlyDeliveries.tried(t.binding, channel, ts)
 		p := stepMentionOnly(cfg, lane, &t, inbound)
 		body = t.open.copied // a repost, and a recovery copy after a hold, repeat it with its marks
 		verdict := p.receipt.verdict(cfg.deliveryReceiptGate)
@@ -1365,9 +1378,6 @@ func deliverMentionOnlyEach(cfg config, targets []mentionOnlyTarget, inbound ext
 				t.binding.SessionID, channel, ts, p.receipt.logField(verdict), attempt+1, deliveryReceiptRepostAttempts)
 			p = postMentionOnlyInjection(cfg, t.binding.SessionID, body, lane.confirm, inbound)
 			verdict = p.receipt.verdict(cfg.deliveryReceiptGate)
-		}
-		if p.accepted && verdict != receiptUnconfirmed {
-			cfg.mentionOnlyDeliveries.posted(t.binding, channel, ts, t.open.postedAt)
 		}
 		if p.accepted && !p.landed && (verdict == receiptVouched || verdict == receiptUnsupported) && lane.looksForReading() {
 			// The session may read the line at any moment, and its reply must
@@ -1504,11 +1514,7 @@ func noteMentionOnlyHold(cfg config, lane mentionOnlyLane, t mentionOnlyTarget, 
 		channel: channel,
 		ts:      ts,
 		repost: func() (deliveryReceipt, error) {
-			at := mentionOnlyNow()
 			p := postMentionOnlyInjection(cfg, session, body, lane.confirm, inbound)
-			if p.accepted {
-				cfg.mentionOnlyDeliveries.posted(t.binding, channel, ts, at)
-			}
 			switch {
 			case p.uncertain:
 				return deliveryReceipt{}, fmt.Errorf("%w: mention-only recovery copy to %s was accepted and never confirmed", errReceiptFollowUpStuck, session)

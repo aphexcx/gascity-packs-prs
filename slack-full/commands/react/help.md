@@ -23,6 +23,12 @@ With no arguments, the command:
 4. The adapter calls Slack `reactions.add`, on the seat's own app when the
    session is a seat and its app is in the channel, else on the switchboard's.
 
+The command names no room, so it acts only when one room alone can be meant.
+When lines of more than one room or direct message reached this session, or were
+tried, in the last 30 minutes, nothing is sent: the command names the rooms, with
+the flags to add for each. (After a longer quiet it looks at the half hour before
+the last line.)
+
 ## Explicit mode
 
 If you already know the channel id and message ts, pass them
@@ -39,9 +45,8 @@ directly. Both flags must be set together.
 ## Failure modes
 
 - The session is a seat whose own bot token is missing → exit 1, nothing sent.
-- The session's latest line is one its own Slack app heard in a channel →
-  exit 1, nothing sent; the message names both lines, pass the explicit flags
-  for the one you mean.
+- Lines of more than one room lately → exit 1, nothing sent; the message has
+  the explicit flags for each.
 - No recent inbound for this session → exit 1, message tells you to
   pass explicit flags.
 - Slack `channel_not_found`/`message_not_found` → receipt

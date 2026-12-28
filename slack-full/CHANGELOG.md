@@ -33,13 +33,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `seat_app_ears=ok|deaf|never_heard agent=… last_room_line=… missed=N`, and the
   rooms, from the lines the switchboard heard where the seat's app should have
   heard them too. It asks nothing of Slack.
-- **A command without a turn reference acts in the room of the line the session
-  really got last** (gp-0c48l). `upload --thread-current`, a bare `react` and an
-  implicit reply went by the first post of a line, also when gc refused it and
-  the line came through later, or not yet. The current-turn pointer now has the
-  time of the post that brought the line and goes back to the line before while
-  gc refuses a newer one, and a mention-only delivery says `posted_at`. The
-  record behind `--turn-ref` keeps its first time.
+- **A command that names no room no longer guesses one** (gp-0c48l). `upload`,
+  a bare `react` and an implicit `reply-current` went to the room of the latest
+  line, which can be the wrong one when gc refuses a line and takes it later.
+  When lines of more than one room or direct message reached the session, or were
+  tried, in the last 30 minutes, they now send nothing and name the rooms, with
+  the flags for each; `delegate` without its reference names them too. With one
+  room alone nothing changes, and a command that names its room or carries a turn
+  reference is not touched. `publish` keeps going to the room the session is bound
+  to. A line that names a session by its handle in a room it is not bound to is on
+  record now, too.
 
 - **Seat own-app posting on `/publish` and `/publish-file`** (gp-bs9bt).
   Sessions that resolve to a seat (matched through `dm_bindings.json` or

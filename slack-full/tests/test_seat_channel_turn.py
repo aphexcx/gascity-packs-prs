@@ -201,16 +201,6 @@ def test_no_delegation_from_a_seat_channel_turn(city, monkeypatch) -> None:
     assert posts == []
 
 
-def test_upload_knows_a_seat_channel_turn(city, monkeypatch) -> None:
-    write_turn(city)
-    monkeypatch.setenv("GC_SESSION_NAME", "ollie-dm")
-    import slack_chat_upload
-    import slack_intake_common as common
-    monkeypatch.setattr(common, "mention_only_deliveries_via_adapter", lambda _sid: [])
-    assert slack_chat_upload._company_turn_not_older_than(
-        "ci-wisp-made-up", "C0OTHER", "1700000000.000001") == "seat_channel"
-
-
 def test_the_same_words_answer_two_lines_of_one_thread(city, monkeypatch, capsys) -> None:
     posts = record_posts(monkeypatch, city)
     for ts, ref in (("1700000000.006001", TURN_REF), ("1700000000.006002", "gct-fedcba98765432100000")):
@@ -428,35 +418,16 @@ def test_the_newer_turn_counts_whoever_runs_the_command(
 
 @pytest.mark.parametrize("command", ["upload", "react"])
 @pytest.mark.parametrize("heard_by", ["gc", "mention-only lane"])
-@pytest.mark.parametrize("turn", ["none", "older"])
-def test_without_a_newer_turn_upload_and_react_go_where_they_went(
-        city, ordinary, tmp_path, command, heard_by, turn) -> None:
-    if turn == "older":
-        write_turn(city, delivered_at="2026-12-22T11:59:59Z")
+def test_without_a_turn_upload_and_react_go_where_they_went(city, ordinary, tmp_path, command, heard_by) -> None:
     if heard_by != "gc":
         ordinary.update(heard="", deliveries=[MENTION_ONLY_DELIVERY])
     assert upload_or_react(command, tmp_path) == 0
     assert ordinary["sent"] == [(command, OLD_CHANNEL, OLD_TS)]
 
 
-def test_a_reaction_to_a_delivery_gc_still_holds_goes_by_the_time_alone(city, ordinary, tmp_path) -> None:
-    write_turn(city, delivered_at="2026-12-22T11:59:59Z")
-    ordinary.update(heard="", deliveries=[{**MENTION_ONLY_DELIVERY, "provisional": True}])
-    assert upload_or_react("react", tmp_path) == 0
-    assert ordinary["sent"] == [("react", OLD_CHANNEL, OLD_TS)]
-
-
 # gc refused the lane's first post of it: it came at 12:00:00 and the session has
 # it since 12:00:05.
 REFUSED_FIRST = {**MENTION_ONLY_DELIVERY, "posted_at": "2026-12-22T12:00:05.2Z"}
-
-
-@pytest.mark.parametrize("command", ["upload", "react"])
-def test_a_delivery_gc_refused_first_counts_from_its_last_post(city, ordinary, tmp_path, command) -> None:
-    write_turn(city, delivered_at="2026-12-22T12:00:02Z")
-    ordinary.update(heard="", deliveries=[REFUSED_FIRST])
-    assert upload_or_react(command, tmp_path) == 0
-    assert ordinary["sent"] == [(command, OLD_CHANNEL, OLD_TS)]
 
 
 def test_a_reply_goes_by_the_last_post_of_a_delivery_gc_refused_first(city, ordinary) -> None:

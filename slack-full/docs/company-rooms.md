@@ -548,9 +548,10 @@ command; the room name, team id and receipt id stay in the persisted turn.
 The switchboard persists that turn under `company-current-turn/by-ref/` before
 waking the agent; records are create-once and retained for the same seven-day
 window as ingress receipts. The mutable per-session pointer remains only for
-commands without a turn reference. It names the last line the session got or may
-have got, with the time of the post that brought it: while gc refuses a newer
-line, the pointer goes back to the line before. Post-rollout `delegate` and `reply-current` fail
+pre-rollout compatibility: it names the last line that was tried. The time of a
+record's file is when its line was last tried or reached the session. A command
+that names no room asks for it: with lines of more than one room or direct
+message in the last 30 minutes it sends nothing and names them. Post-rollout `delegate` and `reply-current` fail
 closed without the reminder's `--turn-ref`, then verify the referenced session,
 agent binding, directory room route, and turn kind before posting. Thus another
 room waking the same named session cannot redirect an in-progress reply or

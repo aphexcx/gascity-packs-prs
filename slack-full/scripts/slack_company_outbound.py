@@ -1616,6 +1616,24 @@ def read_current_turn_seat_channel(session: str) -> dict[str, Any] | None:
     return None
 
 
+def turns_since(sessions: set[str], since: datetime) -> list[tuple[datetime, dict[str, Any]]]:
+    """The immutable turn records of a session known by these names, each with the
+    time its line was last tried or reached it: the adapter keeps that as the time
+    of the file (dateTurnRecord)."""
+    names = {alias for name in sessions for alias in session_name_aliases(name)}
+    city = os.environ.get("GC_CITY_NAME", "").strip()
+    turns = []
+    for path in (turns_dir() / "by-ref").glob("gct-*.json"):
+        try:
+            at = datetime.fromtimestamp(path.stat().st_mtime, timezone.utc)
+            turn = parse_current_turn(_read_json(path)) if at >= since else None
+        except (OSError, OutboundError):
+            continue  # the sweep took it, or it is no record
+        if turn and turn["session"] in names and city in ("", turn.get("city") or city):
+            turns.append((at, turn))
+    return turns
+
+
 def read_turn_ref(session: str, turn_ref: str) -> dict[str, Any] | None:
     """Read one immutable delivery record by its opaque turn reference.
 
@@ -2726,6 +2744,11 @@ def cmd_delegate(argv: list[str]) -> int:
     args = parser.parse_args(argv)
 
     session_name = os.environ.get("GC_SESSION_NAME", "").strip()
+    if session_name and not args.turn_ref:
+        # It is refused below in any case. The reference that is named there must
+        # not be a guess.
+        import slack_intake_common as common
+        common.refuse_to_guess("delegate", common.company_rooms_heard(session_name))
     if args.cancel:
         result = run_cancel(
             to=args.to, origin_ts=args.origin_ts, session_name=session_name,

@@ -419,7 +419,7 @@ func (g *companyGateway) deliverMpimTargets(r *IngressReceipt, origin ReceiptOri
 		}
 		ptr := companyPointerFromTarget(r, nil, td, threadRootTS, g.now())
 		ptr.OwnerAppID = appID
-		ptr, perr := g.turns.hand(g.turnsDir, ptr)
+		ptr, perr := persistCurrentTurn(g.turnsDir, ptr)
 		if perr != nil {
 			td.Attempts++
 			td.UpdatedAt = now

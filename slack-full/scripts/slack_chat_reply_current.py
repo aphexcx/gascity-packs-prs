@@ -397,7 +397,20 @@ def _explicit_target_uses_ordinary_route(
     return True
 
 
-def _maybe_company_reply(args: argparse.Namespace) -> int | None:
+def _rooms_to_guess_from(args: argparse.Namespace) -> list[dict[str, Any]]:
+    """What common.rooms_heard says for a reply that names no room; [] for one
+    that names its room, its turn or its line, which no rule here touches."""
+    by_line = args.turn_ts and not (args.reply_to or args.no_thread)  # looked up, or the reply fails
+    if args.conversation_id or args.turn_ref or by_line:
+        return []
+    try:
+        session = (args.session or "").strip() or common.current_session_id()
+    except common.GCAPIError:
+        session = os.environ.get("GC_SESSION_NAME", "").strip()
+    return common.rooms_heard(session) if session else []
+
+
+def _maybe_company_reply(args: argparse.Namespace, rooms: list[dict[str, Any]] | None = None) -> int | None:
     """Company-context path: post via the acting agent's own token.
 
     Additive and inert for non-company sessions. Whenever this session has an
@@ -410,8 +423,9 @@ def _maybe_company_reply(args: argparse.Namespace) -> int | None:
         post an ordinary reply into the room's thread root.
 
     Explicit targets outside that pointer use ordinary resolution when bound
-    to this session, and fail with both destinations otherwise. Implicit
-    replies retain the company/mention-only newest-turn selection.
+    to this session, and fail with both destinations otherwise. An implicit
+    reply goes to the newest turn, company or mention-only, of the one room in
+    ``rooms`` (common.refuse_to_guess).
     """
     session_name = os.environ.get("GC_SESSION_NAME", "").strip()
     if not session_name:
@@ -479,6 +493,9 @@ def _maybe_company_reply(args: argparse.Namespace) -> int | None:
                 file=sys.stderr,
             )
             return None
+        else:
+            turn = getattr(outbound, _COMPANY_POINTER_READERS[source])(session_name) if rooms else None
+            common.refuse_to_guess("reply-current", rooms or [], turn and {**turn, "thread_ts": turn["thread_root_ts"]})
         body = _load_body(args)
         if source == "dm":
             result = outbound.post_company_dm_reply(
@@ -627,7 +644,9 @@ def main(argv: list[str]) -> int:
               "context (gp-9e7)."))
     args = parser.parse_args(argv)
 
-    company_rc = _maybe_company_reply(args)
+    rooms = _rooms_to_guess_from(args)
+    common.refuse_to_guess("reply-current", rooms)
+    company_rc = _maybe_company_reply(args, rooms)
     if company_rc is not None:
         return company_rc
 
@@ -648,6 +667,7 @@ def main(argv: list[str]) -> int:
     conv = _resolve_conversation(args, session_id)
     if not conv.get("conversation_id"):
         raise SystemExit("could not resolve a target conversation_id")
+    common.refuse_to_guess("reply-current", rooms, {"channel_id": conv["conversation_id"]})
     if not conv.get("account_id"):
         raise SystemExit("missing slack account_id (SLACK_WORKSPACE_ID env)")
 

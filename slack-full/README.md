@@ -1608,7 +1608,11 @@ injection. `gc slack reply-current --thread-current`, `gc slack react`,
 and `gc slack upload --thread-current` resolve mention-only deliveries
 through the adapter's delivery log (`GET
 …/svc/slack/mention-only/deliveries?session_id=…`) and publish via the
-adapter, because the session holds no gc binding for the room. A delivery
+adapter, because the session holds no gc binding for the room. **A command that
+names no room acts only when one room alone can be meant** (`reply-current`,
+`react`, `upload`): when lines of more than one room or direct message reached
+the session, or were tried, in the last 30 minutes, it sends nothing and names
+the rooms, with the flags for each. A delivery
 stays *provisional* in that log until gc establishes it: a confirmed
 delivered result, or a `pending` receipt the adapter follows to gc's
 conclusion. A provisional delivery never outranks a confirmed one, a gc
@@ -1624,9 +1628,8 @@ reminder itself prescribes the bindingless
 form, which no company-room pointer can divert. `reply-current` consults
 the mention-only delivery log *before* its company-room/DM dispatch: a
 mention-only delivery newer than the session's company current-turn
-pointer (or the one `--turn-ts` names) is answered through the adapter.
-Both count from the post that reached the session, not from an earlier one that
-gc refused (`posted_at` beside `received_at` in the log);
+pointer (or the one `--turn-ts` names) is answered through the adapter
+(`posted_at` in the log is when the line was last tried or reached the session);
 an explicit `--turn-ref`, `--origin-ts` or `--kind room|dm|mpim` still
 pins the company turn. Inspect bindings with `gc slack status`, the registry file
 (`SLACK_MENTION_ONLY_BINDINGS_FILE`), or `GET …/svc/slack/mention-only`;

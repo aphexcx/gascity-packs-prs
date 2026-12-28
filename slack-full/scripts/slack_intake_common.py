@@ -842,11 +842,16 @@ def find_latest_inbound_for_session(session_id: str) -> dict[str, Any] | None:
 
 
 def _scan_gc_inbound_events(session_id: str) -> dict[str, Any] | None:
-    """gc-events half of find_latest_inbound_for_session.
+    """gc-events half of find_latest_inbound_for_session."""
+    events = _gc_inbound_events(session_id, _INBOUND_SCAN_WINDOWS)
+    return events[-1] if events else None  # in chronological order
+
+
+def _gc_inbound_events(session_id: str, windows: tuple[str, ...]) -> list[dict[str, Any]]:
+    """The session's inbound events of the first window that has any, oldest first.
 
     Queries the gc events stream (HTTP, not SSE — single shot snapshot)
     over escalating `since` windows (see _INBOUND_SCAN_WINDOWS).
-    Returns the parsed event dict, or None if no window matched.
 
     Without the time bound, `gc slack reply-current --thread-current`
     bails with 'no inbound event...' on busy cities (oldest-first +
@@ -857,7 +862,7 @@ def _scan_gc_inbound_events(session_id: str) -> dict[str, Any] | None:
     so truncation is never silent.
     """
     identities = session_identity_candidates(session_id)
-    for window in _INBOUND_SCAN_WINDOWS:
+    for window in windows:
         url = (
             f"{gc_api_base()}/v0/city/{gc_city_name()}/events"
             f"?type=extmsg.inbound&since={window}&limit=500"
@@ -878,8 +883,8 @@ def _scan_gc_inbound_events(session_id: str) -> dict[str, Any] | None:
             and not _is_synthetic_context_event(e)
         ]
         if matches:
-            return matches[-1]  # events are in chronological order
-    return None
+            return matches
+    return []
 
 
 def _event_time(event: dict[str, Any]) -> datetime.datetime | None:
@@ -1047,9 +1052,9 @@ def mention_only_deliveries_via_adapter(session_id: str) -> list[dict[str, Any]]
 
 
 def _mention_only_heard_at(d: dict[str, Any]) -> str:
-    """Since when the session has the delivery: the post that gc took. It can
-    refuse the first ones, long after the line came from Slack (received_at, the
-    only time a record of the alias road or of an older adapter has)."""
+    """When the delivery was last tried or reached the session. gc can refuse the
+    first tries, long after the line came from Slack (received_at, the only time
+    a record of an older adapter has)."""
     return d.get("posted_at") or d.get("received_at") or ""
 
 
@@ -1121,8 +1126,8 @@ def mention_only_delivery_supersedes(delivery: dict[str, Any] | None, pointer_de
     mention-only record keeps fractional seconds (codex r4 P1), so the
     two are compared at the shared precision: same-second is a tie, and ties
     — like unparseable timestamps and provisional records — keep the company
-    surface (never auto-route a private reply into a public room). Both times
-    are those of the try that reached the session.
+    surface (never auto-route a private reply into a public room). Between two
+    rooms of the last 30 minutes nothing is compared: refuse_to_guess.
     """
     if not delivery or delivery.get("provisional"):
         return False
@@ -1283,11 +1288,15 @@ def find_latest_inbound_thread_for_session(
         if not mid:
             return None
         return mid, (payload.get("thread_ts") or "").strip(), _mention_only_conversation(conv_id)
-    items = _transcript_items_desc(conv_id, provider)
+    return _newest_inbound(conv_id, provider)
+
+
+def _newest_inbound(conv_id: str, provider: str) -> tuple[str, str, dict[str, str]] | None:
+    """The transcript half of find_latest_inbound_thread_for_session."""
     # items are newest-first (order=desc): the first inbound is the latest.
     # Peer posts are ordinary inbounds. Only synthetic notifications are
     # skipped: their event timestamps do not identify postable messages.
-    for entry in items:
+    for entry in _transcript_items_desc(conv_id, provider):
         if _is_synthetic_context_entry(entry):
             continue
         if (entry.get("Kind") or entry.get("kind")) == "inbound":
@@ -1300,45 +1309,111 @@ def find_latest_inbound_thread_for_session(
     return None
 
 
-def newer_seat_channel_turn(
-    session_id: str, conversation: dict[str, str], message_id: str
-) -> dict[str, Any] | None:
-    """The session's seat-channel turn, when it is at least as new as the
-    inbound find_latest_inbound_thread_for_session chose (conversation,
-    message_id); else None.
+# --- a command that names no room (gp-0c48l) ----------------------------------
 
-    A line the seat's own app heard leaves neither a gc inbound nor a
-    mention-only record: its turn pointer is the only trace. A command that
-    takes its destination from the latest inbound asks here first, or it acts
-    in the channel the session heard before. The two times are compared by
-    mention_only_delivery_supersedes, so a tie, or an inbound whose time cannot
-    be told, counts for the turn. Only the time counts: a delivery that is still
-    provisional is as new as it is.
+# Such a command acts only when every line of this time came from one room. The
+# latest line is no answer: a line can be taken behind a running turn, or refused
+# and tried again, and the session answers another one meanwhile.
+ONE_ROOM_WINDOW = datetime.timedelta(minutes=30)
+_REFUSAL_NAMES = 3
+
+
+def rooms_heard(session_id: str) -> list[dict[str, Any]]:
+    """The Slack rooms and direct messages whose lines reached the session, or
+    were tried, in the last 30 minutes.
+
+    Newest first, each with its newest line: ``channel_id``, ``at``, ``ts``,
+    ``thread_ts`` and ``turn_ref``. A gc event names no message, so ``ts`` is ""
+    there. Raises :class:`SystemExit` when gc cannot be asked.
     """
+    now = datetime.datetime.now(datetime.timezone.utc)
+    try:
+        lines = [_heard(_event_time({"ts": _mention_only_heard_at(d)}) or now, d["channel_id"], d["ts"],
+                        d.get("thread_ts") or "", reached=not d.get("provisional"))
+                 for d in mention_only_deliveries_via_adapter(session_id)]
+        lines += _company_lines(session_identity_candidates(session_id), now)
+        for window in ("30m", "2h", "48h"):
+            if window != "30m" and any(line["reached"] and line["at"] >= now - ONE_ROOM_WINDOW for line in lines):
+                break
+            lines += [_heard(_event_time(event) or now, event["payload"]["conversation_id"])
+                      for event in _gc_inbound_events(session_id, (window,))
+                      if event["payload"].get("conversation_id")
+                      and event["payload"].get("provider", "slack") == "slack"]
+    except GCAPIError as exc:
+        raise SystemExit(f"cannot tell which rooms this session heard ({exc}); nothing was sent, name the room") from exc
+    return _one_per_room(lines, now)
+
+
+def company_rooms_heard(session_name: str) -> list[dict[str, Any]]:
+    """rooms_heard for a command that acts on company turns only."""
+    now = datetime.datetime.now(datetime.timezone.utc)
+    return _one_per_room(_company_lines({session_name}, now), now)
+
+
+def _heard(at: datetime.datetime, channel: str, ts: str = "", root: str = "", turn_ref: str = "",
+           *, reached: bool = True) -> dict[str, Any]:
+    return {"at": at, "channel_id": channel, "ts": ts, "thread_ts": root, "turn_ref": turn_ref, "reached": reached}
+
+
+def _company_lines(names: set[str], now: datetime.datetime) -> list[dict[str, Any]]:
     import slack_company_outbound as outbound
-    if not (outbound.turns_dir() / "seat_channel").is_dir():
-        return None
-    turns = []
-    for name in session_identity_candidates(session_id):
-        try:
-            turn = outbound.read_current_turn_seat_channel(name)
-        except outbound.OutboundError:
-            continue
-        if turn is not None:
-            turns.append(turn)
-    if not turns:
-        return None
-    turn = max(turns, key=lambda t: t["delivered_at"])
-    channel = conversation.get("conversation_id") or ""
-    if conversation.get("mention_only"):
-        heard_at = next((_mention_only_heard_at(d) for d in mention_only_deliveries_via_adapter(session_id)
-                         if d.get("channel_id") == channel and d.get("ts") == message_id), "")
-    else:
-        event = find_latest_inbound_for_session(session_id) or {}
-        same = (event.get("payload") or {}).get("conversation_id") == channel
-        heard_at = event.get("ts") if same else ""
-    older = mention_only_delivery_supersedes({"received_at": heard_at}, turn["delivered_at"])
-    return None if older else turn
+    return [_heard(at, turn["channel_id"], turn["ts"], turn["thread_root_ts"], turn["turn_ref"])
+            for at, turn in outbound.turns_since(names, now - datetime.timedelta(hours=48))]  # as far as gc's events
+
+
+def _one_per_room(lines: list[dict[str, Any]], now: datetime.datetime) -> list[dict[str, Any]]:
+    since = now - ONE_ROOM_WINDOW
+    last = max((line["at"] for line in lines if line["reached"]), default=since)
+    if last < since:
+        # Nothing reached the session lately: it still answers what came then.
+        since = last - ONE_ROOM_WINDOW
+    rooms: dict[str, dict[str, Any]] = {}
+    for line in sorted(lines, key=lambda line: line["at"], reverse=True):
+        if line["at"] >= since:
+            rooms.setdefault(line["channel_id"], line)
+    return list(rooms.values())
+
+
+def refuse_to_guess(
+    command: str, rooms: list[dict[str, Any]], chosen: dict[str, Any] | None = None
+) -> None:
+    """Stop ``command``, which names no room, when more than one can be meant.
+
+    ``rooms`` is what :func:`rooms_heard` gave. ``chosen`` is the line the
+    command would go to by itself: another room than the one heard is a second one.
+    """
+    if chosen and rooms and all(line["channel_id"] != chosen["channel_id"] for line in rooms):
+        rooms = [*rooms, chosen]
+    if len(rooms) < 2:
+        return
+    named = []
+    for line in rooms[:_REFUSAL_NAMES]:
+        if not line.get("ts"):
+            latest = _newest_inbound(line["channel_id"], "slack")
+            line = {**line, **(dict(zip(("ts", "thread_ts"), latest)) if latest else {})}
+        at = f" (heard {line['at']:%H:%MZ})" if line.get("at") else ""
+        named.append(_name_line(command, line) + at)
+    more = f", or one of {len(rooms) - len(named)} more" if len(rooms) > len(named) else ""
+    without = "without --thread-current and " if command in ("upload", "reply-current") else ""
+    raise SystemExit(
+        f"gc slack {command}: nothing was sent. The command names no room, and lines of {len(rooms)} rooms or "
+        f"direct messages came to this session lately. Give the same command again {without}with the one "
+        f"you mean: {', or '.join(named)}{more}")
+
+
+def _name_line(command: str, line: dict[str, Any]) -> str:
+    """The flags with which ``command`` acts on ``line``."""
+    channel, ts, root = line["channel_id"], line.get("ts") or "", line.get("thread_ts") or ""
+    if command in ("reply-current", "delegate") and line.get("turn_ref"):
+        return f"--turn-ref {line['turn_ref']}"
+    if command == "react":
+        return f"--conversation-id {channel} --message-id {ts or '<ts>'}"
+    direct = channel.startswith("D")
+    if not root or root == ts:  # a direct message is answered beside it, not in a thread
+        root = "" if direct else ts
+    flag = "--thread-ts" if command == "upload" else "--reply-to"
+    return (f"--conversation-id {channel}" + (" --kind dm" if direct and command == "upload" else "")
+            + (f" {flag} {root}" if root else ""))
 
 
 def _transcript_items_desc(

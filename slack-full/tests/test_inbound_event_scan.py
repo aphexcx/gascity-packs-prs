@@ -342,7 +342,7 @@ def test_only_peer_bot_events_resolve_normally(gc_mock: "GcMock") -> None:
 def test_thread_lookup_and_default_reply_use_latest_peer(gc_mock: "GcMock", peer_root: str) -> None:
     common = _import_common()
     gc_mock.register_inbound_event(
-        target_session="gc-test-session", conversation_id="C0OTHER", actor="Synthetic Human", age_seconds=120,
+        target_session="gc-test-session", conversation_id="C0OTHER", actor="Synthetic Human", age_seconds=2400,
     )
     gc_mock.register_inbound_event(
         target_session="gc-test-session", conversation_id="C0MIXED", actor="Synthetic Peer", age_seconds=5,

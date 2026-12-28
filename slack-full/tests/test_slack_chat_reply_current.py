@@ -2064,6 +2064,10 @@ def _company_pointer_and_mention_only(
                 ts="1700000000.000500", delivered_at=pointer_delivered_at)
     monkeypatch.setenv("GC_SESSION_NAME", "ollie-main")
 
+    # The record that the adapter writes beside the pointer.
+    monkeypatch.setattr(outbound, "turns_since", lambda _names, _since: [
+        (outbound._parse_rfc3339(pointer_delivered_at), outbound.read_current_turn("ollie-main"))])
+
     company_posts: list[dict[str, Any]] = []
 
     def fake_company_post(method, token, payload, *, api_base, timeout):
@@ -2117,7 +2121,8 @@ def test_thread_current_provisional_mention_only_delivery_never_beats_company_po
     """codex r7 P1: the adapter logs a delivery ahead of the POST and gc
     concludes it at the session's next idle boundary. While it is still
     provisional the session has not seen it — the company turn it IS
-    answering must not be diverted into the public room."""
+    answering must not be diverted into the public room. The reply asks which
+    of the two is meant."""
     rc, company_posts, legacy_posts = _company_pointer_and_mention_only(
         monkeypatch, tmp_path,
         pointer_delivered_at="2026-09-10T07:00:00Z",
@@ -2127,10 +2132,11 @@ def test_thread_current_provisional_mention_only_delivery_never_beats_company_po
                        provisional=True)
     monkeypatch.setattr(common, "mention_only_deliveries_via_adapter", lambda _sid: [provisional])
 
-    code = rc.main(["--session", "ollie-main", "--body", "answering the room", "--thread-current"])
-    assert code == 0
+    with pytest.raises(SystemExit) as exc:
+        rc.main(["--session", "ollie-main", "--body", "answering the room", "--thread-current"])
+    assert "C0AAAAAAA" in str(exc.value) and "C0EXAMPLE2" in str(exc.value)
     assert legacy_posts == [], "a provisional mention-only record diverted a company reply"
-    assert len(company_posts) == 1
+    assert company_posts == []
 
 
 def test_upload_thread_current_refuses_mention_only_room_behind_a_newer_company_turn(
@@ -2151,10 +2157,10 @@ def test_upload_thread_current_refuses_mention_only_room_behind_a_newer_company_
 
     with pytest.raises(SystemExit) as exc:
         upload.main(["--file", str(f), "--session", "ollie-main", "--thread-current"])
-    assert "company room turn" in str(exc.value)
+    assert "nothing was sent" in str(exc.value) and "C0AAAAAAA" in str(exc.value)
     assert legacy_posts == []
 
-    # A strictly newer mention-only delivery is the inbound being answered.
+    # A mention-only delivery an hour later: its room is the only one.
     rc.common.mention_only_deliveries_via_adapter = (
         lambda _sid: [_mention_only_delivery("C0EXAMPLE2", "2.000", "1.000", "2026-09-10T10:00:00Z")])
     assert upload.main(["--file", str(f), "--session", "ollie-main", "--thread-current"]) == 0
@@ -2199,20 +2205,20 @@ def test_turn_ts_naming_a_mention_only_delivery_bypasses_company_pointer(
     assert body["reply_to_message_id"] == "1.000"
 
 
-def test_same_second_mention_only_delivery_ties_to_company_pointer(
+def test_same_second_mention_only_delivery_and_company_turn_are_two_rooms(
         monkeypatch: pytest.MonkeyPatch, tmp_path: pathlib.Path) -> None:
     """codex r4 P1: the adapter writes company delivered_at at whole-second
-    RFC3339 while mention-only received_at keeps fractions. A delivery at
-    .100 within the pointer's second is a TIE, not newer — company wins."""
+    RFC3339 while mention-only received_at keeps fractions, so nobody can say
+    which of the two came last. The reply asks for its room."""
     rc, company_posts, legacy_posts = _company_pointer_and_mention_only(
         monkeypatch, tmp_path,
         pointer_delivered_at="2026-09-10T08:00:00Z",
         delivery_received_at="2026-09-10T08:00:00.100000Z")
 
-    code = rc.main(["--session", "ollie-main", "--body", "answering the room", "--thread-current"])
-    assert code == 0
-    assert legacy_posts == []
-    assert len(company_posts) == 1
+    with pytest.raises(SystemExit) as exc:
+        rc.main(["--session", "ollie-main", "--body", "answering the room", "--thread-current"])
+    assert "C0AAAAAAA" in str(exc.value) and "C0EXAMPLE2" in str(exc.value)
+    assert (legacy_posts, company_posts) == ([], [])
 
 
 def test_turn_ts_pins_the_named_mention_only_room_over_a_newer_one(
@@ -2265,6 +2271,8 @@ def test_company_explicit_bound_target_uses_ordinary_route(
     monkeypatch.setattr(common, "find_inbound_thread_by_ts", lambda conv, ts: ("100.000001", target))
     monkeypatch.setattr(common, "find_latest_inbound_thread_for_session",
                         lambda sid: ("100.000002", "100.000001", target))
+    # Without the room the target is explicit only while one room was heard.
+    monkeypatch.setattr(common, "rooms_heard", lambda _sid: [{"channel_id": "C_INBOUND", "ts": "100.000002"}])
     argv = ["--session", "ollie-main", "--body", "answer the bound inbound"]
     if explicit_conversation or flag == "conversation-only":
         argv += ["--conversation-id", "C_INBOUND"]

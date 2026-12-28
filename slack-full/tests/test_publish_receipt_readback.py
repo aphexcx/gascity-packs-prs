@@ -48,7 +48,7 @@ def test_accepted_publish_receipt(monkeypatch, capsys, tmp_path, script, shape, 
     monkeypatch.setattr(common, "find_latest_inbound_for_session", lambda _: None)
     monkeypatch.setattr(common, "session_is_mention_only_in", lambda *_: True)
     if script == "reply_current":
-        monkeypatch.setattr(cli, "_maybe_company_reply", lambda _: None)
+        monkeypatch.setattr(cli, "_maybe_company_reply", lambda *_: None)
     args = ["--session", "gc-test", "--body", "test body"]
     if script != "publish":
         args += ["--conversation-id", "C123"]

@@ -86,6 +86,8 @@ def main(argv: list[str]) -> int:
         conv_id = args.conversation_id
         msg_id = args.message_id
     else:
+        rooms = common.rooms_heard(session_id)
+        common.refuse_to_guess("react", rooms)
         match = common.find_latest_inbound_message_id_for_session(session_id)
         if match is None:
             raise SystemExit(
@@ -94,12 +96,7 @@ def main(argv: list[str]) -> int:
             )
         msg_id, conv = match
         conv_id = conv["conversation_id"]
-        newer = common.newer_seat_channel_turn(session_id, conv, msg_id)
-        if newer:
-            raise SystemExit(
-                f"gc slack react: this session's latest line, {newer['ts']} in "
-                f"{newer['channel_id']}, came through its own app, after {msg_id} in {conv_id}; "
-                "nothing was sent. Pass --conversation-id and --message-id of the one you mean")
+        common.refuse_to_guess("react", rooms, {"channel_id": conv_id, "ts": msg_id})
 
     try:
         result = common.react_via_adapter(

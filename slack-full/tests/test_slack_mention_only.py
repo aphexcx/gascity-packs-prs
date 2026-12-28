@@ -832,7 +832,8 @@ def test_upload_thread_current_on_mention_only_thread_reply_uses_thread_root(
 
 
 def _fake_company_outbound(monkeypatch: pytest.MonkeyPatch, source: str | None, delivered_at: str):
-    """A stand-in slack_company_outbound holding one live pointer."""
+    """A stand-in slack_company_outbound holding one live pointer and its record."""
+    import datetime
     import types
     fake = types.ModuleType("slack_company_outbound")
 
@@ -840,7 +841,9 @@ def _fake_company_outbound(monkeypatch: pytest.MonkeyPatch, source: str | None, 
         pass
 
     fake.OutboundError = OutboundError
-    fake.turns_dir = lambda: pathlib.Path("/nonexistent")  # no seat's app heard a channel
+    at = datetime.datetime.fromisoformat(delivered_at.replace("Z", "+00:00"))
+    fake.turns_since = lambda _names, _since: [(at, {
+        "channel_id": "D0PRIVATE", "ts": "9.000", "thread_root_ts": "9.000", "turn_ref": "gct-" + "0" * 20})]
     fake.resolve_reply_pointer_source = lambda _name, **_kw: source
     for reader in ("read_current_turn", "read_current_turn_dm", "read_current_turn_mpim"):
         setattr(fake, reader, lambda _name: {"delivered_at": delivered_at})
@@ -853,11 +856,12 @@ def _upload_capture(monkeypatch: pytest.MonkeyPatch, common) -> dict[str, Any]:
 
     def fake_request(method: str, url: str, body: dict[str, Any] | None = None,
                      *, csrf: bool = True, timeout: float = 30.0) -> dict[str, Any]:
+        if method == "GET":
+            return {}
         captured.update(method=method, url=url, body=body)
         return {"delivered": True, "file_id": "F1"}
 
     monkeypatch.setattr(common, "_request", fake_request)
-    monkeypatch.setattr(common, "_scan_gc_inbound_events", lambda _sid: None)
     return captured
 
 
@@ -866,9 +870,8 @@ def test_upload_thread_current_pending_room_delivery_does_not_unlock_the_old_thr
     """citadel gate r6 MAJOR (slack_chat_upload.py:102): an older CONFIRMED
     public-room delivery, a newer company DM, and a still-PROVISIONAL room
     delivery. The destination is the confirmed record (provisional ones are
-    never "latest"), so the company guard must compare the pointer against
-    THAT record — not the newest record in the room, which let the pending
-    one outvote the DM and sent the file into the old public thread."""
+    never "latest"), and the DM came within the half hour: the pending record
+    must not send the file into the old public thread."""
     common, upload = _import("slack_chat_upload")
     captured = _upload_capture(monkeypatch, common)
     confirmed = _delivery("C0EXAMPLE2", "1.000", received_at="2026-09-10T08:00:00Z")
@@ -880,21 +883,21 @@ def test_upload_thread_current_pending_room_delivery_does_not_unlock_the_old_thr
 
     with pytest.raises(SystemExit) as exc:
         upload.main(["--file", str(f), "--session", "jg-mayor-1", "--thread-current"])
-    assert "refusing to guess" in str(exc.value)
-    assert "C0EXAMPLE2/1.000" in str(exc.value)
+    assert "nothing was sent" in str(exc.value)
+    assert "C0EXAMPLE2" in str(exc.value) and "D0PRIVATE" in str(exc.value)
     assert captured == {}, "the file went into the old public thread"
 
 
 def test_upload_thread_current_confirmed_delivery_newer_than_company_turn_uploads(
         monkeypatch: pytest.MonkeyPatch, tmp_path: pathlib.Path) -> None:
-    """The guard's other side: the selected confirmed delivery is strictly
-    newer than the company pointer, so it IS the turn being answered."""
+    """The rule's other side: the company turn is more than half an hour older
+    than the confirmed delivery, so the delivery's room is the only one."""
     common, upload = _import("slack_chat_upload")
     captured = _upload_capture(monkeypatch, common)
     older = _delivery("C0EXAMPLE2", "1.000", received_at="2026-09-10T08:00:00Z")
     newest = _delivery("C0EXAMPLE2", "3.000", "2.000", received_at="2026-09-10T08:10:00Z")
     monkeypatch.setattr(common, "mention_only_deliveries_via_adapter", lambda _sid: [newest, older])
-    _fake_company_outbound(monkeypatch, "dm", "2026-09-10T08:05:00Z")
+    _fake_company_outbound(monkeypatch, "dm", "2026-09-10T07:39:00Z")
     f = tmp_path / "shot.png"
     f.write_bytes(b"\x89PNG")
 
@@ -921,11 +924,12 @@ def test_provisional_record_resolves_only_when_it_is_the_sessions_sole_inbound(
     # Sole record, no company pointer: it is the turn being answered.
     assert upload.main(["--file", str(f), "--session", "jg-mayor-1", "--thread-current"]) == 0
     assert captured["body"]["reply_to_message_id"] == "3.000"
-    # Any company pointer — even an older one — outranks a provisional record.
+    # The session still answers its last company turn, also one of an hour ago:
+    # a provisional record says only that gc was given the line.
     _fake_company_outbound(monkeypatch, "dm", "2026-09-10T07:00:00Z")
     with pytest.raises(SystemExit) as exc:
         upload.main(["--file", str(f), "--session", "jg-mayor-1", "--thread-current"])
-    assert "refusing to guess" in str(exc.value)
+    assert "nothing was sent" in str(exc.value)
     # A confirmed record, however old, is selected over it.
     older = _delivery("C0EXAMPLE2", "1.000", received_at="2026-09-10T08:00:00Z")
     assert common.select_mention_only_delivery([pending, older]) is older

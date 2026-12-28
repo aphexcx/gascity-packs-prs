@@ -6095,10 +6095,8 @@ func processSlackEvent(cfg config, aliasReg *handleAliasRegistry, threadReg *thr
 				if aliasOK {
 					cfg.channelClaims.commit(aliasKey)
 					if !aliasHeld {
-						for _, binding := range mentionOnlyBindings {
-							if binding.matchesSession(aliasedSessionID) {
-								cfg.mentionOnlyDeliveries.confirm(binding, inbound.Conversation.ConversationID, inbound.ProviderMessageID)
-							}
+						for _, binding := range aliasRecords(mentionOnlyBindings, aliasedSessionID) {
+							cfg.mentionOnlyDeliveries.confirm(binding, inbound.Conversation.ConversationID, inbound.ProviderMessageID)
 						}
 						cfg.deliveredIDs.record(target, inbound.Conversation.ConversationID, inbound.ProviderMessageID)
 						cfg.channelContext.settle(ctxView, nil, ctxParent, shownTSs(inbound.ProviderMessageID, parentQuotedThread(msg.ThreadTS, parentQuoted))...)

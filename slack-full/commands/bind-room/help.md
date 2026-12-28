@@ -38,10 +38,8 @@ delivered twice. The reminder prescribes the bindingless `gc slack publish-to-ch
 --thread-current`, `react`, and `upload --thread-current` also resolve
 mention-only deliveries on their own (via the adapter's delivery log)
 and publish through the adapter, since the session holds no gc binding
-for the room. A mention-only delivery newer than the session's
-company-room/DM current-turn pointer wins over the company dispatch in
-`reply-current`; `--turn-ref`, `--origin-ts` or `--kind room|dm|mpim`
-pin the company turn explicitly.
+for the room. They refuse, and name the rooms, when the session heard more than
+one room or direct message in the last 30 minutes.
 
 When gc reports no ambient participants or explicit direct binding, the
 command holds the room in a zero-participant gc conversation group and

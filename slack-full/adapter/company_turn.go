@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log"
 	"os"
 	"path/filepath"
 	"strings"
@@ -47,8 +48,7 @@ type companyCurrentTurn struct {
 	// checked against when it is not the room's.
 	BoundBy string `json:"bound_by,omitempty"`
 	// DeliveredAt is the time of the line's first try in the by-ref record, and
-	// of the try it stands for in the pointer: the commands compare pointers by
-	// it, to find what the session heard last.
+	// of the last one in the pointer.
 	DeliveredAt string `json:"delivered_at"`
 }
 
@@ -77,11 +77,11 @@ func validCompanyTurnReference(ref string) bool {
 	return true
 }
 
-// persistCurrentTurn creates the immutable by-ref record first, then advances
-// the legacy per-session pointer to the bytes that won the create-once claim,
-// with the time of this try. The returned value is that durable record and must
-// be used to render the wake, so a retry after a partial write cannot advertise
-// divergent routing metadata.
+// persistCurrentTurn creates the immutable by-ref record first and dates it with
+// this try, then advances the legacy per-session pointer to the bytes that won
+// the create-once claim, with the time of this try. The returned value is that
+// durable record and must be used to render the wake, so a retry after a partial
+// write cannot advertise divergent routing metadata.
 func persistCurrentTurn(turnsDir string, p companyCurrentTurn) (companyCurrentTurn, error) {
 	if strings.TrimSpace(turnsDir) == "" {
 		return companyCurrentTurn{}, errors.New("company: current-turn dir unset")
@@ -94,12 +94,39 @@ func persistCurrentTurn(turnsDir string, p companyCurrentTurn) (companyCurrentTu
 	if err != nil {
 		return companyCurrentTurn{}, err
 	}
+	tried, err := time.Parse(time.RFC3339, p.DeliveredAt)
+	if err != nil {
+		return companyCurrentTurn{}, err
+	}
+	if err := dateTurnRecord(turnsDir, p.TurnRef, tried); err != nil {
+		return companyCurrentTurn{}, err
+	}
 	pointer := persisted
 	pointer.DeliveredAt = p.DeliveredAt
 	if err := writeCurrentTurnPointer(turnsDir, pointer); err != nil {
 		return companyCurrentTurn{}, err
 	}
 	return persisted, nil
+}
+
+// dateTurnRecord keeps, as the time of the record's file, when its line was last
+// tried or reached the session. A command that names no room asks who was heard
+// lately, and gc can take a line hours after the first try (turns_since in the
+// pack's scripts).
+func dateTurnRecord(turnsDir, turnRef string, at time.Time) error {
+	return os.Chtimes(filepath.Join(turnsDir, "by-ref", turnRef+".json"), at, at)
+}
+
+// dateTurns runs after a delivery pass: UpdatedAt is the time of the last step
+// of each line, a refusal, a look for it, or its arrival, which can come long
+// after the post when the line waits behind a running turn.
+func (g *companyGateway) dateTurns(r *IngressReceipt) {
+	for _, td := range r.Targets {
+		err := dateTurnRecord(g.turnsDir, companyTurnReference(r.ID, td), td.UpdatedAt)
+		if err != nil && !errors.Is(err, os.ErrNotExist) { // without a post there is no record
+			log.Printf("company: the turn record of receipt=%s session=%s keeps an older time: %v", r.ID, td.Session, err)
+		}
+	}
 }
 
 // writeCurrentTurnRecordOnce installs by-ref/<turn_ref>.json without ever
