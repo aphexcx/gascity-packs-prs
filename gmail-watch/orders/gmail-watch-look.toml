@@ -1,0 +1,13 @@
+# gmail-watch-look looks into the assistant's own Gmail inbox every five minutes,
+# once "gc gmail-watch on" was run. Until then it ends at once and asks nobody.
+# Mail from people is one mail to the mayor that asks for a turn. A look that
+# fails says why once, in gc's own log, and is quiet until the reason changes.
+# No LLM, no agent: the controller runs it, and it goes on after a restart.
+[order]
+description = "Every five minutes, tell the mayor of new mail that people wrote to its own Gmail address"
+scope = "city"
+trigger = "cooldown"
+interval = "5m"
+# A minute of questions to Gmail with the last one's 90 seconds, and one mail (two minutes) at the most.
+timeout = "5m"
+exec = '"$PACK_DIR/bin/run.sh" pass'
