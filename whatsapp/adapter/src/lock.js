@@ -45,10 +45,11 @@ export async function waitForLock({ stateDir, log, onWait }) {
   const file = path.join(stateDir, 'adapter.lock');
   try {
     fs.mkdirSync(stateDir, { recursive: true, mode: 0o700 });
-    // Never closed: a plain descriptor, because node closes a FileHandle that
-    // nothing refers to any more, and the lock would go with it.
+    // Open for as long as node lives, unless there is no lock to be had. A plain
+    // descriptor, because node closes a FileHandle that nothing refers to any
+    // more, and the lock would go with it.
     const fd = fs.openSync(file, 'a', 0o600);
-    if (await tryLock(fd)) return;
+    if (await tryLock(fd).catch((err) => { fs.closeSync(fd); throw err; })) return;
     log(`another adapter holds ${file}; waiting for it to end`);
     onWait();
     // There is a lock here, so a try that fails is one to repeat, not a reason
