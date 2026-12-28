@@ -87,7 +87,8 @@ off again. Set `BUSY_REACTION=` (empty) to have no such reaction.
   `SLACK_INGESTION_OBSERVER_DISABLED=1` the adapter cannot tell the two apart, and
   takes none off after a restart.
 - A handle and a mention of the bot count as two assistants, also when the same
-  session answers both.
+  session answers both. Two bot apps in one room count as two as well: it goes by
+  which of them the message mentions.
 
 ## Tiering
 

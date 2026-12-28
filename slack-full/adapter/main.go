@@ -5483,7 +5483,7 @@ func processSlackEvent(cfg config, aliasReg *handleAliasRegistry, threadReg *thr
 	busyHeld := false
 	finishBusyRemoval := func() {}
 	if busyEligible {
-		busyAddDone, busyDisplacedMarks = cfg.busyMarks.markBoth(msg.Channel, msg.ThreadTS, msg.TS, busyAskedOf(inbound))
+		busyAddDone, busyDisplacedMarks = cfg.busyMarks.markBoth(msg.Channel, msg.ThreadTS, msg.TS, busyAskedOf(inbound, env.botUserID()))
 	}
 	clearOverdueBusyReactions(cfg)
 	// Mention-only injections, now that the busy mark exists (codex r2

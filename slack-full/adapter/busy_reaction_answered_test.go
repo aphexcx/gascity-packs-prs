@@ -4,8 +4,10 @@ import (
 	"context"
 	"encoding/json"
 	"io"
+	"maps"
 	"net/http"
 	"net/http/httptest"
+	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
@@ -81,14 +83,25 @@ func (b *busyRoom) wait(d time.Duration) {
 	b.at = b.at.Add(d)
 }
 
-// send runs one Slack message through the inbound path.
+// send runs one Slack message through the inbound path: the copy of the bot
+// app that it mentions first, or else of the first app.
 func (b *busyRoom) send(user, channel, ts, threadTS, text string) {
+	b.t.Helper()
+	bot := testBotUserID
+	if strings.HasPrefix(text, "<@"+secondBot+">") {
+		bot = secondBot
+	}
+	b.copyFor(bot, user, channel, ts, threadTS, text)
+}
+
+// copyFor is one bot app's copy of a message. Every app in a room gets one.
+func (b *busyRoom) copyFor(bot, user, channel, ts, threadTS, text string) {
 	b.t.Helper()
 	raw, err := json.Marshal(slackMessageEvent{Type: "message", Channel: channel, User: user, TS: ts, ThreadTS: threadTS, Text: text})
 	if err != nil {
 		b.t.Fatal(err)
 	}
-	env := slackEventEnvelope{Type: "event_callback", Event: raw, Authorizations: []slackEventAuthorization{{UserID: testBotUserID, IsBot: true}}}
+	env := slackEventEnvelope{Type: "event_callback", Event: raw, Authorizations: []slackEventAuthorization{{UserID: bot, IsBot: true}}}
 	processSlackEvent(b.cfg, newTestHandleAliasRegistry(b.t), nil, nil, nil, nil, env, func() {})
 }
 
@@ -146,6 +159,10 @@ const (
 	alice = "U_ALICE"
 	bob   = "U_BOB"
 	toBot = "<@" + testBotUserID + "> please look"
+
+	secondBot   = "U0BOTTWO" // another bot app in the same room
+	toSecondBot = "<@" + secondBot + "> please look"
+	toBothBots  = "<@" + testBotUserID + "> <@" + secondBot + "> please look"
 )
 
 // The plain case: four messages at the top of the channel, one answer in
@@ -186,6 +203,7 @@ func TestBusyAnswered_HourglassStaysOn(t *testing.T) {
 		{"a message between the answered one and the answer", alice, "100.5", "", toBot},
 		{"a message of another person", bob, "100.2", "", toBot},
 		{"a message for another assistant", alice, "100.2", "", "@deploy please look"},
+		{"a mention of another bot app", alice, "100.2", "", toSecondBot},
 		{"a message in another thread", alice, "100.2", "99.1", toBot},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -207,6 +225,56 @@ func TestBusyAnswered_HourglassStaysOn(t *testing.T) {
 	}
 }
 
+// Two bot apps in one room are two assistants (the outside read of f27a0703,
+// finding 4).
+func TestBusyAnswered_AnswerForOneBotAppLeavesTheOthers(t *testing.T) {
+	room := newBusyRoom(t)
+	room.say(alice, "100.1", "", toBot)
+	room.say(alice, "100.2", "", toSecondBot)
+	room.answer("100.2")
+	room.expect("remove C1/100.2")
+	room.say(alice, "100.3", "", toBot)
+	room.answer("100.3")
+	room.expect("remove C1/100.1", "remove C1/100.3")
+}
+
+// A handle is one assistant, whichever app's copy of a message comes first.
+func TestBusyAnswered_HandleThroughTwoBotApps(t *testing.T) {
+	room := newBusyRoom(t)
+	room.copyFor(testBotUserID, alice, "C1", "100.1", "", "@mayor please look")
+	room.copyFor(secondBot, alice, "C1", "100.2", "", "@mayor please look")
+	room.expect("add C1/100.1", "add C1/100.2")
+	room.answer("100.2")
+	room.expect("remove C1/100.1", "remove C1/100.2")
+}
+
+// One message can mention both bot apps. Each app sends its own copy, in
+// either order, and the message is for both: the answer to a later message
+// for one of them leaves it, the answer to a later one for both does not.
+func TestBusyAnswered_MessageForBothBotApps(t *testing.T) {
+	for _, order := range [][]string{{testBotUserID, secondBot}, {secondBot, testBotUserID}} {
+		t.Run(order[0]+" first", func(t *testing.T) {
+			room := newBusyRoom(t)
+			for _, bot := range order {
+				room.copyFor(bot, alice, "C1", "100.1", "", toBothBots)
+			}
+			room.expect("add C1/100.1", "add C1/100.1")
+			for _, text := range []string{toBot, toSecondBot} {
+				ts := map[string]string{toBot: "100.2", toSecondBot: "100.3"}[text]
+				room.say(alice, ts, "", text)
+				room.answer(ts)
+				room.expect("remove C1/" + ts)
+			}
+			for _, bot := range []string{secondBot, testBotUserID} {
+				room.copyFor(bot, alice, "C1", "100.4", "", toBothBots)
+			}
+			room.expect("add C1/100.4", "add C1/100.4")
+			room.answer("100.4")
+			room.expect("remove C1/100.1", "remove C1/100.4")
+		})
+	}
+}
+
 // An addition in the thread moves the hourglass to the addition. The answer
 // there still answers the message at the top, but only when the addition is
 // of the same person and for the same assistant.
@@ -218,6 +286,7 @@ func TestBusyAnswered_AfterAnAdditionInTheThread(t *testing.T) {
 		{"by the same person", alice, toBot, []string{"remove C1/99.9", "remove C1/100.1", "remove C1/100.3"}},
 		{"by another person", bob, toBot, []string{"remove C1/100.3"}},
 		{"for another assistant", alice, "@deploy please look", []string{"remove C1/100.3"}},
+		{"for another bot app", alice, toSecondBot, []string{"remove C1/100.3"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			room := newBusyRoom(t)
@@ -237,10 +306,17 @@ func TestBusyAnswered_AfterAnAdditionInTheThread(t *testing.T) {
 // The race of codex r8, on the new road: an addition to an older message is
 // on its way to gc, and holds that message's mark, when the answer to a later
 // one arrives. When the addition then fails, the older message must not get
-// its mark back: nothing would clear it any more.
+// its mark back: nothing would clear it any more. One for another bot app was
+// not answered and gets it back.
 func TestBusyAnswered_FailedAdditionDoesNotRestoreAnAnsweredMark(t *testing.T) {
+	t.Run("for the same assistant", func(t *testing.T) { failedAddition(t, toBot, "remove C1/100.1") })
+	t.Run("for another bot app", func(t *testing.T) { failedAddition(t, toSecondBot) })
+}
+
+func failedAddition(t *testing.T, older string, want ...string) {
+	t.Helper()
 	room := newBusyRoom(t)
-	room.say(alice, "100.1", "", toBot)
+	room.say(alice, "100.1", "", older)
 	room.say(alice, "100.2", "", toBot)
 	started, fail := make(chan struct{}), make(chan struct{})
 	room.mu.Lock()
@@ -263,9 +339,9 @@ func TestBusyAnswered_FailedAdditionDoesNotRestoreAnAnsweredMark(t *testing.T) {
 	room.expect("remove C1/100.2")
 	close(fail)
 	<-done
-	room.expect("remove C1/100.1")
-	if n := room.cfg.busyMarks.size(); n != 0 {
-		t.Errorf("%d marks left, want none", n)
+	room.expect(want...)
+	if n := room.cfg.busyMarks.size(); n != 1-len(want) {
+		t.Errorf("%d marks left, want %d", n, 1-len(want))
 	}
 }
 
@@ -317,6 +393,7 @@ func TestBusyAnswered_HeldLineAnsweredThroughALaterMessage(t *testing.T) {
 		{"of the same person", alice, "", toBot, false},
 		{"of another person", bob, "", toBot, true},
 		{"for another assistant", alice, "", "@deploy please look", true},
+		{"for another bot app", alice, "", toSecondBot, true},
 		{"in another thread", alice, "99.1", toBot, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -336,6 +413,67 @@ func TestBusyAnswered_HeldLineAnsweredThroughALaterMessage(t *testing.T) {
 	}
 }
 
+// The disk keeps for whom a held line was meant, and so does the mark it gets
+// when it is recovered.
+func TestBusyAnswered_HeldLinesOfTwoBotAppsAfterARestart(t *testing.T) {
+	room := twoHeldLines(t)
+	room.restart()
+	if err := installInboundRecovery(&room.cfg); err != nil {
+		t.Fatal(err)
+	}
+	room.say(alice, "100.3", "", toSecondBot)
+	room.answer("100.3")
+	room.expect("remove C1/100.3")
+	room.recover()
+	room.expect("add C1/100.1")
+	room.say(alice, "100.4", "", toSecondBot)
+	room.answer("100.4")
+	room.expect("remove C1/100.4")
+	room.say(alice, "100.5", "", toBot)
+	room.answer("100.5")
+	room.expect("remove C1/100.1", "remove C1/100.5")
+}
+
+// twoHeldLines is a room with one held line for each bot app.
+func twoHeldLines(t *testing.T) *busyRoom {
+	t.Helper()
+	room := heldRoom(t, "100.1", "100.2")
+	for ts, text := range map[string]string{"100.1": toBot, "100.2": toSecondBot} {
+		room.send(alice, "C1", ts, "", text)
+		room.expect("add C1/"+ts, "remove C1/"+ts)
+	}
+	return room
+}
+
+// The history keeps it too, for an adapter that has no state file.
+func TestBusyAnswered_HeldLinesOfTwoBotAppsFromTheHistory(t *testing.T) {
+	room := twoHeldLines(t)
+	for _, e := range room.cfg.inboundRecovery.state.Entries {
+		if err := room.cfg.inboundRecovery.writeDead(e, time.Time{}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	r, err := newInboundRecovery(filepath.Join(t.TempDir(), "state.json"), room.cfg.inboundDeadLetterDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := r.importDeadLetters(); err != nil {
+		t.Fatal(err)
+	}
+	room.restart()
+	room.cfg.inboundRecovery = r
+	room.say(alice, "100.3", "", toSecondBot)
+	room.answer("100.3")
+	room.expect("remove C1/100.3")
+	got := map[string]bool{}
+	for _, e := range r.state.Entries {
+		got[e.Inbound.ProviderMessageID] = e.BusyReaction
+	}
+	if want := map[string]bool{"100.1": true, "100.2": false}; !maps.Equal(got, want) {
+		t.Errorf("held lines that get their hourglass back = %v, want %v", got, want)
+	}
+}
+
 // The answered message can be the held one: the session got it from gc's own
 // queue. The older messages of the same person are answered all the same.
 func TestBusyAnswered_AnswerToAHeldLineClearsOlderMessages(t *testing.T) {
@@ -349,6 +487,15 @@ func TestBusyAnswered_AnswerToAHeldLineClearsOlderMessages(t *testing.T) {
 	room.expect("remove C1/100.1", "remove C1/100.2")
 	room.recover()
 	room.expect()
+}
+
+func TestBusyAnswered_AnswerToAHeldLineLeavesAnotherBotApps(t *testing.T) {
+	room := heldRoom(t, "100.2")
+	room.say(alice, "100.1", "", toBot)
+	room.send(alice, "C1", "100.2", "", toSecondBot)
+	room.expect("add C1/100.2", "remove C1/100.2")
+	room.answer("100.2")
+	room.expect("remove C1/100.2")
 }
 
 // After 30 minutes the hourglass is taken off, not only forgotten.
@@ -484,7 +631,7 @@ func TestBusyUnmarked_AnswerThatSettlesAHeldAddition(t *testing.T) {
 	room := heldRoom(t)
 	msg := testPending("C1", addition, "work").inbound
 	msg.ReplyToMessageID, msg.Actor.ID, msg.ExplicitTarget = top, alice, "mayor"
-	room.cfg.busyMarks.markBoth("C1", top, addition, busyAskedOf(msg))
+	room.cfg.busyMarks.markBoth("C1", top, addition, busyAskedOf(msg, ""))
 	held := deliveryReceipt{present: true, id: "r", status: "pending", targetSessionID: "gc-1"}
 	if err := room.cfg.inboundRecovery.holdAlias(msg, "gc-1", "mayor", "work", held, true); err != nil {
 		t.Fatal(err)

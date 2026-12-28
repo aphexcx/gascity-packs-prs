@@ -94,7 +94,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   in a thread took it off that thread only: four messages at the top of a channel
   and one answer to the last of them left three hourglasses. It now also goes from
   the older messages at the top of the channel by the same person for the same
-  assistant. A held line that was answered this way gets none when it is recovered.
+  assistant; two bot apps in one room are two assistants. A held line that was
+  answered this way gets none when it is recovered.
   After 30 minutes without an answer the adapter only forgot the hourglass and
   nothing took it off any more. Now the next message or answer that passes takes
   it off, and an answer after 30 minutes clears it like any other. After a restart

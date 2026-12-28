@@ -2,6 +2,7 @@ package main
 
 import (
 	"slices"
+	"strings"
 	"sync"
 	"time"
 )
@@ -128,15 +129,31 @@ type busyReactionMark struct {
 }
 
 // busyAsked is who wrote a marked message and whom it was meant for: the
-// handle it addressed, "" for the bot itself (gp-i9lia).
+// handle it addressed, or else the bot apps it mentioned (gp-i9lia). Two bot
+// apps in one room are two assistants.
 type busyAsked struct {
 	author string
 	target string
+	bots   string // bot user ids, sorted, with a space between
 }
 
-// busyAskedOf reads busyAsked from an inbound, live or held on disk.
-func busyAskedOf(msg externalInboundMessage) busyAsked {
-	return busyAsked{author: msg.Actor.ID, target: msg.ExplicitTarget}
+// busyAskedOf reads busyAsked from an inbound, live or held on disk, and the
+// bot apps it mentioned. A handle names the assistant by itself, whichever
+// app's copy of the message came first.
+func busyAskedOf(msg externalInboundMessage, bots string) busyAsked {
+	if msg.ExplicitTarget != "" {
+		bots = ""
+	}
+	return busyAsked{author: msg.Actor.ID, target: msg.ExplicitTarget, bots: bots}
+}
+
+// alsoFor adds bot apps to asked. One message can mention two of them, and
+// each app sends its own copy.
+func (a busyAsked) alsoFor(bots string) busyAsked {
+	all := append(strings.Fields(a.bots), strings.Fields(bots)...)
+	slices.Sort(all)
+	a.bots = strings.Join(slices.Compact(all), " ")
+	return a
 }
 
 // busyThreadKey derives the registry thread key for an inbound
@@ -367,6 +384,9 @@ func (r *busyReactionRegistry) markThread(channel, threadTS, messageTS string, a
 		}
 	}
 	addDone = make(chan struct{})
+	if own := r.entries[busyReactionKey{channel: channel, threadKey: messageTS}]; own.messageTS == messageTS {
+		asked = asked.alsoFor(own.asked.bots)
+	}
 	mark := busyTaken{messageTS: messageTS, addDone: addDone, asked: asked}
 	if root := r.entries[busyReactionKey{channel: channel, threadKey: rootKey}]; asked.author != "" &&
 		(rootKey == messageTS || (root.asked == asked && root.topTS == rootKey)) {
@@ -724,7 +744,7 @@ func (r *busyReactionRegistry) takeBefore(channel, threadKey, cutoffTS string) [
 // busyAskedKey is the tombstone key of takeOlder. The NUL keeps it apart from
 // every thread key.
 func busyAskedKey(channel string, asked busyAsked) busyReactionKey {
-	return busyReactionKey{channel: channel, threadKey: asked.author + "\x00" + asked.target}
+	return busyReactionKey{channel: channel, threadKey: asked.author + "\x00" + asked.target + "\x00" + asked.bots}
 }
 
 // answeredBy reports what an answer in the thread threadKey answers besides
