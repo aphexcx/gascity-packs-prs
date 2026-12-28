@@ -248,14 +248,17 @@ func TestBusyAnswered_MentionThatNamesAPersonToo(t *testing.T) {
 	room.expect("remove C1/100.1", "remove C1/100.2", "remove C1/100.3")
 }
 
-// A handle is one assistant, whichever app's copy of a message comes first.
+// A handle is one assistant, whichever app's copy of a message comes first, and
+// also when the message names a bot app beside it.
 func TestBusyAnswered_HandleThroughTwoBotApps(t *testing.T) {
 	room := newBusyRoom(t)
 	room.copyFor(testBotUserID, alice, "C1", "100.1", "", "@mayor please look")
 	room.copyFor(secondBot, alice, "C1", "100.2", "", "@mayor please look")
-	room.expect("add C1/100.1", "add C1/100.2")
-	room.answer("100.2")
-	room.expect("remove C1/100.1", "remove C1/100.2")
+	room.copyFor(testBotUserID, alice, "C1", "100.3", "", "@mayor please look at what <@"+testBotUserID+"> said")
+	room.copyFor(testBotUserID, alice, "C1", "100.4", "", "@mayor please look")
+	room.expect("add C1/100.1", "add C1/100.2", "add C1/100.3", "add C1/100.4")
+	room.answer("100.4")
+	room.expect("remove C1/100.1", "remove C1/100.2", "remove C1/100.3", "remove C1/100.4")
 }
 
 // One message can mention both bot apps. Each app sends its own copy, in
@@ -436,7 +439,7 @@ func (b *busyRoom) toBoth(ts, threadTS string) {
 func TestBusyAnswered_HeldLineForBothBotApps(t *testing.T) {
 	t.Run("answered for one of them", func(t *testing.T) {
 		room := heldRoom(t, "100.1")
-		room.copyFor(secondBot, bob, "C1", "99.1", "", "good morning")
+		room.copyFor(secondBot, bob, "C1", "99.1", "", "good morning") // now the adapter knows the second app
 		room.toBoth("100.1", "")
 		room.expect("add C1/100.1", "remove C1/100.1")
 		room.say(alice, "100.2", "", toBot)
@@ -447,7 +450,7 @@ func TestBusyAnswered_HeldLineForBothBotApps(t *testing.T) {
 	})
 	t.Run("answered for both", func(t *testing.T) {
 		room := heldRoom(t, "100.1")
-		room.copyFor(secondBot, bob, "C1", "99.1", "", "good morning")
+		room.copyFor(secondBot, bob, "C1", "99.1", "", "good morning") // now the adapter knows the second app
 		room.toBoth("100.1", "")
 		room.expect("add C1/100.1", "remove C1/100.1")
 		room.toBoth("100.2", "")
