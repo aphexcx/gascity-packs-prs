@@ -531,7 +531,7 @@ Operator mail contains only city, adapter, cause, times, aggregate counts and ag
 | --- | --- | --- |
 | env | the four names present (values withheld) | red: file or name missing (`gc whatsapp enroll`); yellow: a shell expression it will not execute |
 | dependencies | Node 20+ | red: no node or older |
-| runtime | the service answers `/healthz` on `GC_SERVICE_SOCKET` | yellow: socket unset; red: no answer, or the gateway refused the credential |
+| runtime | the service answers `/healthz` on `GC_SERVICE_SOCKET` | yellow: socket unset, or the adapter waits for one that still runs; red: no answer, or the gateway refused the credential |
 | gateway | `/healthz` 200 and the credential answers `/v1/inbox?limit=1` | red: unreachable, or 401 "not enrolled: run gc whatsapp enroll" |
 | deadletters | none | yellow: the count by reason (`redelivery_no_route` explained) |
 | held | none | yellow: each terminal hold, the oldest's age, the resolve verb |

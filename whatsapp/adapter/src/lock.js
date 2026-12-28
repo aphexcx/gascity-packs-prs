@@ -51,7 +51,9 @@ export async function waitForLock({ stateDir, log, onWait }) {
     if (await tryLock(fd)) return;
     log(`another adapter holds ${file}; waiting for it to end`);
     onWait();
-    do await sleep(RETRY_MS); while (!(await tryLock(fd)));
+    // There is a lock here, so a try that fails is one to repeat, not a reason
+    // to start beside the other adapter.
+    do await sleep(RETRY_MS); while (!(await tryLock(fd).catch(() => false)));
     log('the adapter before me has ended; starting');
   } catch (err) {
     log(`starting without the lock on ${file} (${err.message}): a second adapter would not wait for this one`);

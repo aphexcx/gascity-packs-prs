@@ -148,6 +148,36 @@ test('a send to a waiting adapter is held, and goes out once when its turn comes
   assert.deepEqual(r.gw.sends.map((s) => s.text), ['the report key-held is ready']);
 });
 
+test('a publish running in the old adapter ends, though gc calls the waiting one back for it', { timeout: 90000 }, async (t) => {
+  const r = await city(t);
+  r.gw.addText(PHONE, 'wamid.OPEN', 'hello');
+  const first = r.another();
+  await waitFor(() => r.gc.count('wamid.OPEN') === 1, { what: 'the first adapter delivering' });
+  const second = r.another({ WHATSAPP_GATEWAY_TIMEOUT_MS: '30000' });
+  await waitFor(second.waits, { what: 'the second adapter waiting' });
+  // From the reload on, gc's own path to the service leads to the second.
+  r.gc.recordOutbounds = true;
+  r.gc.callBack = (body) => adapterRequest(second.socket, 'POST', '/publish', body);
+
+  const asked = { ...first.message('key-cli'), metadata: { origin: 'cli' } };
+  const answer = await Promise.race([adapterRequest(first.socket, 'POST', '/publish', asked), sleep(8000)]);
+  assert.ok(answer, 'each of the two adapters waits for the other');
+  assert.equal(answer.json.delivered, true);
+  assert.equal(answer.json.transcript_recorded, true);
+  assert.equal(r.gw.sends.length, 1);
+
+  // The same key with other words is no such call-back: it waits its turn.
+  let other;
+  const held = second.publish('key-cli').then((a) => { other = a; });
+  const words = adapterRequest(second.socket, 'POST', '/publish', { ...second.message('key-cli'), text: 'other words' });
+  await held;
+  assert.equal(other.json.message_id, answer.json.message_id);
+  await stays(second.waits, { forMs: 300, what: 'the second adapter waiting' });
+  await first.kill();
+  assert.equal((await words).json.delivered, false);
+  assert.equal(r.gw.sends.length, 1);
+});
+
 test('a send held past its time limit is answered as not ready, and never goes out', { timeout: 90000 }, async (t) => {
   const r = await city(t);
   r.gw.addText(PHONE, 'wamid.OPEN', 'hello');
@@ -165,6 +195,28 @@ test('a send held past its time limit is answered as not ready, and never goes o
   await waitFor(second.runs, { what: 'the second adapter going on' });
   await sleep(300);
   assert.equal(r.gw.sends.length, 0);
+});
+
+test('a try that fails while the lock is taken is repeated, not read as a free lock', { timeout: 90000 }, async (t) => {
+  const r = await city(t);
+  // A stand-in for the program: it ends with the code that stands in a file.
+  const [program, taken] = process.platform === 'darwin' ? ['lockf', 75] : ['flock', 1];
+  const bin = path.join(r.dir, 'bin');
+  const code = path.join(r.dir, 'code');
+  const says = (n) => { fs.writeFileSync(`${code}.new`, `${n}\n`); fs.renameSync(`${code}.new`, code); };
+  fs.mkdirSync(bin);
+  fs.writeFileSync(path.join(bin, program), `#!/bin/sh\necho try >> '${code}.tries'\nread -r n < '${code}'\nexit "$n"\n`, { mode: 0o755 });
+  const tries = () => fs.readFileSync(`${code}.tries`, 'utf8').trim().split('\n').length;
+  says(taken);
+  const adapter = r.another({ PATH: bin });
+  await waitFor(adapter.waits, { what: 'the adapter waiting' });
+  says(9);
+  const before = tries();
+  await waitFor(() => tries() >= before + 3, { what: 'three more tries' });
+  assert.ok(await adapter.waits(), adapter.log());
+  assert.equal(hasJournalOpen(adapter), false);
+  says(0);
+  await waitFor(adapter.runs, { what: 'the adapter running' });
 });
 
 // What must never keep WhatsApp down: as before the lock, with one line.

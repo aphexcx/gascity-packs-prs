@@ -36,7 +36,7 @@ import { createKeeper } from './keeper.js';
 import { createLedger, lastFour } from './ledger.js';
 import { waitForLock } from './lock.js';
 import { createMedia, describeAttachments } from './media.js';
-import { createPublisher, outboundChunkChars } from './outbound.js';
+import { createPublisher, outboundChunkChars, settledReceipt } from './outbound.js';
 import { createChoice, createArrival } from './arrival.js';
 import { createStopwatch } from './stopwatch.js';
 import { createNeverSilent } from './never-silent.js';
@@ -220,7 +220,8 @@ export function createListener({ inbound, publisher, keeper, ledger, gateway, he
     },
   };
 
-  return async (req, res) => {
+  // held: the body, when the waiting listener has read it already.
+  return async (req, res, held) => {
     const { pathname } = new URL(req.url, 'http://adapter');
     const handler = routes[`${req.method} ${pathname}`];
     if (!handler) {
@@ -228,7 +229,7 @@ export function createListener({ inbound, publisher, keeper, ledger, gateway, he
       return;
     }
     try {
-      const body = req.method === 'POST' ? await readBody(req) : '';
+      const body = held ?? (req.method === 'POST' ? await readBody(req) : '');
       const { status, json } = await handler(body);
       res.writeHead(status, { 'Content-Type': 'application/json' }).end(JSON.stringify(json ?? {}));
     } catch (err) {
@@ -249,16 +250,27 @@ const WAITING = 'waiting for the adapter before me';
 // check gets a 2xx with gc's advisory header, so gc sees no failed start and
 // sends its calls here. Such a call is held until this adapter runs, for as
 // long as a send to the gateway may take; then it gets the 503 that gc itself
-// gives for a service that is not ready.
-function createWaitingListener({ running, holdMs, city }) {
+// gives for a service that is not ready. Not held: a send that the adapter
+// before this one has settled (settledReceipt says why).
+function createWaitingListener({ running, holdMs, city, stateDir }) {
   return async (req, res) => {
     if (req.method === 'GET' && req.url === '/healthz') {
       res.writeHead(200, { 'Content-Type': 'application/json', 'X-GC-Health': 'degraded', 'X-GC-Health-Reason': WAITING })
         .end(JSON.stringify({ ok: true, city, waiting: WAITING }));
       return;
     }
+    let body = '';
+    // A refusal has ended the connection: too long, or the caller has gone.
+    try { if (req.method === 'POST') body = await readBody(req); } catch { return; }
+    const receipt = req.url === '/publish' && settledReceipt({ stateDir, raw: body });
+    if (receipt) {
+      res.writeHead(200, { 'Content-Type': 'application/json' }).end(JSON.stringify(receipt));
+      return;
+    }
     const listener = await Promise.race([running, sleep(holdMs, undefined, { ref: false })]);
-    if (listener) await listener(req, res);
+    // The caller gave up and may have sent it again: it must not go out late.
+    if (res.destroyed) return;
+    if (listener) await listener(req, res, body);
     else res.writeHead(503, { 'Content-Type': 'application/json' }).end(JSON.stringify({ error: `service unavailable: ${WAITING}` }));
   };
 }
@@ -313,7 +325,7 @@ export async function main() {
     stateDir: cfg.stateDir,
     log,
     onWait: () => {
-      listener = createWaitingListener({ running, holdMs: cfg.gatewayTimeoutMs, city: cfg.cityName });
+      listener = createWaitingListener({ running, holdMs: cfg.gatewayTimeoutMs, city: cfg.cityName, stateDir: cfg.stateDir });
       listen();
     },
   });

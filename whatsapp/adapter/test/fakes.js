@@ -361,6 +361,7 @@ export async function startFakeGc({ clock, city = CITY } = {}) {
     registrations: [],
     registrationStatus: 200,
     outbound: [],
+    callBack: undefined, // (body) -> the answer of the adapter that gc's /svc path names now
     requests: [],
     withheld: [],
   };
@@ -514,6 +515,8 @@ export async function startFakeGc({ clock, city = CITY } = {}) {
     if (req.method === 'POST' && p === '/extmsg/adapters') { f.registrations.push(body); return send(res, f.registrationStatus, { status: f.registrationStatus === 200 ? 'registered' : 'unavailable' }); }
     if (req.method === 'POST' && p === '/extmsg/outbound') {
       f.outbound.push(body);
+      // gc hands the send to the registered adapter first, under the same key.
+      if (f.callBack && !(await f.callBack(body)).json?.delivered) return send(res, 200, { ok: true });
       return send(res, 200, f.recordOutbounds ? { TranscriptEntry: { id: f.outbound.length } } : { ok: true });
     }
     if (req.method === 'GET' && p === '/extmsg/inbound/receipts' && f.messageReceipts) {
