@@ -3,6 +3,7 @@ package main
 import (
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -53,6 +54,10 @@ func TestCompanyPostsMatchPublishToChannel(t *testing.T) {
 	mux := http.NewServeMux()
 	mux.HandleFunc(service+"/publish", handlePublish(config{slackBotToken: "xoxb-switchboard"}, nil, aliases, newPublishDedupCache(publishDedupTTL)))
 	mux.HandleFunc("POST "+service+"/internal/mentions", aliases.handleMentions)
+	// A command that names no room asks gc which rooms the session heard.
+	mux.HandleFunc("GET /v0/city/test-city/events", func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = io.WriteString(w, `{"items":[],"total":0}`)
+	})
 	adapter := httptest.NewServer(mux)
 	t.Cleanup(adapter.Close)
 

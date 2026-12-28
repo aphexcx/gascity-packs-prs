@@ -214,6 +214,12 @@ def test_the_refusal_names_each_room_in_the_form_the_command_takes(session, caps
         assert session.sent == [(room, TS[room] if threaded else "")]
 
 
+def test_the_refusal_of_a_reply_with_a_kind_says_to_leave_it_out(session, capsys) -> None:
+    session.lane(minutes=6)
+    session.turn(DM, kind="dm", minutes=3)
+    assert "without --kind and with" in session.refused(capsys, "reply-current --kind dm")
+
+
 def test_the_refusal_threads_no_direct_message(session, capsys) -> None:
     session.lane(minutes=6)
     session.turn(DM, kind="dm", minutes=3)

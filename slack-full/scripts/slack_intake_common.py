@@ -1399,11 +1399,11 @@ def refuse_to_guess(
         at = f" (heard {line['at']:%H:%MZ})" if line.get("at") else ""
         named.append(_name_line(command, line) + at)
     more = f", or one of {len(rooms) - len(named)} more" if len(rooms) > len(named) else ""
-    without = "without --thread-current and " if command == "upload" else ""
+    without = {"upload": "without --thread-current and ", "reply-current": "without --kind and "}.get(command, "")
     raise SystemExit(
-        f"gc slack {command}: nothing was sent. The command names no room, and lines of {len(rooms)} rooms or "
-        f"direct messages came to this session lately. Give the same command again {without}with the one "
-        f"you mean: {', or '.join(named)}{more}")
+        f"gc slack {command}: nothing was sent. The command names no room, and {len(rooms)} rooms or direct "
+        f"messages can be meant. Give the same command again {without}with the one you mean: "
+        f"{', or '.join(named)}{more}")
 
 
 def _name_line(command: str, line: dict[str, Any]) -> str:
