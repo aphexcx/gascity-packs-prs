@@ -90,6 +90,8 @@ def test_worker_prompt_gate_command_gives_the_bead_for_its_review_class(command_
 
     # The helper refuses --bead in exec mode, so the documented swap must drop it.
     section = FRAGMENT.read_text(encoding='utf-8').partition('\n## Codex gates\n')[2].partition('\n## ')[0]
+    for option in ('--class', '--class-named-by'):
+        assert f'`{option}`' in section, f'{FRAGMENT.name}: a refusal over the class needs its way out, {option}'
     swap = re.search(r'For a prompt-file gate, replace `([^`]+)` with `([^`]+)`', ' '.join(section.split()))
     assert swap, f'{FRAGMENT.name}: expected the prompt-file swap under Codex gates'
     command = ' '.join(fence.replace('\\\n', ' ').split())
