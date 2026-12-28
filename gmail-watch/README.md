@@ -64,8 +64,8 @@ The assistant's own mail, mailing lists and whatever can be unsubscribed from,
 no-reply senders, automatic answers and bounces, calendar notices and
 invitations, one sent by hand too, and what Gmail puts under promotions, social
 or spam. In doubt a mail wakes: one turn too many is better than a person who
-waits. So does a person's mail with an event attached, or one that hands on an
-invitation. A person who writes with a mailing tool looks like a list.
+waits. So does a person's mail that has an event or an invitation attached. A
+person who writes with a mailing tool looks like a list.
 
 ### Never twice
 

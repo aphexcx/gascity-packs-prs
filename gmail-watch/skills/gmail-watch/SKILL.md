@@ -1,6 +1,6 @@
 ---
 name: gmail-watch
-description: Hearing of new mail that people write to your own Gmail address. For a city's mayor only. Read it when a mail "New mail in your Gmail inbox" or "The Gmail watch cannot look for new mail" reaches you, before you switch the watch on or off, and when your owner asks whether you see your mail.
+description: Hearing of new mail that people write to your own Gmail address. For a city's mayor only. Read it when a mail "New mail in your Gmail inbox", "Look through your Gmail inbox once" or "The Gmail watch cannot look for new mail" reaches you, before you switch the watch on or off, and when your owner asks whether you see your mail.
 ---
 
 # The Gmail watch
@@ -80,11 +80,10 @@ through the inbox yourself now and then for those.
 
 ## When it cannot look
 
-`The Gmail watch cannot look for new mail` comes once and says why. You hear of
-no new mail until the watch says that it works again, so look into the inbox
-yourself meanwhile. Tell your owner in one sentence that new mail may reach you
-late. `boxboxbox-google status` says what Google wants; when it is something that
+`The Gmail watch cannot look for new mail` comes once and says why. Until the
+watch says that it works again, new mail reaches you late or not at all, so look
+into the inbox yourself meanwhile. Tell your owner so in one sentence. `boxboxbox-google status` says what Google wants; when it is something that
 only a person can do, tell them that too.
 
 After `Look through your Gmail inbox once`, do that: more mail came than the watch
-could list, or it lost its own notes. The mail says which, and from when.
+could list, or it lost its own notes. The mail says which.

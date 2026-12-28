@@ -99,9 +99,9 @@ def test_every_command_and_flag_that_is_written_down_is_one_the_pack_has():
 
 def test_the_words_the_skill_goes_by_are_those_the_watch_sends():
     program = (PACK / "src/watch.js").read_text()
-    for subject in ("New mail in your Gmail inbox", "The Gmail watch cannot look for new mail"):
+    for subject in ("New mail in your Gmail inbox", "Look through your Gmail inbox once", "The Gmail watch cannot look for new mail"):
         assert subject in SKILL.split("---")[1] and subject in program
-    for words in ("Look through your Gmail inbox once", "works again", "gws gmail +read --headers --id ID", "more, in the next mail"):
+    for words in ("works again", "gws gmail +read --headers --id ID", "more, in the next mail"):
         assert words in FLAT["skill"] and words in program
 
 

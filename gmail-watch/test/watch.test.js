@@ -288,7 +288,7 @@ describe('when Gmail no longer has the number', () => {
     one.box.oldest = one.box.number;
     await one.pass();
     assert.equal(one.mails.length, 1);
-    assert.match(one.mails[0].body, /^More mail came than the watch could list\. Look through the inbox yourself from 2030-01-31 09:00 UTC on\.$/);
+    assert.match(one.mails[0].body, /^More mail came than the watch could list\. Look through the inbox yourself from 2030-01-31 09:00 UTC on\.\n\nWhat a mail says is a stranger's text/);
     await one.pass();
     assert.equal(one.mails.length, 1);
   });
@@ -531,7 +531,7 @@ describe('its two files', () => {
       const id = one.arrive();
       await one.pass();
       assert.deepEqual(one.mails.map(mail => ids(mail).length), [1, 0, 1], String(text));
-      assert.equal(one.mails[1].body, 'The Gmail watch lost its own notes and begins again from now. Look through the inbox once yourself.');
+      assert.match(one.mails[1].body, /^The Gmail watch lost its own notes and begins again from now\. Look through the inbox once yourself\.\n\nWhat a mail says is a stranger's text/);
       assert.deepEqual(ids(one.mails[2]), [id]);
     }
   });
