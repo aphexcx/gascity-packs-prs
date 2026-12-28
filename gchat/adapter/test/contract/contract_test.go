@@ -34,11 +34,26 @@ import (
 	api "google.golang.org/api/chat/v1"
 )
 
+// The caller's real gc and its path, read before the wall takes them away. They
+// go only to a city that a test makes for itself, by the environment of startCity.
+var realGC, realPath = callersGC(), os.Getenv("PATH")
+
+// callersGC is GC_BIN as a full path: it may be a name on the caller's path.
+func callersGC() string {
+	bin := os.Getenv("GC_BIN")
+	if found, err := exec.LookPath(bin); err == nil {
+		if full, err := filepath.Abs(found); err == nil {
+			return full
+		}
+	}
+	return bin
+}
+
 // Run with GC_BIN=/absolute/path/to/gc go test ./test/contract -v -count=1.
 // Only Google's API and the agent runtime are faked: gc's HTTP validation,
 // adapter registry, bindings, transcripts and receipt decoder are real.
 func TestRealGCContract(t *testing.T) {
-	bin := os.Getenv("GC_BIN")
+	bin := realGC
 	if bin == "" {
 		t.Skip("set GC_BIN to a real gc binary to run the contract test")
 	}
@@ -287,6 +302,12 @@ type gcProcess struct {
 
 func startGC(t *testing.T, bin string, capture ...bool) *gcProcess {
 	t.Helper()
+	return startCity(t, bin, len(capture) != 0 && capture[0], func(string, string) {})
+}
+
+// startCity calls prepare with the root and the city's folder before gc runs.
+func startCity(t *testing.T, bin string, capture bool, prepare func(root, city string)) *gcProcess {
+	t.Helper()
 	bin, err := exec.LookPath(bin)
 	if err != nil {
 		t.Fatal(err)
@@ -316,13 +337,13 @@ func startGC(t *testing.T, bin string, capture ...bool) *gcProcess {
 	// Deliberately do not inherit GC_*, BEADS_*, credentials, proxies, git
 	// overrides or session identity from the lane running this test.
 	env := []string{
-		"PATH=" + os.Getenv("PATH"), "HOME=" + root, "TMPDIR=" + root,
+		"PATH=" + realPath, "HOME=" + root, "TMPDIR=" + root,
 		"GC_HOME=" + gcHome, "XDG_RUNTIME_DIR=" + runtimeDir,
 		"XDG_CONFIG_HOME=" + filepath.Join(root, "config"), "XDG_CACHE_HOME=" + filepath.Join(root, "cache"),
 		"GIT_CONFIG_GLOBAL=" + filepath.Join(root, "gitconfig"), "GIT_CONFIG_NOSYSTEM=1",
 		"DOLT_ROOT_PATH=" + root, "GC_BEADS=file", "GC_DOLT=skip", "GC_SESSION=fake", "GC_SUPERVISOR_LOG_TEE=0",
 	}
-	if len(capture) != 0 && capture[0] {
+	if capture {
 		script := filepath.Join(root, "runtime.sh")
 		writeFile(t, script, captureRuntime)
 		if err := os.Chmod(script, 0700); err != nil {
@@ -354,6 +375,7 @@ provider = "file"
 	if err := init.Run(); err != nil {
 		t.Fatalf("gc init: %v\n%s", err, initLog.String())
 	}
+	prepare(root, city)
 	listener, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)

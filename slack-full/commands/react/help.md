@@ -53,7 +53,7 @@ gc slack react --emoji eyes
 gc slack react --emoji thinking_face
 
 # React to a specific message (e.g. from a debug script):
-gc slack react --conversation-id C0B1A0CKEH0 \
+gc slack react --conversation-id C0EXAMPLE1 \
                --message-id 1733184537.123456 \
                --emoji white_check_mark
 ```

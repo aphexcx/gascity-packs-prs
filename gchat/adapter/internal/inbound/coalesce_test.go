@@ -512,11 +512,20 @@ func TestCrashPointsOfAMergedTurn(t *testing.T) {
 			}
 			f.turns(t, 1)
 			if point == "posted" {
-				if len(f.l.Unresolved) != 1 || len(f.mails) != 1 {
-					t.Fatalf("unresolved=%d mails=%d", len(f.l.Unresolved), len(f.mails))
+				// The answer was lost with the process. gc's receipt settles
+				// the turn when it is posted again: the agent gets it once.
+				f.now = f.now.Add(10 * time.Second)
+				if err = f.p.Poll(context.Background()); err != nil {
+					t.Fatal(err)
 				}
-			} else if len(f.l.Unresolved) != 0 {
-				t.Fatal("safe crash unresolved")
+				f.turns(t, 2)
+				got := f.gc.Inbound()
+				if !marked(got[1]) || got[1].ProviderMessageID != got[0].ProviderMessageID || f.gc.Fanouts(got[0].ProviderMessageID) != 1 || f.l.Changes[got[0].ProviderMessageID].Reason != "delivered" {
+					t.Fatalf("second POST of the merged turn: %+v", got[1])
+				}
+			}
+			if len(f.l.Unresolved) != 0 || len(f.mails) != 0 {
+				t.Fatalf("unresolved=%d mails=%d", len(f.l.Unresolved), len(f.mails))
 			}
 		})
 	}

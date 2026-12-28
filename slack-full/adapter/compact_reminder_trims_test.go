@@ -439,9 +439,10 @@ func TestCompanyDeliveryFreezesFullReply(t *testing.T) {
 		check.results[agent] = promptReplyResult{HasCommand: false}
 	}
 	h.gw.promptCheck = check
+	clk := laterTries(h)
 	gc.respStatus = func(n int) int {
 		if n == 0 {
-			return http.StatusInternalServerError
+			return http.StatusServiceUnavailable
 		}
 		return http.StatusOK
 	}
@@ -452,6 +453,7 @@ func TestCompanyDeliveryFreezesFullReply(t *testing.T) {
 		check.results[agent] = promptReplyResult{HasCommand: true}
 	}
 	check.mu.Unlock()
+	clk.advance(time.Minute)
 	h.gw.deliverReceipt(origin)
 	h.wait()
 

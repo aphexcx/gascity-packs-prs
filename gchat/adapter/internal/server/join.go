@@ -144,6 +144,7 @@ func (s *Server) joinHTTP(w http.ResponseWriter, r *http.Request) {
 		result = joinResult{Result: "invalid_request", Message: err.Error()}
 	} else {
 		result = s.runJoin(r.Context(), input)
+		result.Message = s.hint(result.Message)
 	}
 	// Even a refused attempt gets a minimal audit. Malformed values never enter
 	// it: neither arbitrary request text nor a code passed as a bad argument.

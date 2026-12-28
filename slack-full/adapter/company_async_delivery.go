@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"log"
 	"net/http"
 	"net/url"
 	"strconv"
@@ -108,7 +109,10 @@ func mergeCompanyTargetResult(targets map[string]TargetDelivery, key string, nex
 	if current.Status == companyTargetDelivered || current.Status == companyTargetFailed {
 		return
 	}
-	if current.RequestID != "" && (next.RequestID == "" || next.RequestID != current.RequestID) {
+	// Of a line that waited for its next step: a newer post, or an end it
+	// reached without one.
+	newerTry := current.waiting() && (next.Attempts > current.Attempts || (next.Attempts == current.Attempts && next.RequestID == ""))
+	if current.RequestID != "" && next.RequestID != current.RequestID && !newerTry {
 		return
 	}
 	targets[key] = next
@@ -151,16 +155,29 @@ func (g *companyGateway) persistCompanyMessageAcceptance(r *IngressReceipt, key 
 	})
 }
 
-func (g *companyGateway) settleCompanyAsyncTarget(td *TargetDelivery) companyPostResult {
+// settleCompanyAsyncTarget waits for the result of an accepted post. When ctx
+// ends the wait, the target stays accepted and pending as it was.
+func (g *companyGateway) settleCompanyAsyncTarget(ctx context.Context, td *TargetDelivery) companyPostResult {
 	if td.Status == companyTargetDelivered {
 		return companyPostResult{disposition: postDelivered}
 	}
 	if td.Status == companyTargetFailed {
 		return companyPostResult{disposition: postDefinitive, detail: td.Detail}
 	}
-	result := g.awaitCompanyMessageResult(*td)
+	if td.PostedAt.IsZero() { // accepted by an adapter that did not record it
+		td.PostedAt = td.UpdatedAt
+	}
+	limit := g.asyncResultTimeout
+	if limit <= 0 {
+		limit = companyAsyncResultTimeout
+	}
+	result := g.awaitCompanyMessageResult(ctx, *td, resultWait(limit, td.PostedAt, g.now()))
+	if ctx.Err() != nil && result.disposition == postRetryable {
+		return result
+	}
 	td.NoticeKind = result.noticeKind
-	td.UpdatedAt = g.now().UTC()
+	now := g.now().UTC()
+	td.UpdatedAt = now
 	switch result.disposition {
 	case postDelivered:
 		td.Status = companyTargetDelivered
@@ -169,10 +186,17 @@ func (g *companyGateway) settleCompanyAsyncTarget(td *TargetDelivery) companyPos
 		td.Status = companyTargetPending
 		td.Detail = result.detail
 		g.deliveryFailures.Add(1)
+		if now.Sub(td.PostedAt) >= companyPostSettled {
+			result.disposition = postUnknown // gc will not name a result any more
+			td.endUnknown(result.detail, now)
+		}
 	default:
+		g.deliveryFailures.Add(1)
+		if result.disposition = td.endOfPaste(result, now); result.disposition != postDefinitive {
+			return result
+		}
 		td.Status = companyTargetFailed
 		td.Detail = result.detail
-		g.deliveryFailures.Add(1)
 	}
 	return result
 }
@@ -181,7 +205,7 @@ func (g *companyGateway) settleCompanyAsyncTarget(td *TargetDelivery) companyPos
 // the terminal result of one already-accepted session.message request. Stream
 // interruption is retryable and never causes another POST because RequestID
 // remains on the target.
-func (g *companyGateway) awaitCompanyMessageResult(td TargetDelivery) companyPostResult {
+func (g *companyGateway) awaitCompanyMessageResult(ctx context.Context, td TargetDelivery, wait time.Duration) companyPostResult {
 	if strings.TrimSpace(td.RequestID) == "" {
 		return companyPostResult{disposition: postDefinitive, detail: "missing async request_id"}
 	}
@@ -195,11 +219,7 @@ func (g *companyGateway) awaitCompanyMessageResult(td TargetDelivery) companyPos
 	}
 	target := fmt.Sprintf("%s/v0/city/%s/events/stream?after_seq=%s",
 		strings.TrimRight(apiBase, "/"), url.PathEscape(targetCity), url.QueryEscape(cursor))
-	timeout := g.asyncResultTimeout
-	if timeout <= 0 {
-		timeout = companyAsyncResultTimeout
-	}
-	ctx, cancel := context.WithTimeout(context.Background(), timeout)
+	ctx, cancel := context.WithTimeout(ctx, wait)
 	defer cancel()
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, target, nil)
 	if err != nil {
@@ -292,4 +312,130 @@ func decodeCompanyMessageEvent(data, requestID string) (companyPostResult, bool)
 	default:
 		return companyPostResult{}, false
 	}
+}
+
+// finishTargets ends one delivery pass: it waits for the results of the
+// accepted posts, records every target and follows up on what was recorded.
+func (g *companyGateway) finishTargets(r *IngressReceipt, surface string, hydration companyHydration, results map[string]TargetDelivery, removeKeys map[string]bool, awaiting []string, sleeping map[string]bool) deliverOutcome {
+	eyes := g.awaitResults(r, surface, hydration, results, removeKeys, awaiting, sleeping)
+	now := g.now()
+	for k, td := range results {
+		results[k] = g.leaveTarget(r, td, now)
+	}
+	if err := g.commitReceipt(r, func(cur *IngressReceipt) {
+		if cur.Targets == nil {
+			cur.Targets = make(map[string]TargetDelivery, len(results))
+		}
+		for k := range removeKeys {
+			delete(cur.Targets, k)
+		}
+		for k, v := range results {
+			mergeCompanyTargetResult(cur.Targets, k, v)
+		}
+		cur.Status, cur.Reason = computeReceiptStatus(cur.Targets)
+		if eyes != "" && cur.AckState == ackStateNone {
+			cur.AckState = eyes
+		}
+		g.oweFailureAck(cur)
+		cur.NoticeDue = g.owesNotice(cur, now)
+	}); err != nil {
+		log.Printf("%s: finalize %s: %v", surface, r.ID, err)
+		return deliverError
+	}
+	g.settleCompanyRenderRecords(r, results, hydration)
+	g.settleHeldLines(r)
+	g.tellAboutLateLines(r)
+	if isTerminalStatus(r.Status) {
+		// delivered / failed: run the terminal visible-ack hook, then advance
+		// the chain.
+		g.applyTerminalAck(r)
+		return deliverTerminal
+	}
+	// A pending target remains: abort the chain remainder — the next pass
+	// rebuilds and resumes.
+	return deliverPending
+}
+
+// leaveTarget completes what a pass found out about one target.
+func (g *companyGateway) leaveTarget(r *IngressReceipt, td TargetDelivery, now time.Time) TargetDelivery {
+	if td.waiting() && !td.postUnanswered() && td.Detail != companyDetailBehindOlderLine && td.refusedForADay(r, now) {
+		g.endRefusedLine(r, &td)
+	}
+	if td.Status == companyTargetFailed && td.BehindCut && !strings.HasPrefix(td.Detail, companyDetailUnknownPrefix) {
+		// Whatever ended it, an earlier copy may stand behind a cut.
+		td.Detail = companyDetailUnknownPrefix + td.Detail
+	}
+	if td.Status == companyTargetPending && td.RequestID == "" {
+		td.keepPlace() // this pass did not get the line to the session
+	}
+	return td
+}
+
+// awaitResults waits for all accepted posts side by side. It ends when a line
+// of this pass is due for its next step, or the sweep for the next look for its
+// session, or that step would wait for the others too. They stay accepted, and the
+// next pass asks again. It puts the 👀 on the message as soon as one session has the
+// line, and returns the AckState that the end of the pass records.
+func (g *companyGateway) awaitResults(r *IngressReceipt, surface string, hydration companyHydration, results map[string]TargetDelivery, removeKeys map[string]bool, awaiting []string, sleeping map[string]bool) (eyes string) {
+	if len(awaiting) > 0 {
+		g.recordLeft(r, surface, hydration, results, removeKeys)
+	}
+	type settled struct {
+		key    string
+		td     TargetDelivery
+		result companyPostResult
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	for _, td := range results {
+		due := td.RetryAt
+		if td.lacksSession() {
+			due = g.nextSessionTry(td)
+		} else if !td.waiting() {
+			continue
+		}
+		var stop context.CancelFunc
+		ctx, stop = context.WithTimeout(ctx, due.Sub(g.now()))
+		defer stop()
+	}
+	done := make(chan settled, len(awaiting))
+	line := *r // recordLeft writes r while a look for the line goes on
+	for _, key := range awaiting {
+		go func(td TargetDelivery) {
+			result := g.settleCompanyAsyncTarget(ctx, &td)
+			if result.disposition == postDelivered {
+				g.takeSuccess(&line, surface, &td)
+			}
+			done <- settled{key, td, result}
+		}(results[key])
+	}
+	for open := len(awaiting) - 1; open >= 0; open-- {
+		s := <-done
+		td := s.td
+		switch s.result.disposition {
+		case postDelivered:
+			if sleeping[s.key] && g.sessionAsleepNow(td.City, td.Session) {
+				// The event confirmed delivery, but the wake did not take and
+				// the session is still asleep: boot a runtime for it.
+				g.deliveredAsleep.Add(1)
+				log.Printf("%s: delivered to still-asleep session receipt=%s session=%s", surface, r.ID, td.Session)
+				g.tryBoot(r, td)
+			}
+		case postRetryable:
+			log.Printf("%s: async result pending receipt=%s session=%s request=%q detail=%q", surface, r.ID, td.Session, td.RequestID, s.result.detail)
+		case postRefused, postUnknown:
+			logHeldLine(surface, r.ID, td)
+			cancel()
+		default:
+			log.Printf("%s: async delivery failed receipt=%s session=%s request=%q detail=%q", surface, r.ID, td.Session, td.RequestID, s.result.detail)
+		}
+		results[s.key] = td
+		if eyes == "" && td.arrived() {
+			eyes = g.placeEyes(r)
+		}
+		if open > 0 {
+			g.recordLeft(r, surface, hydration, results, removeKeys)
+		}
+	}
+	return eyes
 }

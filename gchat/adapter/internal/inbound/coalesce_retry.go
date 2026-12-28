@@ -134,6 +134,8 @@ func (p *Processor) refreshMerged(l *ledger.Ledger, owner *ledger.ChangeState) m
 				c.Attempts, c.Fragment = delivery.Attempts, delivery.Fragment
 				c.Reason, c.Cause = delivery.Reason, delivery.Cause
 				c.NextAttempt, c.Posted = delivery.NextAttempt, delivery.Posted
+				// The turn's first copy may still be with the agent.
+				c.RepeatOf, c.UnansweredAt = delivery.RepeatOf, delivery.UnansweredAt
 			}
 		} else {
 			c.Status, c.Reason = "committed", "coalesced"

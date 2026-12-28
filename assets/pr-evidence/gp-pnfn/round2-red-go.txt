@@ -15,11 +15,11 @@ FAIL	github.com/sjarmak/gc-slack-adapter	0.278s
     --- FAIL: TestSharedFixtures/jwt-overlapping-chain (0.00s)
         redact_test.go:22: got "[REDACTED:jwt:...Ef56]"; want "settings.settings.[REDACTED:jwt:...Ef56]"
     --- FAIL: TestSharedFixtures/ordinary-launchd-label (0.00s)
-        redact_test.go:22: got "com.[REDACTED:jwt:...12g1]"; want "com.exampleorg.citadel.tunnel-100x1"
+        redact_test.go:22: got "com.[REDACTED:jwt:...00x1]"; want "com.exampleorg.citadel.tunnel-100x1"
     --- FAIL: TestSharedFixtures/ordinary-python-module (0.00s)
         redact_test.go:22: got "[REDACTED:jwt:...ials]"; want "application.services.credentials"
     --- FAIL: TestSharedFixtures/ordinary-internal-hostname (0.00s)
-        redact_test.go:22: got "[REDACTED:jwt:...oids]"; want "services.internal.exampleorg"
+        redact_test.go:22: got "[REDACTED:jwt:...eorg]"; want "services.internal.exampleorg"
     --- FAIL: TestSharedFixtures/ordinary-slack-permalink (0.00s)
         redact_test.go:22: got "https://example.slack.[REDACTED:base64:...1379]"; want "https://example.slack.com/archives/C01234567/p1700000000000100"
     --- FAIL: TestSharedFixtures/ordinary-semver-suffix (0.00s)

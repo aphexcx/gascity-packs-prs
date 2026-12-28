@@ -720,7 +720,7 @@ func TestStrippedProbesResumeInChronologicalOrder(t *testing.T) {
 // overflow flush honors it.
 func TestReactionsOnlyTransientFailureSetsBackoffDeadline(t *testing.T) {
 	c := newInboundCoalescer(20*time.Millisecond, nil)
-	c.noteTransientFailure("C1", errors.New("dial tcp: connection refused"), "test failure")
+	c.noteTransientFailure("C1", errors.New("dial tcp: connection refused"), "test failure", nil)
 	r := testPending("C1", "1.0", "reaction")
 	r.reaction = true
 	c.restore("C1", []pendingChannelInbound{r})
@@ -750,7 +750,7 @@ func TestReactionsOnlyBackoffHoldsAgainstRealMessages(t *testing.T) {
 	// A plain timer armed by a real message BEFORE the reaction failure.
 	c.enqueue("C1", testPending("C1", "1.0", "before"))
 	for i := 0; i < 10; i++ {
-		c.noteTransientFailure("C1", errors.New("dial tcp: connection refused"), "test failure") // a capped run
+		c.noteTransientFailure("C1", errors.New("dial tcp: connection refused"), "test failure", nil) // a capped run
 	}
 	r := testPending("C1", "0.5", "reaction")
 	r.reaction = true
@@ -1060,7 +1060,7 @@ func TestUrgentDeferLogWorthyKeyedByDelay(t *testing.T) {
 // test never hand-arms a timer the scheduler does not know about.
 func enterBackoff(c *inboundCoalescer, channel string, n int) {
 	for i := 0; i < n; i++ {
-		c.noteTransientFailure(channel, errors.New("dial tcp: connection refused"), "test failure")
+		c.noteTransientFailure(channel, errors.New("dial tcp: connection refused"), "test failure", nil)
 	}
 	c.mu.Lock()
 	c.scheduleLocked(channel, time.Time{})
@@ -1070,6 +1070,7 @@ func enterBackoff(c *inboundCoalescer, channel string, n int) {
 func TestScheduleTable(t *testing.T) {
 	const window = time.Minute
 	real := testPending("C1", "1.0", "real")
+	real.inbound.Actor.IsBot = true // a person's line pulls the deadline in: person_pace_test.go
 	riding := testPending("C1", "0.5", "reaction riding an armed window")
 	riding.reaction = true
 	rows := []struct {

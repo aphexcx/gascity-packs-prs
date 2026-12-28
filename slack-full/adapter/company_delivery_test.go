@@ -396,7 +396,7 @@ func TestFrozenHydrationByteIdentityAcrossRedrives(t *testing.T) {
 	gc := newFakeGC(t)
 	gc.respStatus = func(n int) int {
 		if n == 0 {
-			return http.StatusInternalServerError // retryable -> stays pending
+			return http.StatusServiceUnavailable // gc took nothing -> stays pending
 		}
 		return http.StatusOK
 	}
@@ -422,7 +422,9 @@ func TestFrozenHydrationByteIdentityAcrossRedrives(t *testing.T) {
 		t.Fatal("admit")
 	}
 	h.wait()
-	// Redrive the still-pending target.
+	// Redrive the still-pending target once its next try is due.
+	first := h.gw.now()
+	h.gw.now = func() time.Time { return first.Add(time.Minute) }
 	h.gw.deliverReceipt(origin)
 	h.wait()
 

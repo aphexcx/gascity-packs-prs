@@ -1,17 +1,27 @@
 #!/bin/sh
 # HTTP helpers only: this file never reads the service secrets.
 set -eu
+# shellcheck source-path=SCRIPTDIR source=accounts.sh
+. "$GC_PACK_DIR/commands/accounts.sh"
+account=
+gchat_asked= # the service, when a script knows it: two can share an account name
 
 gchat_die() { printf '%s\n' "gc gchat: $*" >&2; exit 1; }
 gchat_value() { [ "$#" -ge 2 ] && [ -n "$2" ] || gchat_die "$1 requires a value"; }
 gchat_uri() { printf '%s' "$1" | jq -sRr @uri; }
+# gchat_init [send|other [MESSAGE [SPACE]]] also picks the account.
 gchat_init() {
     command -v jq >/dev/null 2>&1 || gchat_die 'jq is required'
     command -v curl >/dev/null 2>&1 || gchat_die 'curl is required'
     [ -n "${GC_CITY_NAME:-}" ] || gchat_die 'GC_CITY_NAME is required; run through gc gchat'
     gchat_api=${GC_API_BASE_URL:-http://127.0.0.1:8372}
     gchat_city_url=${gchat_api%/}/v0/city/$(gchat_uri "$GC_CITY_NAME")
-    gchat_service_url=$gchat_city_url/svc/gchat
+    if [ -n "$gchat_asked" ]; then
+        gchat_service=$gchat_asked
+    else
+        gchat_pick "${1:-other}" "$account" "${2:-}" "${3:-}"
+    fi
+    gchat_service_url=$gchat_city_url/svc/$gchat_service
 }
 gchat_http() {
     # Keep the server's explanation on errors, and never follow a redirect or

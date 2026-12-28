@@ -24,6 +24,9 @@ def test_replay_preserves_new_payload_and_removes_context():
     assert unit["thread"] == "100.1"
     assert unit["preamble"] == "Thread context (1 earlier message):\n@Example: prior\n\n---\n\n"
     assert counts["baseline_bytes"] == len(text.encode())
+    assert set(counts) == {"blocks", "members", "batches", "baseline_bytes", "short_bytes",
+                           "short_compact_bytes", "peer_arrivals", "peer_rider_bytes"}
+    assert counts["baseline_bytes"] > counts["short_bytes"] > counts["short_compact_bytes"] > 0
     assert rows[-1]["foot"].endswith("reply-to 100.1\n</system-reminder>")
     assert counts["peer_arrivals"] == 1
     assert rows[0]["units"][0]["body"] == "old"

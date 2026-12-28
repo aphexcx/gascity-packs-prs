@@ -1,5 +1,8 @@
 # PR 79 Round 1 verification (gp-ecsi)
 
+Three full test logs (`go-test-run2`, `-run3` and `-run4`) are no longer kept on
+main.
+
 Base: `727f921460ed4673321e7ef7f5532ce236e042e6`.
 Source commit: `85af4f7c5efa2557f8f8c61f5770946fc13fb6db`, directly on that base.
 Go runtime: `go1.27.3 darwin/arm64` (`go-version.log`).

@@ -198,12 +198,15 @@ func TestHandoffCarryStandsDownForAckedDelivery(t *testing.T) {
 			}
 
 			// The posts of the line gc has received so far, by road.
+			var marked []bool // whether each extmsg post says that it is a late copy
 			posts := func() (extmsg, direct []string) {
 				city.mu.Lock()
 				defer city.mu.Unlock()
+				marked = nil
 				for _, p := range city.extmsgPosts {
 					if p.ProviderMessageID == msgTS {
 						extmsg = append(extmsg, p.DedupKey)
+						marked = append(marked, strings.HasPrefix(p.Text, lateLineLead))
 					}
 				}
 				for _, body := range city.sessionDirectPosts {
@@ -269,6 +272,10 @@ func TestHandoffCarryStandsDownForAckedDelivery(t *testing.T) {
 			if tc.wantDrain == 1 {
 				if want := "slack-" + msgTS + "-inc-inc-new"; drainPosts[0] != want {
 					t.Fatalf("the one post after the handoff has dedup key %q, want the drain's %q", drainPosts[0], want)
+				}
+				// The new incarnation gets a line of long ago (gp-57rt3).
+				if !marked[len(marked)-1] {
+					t.Error("the drain's copy does not say that it is a late one")
 				}
 				if !m.AlreadyDispatchedTo(id, "inc-new") {
 					t.Fatalf("the ledger has no attempt of %s at the new incarnation", id)

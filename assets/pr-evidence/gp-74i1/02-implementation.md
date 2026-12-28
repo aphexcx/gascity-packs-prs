@@ -1,5 +1,8 @@
 # gp-74i1 implementation and self-review
 
+The full test logs named in this file (`*full*.jsonl.gz`) are no longer kept on
+main; the short ones are.
+
 The observer accepts explicit `/react` additions and confirmed session replies
 as durable ingestion facts. Reaction removal, Slack failure, automatic
 admission/busy acknowledgements, another channel/thread/session, and acts

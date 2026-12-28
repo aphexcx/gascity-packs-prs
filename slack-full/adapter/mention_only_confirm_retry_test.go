@@ -54,7 +54,7 @@ func TestMentionOnly_SessionTimeoutDoesNotRepost(t *testing.T) {
 	slackStub, _ := newReactionRecordingSlackStub(t)
 	withSlackAPIStub(t, slackStub)
 	event := strings.Replace(streamFailed(1), `"message_failed"`, `"timeout"`, 1)
-	event = strings.Replace(event, "queued=false", "session.message timed out after 4m0s", 1)
+	event = strings.Replace(event, "nudge: preserved draft deferred delivery: target \\\"s\\\" composer is unreadable", "session.message timed out after 4m0s", 1)
 	gc := &laneGCStub{streamReplies: []gcReply{{http.StatusOK, event}}}
 	gcSrv := httptest.NewServer(gc.handler())
 	t.Cleanup(gcSrv.Close)
@@ -129,7 +129,7 @@ func TestPeerBot_UndecodableAcceptanceIsNotReposted(t *testing.T) {
 	}
 }
 
-// The stream never answers: at the ladder's end the injection is still
+// The stream never answers: after ten minutes the injection is still
 // unknown. No second copy; ⚠️, one alarm, a provisional record.
 func TestPeerBot_UnconfirmedAtLadderEndIsNotRepostedAndAlarms(t *testing.T) {
 	slackStub, rr := newReactionRecordingSlackStub(t)
@@ -148,8 +148,8 @@ func TestPeerBot_UnconfirmedAtLadderEndIsNotRepostedAndAlarms(t *testing.T) {
 	if posts, _ := gc.snapshot(); len(posts) != 1 {
 		t.Fatalf("POSTs = %d, want 1", len(posts))
 	}
-	if want := (companyMentionOnlyConfirmRetries + 1) * (1 + len(companyMentionOnlyRetryBackoff)); gc.streamCount() != want {
-		t.Errorf("event-stream waits = %d, want %d (each rung asks again)", gc.streamCount(), want)
+	if rounds := gc.streamCount() / (companyMentionOnlyConfirmRetries + 1); rounds < 20 {
+		t.Errorf("gc was asked in %d rounds, want one at least every 30 seconds for ten minutes", rounds)
 	}
 	if d, ok := deliveryFor(servedDeliveries(t, cfg, "mayor-session"), "C1", "300.002400"); !ok || !d.Provisional {
 		t.Fatalf("record = %+v (found %v), want it provisional", d, ok)

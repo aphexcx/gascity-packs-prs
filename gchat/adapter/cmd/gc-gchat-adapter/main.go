@@ -108,12 +108,12 @@ func runWithServe(ctx context.Context, args []string, stdout, stderr io.Writer, 
 			return checkAuth(ctx, cfg, tokenFile, stdout, stderr)
 		}
 		if cfg.Secrets.TokenSource == config.TokenSourceKeyholder {
-			fmt.Fprintf(stderr, "sign-in is managed by the key holder at %s (GCHAT_TOKEN_SOURCE=keyholder); enroll the identity there, then run gc gchat auth --check\n", cfg.Secrets.KeyholderSocket)
+			fmt.Fprintf(stderr, "sign-in is managed by the key holder at %s (GCHAT_TOKEN_SOURCE=keyholder); enroll the identity there, then run %s --check\n", cfg.Secrets.KeyholderSocket, cfg.Hint("gc gchat auth"))
 			return 2
 		}
 		err = token.RunAuth(ctx, cfg.Secrets.OAuthClientFile, tokenFile, cfg.Endpoints, token.Scopes, stdout, open)
 		if err != nil {
-			fmt.Fprintln(stderr, err)
+			fmt.Fprintln(stderr, cfg.Hint(err.Error()))
 			return 1
 		}
 		fmt.Fprintf(stdout, "token file %s: %s\n", tokenFile, token.Ready)
@@ -185,7 +185,7 @@ func checkAuth(ctx context.Context, cfg *config.Config, tokenFile string, stdout
 	} else if source.Managed() {
 		fmt.Fprintln(stdout, "identity_user_id: unknown (not in the Workspace directory yet; learned from the first outbound message)")
 	} else {
-		fmt.Fprintln(stdout, "identity_user_id: unknown (legacy token; run gc gchat auth)")
+		fmt.Fprintln(stdout, cfg.Hint("identity_user_id: unknown (legacy token; run gc gchat auth)"))
 	}
 	return 0
 }

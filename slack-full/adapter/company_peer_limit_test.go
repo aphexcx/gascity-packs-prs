@@ -377,8 +377,7 @@ func TestPeerLimitSkipsAnUnboundSeat(t *testing.T) {
 }
 
 // TestPeerLimitGivesNoSignOfWork: a withheld post gets no arrival
-// acknowledgement, and no check mark or warning; the eyes that the first
-// delivery attempt puts on every post are taken off again.
+// acknowledgement, no eyes, and no check mark or warning.
 func TestPeerLimitGivesNoSignOfWork(t *testing.T) {
 	r := newPeerLimitRoom(t)
 	r.turns(0, peerTurnLimit, humanRootTS)
@@ -390,12 +389,8 @@ func TestPeerLimitGivesNoSignOfWork(t *testing.T) {
 	r.wantWithheld(ts)
 	requireArrivalInput(t, inputs, false)
 	calls, replies := spy.snapshot()
-	want := []ackCall{
-		{"reactions.add", testChannelID, ts, ackEmojiEyes},
-		{"reactions.remove", testChannelID, ts, ackEmojiEyes},
-	}
-	if fmt.Sprint(calls) != fmt.Sprint(want) || len(replies) != 0 {
-		t.Fatalf("reactions = %v, replies = %v, want %v and none", calls, replies, want)
+	if len(calls) != 0 || len(replies) != 0 {
+		t.Fatalf("reactions = %v, replies = %v, want none", calls, replies)
 	}
 }
 

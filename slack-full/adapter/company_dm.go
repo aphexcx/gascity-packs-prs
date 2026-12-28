@@ -127,8 +127,7 @@ func (g *companyGateway) deliverDMReceipt(r *IngressReceipt, origin ReceiptOrigi
 		return deliverParkedPreclaim
 	}
 
-	// Visible-ack admission hook (owner-token actor, best-effort, gated).
-	g.applyAdmissionAck(r)
+	g.checkAckActor(r)
 
 	// Frozen route (computed ONCE, at first delivery). A redrive drives the
 	// recorded target to terminal and never recomputes.
@@ -279,12 +278,16 @@ func (g *companyGateway) deliverDMTargets(r *IngressReceipt, origin ReceiptOrigi
 		if td.Status != companyTargetPending || td.Session == "" {
 			continue
 		}
+		if g.heldBack(r, key, &td, now) {
+			results[key] = td
+			continue
+		}
 		if td.RequestID != "" {
 			results[key] = td
 			awaiting = append(awaiting, key)
 			continue
 		}
-		if td.Attempts >= companyMaxDeliveryAttempts {
+		if td.Attempts-td.Refusals >= companyMaxDeliveryAttempts {
 			td.Status = companyTargetFailed
 			td.Detail = fmt.Sprintf("%s after %d attempts: %s", companyReasonAttemptsExhausted, td.Attempts, td.Detail)
 			td.UpdatedAt = now
@@ -329,6 +332,7 @@ func (g *companyGateway) deliverDMTargets(r *IngressReceipt, origin ReceiptOrigi
 			td.UpdatedAt = now
 			td.Status = companyTargetPending
 			td.Detail = "render view write: " + verr.Error()
+			td.notPosted(r, now)
 			results[key] = td
 			g.deliveryFailures.Add(1)
 			log.Printf("company dm: render view write receipt=%s session=%s: %v", id, td.Session, verr)
@@ -344,6 +348,7 @@ func (g *companyGateway) deliverDMTargets(r *IngressReceipt, origin ReceiptOrigi
 			td.UpdatedAt = now
 			td.Status = companyTargetPending
 			td.Detail = "current-turn pointer write: " + perr.Error()
+			td.notPosted(r, now)
 			results[key] = td
 			g.deliveryFailures.Add(1)
 			log.Printf("company dm: pointer write receipt=%s session=%s: %v", id, td.Session, perr)
@@ -353,10 +358,16 @@ func (g *companyGateway) deliverDMTargets(r *IngressReceipt, origin ReceiptOrigi
 			AuthorID: companyReminderAuthorID(hydration, msg), Text: msg.Text,
 			Hydration: hydration, View: td.View, Turn: &ptr,
 		})
+		body = markWrittenAt(td, origin.TS, body, now)
+		if post, err := g.persistPost(r, key, &td); err != nil {
+			log.Printf("company dm: record the post receipt=%s session=%s: %v", id, td.Session, err)
+			return deliverError
+		} else if !post {
+			results[key] = td
+			continue
+		}
 		result := g.postCompanyMessage(td, body)
 		td.NoticeKind = result.noticeKind
-		td.Attempts++
-		td.UpdatedAt = now
 		if result.disposition == postAccepted {
 			if err := g.persistCompanyMessageAcceptance(r, key, &td, result); err != nil {
 				log.Printf("company dm: persist async acceptance receipt=%s session=%s request=%q: %v", id, td.Session, result.requestID, err)
@@ -369,8 +380,9 @@ func (g *companyGateway) deliverDMTargets(r *IngressReceipt, origin ReceiptOrigi
 		}
 		switch result.disposition {
 		case postDelivered:
-			td.Status = companyTargetDelivered
-			td.Detail = ""
+			if g.takeSuccess(r, "company dm", &td); td.arrived() {
+				g.showArrived(r)
+			}
 			if guard.sleeping && g.sessionAsleepNow(td.City, td.Session) {
 				// The synchronous response or correlated event confirmed delivery, but
 				// the wake did not take and the session is still asleep. Keep the
@@ -383,16 +395,13 @@ func (g *companyGateway) deliverDMTargets(r *IngressReceipt, origin ReceiptOrigi
 				g.tryBoot(r, td)
 			}
 			results[key] = td
-		case postRetryable:
-			td.Status = companyTargetPending
-			td.Detail = result.detail
-			g.deliveryFailures.Add(1)
-			log.Printf("company dm: delivery pending receipt=%s session=%s attempts=%d: %s", id, td.Session, td.Attempts, result.detail)
+		case postRefused, postUnknown:
+			g.settlePost(r, key, "company dm", &td, result)
 			results[key] = td
 		case postSessionMissing:
 			// 404: keep pending and self-heal (re-resolve stale dm_binding or
 			// materialize the cold session) rather than failing the target.
-			td.Status = companyTargetPending
+			td.Status, td.PostedAt = companyTargetPending, time.Time{}
 			td.Detail = companyDetailSessionMissing
 			heal := g.healSessionMissing(r, nil, key, td, true)
 			recordHeal(results, removeKeys, key, heal)
@@ -406,47 +415,7 @@ func (g *companyGateway) deliverDMTargets(r *IngressReceipt, origin ReceiptOrigi
 		}
 	}
 
-	for _, key := range awaiting {
-		td := results[key]
-		result := g.settleCompanyAsyncTarget(&td)
-		switch result.disposition {
-		case postDelivered:
-			if awaitingSleeping[key] && g.sessionAsleepNow(td.City, td.Session) {
-				g.deliveredAsleep.Add(1)
-				log.Printf("company dm: delivered to still-asleep session receipt=%s session=%s", id, td.Session)
-				g.tryBoot(r, td)
-			}
-		case postRetryable:
-			log.Printf("company dm: async result pending receipt=%s session=%s request=%q detail=%q", id, td.Session, td.RequestID, result.detail)
-		default:
-			log.Printf("company dm: async delivery failed receipt=%s session=%s request=%q detail=%q", id, td.Session, td.RequestID, result.detail)
-		}
-		results[key] = td
-	}
-
-	if err := g.commitReceipt(r, func(cur *IngressReceipt) {
-		if cur.Targets == nil {
-			cur.Targets = make(map[string]TargetDelivery, len(results))
-		}
-		for k := range removeKeys {
-			delete(cur.Targets, k)
-		}
-		for k, v := range results {
-			mergeCompanyTargetResult(cur.Targets, k, v)
-		}
-		status, reason := computeReceiptStatus(cur.Targets)
-		cur.Status = status
-		cur.Reason = reason
-	}); err != nil {
-		log.Printf("company dm: finalize %s: %v", id, err)
-		return deliverError
-	}
-	g.settleCompanyRenderRecords(r, results, hydration)
-	if isTerminalStatus(r.Status) {
-		g.applyTerminalAck(r)
-		return deliverTerminal
-	}
-	return deliverPending
+	return g.finishTargets(r, "company dm", hydration, results, removeKeys, awaiting, awaitingSleeping)
 }
 
 // ownerTokenFor loads the owner agent's bot token from the company secrets dir,

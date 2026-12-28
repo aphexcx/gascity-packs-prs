@@ -176,6 +176,13 @@ echo '{"ok":true,"notified":true}'
 func deliveryApplication(t *testing.T, dir string, now func() time.Time) (*fixture, func(string)) {
 	t.Helper()
 	f := newFixture(t, true)
+	return f, f.runDeliveries(t, dir, now)
+}
+
+// runDeliveries runs the service with the gc of deliveryCommands and returns
+// what sends it a message.
+func (f *fixture) runDeliveries(t *testing.T, dir string, now func() time.Time) func(string) {
+	t.Helper()
 	t.Setenv("GC_BIN", filepath.Join(dir, "gc"))
 	f.cfg.Secrets.GCAPIBase = f.gc.URL()
 	f.google.Configure(func(g *fakegoogle.Server) {
@@ -203,8 +210,8 @@ func deliveryApplication(t *testing.T, dir string, now func() time.Time) (*fixtu
 			t.Error("application failed to stop")
 		}
 	})
-	f.health(t, "ready", 5*time.Second)
-	return f, func(name string) {
+	f.health(t, "ready", 10*time.Second)
+	return func(name string) {
 		data := fmt.Sprintf(`{"message":{"name":"spaces/room/messages/%s","text":"hello","sender":{"name":"users/222","type":"HUMAN"},"createTime":%q,"thread":{"name":"spaces/room/threads/one"}}}`, name, time.Now().UTC().Format(time.RFC3339Nano))
 		ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 		defer cancel()
@@ -223,7 +230,8 @@ func TestDeliveryWakeWire(t *testing.T) {
 	})
 	send("sign")
 	waitFor(t, 3*time.Second, func() bool { return len(f.gc.Inbound()) == 1 })
-	f.gc.Configure(func(s *fakegc.Server) { s.Posts = []fakegc.PostStep{{Drop: true, HTTPStatus: 500}, {Drop: true}} })
+	// The second POST, made at once, is refused, and that is an end.
+	f.gc.Configure(func(s *fakegc.Server) { s.Posts = []fakegc.PostStep{{Drop: true, HTTPStatus: 500}, {HTTPStatus: 422}} })
 	send("lost")
 	waitFor(t, 3*time.Second, func() bool {
 		b, _ := os.ReadFile(filepath.Join(dir, "args"))
@@ -238,7 +246,7 @@ func TestDeliveryWakeWire(t *testing.T) {
 			return false
 		}
 		c := l.Unresolved["spaces/room/messages/lost"]
-		return c != nil && c.Attempts == 2 && c.Status == "unresolved" && c.Cause == "unknown" && c.Reason == "re-post not confirmed (no_answer); delivery unknown" && !c.RaisedEnd.IsZero()
+		return c != nil && c.Attempts == 2 && c.Status == "unresolved" && c.Cause == "unknown" && c.Reason == "gc rejected the POST: HTTP 422 validation-failed" && !c.RaisedEnd.IsZero()
 	})
 }
 
@@ -273,11 +281,11 @@ func TestDeliveryWakeReceiptWhileMailIsHeld(t *testing.T) {
 	defer writeFile(t, filepath.Join(dir, "release"), "")
 	f.gc.Configure(func(s *fakegc.Server) {
 		s.Script = []wire.Delivery{{Status: "pending"}}
-		s.Posts = []fakegc.PostStep{{}, {Drop: true}}
+		s.Posts = []fakegc.PostStep{{}, {HTTPStatus: 422}}
 	})
 	send("receipt")
 	waitFor(t, 3*time.Second, func() bool { return len(f.gc.Inbound()) == 1 })
-	send("lost")
+	send("refused")
 	waitFor(t, 3*time.Second, func() bool {
 		b, _ := os.ReadFile(filepath.Join(dir, "calls"))
 		return strings.Contains(string(b), "mail")

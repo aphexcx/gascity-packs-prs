@@ -1,5 +1,7 @@
 # gp-74i1: ingestion alarm baseline
 
+The raw exports and full test logs named in this file are no longer kept on main.
+
 Measured 2026-11-09 from the assigned lane at base
 `2372b4f262aad8e847c416267ba3092d31a083fd`, before changing adapter behavior.
 

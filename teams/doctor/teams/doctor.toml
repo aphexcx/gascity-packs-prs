@@ -1,2 +1,2 @@
-description = "Teams secrets, the key holder's token and Graph /me, and the service's sign-in state"
+description = "Teams secrets, the key holder's token and Graph /me, the service's sign-in state and whether it hears"
 run = "./run.sh"

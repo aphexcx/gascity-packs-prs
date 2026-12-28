@@ -164,6 +164,19 @@ func companyContextHarness(t *testing.T, excerpts map[string][]companyExcerptLin
 	return h, gc
 }
 
+// laterTries gives h a clock that the test moves. After a refusal the adapter
+// waits before it posts a line again, and here only the test makes it try: a timer
+// of real time would post in between on a slow machine.
+func laterTries(h *companyHarness) *selfHealClock {
+	clk := &selfHealClock{t: h.gw.now()}
+	h.gw.now = clk.now
+	h.gw.after = noTimer
+	return clk
+}
+
+// noTimer stands in for a gateway's timers that never fire.
+func noTimer(time.Duration, func()) (stop func() bool) { return func() bool { return true } }
+
 func admitAmbient(t *testing.T, h *companyHarness, ts, text string) {
 	t.Helper()
 	if _, handled := h.admitViaHandler(t, humanMessage(ts, text), 0); !handled {
@@ -317,9 +330,10 @@ func TestCompanyTurnRulesOncePerSession(t *testing.T) {
 func TestCompanyFrozenViewAcrossRecordChange(t *testing.T) {
 	l1 := companyExcerptLine{TS: "1700000000.000101", User: "U0OTHER1", Text: "first line"}
 	h, gc := companyContextHarness(t, map[string][]companyExcerptLine{"1700000000.000700": {l1}})
+	clk := laterTries(h)
 	gc.respStatus = func(n int) int {
 		if n == 0 {
-			return http.StatusInternalServerError
+			return http.StatusServiceUnavailable
 		}
 		return http.StatusOK
 	}
@@ -338,6 +352,7 @@ func TestCompanyFrozenViewAcrossRecordChange(t *testing.T) {
 	if h.gw.turnRules.first("ollie-main") {
 		t.Fatal("the frozen view should hold the session's rules claim")
 	}
+	clk.advance(time.Minute)
 	h.gw.deliverReceipt(origin)
 	h.wait()
 	calls := gc.sessionCalls()
@@ -412,9 +427,10 @@ func TestCompanyReminderAuthorDisplayName(t *testing.T) {
 	h, gc := companyContextHarness(t, map[string][]companyExcerptLine{"1700000000.000700": {l1}})
 	h.gw.cfg.userNames = newUserNameCache()
 	h.gw.cfg.slackBotToken = "xoxb-test"
+	clk := laterTries(h)
 	gc.respStatus = func(n int) int {
 		if n == 0 {
-			return http.StatusInternalServerError
+			return http.StatusServiceUnavailable
 		}
 		return http.StatusOK
 	}
@@ -424,6 +440,7 @@ func TestCompanyReminderAuthorDisplayName(t *testing.T) {
 	display = "Ada Renamed"
 	mu.Unlock()
 	h.gw.cfg.userNames = newUserNameCache()
+	clk.advance(time.Minute)
 	h.gw.deliverReceipt(origin)
 	h.wait()
 
@@ -558,7 +575,7 @@ func TestCompanyRekeyedTargetRefreezesView(t *testing.T) {
 			if strings.Contains(r.URL.Path, "/session/ollie-main/") {
 				mainPosts++
 				if mainPosts == 2 {
-					w.WriteHeader(http.StatusInternalServerError) // retryable: the view stays frozen
+					w.WriteHeader(http.StatusServiceUnavailable) // refused, tried again: the view stays frozen
 					return
 				}
 			}
@@ -574,6 +591,7 @@ func TestCompanyRekeyedTargetRefreezesView(t *testing.T) {
 	bf := roomBinding("ollie-main")
 	h := newCompanyHarness(t, srv.URL, &df, &bf, 4)
 	setFixedClock(h)
+	clk := laterTries(h)
 	h.gw.verifySessions = true
 	h.gw.hydrate = func(CompanyMessage) companyHydration {
 		return companyHydration{RootProvenance: companyRootProvenanceUnverified, ContextStatus: companyContextAvailable, Excerpt: []companyExcerptLine{l1}}
@@ -592,9 +610,11 @@ func TestCompanyRekeyedTargetRefreezesView(t *testing.T) {
 	mainAlive = false
 	mu.Unlock()
 	clearGuardCache()
+	clk.advance(time.Minute)
 	h.gw.deliverReceipt(roomOrigin("1700000000.000710")) // guard 404 -> re-keyed to ollie-new
 	h.wait()
 	clearGuardCache()
+	clk.advance(time.Minute)
 	h.gw.deliverReceipt(roomOrigin("1700000000.000710"))
 	h.wait()
 	mu.Lock()

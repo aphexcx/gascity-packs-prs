@@ -216,6 +216,7 @@ func (c *Client) Inbound(ctx context.Context, m wire.InboundMessage) (wire.Inbou
 		TargetSessionID string          `json:"TargetSessionID"`
 		TargetAgentName string          `json:"TargetAgentName"`
 		TranscriptEntry json.RawMessage `json:"TranscriptEntry"`
+		Duplicate       bool            `json:"Duplicate"`
 	}
 	var result wire.InboundResponse
 	if err := c.call(ctx, http.MethodPost, "inbound", wire.InboundEnvelope{Message: m}, &raw); err != nil {
@@ -224,6 +225,7 @@ func (c *Client) Inbound(ctx context.Context, m wire.InboundMessage) (wire.Inbou
 	switch {
 	case raw.Delivery != nil:
 		result.Delivery = *raw.Delivery
+		result.Repeat = raw.Duplicate && (raw.TargetSessionID != "" || raw.TargetAgentName != "")
 	case len(raw.Message) > 0:
 		result.Delivery.Status = "no_route"
 		if raw.TargetSessionID != "" || raw.TargetAgentName != "" || (len(raw.TranscriptEntry) > 0 && string(raw.TranscriptEntry) != "null") {

@@ -1192,7 +1192,7 @@ func TestDeliverCoalescedBatchMultiMergesEnvelopeAndRecords(t *testing.T) {
 	t.Cleanup(gcStub.Close)
 
 	peer := newPeerContextBuffer()
-	peer.add(peerContextItem{Label: "sinan", Channel: "C1", TS: "0.5", Text: "peer says hi"})
+	peer.add(peerContextItem{Label: "third-city", Channel: "C1", TS: "0.5", Text: "peer says hi"})
 	cfg := config{
 		gcAPIBase:    gcStub.URL,
 		cityName:     "test",
@@ -1247,7 +1247,7 @@ func TestDeliverCoalescedBatchFailureRestoresPeerAndHelp(t *testing.T) {
 	t.Cleanup(gcStub.Close)
 
 	peer := newPeerContextBuffer()
-	peer.add(peerContextItem{Label: "sinan", Channel: "C1", TS: "0.5", Text: "peer says hi"})
+	peer.add(peerContextItem{Label: "third-city", Channel: "C1", TS: "0.5", Text: "peer says hi"})
 	cfg := config{
 		gcAPIBase:   gcStub.URL,
 		cityName:    "test",
