@@ -39,6 +39,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   switchboard app again; an older `bind-company-agent` drops the list when it
   writes the file.
 
+- **`gc slack read --as SEAT`** (gp-24bd8) reads with a seat's own Slack app:
+  the direct messages to that app and the rooms only it is in, which the
+  company's app does not see. The adapter calls Slack with that app's token;
+  the command never holds it. A seat may name itself, the mayor any seat, and
+  everybody else is refused in one line. The caller's instance token must be
+  the one in gc's record of its session. Nothing is written, marked as read or
+  downloaded. Without `--as` nothing changes. The new route needs one restart
+  of the adapter; until then `--as` says so.
+
 ### Changed
 
 - **Names, pictures and handles survive a reboot** (gp-s7ava). With

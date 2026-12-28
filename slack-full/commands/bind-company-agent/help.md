@@ -35,7 +35,7 @@ Let a second session post through the agent's app without waking it:
 
 The row belongs to no room, so it takes no --room and no --city. The command
 refuses a session that already has a room or direct-message row: that row
-wakes it and names its app. The adapter reads the row on SIGHUP or at its next
-start.
+wakes it and names its app. The session may not read with the app
+(gc slack read --as). The adapter reads the row on SIGHUP or at its next start.
 
 Routes to: scripts/slack_company_directory.py bind-company-agent

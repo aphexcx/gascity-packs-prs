@@ -146,6 +146,21 @@ func (s *sessionIdentities) keep(rec gcSessionIdentityRecord) {
 	s.known[rec.ID] = knownSessionIdentity{rec: rec, at: time.Now()}
 }
 
+// gcSessionBead is a session's stored record.
+type gcSessionBead struct {
+	ID       string            `json:"id"`
+	Type     string            `json:"issue_type"`
+	Status   string            `json:"status"`
+	Labels   []string          `json:"labels"`
+	Metadata map[string]string `json:"metadata"`
+}
+
+// names reports whether b is the record of session. gc takes a record without a
+// type for a session's when it has the label.
+func (b gcSessionBead) names(session string) bool {
+	return b.ID == session && (b.Type == "session" || b.Type == "" && slices.Contains(b.Labels, "gc:session"))
+}
+
 // askGCSessionIdentity asks for the session's stored record first. gc's session
 // endpoint reads its names from that same record and then adds live state, the
 // active ticket and transcript facts, which can take far longer than a post
@@ -154,15 +169,8 @@ func (s *sessionIdentities) keep(rec gcSessionIdentityRecord) {
 func askGCSessionIdentity(cfg config, session string, timeout time.Duration) sessionIdentityAnswer {
 	ctx, cancel := context.WithTimeout(context.Background(), timeout)
 	defer cancel()
-	var bead struct {
-		ID       string            `json:"id"`
-		Type     string            `json:"issue_type"`
-		Labels   []string          `json:"labels"`
-		Metadata map[string]string `json:"metadata"`
-	}
-	// gc takes a record without a type for a session's when it has the label.
-	if status, err := getGCIdentity(ctx, cfg, "bead", session, &bead); err == nil && status == http.StatusOK && bead.ID == session &&
-		(bead.Type == "session" || bead.Type == "" && slices.Contains(bead.Labels, "gc:session")) {
+	var bead gcSessionBead
+	if status, err := getGCIdentity(ctx, cfg, "bead", session, &bead); err == nil && status == http.StatusOK && bead.names(session) {
 		return sessionIdentityAnswer{found: true, rec: gcSessionIdentityRecord{
 			ID:    bead.ID,
 			Alias: strings.TrimSpace(bead.Metadata["alias"]),

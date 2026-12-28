@@ -28,11 +28,17 @@ slack-web-compose-hazard). Scope known channels with ``read`` instead.
 The bot must be a member of the conversation it reads — Slack returns
 ``not_in_channel`` otherwise, which this script maps to a clear
 invite-the-bot error.
+
+``--as SEAT`` reads with a seat's own Slack app instead, for that app's
+direct messages and the rooms only it is in. Then the adapter makes the
+calls with the seat's token, which this script never holds, and decides
+whether this session may read with that app (adapter/seat_read.go).
 """
 
 from __future__ import annotations
 
 import argparse
+import dataclasses
 import datetime as _dt
 import http.client
 import json
@@ -46,7 +52,7 @@ import urllib.parse
 import urllib.request
 from typing import Any
 
-import slack_intake_common as common  # noqa: F401 — import loads the adapter env file
+import slack_intake_common as common  # the import also loads the adapter env file
 
 
 DEFAULT_SLACK_API_BASE = "https://slack.com/api"
@@ -64,9 +70,39 @@ _RATE_LIMIT_MAX_SLEEP = 60.0
 class SlackAPIError(RuntimeError):
     """A Slack Web API call failed. ``error`` carries Slack's error code."""
 
-    def __init__(self, message: str, error: str = "") -> None:
+    def __init__(self, message: str, error: str = "", cut_bytes: int = 0) -> None:
         super().__init__(message)
         self.error = error
+        self.cut_bytes = cut_bytes  # what came of an answer that was cut short
+
+
+@dataclasses.dataclass(frozen=True)
+class SeatApp:
+    """A seat's own Slack app, given in place of the bot token.
+
+    The adapter holds that app's token and calls Slack with it. It answers in
+    Slack's own form, so a read goes on as it does with a token.
+    """
+
+    seat: str
+    session_id: str
+    instance_token: str = dataclasses.field(repr=False)
+
+    def request(self, method: str, params: dict[str, str]) -> urllib.request.Request:
+        body = {"seat": self.seat, "session_id": self.session_id,
+                "instance_token": self.instance_token, "method": method, "params": params}
+        return urllib.request.Request(
+            common._adapter_endpoint("/internal/seat-read"), data=json.dumps(body).encode(),
+            headers=common._adapter_csrf_headers(), method="POST")
+
+
+def seat_app(seat: str) -> SeatApp:
+    session_id = os.environ.get("GC_SESSION_ID", "").strip()
+    instance_token = os.environ.get("GC_INSTANCE_TOKEN", "").strip()
+    if not session_id or not instance_token:
+        raise SystemExit("gc slack read: --as works only in a session that gc started "
+                         "(GC_SESSION_ID and GC_INSTANCE_TOKEN are not both set)")
+    return SeatApp(seat, session_id, instance_token)
 
 
 def slack_api_base() -> str:
@@ -89,7 +125,15 @@ def _sleep(seconds: float) -> None:
     time.sleep(seconds)
 
 
-def slack_get(method: str, params: dict[str, str], token: str) -> dict[str, Any]:
+def _read_request(method: str, params: dict[str, str], token: str | SeatApp) -> urllib.request.Request:
+    if isinstance(token, SeatApp):
+        return token.request(method, params)
+    url = f"{slack_api_base()}/{method}?" + urllib.parse.urlencode(params)
+    headers = {"Authorization": f"Bearer {token}", "Accept": "application/json"}
+    return urllib.request.Request(url, headers=headers, method="GET")
+
+
+def slack_get(method: str, params: dict[str, str], token: str | SeatApp) -> dict[str, Any]:
     """GET a Slack Web API method, honoring 429 Retry-After.
 
     Raises SlackAPIError on transport failure, non-2xx status (after
@@ -97,11 +141,9 @@ def slack_get(method: str, params: dict[str, str], token: str) -> dict[str, Any]
     429 or ``error: ratelimited``) are retried up to
     ``_RATE_LIMIT_RETRIES`` times, sleeping the server-advised interval.
     """
-    url = f"{slack_api_base()}/{method}?" + urllib.parse.urlencode(params)
-    headers = {"Authorization": f"Bearer {token}", "Accept": "application/json"}
     attempts = _RATE_LIMIT_RETRIES + 1
     for attempt in range(attempts):
-        req = urllib.request.Request(url, headers=headers, method="GET")
+        req = _read_request(method, params, token)
         try:
             with urllib.request.urlopen(req, timeout=30) as resp:
                 raw = resp.read()
@@ -113,6 +155,9 @@ def slack_get(method: str, params: dict[str, str], token: str) -> dict[str, Any]
                 raise SlackAPIError(
                     f"{method}: rate limited after {attempts} attempts",
                     error="ratelimited") from exc
+            if exc.code == 404 and isinstance(token, SeatApp):
+                raise SlackAPIError("the Slack adapter does not know this request (HTTP 404): it "
+                                    "may be older than this command and need a restart") from exc
             detail = exc.read().decode("utf-8", errors="replace")[:300]
             raise SlackAPIError(f"{method} -> HTTP {exc.code}: {detail}") from exc
         except urllib.error.URLError as exc:
@@ -138,6 +183,8 @@ def slack_get(method: str, params: dict[str, str], token: str) -> dict[str, Any]
         if error == "ratelimited" and attempt < attempts - 1:
             _sleep(_retry_after_seconds(None))
             continue
+        if isinstance(token, SeatApp) and data.get("detail"):  # the adapter's own words
+            raise SlackAPIError(str(data["detail"]), error=error, cut_bytes=data.get("read", 0))
         raise SlackAPIError(f"{method} not ok: {error}", error=error)
     raise SlackAPIError(f"{method}: rate limited after {attempts} attempts", error="ratelimited")
 
@@ -150,29 +197,33 @@ def _retry_after_seconds(header: str | None) -> float:
     return max(0.5, min(seconds, _RATE_LIMIT_MAX_SLEEP))
 
 
-def _friendly_api_error(exc: SlackAPIError, conversation_id: str, thread_ts: str) -> str:
+def _friendly_api_error(exc: SlackAPIError, conversation_id: str, thread_ts: str,
+                        seat: str = "") -> str:
     """Map Slack error codes to actionable operator messages."""
+    bot = f"{seat}'s app" if seat else "the bot"
+    check_env = "" if seat else " — check the adapter env file"
     hints = {
+        "seat_read_refused": f"--as {seat} refused: {exc}",
         "not_in_channel": (
-            f"the bot is not a member of {conversation_id} — invite it in Slack "
+            f"{bot} is not a member of {conversation_id} — invite it in Slack "
             "(/invite the app's bot user in that channel) and retry"
         ),
         "channel_not_found": (
-            f"channel {conversation_id} not found or not visible to the bot "
-            "(wrong id, or a private channel the bot was never invited to)"
+            f"channel {conversation_id} not found or not visible to {bot} "
+            f"(wrong id, or a private channel {bot} was never invited to)"
         ),
         "thread_not_found": (
             f"no thread rooted at ts {thread_ts or '?'} in {conversation_id} — "
             "thread-ts must be the PARENT message's ts"
         ),
         "missing_scope": (
-            "the bot token lacks a history scope for this conversation type "
+            f"{bot} token lacks a history scope for this conversation type "
             "(needs channels:history / groups:history / im:history / mpim:history); "
             "grant it at api.slack.com and reinstall the app"
         ),
-        "invalid_auth": "Slack rejected the bot token (invalid_auth) — check the adapter env file",
-        "account_inactive": "Slack rejected the bot token (account_inactive)",
-        "token_revoked": "Slack rejected the bot token (token_revoked) — reissue it at api.slack.com",
+        "invalid_auth": f"Slack rejected {bot} token (invalid_auth){check_env}",
+        "account_inactive": f"Slack rejected {bot} token (account_inactive)",
+        "token_revoked": f"Slack rejected {bot} token (token_revoked) — reissue it at api.slack.com",
         "ratelimited": "Slack rate limit persisted after retries — wait a minute and retry",
         "response_cut": (
             f"{exc}; the Slack response was cut short by the network path; "
@@ -187,7 +238,8 @@ def _friendly_api_error(exc: SlackAPIError, conversation_id: str, thread_ts: str
 # --- fetch ----------------------------------------------------------------
 
 def _paginate(method: str, base_params: dict[str, str], limit: int,
-              token: str, *, newest_tail: bool = False) -> tuple[list[dict[str, Any]], bool]:
+              token: str | SeatApp, *,
+              newest_tail: bool = False) -> tuple[list[dict[str, Any]], bool]:
     """Collect up to ``limit`` messages across cursor pages.
 
     Returns (messages in Slack's native order for the method, has_more).
@@ -217,7 +269,7 @@ def _paginate(method: str, base_params: dict[str, str], limit: int,
             # smaller ceiling for later pages on the same network path.
             page_max = page_limit // 2 if page_limit > 50 else 20
             cut = exc.__cause__
-            cut_bytes = len(cut.partial) if isinstance(cut, http.client.IncompleteRead) else 0
+            cut_bytes = len(cut.partial) if isinstance(cut, http.client.IncompleteRead) else exc.cut_bytes
             print(f"{method}: page cut at {cut_bytes} bytes; retrying with limit {page_max}",
                   file=sys.stderr)
             _sleep(0)
@@ -240,7 +292,7 @@ def _paginate(method: str, base_params: dict[str, str], limit: int,
 
 
 def fetch_history(conversation_id: str, *, limit: int, oldest: str, newest: str,
-                  token: str) -> tuple[list[dict[str, Any]], bool]:
+                  token: str | SeatApp) -> tuple[list[dict[str, Any]], bool]:
     """Channel history, returned chronologically (oldest → newest).
 
     conversations.history yields newest-first, so ``limit`` naturally
@@ -257,7 +309,7 @@ def fetch_history(conversation_id: str, *, limit: int, oldest: str, newest: str,
 
 
 def fetch_replies(conversation_id: str, thread_ts: str, *, limit: int, oldest: str,
-                  newest: str, token: str) -> tuple[list[dict[str, Any]], bool]:
+                  newest: str, token: str | SeatApp) -> tuple[list[dict[str, Any]], bool]:
     """Newest limit thread messages, displayed chronologically, all authors."""
     params = {"channel": conversation_id, "ts": thread_ts}
     if oldest:
@@ -269,7 +321,7 @@ def fetch_replies(conversation_id: str, thread_ts: str, *, limit: int, oldest: s
 
 # --- author resolution ----------------------------------------------------
 
-def resolve_authors(messages: list[dict[str, Any]], token: str) -> dict[str, str]:
+def resolve_authors(messages: list[dict[str, Any]], token: str | SeatApp) -> dict[str, str]:
     """Map user ids appearing in ``messages`` to display names via users.info.
 
     Best-effort: any lookup failure (missing scope, deleted user, rate
@@ -441,8 +493,9 @@ def message_record(msg: dict[str, Any], names: dict[str, str],
 
 
 def render_text(records: list[dict[str, Any]], *, conversation_id: str, mode: str,
-                thread_ts: str, has_more: bool, downloaded: bool) -> str:
+                thread_ts: str, has_more: bool, downloaded: bool, seat: str = "") -> str:
     lines: list[str] = []
+    read = f"gc slack read --as {seat}" if seat else "gc slack read"
     scope = f"thread {thread_ts}" if mode == "replies" else "history"
     noun = "message" if len(records) == 1 else "messages"
     header = f"{conversation_id} {scope} — {len(records)} {noun} (oldest → newest)"
@@ -462,14 +515,14 @@ def render_text(records: list[dict[str, Any]], *, conversation_id: str, mode: st
             desc = f"  [file] {f['name']} ({f['mimetype'] or 'unknown type'},{size} id {f['id']})"
             if f.get("local_path"):
                 desc += f" — saved to {f['local_path']}"
-            elif not downloaded:
+            elif not downloaded and not seat:  # --as downloads nothing
                 desc += " — pass --download to spool locally"
             lines.append(desc)
         replies = rec.get("reply_count") or 0
         if mode == "history" and replies:
             lines.append(
                 f"  ↳ {replies} replies in thread — "
-                f"gc slack read --conversation-id {conversation_id} --thread-ts {rec['ts']}"
+                f"{read} --conversation-id {conversation_id} --thread-ts {rec['ts']}"
             )
     return "\n".join(lines)
 
@@ -482,6 +535,9 @@ def main(argv: list[str]) -> int:
     )
     parser.add_argument("--conversation-id", required=True,
                         help="Slack conversation id (Cxxx channel, Gxxx group, Dxxx DM)")
+    parser.add_argument("--as", dest="seat", metavar="SEAT",
+                        help="Read with this seat's own Slack app: a seat may name itself, "
+                             "the mayor any seat. Default: the company's app")
     parser.add_argument("--thread-ts", default="",
                         help="Read the thread rooted at this parent ts instead of channel history")
     parser.add_argument("--limit", type=int, default=50,
@@ -505,7 +561,13 @@ def main(argv: list[str]) -> int:
         raise SystemExit("--limit must be a positive integer")
     conversation_id = args.conversation_id.strip()
     thread_ts = args.thread_ts.strip()
-    token = bot_token()
+    seat = (args.seat or "").strip()
+    if args.seat is not None and not seat:
+        raise SystemExit("--as needs the name of a seat")
+    if seat and args.download:
+        raise SystemExit("gc slack read: --download does not work with --as: "
+                         "the seat's app reads messages here, not files")
+    token = seat_app(seat) if seat else bot_token()
 
     mode = "replies" if thread_ts else "history"
     try:
@@ -520,7 +582,7 @@ def main(argv: list[str]) -> int:
                 limit=args.limit, oldest=args.oldest.strip(),
                 newest=args.newest.strip(), token=token)
     except SlackAPIError as exc:
-        raise SystemExit(f"gc slack read: {_friendly_api_error(exc, conversation_id, thread_ts)}") from exc
+        raise SystemExit(f"gc slack read: {_friendly_api_error(exc, conversation_id, thread_ts, seat)}") from exc
 
     names = {} if args.no_names else resolve_authors(messages, token)
     local_files: dict[str, str] = {}
@@ -544,7 +606,7 @@ def main(argv: list[str]) -> int:
     else:
         print(render_text(records, conversation_id=conversation_id, mode=mode,
                           thread_ts=thread_ts, has_more=has_more,
-                          downloaded=args.download))
+                          downloaded=args.download, seat=seat))
     return 0
 
 

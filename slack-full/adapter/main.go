@@ -2334,6 +2334,7 @@ func main() {
 	internalMux.HandleFunc("POST /internal/mentions", userAliases.handleMentions)
 	internalMux.HandleFunc("/publish-file", handlePublishFile(cfg, identityReg))
 	internalMux.HandleFunc("/react", handleReact(cfg))
+	internalMux.HandleFunc(seatReadRoute, handleSeatRead(cfg))
 	internalMux.HandleFunc("POST /open-group", handleOpenGroup(cfg))
 	internalMux.HandleFunc("GET /never-silent/status", cfg.neverSilentStatus)
 	internalMux.HandleFunc("GET /reply-check", handleReplyCheck(cfg))

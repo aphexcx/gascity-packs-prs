@@ -85,30 +85,11 @@ func resolveSessionIdentifiers(cfg config, sessionID string) (identifiers []stri
 	return identifiers, canonicalID, false
 }
 
-// resolvePublishSeat resolves sessionID to a seat backed by a loaded directory
-// agent and loadable bot token. Missing directory, no matching binding row,
-// conflicting rows naming two different agents, or an unloadable token all
-// return ok=false so callers behave identically to the switchboard base. When
-// that may only be because gc did not answer, LookupFailed is set.
-func resolvePublishSeat(cfg config, sessionID string) (resolvedSeat, bool) {
-	if cfg.companyGateway == nil || cfg.companyGateway.dirStore == nil {
-		return resolvedSeat{}, false
-	}
-	dir := cfg.companyGateway.dirStore.Snapshot()
-	if dir == nil {
-		return resolvedSeat{}, false
-	}
-	ids, canonicalID, lookupFailed := resolveSessionIdentifiers(cfg, sessionID)
-	if len(ids) == 0 {
-		return resolvedSeat{}, false
-	}
-	wantKeys := make(map[string]bool, len(ids))
-	for _, id := range ids {
-		wantKeys[canonicalSessionKey(id)] = true
-	}
-
-	matched := make(map[string]bool)
-	citySeats := false
+// seatAgents returns the agents whose app the rows of this city give to a session
+// known by one of wantKeys. postsOnly says that only a posts-only row names it,
+// citySeats that the city has rows at all.
+func seatAgents(cfg config, wantKeys map[string]bool) (matched map[string]bool, postsOnly, citySeats bool) {
+	matched = make(map[string]bool)
 	if cfg.companyGateway.dmBindStore != nil {
 		if dmb := cfg.companyGateway.dmBindStore.Snapshot(); dmb != nil {
 			for _, bd := range dmb.byAgent {
@@ -143,7 +124,6 @@ func resolvePublishSeat(cfg config, sessionID string) (resolvedSeat, bool) {
 	}
 	// A row that wakes the session also names its app, so posts-only rows
 	// count only for a session no such row names.
-	postsOnly := false
 	if len(matched) == 0 && cfg.companyGateway.bindStore != nil {
 		if cb := cfg.companyGateway.bindStore.Snapshot(); cb != nil {
 			citySeats = citySeats || len(cb.postsOnly) > 0
@@ -155,7 +135,32 @@ func resolvePublishSeat(cfg config, sessionID string) (resolvedSeat, bool) {
 			}
 		}
 	}
+	return matched, postsOnly, citySeats
+}
 
+// resolvePublishSeat resolves sessionID to a seat backed by a loaded directory
+// agent and loadable bot token. Missing directory, no matching binding row,
+// conflicting rows naming two different agents, or an unloadable token all
+// return ok=false so callers behave identically to the switchboard base. When
+// that may only be because gc did not answer, LookupFailed is set.
+func resolvePublishSeat(cfg config, sessionID string) (resolvedSeat, bool) {
+	if cfg.companyGateway == nil || cfg.companyGateway.dirStore == nil {
+		return resolvedSeat{}, false
+	}
+	dir := cfg.companyGateway.dirStore.Snapshot()
+	if dir == nil {
+		return resolvedSeat{}, false
+	}
+	ids, canonicalID, lookupFailed := resolveSessionIdentifiers(cfg, sessionID)
+	if len(ids) == 0 {
+		return resolvedSeat{}, false
+	}
+	wantKeys := make(map[string]bool, len(ids))
+	for _, id := range ids {
+		wantKeys[canonicalSessionKey(id)] = true
+	}
+
+	matched, postsOnly, citySeats := seatAgents(cfg, wantKeys)
 	if len(matched) == 0 {
 		return resolvedSeat{LookupFailed: lookupFailed && citySeats}, false
 	}
@@ -178,11 +183,7 @@ func resolvePublishSeat(cfg config, sessionID string) (resolvedSeat, bool) {
 	if !ok || agent == nil {
 		return resolvedSeat{}, false
 	}
-	secretsDir := cfg.companyGateway.secretsDir
-	if secretsDir == "" {
-		secretsDir = cfg.companySecretsDir
-	}
-	token, err := loadOwnerBotToken(secretsDir, agent.Name)
+	token, err := loadOwnerBotToken(cfg.seatSecretsDir(), agent.Name)
 	if err != nil {
 		return resolvedSeat{}, false
 	}
@@ -193,6 +194,14 @@ func resolvePublishSeat(cfg config, sessionID string) (resolvedSeat, bool) {
 		CanonicalID: canonicalID,
 		PostsOnly:   postsOnly,
 	}, true
+}
+
+// seatSecretsDir is the folder of the seats' own bot tokens.
+func (cfg config) seatSecretsDir() string {
+	if dir := cfg.companyGateway.secretsDir; dir != "" {
+		return dir
+	}
+	return cfg.companySecretsDir
 }
 
 func switchboardAppID(cfg config, resp *slackPostMessageResp) string {

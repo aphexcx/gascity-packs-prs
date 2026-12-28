@@ -506,6 +506,17 @@ binding to its session or to its agent, or as a group participant, gets the
 reply that way alone. A session bound with `gc slack bind-company-agent
 --posts-only` posts through the agent's app, and its threads do not wake it.
 
+`gc slack read --as SEAT` reads with a seat's own app, for its direct messages
+and the rooms only it is in. The command asks the adapter
+(`POST /internal/seat-read`), which calls Slack with that app's token and hands
+back the answer without it. A seat may name itself, the mayor any seat. A post
+trusts the session id it is given; a read does not. The caller's
+`GC_INSTANCE_TOKEN` must be the one in gc's record of that session, so a session
+that only names another one is refused. A session that first copies the other's
+instance token out of gc's records is not: every session of a city can read
+those records. The adapter logs each page read and each refusal with the
+session and the seat.
+
 ### Held inbound deliveries and dead-letter replay
 
 An accepted channel, DM, peer-bot message or alias injection whose receipt does
