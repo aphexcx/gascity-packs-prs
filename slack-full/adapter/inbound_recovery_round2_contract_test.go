@@ -490,7 +490,19 @@ func TestRound2ReplyDuringRecoveryDoesNotRestoreBusy(t *testing.T) {
 			if cfg.busyMarks.size() != 0 {
 				t.Fatal("answered line re-registered as busy")
 			}
-			reactions.assertNoCall(t, 50*time.Millisecond)
+			// The reply names 99.1. HOLD cancelled the thread's mark, so one
+			// removal for 99.1 itself is due (gp-i9lia); the answered line
+			// gets no new hourglass.
+			for quiet := false; !quiet; {
+				select {
+				case got := <-reactions.ch:
+					if got.op != "remove" || got.timestamp != "99.1" {
+						t.Fatalf("reaction on the answered line: %+v", got)
+					}
+				case <-time.After(50 * time.Millisecond):
+					quiet = true
+				}
+			}
 		})
 	}
 }

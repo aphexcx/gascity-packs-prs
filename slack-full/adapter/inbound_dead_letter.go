@@ -705,6 +705,7 @@ type inboundDeadLetterRecord struct {
 	ReactionReceiptGeneration uint64                 `json:"reaction_receipt_generation,omitempty"`
 	AliasOriginalSessionID    string                 `json:"alias_original_session_id,omitempty"`
 	BusyReaction              bool                   `json:"busy_reaction,omitempty"`
+	BusyBots                  string                 `json:"busy_bots,omitempty"` // busyAsked.bots
 	ReplayBlockedReason       string                 `json:"replay_blocked_reason,omitempty"`
 	AcknowledgedAt            time.Time              `json:"acknowledged_at,omitempty"`
 	ManualRecovery            bool                   `json:"manual_recovery,omitempty"`

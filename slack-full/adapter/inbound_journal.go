@@ -33,6 +33,8 @@ type inboundJournal struct {
 	now                 func() time.Time
 	sessionActs         map[string]ingestionSessionAct
 	sessionActsOverflow bool
+	busyEmoji           string          // cfg.busyReaction
+	busyReacted         map[string]bool // where a session put busyEmoji itself: no cap, a session seldom does
 	preparedBatches     map[string]ingestionAlertBatch
 	coverageDays        map[string]string  // latest self-contained source for each message/target pair
 	attemptWriteHook    func(string) error // crash-boundary injection; nil in production
