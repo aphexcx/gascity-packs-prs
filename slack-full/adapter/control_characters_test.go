@@ -347,8 +347,12 @@ func TestTheAdapterCleansATextAsGCDoes(t *testing.T) {
 	for _, text := range []string{
 		"a line", "a\ttab", "two\nlines", "a\r\nb", "caf\u00e9 na\u00efve \u00c5\u00a0\u00ad", "\U0001f468\u200d\U0001f469\u200d\U0001f467 \u2764\ufe0f \u65e5\u672c", "a <b> & </c>",
 	} {
-		if got := lineDigest(ingestionSanitize(text)); got != ingestionDigest(text) {
-			t.Errorf("the digest of %q changed", text)
+		if !isLine(ingestionSanitize(text), ingestionDigest(text)) {
+			t.Errorf("a record with the plain digest no longer finds %q", text)
+		}
+		// Only a text that a paste changes has another digest than before.
+		if same := lineDigest(ingestionSanitize(text)) == ingestionDigest(text); same != (ingestionText(text) == text) {
+			t.Errorf("the digest of %q is the plain one: %v", text, same)
 		}
 	}
 }

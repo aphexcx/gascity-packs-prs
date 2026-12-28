@@ -83,18 +83,48 @@ func ingestionDigest(text string) string {
 }
 
 // Mirrors gc's promptsafe.SanitizeForSystemReminder for the extmsg envelope: the
-// control characters go, then the reminder tags, so that a tag which one held
-// apart goes too. A future incompatible renderer fails closed as unseen, never
-// as ingested.
+// control characters go, then a reminder tag is cut together with every byte
+// inside it that does not show. A future incompatible renderer fails closed as
+// unseen, never as ingested.
 func ingestionSanitize(text string) string {
 	text = withoutControls(text)
-	for {
-		next := strings.ReplaceAll(strings.ReplaceAll(text, "</system-reminder>", ""), "<system-reminder>", "")
-		if next == text {
-			return text
-		}
-		text = next
+	if !strings.Contains(text, "<") {
+		return text
 	}
+	// One pass: when the text so far ends in a tag, it is cut back to the tag's
+	// first byte, so a tag that forms when an inner copy goes is found as well.
+	out := make([]byte, 0, len(text))
+	for i := 0; i < len(text); i++ {
+		out = append(out, text[i])
+		if text[i] != '>' {
+			continue
+		}
+		for _, tag := range [...]string{"</system-reminder>", "<system-reminder>"} {
+			if start := tagAtEnd(out, tag); start >= 0 {
+				out = out[:start]
+				break
+			}
+		}
+	}
+	return string(out)
+}
+
+// tagAtEnd returns where tag starts when text ends in it, or -1.
+func tagAtEnd(text []byte, tag string) int {
+	left := len(tag)
+	for i := len(text) - 1; i >= 0; i-- {
+		if !showsInText(text[i]) {
+			continue
+		}
+		left--
+		if text[i] != tag[left] {
+			return -1
+		}
+		if left == 0 {
+			return i
+		}
+	}
+	return -1
 }
 
 // withoutControls takes out the control characters that gc takes out of a text

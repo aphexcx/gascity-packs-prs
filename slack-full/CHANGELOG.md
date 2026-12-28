@@ -210,7 +210,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   reported as `delivered_unseen` although the session had them. Both sides are
   now compared by the characters a paste keeps, a tab as four spaces. What is
   sent does not change. Records of an older adapter still count; a line in
-  flight across the upgrade can be reported once.
+  flight across the upgrade can be reported once, or handed over once more.
+- **The mark in front of a tag in someone's text can be seen.** In a reminder,
+  a `<` in a Slack member's text that could begin a tag is now followed by a
+  space (`</b>` reads `< /b>`), so what a session reads is what was sent.
+  Comparisons, arrows, mentions and links stay as they were written. The
+  ingestion observer cuts reminder tags by the same rule as gc. A company-room
+  or direct-message line that holds such a tag and is tried again across the
+  upgrade can be called failed although it arrived.
 - **A line with a control character is known again** (gp-wdnbu). gc since gascity
   8d729799f2 takes control characters out of the text that a session sees, all
   but tab and line breaks. The adapter counted them when it looked for a line by

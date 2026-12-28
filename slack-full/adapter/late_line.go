@@ -109,12 +109,11 @@ func lineDigest(text string) string {
 	return ingestionDigest(ingestionText(stripLateMarks(withoutControls(text))))
 }
 
-// isLine reports whether a text in a session is the line with this digest. The
-// records of an older adapter outlive the update: one counted every byte but the
-// control characters, and one before it counted those too.
+// isLine reports whether a text in a session is the line with this digest. An
+// adapter before this rule counted every character, and its records outlive the
+// update.
 func isLine(text, digest string) bool {
-	return lineDigest(text) == digest || ingestionDigest(stripLateMarks(withoutControls(text))) == digest ||
-		ingestionDigest(stripLateMarks(text)) == digest
+	return lineDigest(text) == digest || ingestionDigest(stripLateMarks(text)) == digest
 }
 
 // budgetLen is what a text takes of the reminder budget. The marks do not count:
