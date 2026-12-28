@@ -115,6 +115,62 @@ func handle(t *testing.T, f *fixture, ev *puller.Event) {
 	}
 }
 
+func TestCommittedOwnMessageKeepsOnlyDeliveryMetadata(t *testing.T) {
+	f := setup(t)
+	m := message()
+	m.Sender.Name = identity
+	m.Text = "own-body-sentinel"
+	m.Attachment = []*api.Attachment{{Name: messageName + "/attachments/own", ContentName: "own-file-sentinel", Source: "DRIVE_FILE", DriveDataRef: &api.DriveDataRef{DriveFileId: "own-drive-sentinel"}}}
+	handle(t, f, event("first", "message.created", m))
+	saved, err := os.ReadFile(f.opts.LedgerPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, marker := range []string{m.Text, m.Attachment[0].ContentName, m.Attachment[0].DriveDataRef.DriveFileId} {
+		if bytes.Contains(saved, []byte(marker)) {
+			t.Fatal("committed own message content remains in the state file")
+		}
+	}
+	l, err := ledger.Load(f.opts.LedgerPath, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	c, state := l.Changes[m.Name], l.Messages[m.Name]
+	if c == nil || c.Message != m.Name || c.Status != "committed" || c.Reason != "own" || c.Event != "" || c.ProvenanceFramed {
+		t.Fatal("expected a committed own change without a stored turn")
+	}
+	if state == nil || !state.Mine || state.Thread != m.Thread.Name || state.Revision.Format(time.RFC3339Nano) != m.CreateTime {
+		t.Fatal("lost own message metadata")
+	}
+	f.opts.Ledger = l
+	f.p, err = New(f.opts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	before := *c
+	handle(t, f, event("redelivery", "message.created", m))
+	if len(f.gc.Inbound()) != 0 || len(l.Changes) != 1 || !reflect.DeepEqual(l.Changes[m.Name], &before) {
+		t.Fatal("own message woke a session or changed on redelivery")
+	}
+}
+
+func TestOtherSenderKeepsStoredTurn(t *testing.T) {
+	f := setup(t)
+	m := message()
+	m.Attachment = []*api.Attachment{{Name: messageName + "/attachments/doc", ContentName: "doc", Source: "DRIVE_FILE", DriveDataRef: &api.DriveDataRef{DriveFileId: "doc-id"}}}
+	handle(t, f, event("other", "message.created", m))
+	l, err := ledger.Load(f.opts.LedgerPath, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var w wire.InboundMessage
+	c := l.Changes[m.Name]
+	if c == nil || !c.ProvenanceFramed || json.Unmarshal([]byte(c.Event), &w) != nil ||
+		!strings.HasPrefix(w.Text, framed(m.Text)) || len(w.Attachments) != 1 || !reflect.DeepEqual(f.gc.Inbound(), []wire.InboundMessage{w}) {
+		t.Fatal("expected the full delivered turn in the state file")
+	}
+}
+
 func TestWakePolicyMappingAndDedup(t *testing.T) {
 	for _, tc := range []struct {
 		name, kind, wake  string
@@ -479,8 +535,12 @@ func TestReceiptUncertaintyIsNeverReposted(t *testing.T) {
 			handle(t, f, ev)
 			ev.PubSubID = "again"
 			handle(t, f, ev)
-			if f.l.Unresolved[messageName] == nil || f.l.Changes[messageName].Status != "unresolved" || len(f.gc.Inbound()) != 1 {
-				t.Fatalf("uncertainty: %+v", f.l.Changes[messageName])
+			want := "unresolved"
+			if state == "pending_conclusion" {
+				want = "pending" // held: gc has it queued (queued_test.go)
+			}
+			if c := f.l.Changes[messageName]; c.Status != want || (f.l.Unresolved[messageName] != nil) != (want == "unresolved") || len(f.gc.Inbound()) != 1 {
+				t.Fatalf("uncertainty: %+v", c)
 			}
 		})
 	}
@@ -542,8 +602,8 @@ func TestLostResponseAndInterruptedIntent(t *testing.T) {
 	ev := event("p", "message.created", message())
 	handle(t, f, ev)
 	handle(t, f, ev)
-	if calls.Load() != 1 || f.l.Unresolved[messageName] == nil {
-		t.Fatal("lost response was not held")
+	if c := f.l.Changes[messageName]; calls.Load() != 1 || c.Status != "intent" || c.UnansweredAt.IsZero() {
+		t.Fatalf("lost response was not held in doubt: %d calls, %s %q", calls.Load(), c.Status, c.Reason)
 	}
 
 	f = setup(t)
@@ -571,8 +631,8 @@ func TestLostResponseAndInterruptedIntent(t *testing.T) {
 		t.Fatal(err)
 	}
 	handle(t, f, ev)
-	if len(f.gc.Inbound()) != 1 || f.l.Unresolved[messageName] == nil {
-		t.Fatal("interrupted POST must remain unresolved")
+	if c := f.l.Changes[messageName]; len(f.gc.Inbound()) != 1 || c.Status != "intent" || c.UnansweredAt.IsZero() {
+		t.Fatalf("interrupted POST must stay in doubt: %d POSTs, %s %q", len(f.gc.Inbound()), c.Status, c.Reason)
 	}
 }
 
@@ -786,8 +846,8 @@ func TestCancellationDuringPOSTAndWaitingPoll(t *testing.T) {
 	case <-time.After(time.Second):
 		t.Fatal("Handle did not cancel promptly")
 	}
-	if f.l.Unresolved[messageName] == nil {
-		t.Fatal("canceled in-flight POST not retained")
+	if c := f.l.Changes[messageName]; c.Status != "intent" || c.UnansweredAt.IsZero() {
+		t.Fatalf("canceled in-flight POST not kept in doubt: %s %q", c.Status, c.Reason)
 	}
 }
 
@@ -878,8 +938,9 @@ func TestMalformedDeliveryAndReceiptLookupFailure(t *testing.T) {
 				t.Fatal(err)
 			}
 			handle(t, f, event("malformed-response", "message.created", message()))
-			if f.l.Unresolved[messageName] == nil {
-				t.Fatal("malformed response did not retain uncertainty")
+			// An answer nobody can read is no answer.
+			if c := f.l.Changes[messageName]; c.UnansweredAt.IsZero() != (response != `{broken`) || (f.l.Unresolved[messageName] == nil) != (response == `{broken`) {
+				t.Fatalf("malformed response did not retain uncertainty: %s %q", c.Status, c.Reason)
 			}
 		})
 	}

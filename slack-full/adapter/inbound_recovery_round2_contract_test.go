@@ -1038,15 +1038,15 @@ func TestRound2DeadReactionPiggybackCompletionSurvivesRestart(t *testing.T) {
 				if err := r.hold(p, pending, false); err != nil {
 					t.Fatal(err)
 				}
-				r.poll = func(context.Context, string) (receiptPollState, deliveryReceipt, error) {
-					return receiptPollPending, pending, nil
-				}
-				now = now.Add(r.bound)
-				r.tick(false)
-				if r.state.Entries["C1|100.1"].DeadLetteredAt.IsZero() {
-					t.Fatal("fixture did not reach dead-letter history")
-				}
+				// A fresh piggyback on a prior dead letter can still return to
+				// the buffer. An expired pending receipt now stops for good.
 				retired := r.state.Entries["C1|100.1"]
+				retired.DeadLetteredAt = now.Add(-time.Minute)
+				retired.HeldAt = retired.DeadLetteredAt.Add(-r.bound)
+				r.put("C1|100.1", retired)
+				if err := r.writeDead(retired, time.Time{}); err != nil {
+					t.Fatal(err)
+				}
 				r.poll = func(context.Context, string) (receiptPollState, deliveryReceipt, error) {
 					return receiptPollConcluded, recoveryReceipt("old-pending", "s1", false), nil
 				}
@@ -1867,21 +1867,26 @@ func TestRound2AcknowledgementRemainsResponsiveDuringRecovery(t *testing.T) {
 				return receiptPollConcluded, recoveryReceipt("inflight", "s1", false), nil
 			}
 			go func() { r.tick(false); close(tickDone) }()
-			<-entered
-			response, requestDone := httptest.NewRecorder(), make(chan struct{})
-			go func() {
-				body := fmt.Sprintf(`{"conversation_id":%q,"acknowledge":%q}`, channel, ts)
-				r.handleRedrive(response, httptest.NewRequest(http.MethodPost, "/internal/inbound/redrive", strings.NewReader(body)))
-				close(requestDone)
-			}()
-			select {
-			case <-requestDone:
-			case <-time.After(2 * time.Second):
-				close(release)
-				<-tickDone
-				<-requestDone
-				t.Fatal("acknowledgement waited behind recovery I/O")
+			wait := func(done <-chan struct{}, failure string) {
+				t.Helper()
+				select {
+				case <-done:
+				case <-time.After(2 * time.Second):
+					t.Fatal(failure)
+				}
 			}
+			wait(entered, "recovery did not enter I/O within 2s")
+			// The response and its durable write must finish before we
+			// release recovery I/O, even for an unrelated line.
+			response := httptest.NewRecorder()
+			body := fmt.Sprintf(`{"conversation_id":%q,"acknowledge":%q}`, channel, ts)
+			req := httptest.NewRequest(http.MethodPost, "/internal/inbound/redrive", strings.NewReader(body))
+			ackDone := make(chan struct{})
+			go func() {
+				defer close(ackDone)
+				r.handleRedrive(response, req)
+			}()
+			wait(ackDone, "acknowledgement blocked behind recovery I/O for 2s")
 			if response.Code != http.StatusOK || !strings.Contains(response.Body.String(), `"acknowledged":1`) {
 				t.Fatal(response.Body.String())
 			}
@@ -1891,7 +1896,7 @@ func TestRound2AcknowledgementRemainsResponsiveDuringRecovery(t *testing.T) {
 				t.Fatalf("response preceded durable acknowledgement: %v", err)
 			}
 			close(release)
-			<-tickDone
+			wait(tickDone, "recovery did not finish within 2s of release")
 			e := r.state.Entries[key]
 			if e.AcknowledgedAt.IsZero() || (phase == "delivered-post" && e.DeliveredAt.IsZero()) || (phase == "pending-post" && e.PendingReceiptID != "new-pending") {
 				t.Fatalf("in-flight outcome overwrote acknowledgement or receipt: %+v", e)
@@ -1919,7 +1924,9 @@ func TestRound2RedriveRemainsResponsiveDuringInflightRetry(t *testing.T) {
 			r, now := round2Recovery(t)
 			round2Hold(t, r, "100.1")
 			e := r.state.Entries["C1|100.1"]
-			e.DeadLetteredAt = *now
+			// Cross the replay age limit while the new receipt is still
+			// within its own hold bound.
+			e.DeadLetteredAt = now.Add(-r.replayMaxAge + time.Minute)
 			e.NextAttemptAt = time.Time{}
 			r.put("C1|100.1", e)
 			entered, release, tickDone := make(chan struct{}), make(chan struct{}), make(chan struct{})
@@ -1984,7 +1991,7 @@ func TestRound2RedriveRemainsResponsiveDuringInflightRetry(t *testing.T) {
 			if pending && (!stored.PendingReceipt || stored.PendingReceiptID != "inflight") {
 				t.Fatal("new queue intent replaced its in-flight receipt")
 			}
-			*now = now.Add(48 * time.Hour)
+			*now = now.Add(2 * time.Minute)
 			restarted.now = func() time.Time { return *now }
 			restarted.poll = func(context.Context, string) (receiptPollState, deliveryReceipt, error) {
 				return receiptPollConcluded, recoveryReceipt("inflight", "s1", false), nil

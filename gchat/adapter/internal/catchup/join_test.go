@@ -416,8 +416,14 @@ func TestTemporaryMembershipErrorsLeaveFreezeAtomic(t *testing.T) {
 			if err := f.r.Freeze(t.Context(), frozen); err == nil {
 				t.Fatal("transient failure accepted")
 			}
-			if len(f.opts.Ledger.Spaces) != 0 || !f.opts.Ledger.LastSpaceList.IsZero() || f.logs.Len() != 0 {
+			if len(f.opts.Ledger.Spaces) != 0 || !f.opts.Ledger.LastSpaceList.IsZero() {
 				t.Fatal("failed Freeze published state")
+			}
+			// Refusal diagnostics may precede the failed refresh, but no discovery may be announced.
+			for line := range strings.Lines(f.logs.String()) {
+				if !strings.Contains(line, `msg="membership read failed"`) {
+					t.Fatalf("unexpected log before Freeze committed: %s", line)
+				}
 			}
 			delete(f.google.MembershipErrors, "spaces/other/members/123")
 			f.freeze(t)

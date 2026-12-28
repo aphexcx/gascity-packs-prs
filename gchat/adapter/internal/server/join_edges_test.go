@@ -291,8 +291,9 @@ func TestJoinAmbiguousWritesNeverClaimNothingChanged(t *testing.T) {
 }
 
 // Pin the approved privacy boundary through both normal message paths: join
-// records contain only a code digest, while ordinary message retention stays
-// unchanged. Approval codes are one-time, room-bound and owner-bound.
+// records contain only a code digest, and so does the finished send that asked
+// the owner, while the owner's own message is kept as any inbound message is.
+// Approval codes are one-time, room-bound and owner-bound.
 func TestJoinWorkflowKeepsCodesOutOfJoinRecords(t *testing.T) {
 	f := setupJoin(t)
 	code := f.request(t, "spaces/room")
@@ -317,15 +318,13 @@ func TestJoinWorkflowKeepsCodesOutOfJoinRecords(t *testing.T) {
 	defer f.mu.Unlock()
 	b, _ := json.Marshal(f.l)
 	doc := decode[map[string]json.RawMessage](t, b)
-	for _, field := range []string{"join_requests", "join_attempts"} {
+	for _, field := range []string{"join_requests", "join_attempts", "sends"} {
 		if bytes.Contains(doc[field], []byte(code)) {
 			t.Fatalf("%s contains plaintext code", field)
 		}
 	}
-	for _, field := range []string{"sends", "changes"} {
-		if !bytes.Contains(doc[field], []byte(code)) {
-			t.Fatalf("existing %s message retention changed", field)
-		}
+	if !bytes.Contains(doc["changes"], []byte(code)) {
+		t.Fatal("inbound message retention changed")
 	}
 	if strings.Contains(f.logs.String(), code) {
 		t.Fatal("approval code reached command logs")

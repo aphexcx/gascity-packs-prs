@@ -1,0 +1,19 @@
+# A second Google Chat account for a city that runs the gchat pack. It adds one
+# service, which runs the adapter of the gchat pack beside this folder from its
+# own folder, .gc/services/gchat-2. Import both packs at the same commit.
+# "A second account" in gchat/README.md has the steps.
+[pack]
+name = "gchat-2"
+version = "0.1.0"
+schema = 2
+
+[[service]]
+name = "gchat-2"
+kind = "proxy_process"
+
+[service.publication]
+visibility = "private"
+
+[service.process]
+command = ["../gchat/adapter/run.sh"]
+health_path = "/healthz"

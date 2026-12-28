@@ -1,0 +1,11 @@
+Base c486716d, test files unchanged; go test -overlay adds only a dump of the
+violating file to assertZeroMessageText (a local probe, not committed).
+Command: GOMAXPROCS=4 go test -overlay=<probe overlay> -count=20 -run '^TestAckedDeliveryScenario4AdapterSIGKILLRestart$' .
+Result: 1 of 20 failed.
+
+--- FAIL: TestAckedDeliveryScenario4AdapterSIGKILLRestart (1.32s)
+    acked_delivery_test.go:711: zero-text violation: <tmp>/TestAckedDeliveryScenario4AdapterSIGKILLRestart80191305/001/.gc/slack/acked-delivery/.acked-1492655768 contains message text marker "SECRET_MARKER_S4_INFLIGHT"
+    acked_delivery_test.go:711: zero-text violation: <tmp>/TestAckedDeliveryScenario4AdapterSIGKILLRestart80191305/001/.gc/slack/acked-delivery/.acked-1492655768 contains message text marker "SECRET_MARKER_S4_PENDING"
+FAIL
+FAIL	github.com/sjarmak/gc-slack-adapter	76.133s
+FAIL

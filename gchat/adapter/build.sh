@@ -12,4 +12,6 @@ if [ -z "$version" ]; then
     printf '%s\n' 'ERROR: missing version in gchat/pack.toml' >&2
     exit 1
 fi
-"$go_bin" build -ldflags "-X main.Version=$version" -o gc-gchat-adapter ./cmd/gc-gchat-adapter
+# Two services of one city can find the binary missing and build at once.
+"$go_bin" build -ldflags "-X main.Version=$version" -o "gc-gchat-adapter.new.$$" ./cmd/gc-gchat-adapter
+mv -f "gc-gchat-adapter.new.$$" gc-gchat-adapter

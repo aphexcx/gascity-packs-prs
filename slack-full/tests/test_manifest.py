@@ -89,6 +89,7 @@ def test_manifest_declares_bot_scopes(manifest: dict) -> None:
         "groups:read",
         "im:history",
         "mpim:history",
+        "mpim:write",  # open-group uses conversations.open with multiple people
         # human-reaction visibility (gp-by3): required by the
         # reaction_added / reaction_removed event subscriptions
         "reactions:read",
@@ -102,8 +103,7 @@ def test_manifest_declares_bot_scopes(manifest: dict) -> None:
     # it (DMs flow through im:history events). Guard against re-adding
     # an over-broad scope without a justifying call site.
     assert "im:read" not in scopes, (
-        "im:read is over-broad — adapter has no im.list / conversations.open "
-        "call site. Remove it or open a bead documenting the planned use."
+        "im:read is over-broad — open-group needs only mpim:write to open a group."
     )
 
 
@@ -179,16 +179,16 @@ def test_agent_manifest_has_bot_user(agent_manifest: dict) -> None:
 
 
 def test_agent_manifest_scopes_are_dm_phase_minimal(agent_manifest: dict) -> None:
-    # Phase 4 (per-agent DMs) + Phase 4b (group DMs) widen the agent app's scopes
-    # exactly to the direct-message-actor set (specs §Wire/manifest changes):
-    # chat:write (outbound sender) + im:history (DM hydration) + mpim:history
-    # (group-DM hydration + membership probe) + reactions:write (the ack actor is
-    # the agent app itself). Nothing beyond these four is justified — the
-    # switchboard stays the single room-admission owner.
+    # Phase 4 (per-agent DMs), Phase 4b (group DMs), and gp-bs9bt (own-app file
+    # uploads) declare chat:write (outbound sender) + files:write (own-app
+    # uploads) + im:history (DM hydration) + mpim:history (group-DM hydration +
+    # membership probe) + reactions:write (the ack actor is the agent app
+    # itself). Nothing beyond these five is justified — the switchboard stays
+    # the single room-admission owner.
     scopes = agent_manifest.get("oauth_config", {}).get("scopes", {}).get("bot")
-    assert scopes == ["chat:write", "im:history", "mpim:history", "reactions:write"], (
-        "agent app must declare exactly [chat:write, im:history, mpim:history, "
-        f"reactions:write], got {scopes!r}"
+    assert scopes == ["chat:write", "files:write", "im:history", "mpim:history", "reactions:write"], (
+        "agent app must declare exactly [chat:write, files:write, im:history, "
+        f"mpim:history, reactions:write], got {scopes!r}"
     )
     assert scopes == sorted(scopes) and len(scopes) == len(set(scopes))
 

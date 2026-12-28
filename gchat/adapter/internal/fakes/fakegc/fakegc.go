@@ -41,6 +41,17 @@ type Server struct {
 	// synchronized updates while clients are running.
 	Bindings       map[wire.Conversation]string
 	FailTranscript bool
+	// Seats names the agent bound to each conversation ID, as
+	// GET extmsg/bindings answers it. A conversation without one is unbound.
+	Seats map[string]string
+	// SessionLogs is each session's own log, oldest entry first, as
+	// GET session/{id}/transcript?format=raw answers it. A handoff replaces the
+	// slice. gc answers an empty raw log for a session whose log it cannot
+	// find, too. A session that is not in the map answers 404. Running is what
+	// GET session/{id} says of it. LogReads counts the reads.
+	SessionLogs map[string][]json.RawMessage
+	Running     map[string]bool
+	LogReads    int
 	// CityNotRunning models the supervisor serving before its city starts.
 	CityNotRunning bool
 	Now            func() time.Time
@@ -55,6 +66,7 @@ type Server struct {
 	published     []wire.PublishRequest
 	transcripts   map[string]*transcriptEntry
 	dedup         map[string]wire.InboundResponse
+	recorded      map[string]bool
 	receiptKeys   map[string]string
 	receiptCities map[string]string
 	concludedAt   map[string]time.Time
@@ -64,7 +76,7 @@ func New(t testing.TB) *Server {
 	t.Helper()
 	s := &Server{Now: time.Now, Receipts: map[string]wire.ReceiptResponse{},
 		Bindings:      map[wire.Conversation]string{},
-		registrations: map[string]wire.Registration{}, dedup: map[string]wire.InboundResponse{},
+		registrations: map[string]wire.Registration{}, dedup: map[string]wire.InboundResponse{}, recorded: map[string]bool{},
 		receiptKeys: map[string]string{}, receiptCities: map[string]string{}, concludedAt: map[string]time.Time{},
 		transcripts: map[string]*transcriptEntry{}, client: &http.Client{Timeout: 30 * time.Second}}
 	s.http = httptest.NewServer(http.HandlerFunc(s.serve))
@@ -213,6 +225,17 @@ func decode(w http.ResponseWriter, r *http.Request, value any) bool {
 	return true
 }
 
+// inboundAnswer is gc's whole answer to a POST: the routing result, untagged,
+// beside the delivery. Duplicate says that gc's transcript already had the
+// message, which a restart of gc does not change. gc answers a repeat of a
+// message it has delivered with no_route, and only these two fields tell that
+// from a conversation nobody is bound to.
+type inboundAnswer struct {
+	wire.InboundResponse
+	TargetAgentName string
+	Duplicate       bool
+}
+
 // receiptResponse is the HTTP shape; the wire package's value-shaped fixture
 // type remains convenient for SetReceipt, but must not emit empty delivery data.
 type receiptResponse struct {
@@ -232,6 +255,20 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	parts := strings.Split(strings.Trim(r.URL.Path, "/"), "/")
+	if len(parts) >= 5 && parts[0] == "v0" && parts[1] == "city" && parts[3] == "session" && r.Method == http.MethodGet {
+		if len(parts) == 6 && parts[5] == "transcript" {
+			s.sessionLog(w, r, parts[4])
+			return
+		}
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		if _, ok := s.SessionLogs[parts[4]]; !ok || len(parts) != 5 {
+			fail(w, 404, "session not found")
+			return
+		}
+		respond(w, 200, map[string]any{"id": parts[4], "running": s.Running[parts[4]]})
+		return
+	}
 	if len(parts) < 5 || parts[0] != "v0" || parts[1] != "city" || parts[3] != "extmsg" {
 		fail(w, 404, "route not found")
 		return
@@ -310,6 +347,39 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request) {
 	}
 	s.serveExtmsg(w, r, city, path, step)
 }
+
+// sessionLog answers the newest logPage entries, or those before the cursor,
+// as gc pages a log by its compactions.
+func (s *Server) sessionLog(w http.ResponseWriter, r *http.Request, id string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.LogReads++
+	log, ok := s.SessionLogs[id]
+	if !ok {
+		fail(w, 404, "session not found")
+		return
+	}
+	if r.URL.Query().Get("format") != "raw" {
+		// The default format leaves out what a session took in mid-turn.
+		respond(w, 200, map[string]any{"id": id, "format": "conversation", "turns": []any{}})
+		return
+	}
+	end := len(log)
+	if before := r.URL.Query().Get("before"); before != "" {
+		if _, err := fmt.Sscanf(before, "entry-%d", &end); err != nil || end < 0 || end > len(log) {
+			fail(w, 422, "unknown cursor")
+			return
+		}
+	}
+	start := max(0, end-logPage)
+	page := map[string]any{"has_older_messages": start > 0}
+	if start > 0 {
+		page["truncated_before_message"] = fmt.Sprintf("entry-%d", start)
+	}
+	respond(w, 200, map[string]any{"id": id, "format": "raw", "messages": append([]json.RawMessage{}, log[start:end]...), "pagination": page})
+}
+
+const logPage = 50
 
 // PostStep can reject before claiming, or delay or lose the response after
 // the claim decision. After runs outside the claim lock.
@@ -404,7 +474,7 @@ func (s *Server) serveExtmsg(w http.ResponseWriter, r *http.Request, city, path 
 				s.receiptCities[id] = city
 				s.concludedAt[id] = s.now()
 			}
-			respond(w, 200, previous)
+			respond(w, 200, inboundAnswer{previous, s.target(message.Conversation), true})
 			return
 		}
 		if s.fanouts == nil {
@@ -438,7 +508,24 @@ func (s *Server) serveExtmsg(w http.ResponseWriter, r *http.Request, city, path 
 			s.concludedAt[id] = s.now()
 		}
 		s.dedup[key] = response
-		respond(w, 200, response)
+		if answer.Status == "no_route" {
+			respond(w, 200, inboundAnswer{InboundResponse: response})
+			return
+		}
+		repeated := s.recorded[key]
+		s.recorded[key] = true
+		respond(w, 200, inboundAnswer{response, s.target(message.Conversation), repeated})
+	case path == "bindings" && r.Method == http.MethodGet:
+		q := r.URL.Query()
+		if q.Get("scope_id") != city || q.Get("provider") == "" || q.Get("account_id") == "" || q.Get("kind") == "" || q.Get("conversation_id") == "" {
+			fail(w, 400, "use session_id or conversation query fields, exclusively")
+			return
+		}
+		items := []map[string]any{}
+		if seat := s.Seats[q.Get("conversation_id")]; seat != "" {
+			items = append(items, map[string]any{"AgentName": seat, "SessionID": "", "SessionName": "", "Status": "active"})
+		}
+		respond(w, 200, map[string]any{"items": items, "total": len(items)})
 	case strings.HasPrefix(path, "inbound/receipts/") && r.Method == http.MethodGet:
 		id := strings.TrimPrefix(path, "inbound/receipts/")
 		receipt, ok := s.Receipts[id]
@@ -455,6 +542,15 @@ func (s *Server) serveExtmsg(w http.ResponseWriter, r *http.Request, city, path 
 	default:
 		fail(w, 404, "route not found")
 	}
+}
+
+// target names the agent a conversation is routed to: its seat, or the city's
+// default route.
+func (s *Server) target(c wire.Conversation) string {
+	if seat := s.Seats[c.ConversationID]; seat != "" {
+		return seat
+	}
+	return "example-agent"
 }
 
 func registrationKey(city, provider, account string) string {

@@ -8,6 +8,7 @@ import (
 	"log"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -62,6 +63,9 @@ func (j *inboundJournal) recordSessionAct(act ingestionSessionAct) {
 	}
 	if err := j.append(inboundJournalRecord{Phase: act.Kind, Channel: act.Channel, MessageTS: act.MessageTS, ThreadTS: act.ThreadTS, SessionAct: &act}); err != nil {
 		log.Printf("ingestion observer: persist %s act: %v", act.Kind, err)
+	}
+	if j.onSessionAct != nil {
+		j.onSessionAct(act)
 	}
 }
 
@@ -146,12 +150,16 @@ func ingestionMessageWindows(r inboundJournalRecord) []injectionWindow {
 // Coalesced messages share the receipt's saved send interval, but each needs
 // its own qualifying act. A partial cache hit must still scan the durable
 // journal on overflow; the returned missing members are only a mail snapshot.
-func (j *inboundJournal) sessionActProof(r inboundJournalRecord) (*ingestionEvidence, []injectionWindow, error) {
+// only can leave acts out; it lets no other act count.
+func (j *inboundJournal) sessionActProof(r inboundJournalRecord, only ...func(ingestionSessionAct) bool) (*ingestionEvidence, []injectionWindow, error) {
 	j.mu.Lock()
 	defer j.mu.Unlock()
 	members := ingestionMessageWindows(r)
 	proofs := make([]*ingestionEvidence, len(members))
 	consider := func(act ingestionSessionAct) {
+		if slices.ContainsFunc(only, func(counts func(ingestionSessionAct) bool) bool { return !counts(act) }) {
+			return
+		}
 		for i, member := range members {
 			message := r
 			message.MessageTS, message.ThreadTS = member.MessageTS, member.ThreadTS

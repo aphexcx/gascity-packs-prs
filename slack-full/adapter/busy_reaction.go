@@ -276,7 +276,11 @@ type busyDisplaced struct {
 // superseded marks so their reactions can be cleaned up.
 func (r *busyReactionRegistry) mark(channel, threadKey, messageTS string) chan struct{} {
 	addDone := make(chan struct{})
-	r.markWithDone(channel, threadKey, messageTS, addDone)
+	if r != nil {
+		r.mu.Lock()
+		defer r.mu.Unlock()
+		r.markWithDoneLocked(channel, threadKey, messageTS, addDone)
+	}
 	return addDone
 }
 
@@ -299,6 +303,24 @@ func (r *busyReactionRegistry) mark(channel, threadKey, messageTS string) chan s
 // fails, the caller restores them via cancelBoth instead (codex r5).
 // Deduplicated by message ts and never includes messageTS itself.
 func (r *busyReactionRegistry) markBoth(channel, threadTS, messageTS string) (addDone chan struct{}, superseded []busyDisplaced) {
+	return r.markThread(channel, threadTS, messageTS, false)
+}
+
+// Recovery may finish after a newer targeted reply. Check the current
+// thread and write both keys under the same lock as live marks.
+func (r *busyReactionRegistry) markThread(channel, threadTS, messageTS string, restoring bool) (addDone chan struct{}, superseded []busyDisplaced) {
+	if r == nil {
+		return make(chan struct{}), nil
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	rootKey := busyThreadKey(threadTS, messageTS)
+	if restoring {
+		r.sweepLocked(r.clock())
+		if current, ok := r.entries[busyReactionKey{channel: channel, threadKey: rootKey}]; ok && compareSlackTS(current.messageTS, messageTS) > 0 {
+			return nil, nil
+		}
+	}
 	addDone = make(chan struct{})
 	seen := map[string]bool{messageTS: true}
 	collect := func(key string, old busyTaken, ok bool) {
@@ -307,19 +329,18 @@ func (r *busyReactionRegistry) markBoth(channel, threadTS, messageTS string) (ad
 			superseded = append(superseded, busyDisplaced{threadKey: key, mark: old})
 		}
 	}
-	rootKey := busyThreadKey(threadTS, messageTS)
-	for _, old := range r.markWithDone(channel, rootKey, messageTS, addDone) {
+	for _, old := range r.markWithDoneLocked(channel, rootKey, messageTS, addDone) {
 		collect(rootKey, old, true)
 	}
 	if threadTS != "" && threadTS != messageTS {
-		for _, old := range r.markWithDone(channel, messageTS, messageTS, addDone) {
+		for _, old := range r.markWithDoneLocked(channel, messageTS, messageTS, addDone) {
 			collect(messageTS, old, true)
 		}
 	}
 	return addDone, superseded
 }
 
-// markWithDone is the mark implementation with a caller-supplied
+// markWithDoneLocked is the mark implementation with a caller-supplied
 // addDone, letting markBoth share one channel across its two entries.
 // Returns every displaced pending reaction — the previous mark (when
 // its reaction sits on a DIFFERENT message) plus any stale ancestors
@@ -329,12 +350,10 @@ func (r *busyReactionRegistry) markBoth(channel, threadTS, messageTS string) (ad
 // reactions.add may still be in flight and could land after a remove
 // that only waited for the newer add — and keeps the previous entry's
 // stale ancestors.
-func (r *busyReactionRegistry) markWithDone(channel, threadKey, messageTS string, addDone chan struct{}) (displaced []busyTaken) {
+func (r *busyReactionRegistry) markWithDoneLocked(channel, threadKey, messageTS string, addDone chan struct{}) (displaced []busyTaken) {
 	if r == nil || channel == "" || threadKey == "" || messageTS == "" {
 		return nil
 	}
-	r.mu.Lock()
-	defer r.mu.Unlock()
 	now := r.clock()
 	r.sweepLocked(now)
 	key := busyReactionKey{channel: channel, threadKey: threadKey}

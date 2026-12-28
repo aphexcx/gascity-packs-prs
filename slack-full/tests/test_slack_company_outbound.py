@@ -1,7 +1,7 @@
 """Tests for the slack-pack company-rooms outbound surface (company rooms 2b).
 
-Hermetic: no network, no real Slack. The single provider seam
-(``_slack_web_post``) is monkeypatched, receipt/intent/delegation state lives
+Hermetic: no network, no real Slack. Slack reads and posts are
+monkeypatched, receipt/intent/delegation state lives
 under ``tmp_path``, and the retry sleep is stubbed. Covers the sanitizer
 fixture parity, the record parsers against the golden fixtures, the token
 loader's permission/symlink refusal, the intent lifecycle + receipt-based
@@ -12,12 +12,16 @@ policy, the ``delegate``/``--cancel`` verbs, and pruning.
 
 from __future__ import annotations
 
+import argparse
 import hashlib
+import io
 import json
 import multiprocessing
 import os
 import pathlib
 import sys
+import urllib.error
+import urllib.request
 from datetime import datetime, timezone
 
 import pytest
@@ -263,7 +267,7 @@ def _mock_ok(captured: list, ts_values=None):
 
 
 @pytest.fixture
-def env(monkeypatch: pytest.MonkeyPatch, tmp_path: pathlib.Path):
+def env(monkeypatch: pytest.MonkeyPatch, tmp_path: pathlib.Path, adapter_handles):
     mod = _mod()
     _write_registries(tmp_path)
     _write_secret(mod, "ollie")
@@ -315,17 +319,10 @@ def test_token_loader_missing_agent(env) -> None:
 # 4. postMessage retry policy + composition.
 # --------------------------------------------------------------------------
 
-def test_escaping_only_target_mention_live(env) -> None:
-    text = env.compose_delegation_text("U0AAAAAA2", "@channel @here #general <!channel> & <b>")
-    assert text.startswith("<@U0AAAAAA2> ")
-    assert "<!channel>" not in text  # escaped
-    assert "&lt;!channel&gt;" in text
-    assert "&amp;" in text
-    assert "&lt;b&gt;" in text
-    # Inert address tokens survive as literal text (no parsing enabled).
-    assert "@channel @here #general" in text
-    # Exactly one live entity: the service-built mention.
-    assert text.count("<@") == 1
+def test_service_mention_leads_the_body_as_written(env) -> None:
+    body = "@channel #general <!channel> & <b> <@U12345678>"
+    for composer in (env.compose_delegation_text, env.compose_result_text):
+        assert composer("U0AAAAAA2", body) == f"<@U0AAAAAA2> {body}"
 
 
 def test_post_message_success(env) -> None:
@@ -823,6 +820,9 @@ def test_compose_rejects_hostile_bot_user_id(env) -> None:
     assert "member id" in str(exc.value)
     with pytest.raises(env.OutboundError):
         env.compose_result_text("U0><https://evil.example|click", "hi")
+    for composer in (env.compose_delegation_text, env.compose_result_text):
+        with pytest.raises(env.OutboundError):
+            composer("U0AAAAAA2\n", "hi")  # "$" alone allows a last newline
     # A well-formed id still composes to exactly one live mention.
     text = env.compose_delegation_text("U0AAAAAA2", "hi")
     assert text.startswith("<@U0AAAAAA2> ") and text.count("<@") == 1
@@ -1060,10 +1060,149 @@ def test_dm_reply_posts_with_owner_token(env, tmp_path) -> None:
     assert p["channel"] == "D0HUMANOLLIE"
     # Top-level DM message (root == ts): the reply posts flat, in-channel.
     assert "thread_ts" not in p
-    assert p["text"] == "hi human"  # escaped, no live mention
+    assert p["text"] == "hi human"
     assert "<@" not in p["text"]
     assert p["metadata"]["event_type"] == "gc_dm_reply"
     assert p["metadata"]["event_payload"]["nonce"] == result["nonce"]
+
+
+def _posted_text(env, tmp_path, route, body):
+    """The text one company post of ``body`` hands to Slack."""
+    captured = []
+    env._slack_web_post = _mock_ok(captured)
+    if route == "room":
+        _write_turn(env, "ollie-main")
+        env.post_company_root_reply(body=body, origin_ts="", session_name="ollie-main")
+    elif route == "synthesis":
+        _write_turn(env, "ollie-main", kind="peer_result", delegation_key="dg-gone.json")
+        env.post_peer_synthesis(body=body, origin_ts="", session_name="ollie-main")
+    elif route == "delegation":
+        _write_turn(env, "ollie-main")
+        env.run_delegate(to="riley", body=body, origin_ts="", session_name="ollie-main")
+    elif route == "result":
+        _write_peer_delegation(env, "riley-main", ts="1700000000.000500",
+                               nonce="gcs-presult0000000000")
+        env.post_peer_result(body=body, origin_ts="", session_name="riley-main")
+    else:
+        _write_dm_bindings(tmp_path)
+        writer = _write_dm_turn if route == "dm" else _write_mpim_turn
+        writer(env, "ollie-dm")
+        post = env.post_company_dm_reply if route == "dm" else env.post_company_mpim_reply
+        post(body=body, origin_ts="", session_name="ollie-dm")
+    [request] = captured
+    return request["payload"]["text"]
+
+
+# Every company post, with the mention the service itself puts first.
+COMPANY_POSTS = {
+    "room": "", "synthesis": "", "dm": "", "mpim": "",
+    "delegation": "<@U0AAAAAA2> ", "result": "<@U0AAAAAA1> ",
+}
+
+# People, agents of this city and of another, links, ampersands, entities the
+# seat typed itself, quotes, broadcasts, a user group, a date, plain @ and #
+# words, and a tag that never closes.
+SEAT_BODY = (
+    "<@U12345678> <@W12345678|reader> <@U0AAAAAA2> <@UOTHERCITY|peer>\n"
+    "<https://example.com/?a=1&b=2|this thread> & R&D &amp; &lt;kept&gt;\n"
+    "> quoted <b>line</b>\n"
+    "<!channel> <!here> <!everyone> <!group> <!subteam^S123|@team>\n"
+    "<!date^1700000000^{date}|today> #general @here <@U12345678"
+)
+
+
+@pytest.mark.parametrize("route", COMPANY_POSTS)
+def test_company_post_tags_a_person(env, tmp_path, route):
+    body = "<@U12345678> done"
+    assert _posted_text(env, tmp_path, route, body) == COMPANY_POSTS[route] + body
+
+
+@pytest.mark.parametrize("route", COMPANY_POSTS)
+def test_company_post_is_sent_as_written(env, tmp_path, route):
+    assert _posted_text(env, tmp_path, route, SEAT_BODY) == COMPANY_POSTS[route] + SEAT_BODY
+
+
+@pytest.mark.parametrize("raw", [False, True])
+@pytest.mark.parametrize("route", COMPANY_POSTS)
+def test_company_post_matches_publish_to_channel(
+        env, tmp_path, monkeypatch, adapter_handles, route, raw):
+    """The same body reaches Slack the same, but for the service's own mention."""
+    import slack_chat_publish_to_channel as publish
+
+    handles, _ = adapter_handles
+    handles.update(casey="<@U0CASEY00>", oncall="<!subteam^S0ONCALL>")
+    body = SEAT_BODY + "\n@casey, @oncall and a@casey.example: ~$5k to ~$6k"
+    monkeypatch.setenv("GC_SESSION_ID", "gc-ollie")
+    sent = {}
+    monkeypatch.setattr(publish.common, "publish_to_channel_via_adapter",
+                        lambda **kw: sent.update(kw) or {"delivered": True, "message_id": "1.2"})
+    flags = ["--raw"] if raw else []
+    assert publish.main(["--conversation-id", "C0AAAAAAA", "--body", body, *flags]) == 0
+    # /publish applies the adapter's rewrite to the text it is handed.
+    outside = publish.common._adapter_json(
+        "POST", "/internal/mentions", {"text": sent["text"]})["text"]
+    assert "<@U0CASEY00>, <!subteam^S0ONCALL> and a@casey.example" in outside
+
+    guarded = publish._load_body(argparse.Namespace(body=body, body_file="", raw=raw))
+    assert _posted_text(env, tmp_path, route, guarded) == COMPANY_POSTS[route] + outside
+
+
+def test_company_post_without_an_at_sign_asks_nothing(env, tmp_path, adapter_handles):
+    _, asked = adapter_handles
+    assert _posted_text(env, tmp_path, "room", "plain & simple") == "plain & simple"
+    assert asked == []
+
+
+@pytest.mark.parametrize("base", ["http://127.0.0.1:8776", None])
+def test_company_post_asks_the_adapter_that_publishes(
+        env, tmp_path, monkeypatch, adapter_handles, base):
+    """Another adapter could hold another handle map."""
+    import slack_intake_common as common
+
+    if base:
+        monkeypatch.setenv("SLACK_ADAPTER_PUBLISH_URL", base + "/publish")
+    _, asked = adapter_handles
+    _posted_text(env, tmp_path, "room", "@casey ok")
+    assert asked == [common.adapter_publish_url().removesuffix("/publish") + "/internal/mentions"]
+    assert base is None or asked[0].startswith(base)
+
+
+@pytest.mark.parametrize("answer", [
+    b"", b"null", b"{}", b'{"text": 5}', b"not json", 404, 500,
+    urllib.error.URLError("refused"), TimeoutError(), ConnectionResetError(),
+], ids=repr)
+@pytest.mark.parametrize("route", COMPANY_POSTS)
+def test_company_post_goes_out_when_the_adapter_cannot_answer(
+        env, tmp_path, monkeypatch, capsys, route, answer):
+    """Plain @handles stay plain then; the tags the seat wrote are still live."""
+    def urlopen(req, *, timeout):
+        assert req.full_url.endswith("/internal/mentions")
+        if isinstance(answer, int):
+            raise urllib.error.HTTPError(req.full_url, answer, "no", {}, io.BytesIO(b"no"))
+        if isinstance(answer, Exception):
+            raise answer
+        return io.BytesIO(answer)
+
+    monkeypatch.setattr(urllib.request, "urlopen", urlopen)
+    body = "<@U12345678> and @casey"
+    assert _posted_text(env, tmp_path, route, body) == COMPANY_POSTS[route] + body
+    assert "@handle" in capsys.readouterr().err
+
+
+def test_handle_map_change_does_not_repost(env, tmp_path, adapter_handles):
+    """A post is known by what the seat wrote, not by what a handle stood for."""
+    handles, _ = adapter_handles
+    handles["casey"] = "<@U0CASEY00>"
+    assert _posted_text(env, tmp_path, "dm", "@casey ok") == "<@U0CASEY00> ok"
+    handles["casey"] = "<@U0CASEY99>"
+    env._slack_web_post = lambda *a, **k: pytest.fail("posted twice")
+    again = env.post_company_dm_reply(body="@casey ok", origin_ts="", session_name="ollie-dm")
+    assert again["status"] == "posted"
+
+
+@pytest.mark.parametrize("body", [r"first\nsecond", "first\nsecond"])
+def test_company_reply_preserves_line_break_input(env, tmp_path, body):
+    assert _posted_text(env, tmp_path, "room", body) == body
 
 
 @pytest.mark.parametrize("route", ["room", "dm", "mpim"])
@@ -1104,16 +1243,6 @@ def test_dm_reply_threads_only_when_human_threaded(env, tmp_path) -> None:
     result = env.post_company_dm_reply(body="in thread", origin_ts="", session_name="ollie-dm")
     assert result["status"] == "posted"
     assert captured[0]["payload"]["thread_ts"] == "1700000000.000900"
-
-
-def test_dm_reply_escapes_body(env, tmp_path) -> None:
-    _write_dm_bindings(tmp_path)
-    _write_dm_turn(env, "ollie-dm")
-    captured: list = []
-    env._slack_web_post = _mock_ok(captured, ["1700000000.001000"])
-    env.post_company_dm_reply(body="<@U0AAAAAA2> & <b>", origin_ts="", session_name="ollie-dm")
-    text = captured[0]["payload"]["text"]
-    assert "<@" not in text and "&amp;" in text and "&lt;b&gt;" in text
 
 
 def test_dm_reply_spoof_guard_unbound_session(env, tmp_path) -> None:

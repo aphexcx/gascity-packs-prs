@@ -19,7 +19,9 @@ import (
 const alarmFake = `#!/bin/sh
 set -eu
 cd "$ALARM_FIXTURE"
-if [ "$1" = "--city" ]; then road=local; key=$7; else road=operator; key=$7; fi
+if [ "$1" = "--city" ]; then road=local; else road=operator; fi
+key=; last=
+for arg in "$@"; do if [ "$last" = --dedup ]; then key=$arg; fi; last=$arg; done
 printf '%s\0' "$@" >> "$road.args"
 printf '\0' >> "$road.args"
 mode=$(cat "$road.mode")
@@ -724,7 +726,7 @@ func TestDeadLetterAlarmWords(t *testing.T) {
 				dead = e.HeldAt
 			}
 			lbody := strings.Join([]string{"channel: C1", "thread_ts: 99.1", "message_ts: 100.1", "held_since: " + e.HeldAt.UTC().Format(time.RFC3339), "dead_lettered_at: " + dead.UTC().Format(time.RFC3339), "state: " + row.state, "composer: " + row.composer, "operator: configured", "look: gc slack status", "redrive: gc slack inbound-redrive --conversation-id C1", "only after you have read this message in Slack and answered it yourself (this delivers nothing and closes the alarm): gc slack inbound-redrive --conversation-id C1 --acknowledge 100.1"}, "\n")
-			local := []string{"--city", f.cfg.cityPath, "mail", "send", "mayor", "--dedup", "slack-dead:" + ingestionDigest("C1|100.1"), "--notify", "--json", "-s", "slack: a message did not reach the session", "-m", lbody}
+			local := []string{"--city", f.cfg.cityPath, "mail", "send", "mayor", "--dedup", "dead-letter:C1.jsonl:100.1", "--notify", "--json", "-s", "slack: a message did not reach the session", "-m", lbody}
 			if got := f.one("local"); !slices.Equal(got, local) {
 				t.Error("local arguments or body differ")
 			}
@@ -768,14 +770,13 @@ func TestDeadLetterAlarmWords(t *testing.T) {
 
 func TestDeadLetterAlarmApart(t *testing.T) {
 	f := newAlarmFixture(t, false)
-	f.mode("local", "hang")
-	f.a.limit = 1500 * time.Millisecond
+	f.mode("local", "wait")
 	c := clockCase(t, true)
 	f.cfg.inboundRecovery = c.r
 	f.restart()
-	f.a.limit = 1500 * time.Millisecond
 	key := c.hold("100.1", "s1")
 	c.through(1800)
+	before := len(c.posts[key])
 	polls := 0
 	c.answer = func(e inboundRecoveryEntry) (deliveryReceipt, error) { return clockReceipt("pending", "s1"), nil }
 	c.r.poll = func(context.Context, string) (receiptPollState, deliveryReceipt, error) {
@@ -784,20 +785,20 @@ func TestDeadLetterAlarmApart(t *testing.T) {
 	}
 	done := make(chan struct{})
 	go func() { defer close(done); f.pass() }()
-	defer func() { <-done }()
+	defer func() { alarmWrite(t, filepath.Join(f.dir, "release"), ""); <-done }()
 	f.waitOpen("local", done)
-	// The empty implementation has no open command. A real pass must leave
-	// sufficient time for both the scheduled offer and the receipt poll.
-	c.through(1920)
-	if len(c.posts[key]) == 0 || polls == 0 {
+	// Keep the command open until a new offer and its poll have run.
+	// Only the fixture releases it, regardless of the host's disk speed.
+	for second := 1801; second <= 1920 && polls == 0; second++ {
+		c.tick(second)
+	}
+	if len(c.posts[key]) == before || polls == 0 {
 		t.Error("hold queue missed an offer or a poll")
 	}
-	if f.file("local.args") != "" {
-		select {
-		case <-done:
-			t.Error("hold queue blocked until command ended")
-		default:
-		}
+	select {
+	case <-done:
+		t.Error("alarm command ended before the hold queue progressed")
+	default:
 	}
 }
 

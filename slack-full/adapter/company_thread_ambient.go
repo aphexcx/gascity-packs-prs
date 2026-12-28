@@ -25,13 +25,28 @@ func isCompanyThreadReply(msg CompanyMessage) bool {
 	return tsOK && rootOK && msg.ThreadTS != msg.TS
 }
 
+// isCompanyThreadOrRoot accepts both in-thread messages and root channel posts
+// (where Slack omits thread_ts or sets thread_ts == ts) so an authenticated
+// member agent's own-app root post enrols it for the thread it roots.
+func isCompanyThreadOrRoot(msg CompanyMessage) bool {
+	if _, _, tsOK := splitSlackTS(msg.TS); !tsOK {
+		return false
+	}
+	if msg.ThreadTS == "" {
+		return true
+	}
+	_, _, rootOK := splitSlackTS(msg.ThreadTS)
+	return rootOK
+}
+
 // verifiedThreadParticipant returns the agent identity that may be persisted as
-// participation evidence for this bot-authored turn. Text and raw event identity
-// are never authority: the delivery worker must already have corroborated the
-// author through bots.info, ComputeWakeSet must classify it as a company bot,
-// and the current directory must declare it a member of this exact room.
+// participation evidence for this bot-authored turn (root or in-thread). Text
+// and raw event identity are never authority: the delivery worker must already
+// have corroborated the author through bots.info, ComputeWakeSet must classify
+// it as a company bot, and the current directory must declare it a member of
+// this exact room.
 func verifiedThreadParticipant(dir *CompanyDirectory, room *CompanyRoom, msg CompanyMessage, decision RouteDecision, author *CompanyAgent) string {
-	if dir == nil || room == nil || author == nil || decision.Author != AuthorCompanyBot || !isCompanyThreadReply(msg) {
+	if dir == nil || room == nil || author == nil || decision.Author != AuthorCompanyBot || !isCompanyThreadOrRoot(msg) {
 		return ""
 	}
 	if !dir.IsMember(room, author.Name) {
@@ -203,9 +218,10 @@ func (g *companyGateway) pruneThreadParticipants(now time.Time) {
 // threadParticipantFromReceipt validates the durable tuple before it enters the
 // derived index. Room membership and agent existence are deliberately checked
 // later against the current directory snapshot; this layer validates only the
-// receipt-owned fields and excludes DMs, roots, and malformed Slack timestamps.
+// receipt-owned fields and excludes DMs and malformed Slack timestamps. Both
+// root posts (ThreadRootTS == Origin.TS) and in-thread replies qualify.
 func threadParticipantFromReceipt(r *IngressReceipt) (threadParticipantKey, threadParticipantEvent, bool) {
-	if r == nil || r.Kind != "" || r.ThreadParticipantAgent == "" || r.ThreadRootTS == "" || r.ThreadRootTS == r.Origin.TS || r.ReceivedAt.IsZero() {
+	if r == nil || r.Kind != "" || r.ThreadParticipantAgent == "" || r.ThreadRootTS == "" || r.ReceivedAt.IsZero() {
 		return threadParticipantKey{}, threadParticipantEvent{}, false
 	}
 	if _, _, ok := splitSlackTS(r.Origin.TS); !ok {
