@@ -146,7 +146,7 @@ describe('the program', () => {
     assert.equal(one.run(['pass'], { GC_HOW: 'cut' }).code, null, 'the pass was ended in the middle of its send');
     assert.match(one.run(['pass']).out, /told the mayor/);
     assert.deepEqual(one.run(['pass']), { code: 0, out: '', err: '' });
-    assert.deepEqual(one.gc().map(words => words.slice(0, 2).join(' ')), ['mail send', 'bd list', 'session nudge']);
+    assert.deepEqual(one.gc().map(words => `gc ${words.slice(0, 2).join(' ')}`), ['gc mail send', 'gc bd list', 'gc session nudge']);
     assert.deepEqual(one.gc()[2], ['session', 'nudge', 'mayor', '--delivery', 'queue', '[mail] New mail in your Gmail inbox: 1']);
   });
 

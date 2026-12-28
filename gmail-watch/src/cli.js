@@ -53,25 +53,26 @@ function gws(words) {
   const { GOOGLE_WORKSPACE_CLI_TOKEN: _, ...rest } = env;
   return call('gws', words, GWS_MS, { env: rest });
 }
-const gc = (words, limit) => call(env.GC_BIN || 'gc', words, limit);
+/** A whole gc command, its first word too. gc may have named itself by another path. */
+const gc = ([, ...words], limit) => call(env.GC_BIN || 'gc', words, limit);
 
 /** Mail to the city's own mayor that asks for a turn. True when gc says that it asked, or that this very mail lies there already. */
 async function send({ key, subject, body }) {
-  const { out } = await gc(['mail', 'send', 'mayor', '--from', 'controller', '--notify', '--dedup', key, '-s', subject, '-m', body, '--json'], SEND_MS);
+  const { out } = await gc(['gc', 'mail', 'send', 'mayor', '--from', 'controller', '--notify', '--dedup', key, '-s', subject, '-m', body, '--json'], SEND_MS);
   const answer = parsed(out);
   return answer?.ok === true && (answer.notified === true || answer.already_done === true);
 }
 
 /** Whether gc stored the mail with this key: "none", "unread", "read" (an archived one too), or null when gc does not say. */
 async function find(key) {
-  const { code, out } = await gc(['bd', 'list', '--all', '--include-infra', '--include-ephemeral', '--metadata-field', `mail.dedup_key=${key}`, '--json'], GC_MS);
+  const { code, out } = await gc(['gc', 'bd', 'list', '--all', '--include-infra', '--include-ephemeral', '--metadata-field', `mail.dedup_key=${key}`, '--json'], GC_MS);
   const rows = code === 0 ? parsed(out) : null;
   if (!Array.isArray(rows)) return null;
   if (rows.length === 0) return 'none';
   return rows.some(row => row.status === 'closed' || row.labels?.includes('read')) ? 'read' : 'unread';
 }
 
-const nudge = async text => (await gc(['session', 'nudge', 'mayor', '--delivery', 'queue', text], GC_MS)).code === 0;
+const nudge = async text => (await gc(['gc', 'session', 'nudge', 'mayor', '--delivery', 'queue', text], GC_MS)).code === 0;
 
 /** A file's text, or null when there is none. One that is there and cannot be read ends the run: nothing is asked, sent or thrown away. */
 function read(path) {
