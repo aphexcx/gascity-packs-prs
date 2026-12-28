@@ -679,9 +679,9 @@ there the row decides (below).
   sits in a room whose row does not list it does not hear that room: a line that
   tags only another agent wakes only that agent, also when no other app of ours
   brought it. To let the seat hear the room, list it in the row. (A tag of an
-  agent the row omits still wakes it when the switchboard's app can read the room's
-  member list and the agent's bot is on it, as it did before seats had apps of
-  their own. An envelope that
+  agent the row omits still wakes it when the line wakes nobody the row lists, the
+  switchboard's app can read the room's member list and the agent's bot is on it,
+  as it did before seats had apps of their own. An envelope that
   names another workspace's team names no room: the seat hears it as in any other
   channel, on its `dm_bindings` session.) The seat's copy and the switchboard's
   share the room's one receipt, so the line is delivered once when both apps sit

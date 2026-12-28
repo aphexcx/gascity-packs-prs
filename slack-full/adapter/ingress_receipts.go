@@ -195,8 +195,9 @@ var ErrReceiptSwept = errors.New("ingress receipts: receipt swept during redact"
 
 // ReceiptOrigin is the canonical dedup key for a company-room event:
 // (team_id, channel_id, ts). ts is unique per channel; the observing app
-// is a key input only for a seat's own copy of a channel line (AppID), which
-// is a delivery of its own beside the switchboard's and every other seat's.
+// is a key input only for a seat's own copy of a line outside the directory rooms
+// (AppID), which is a delivery of its own beside the switchboard's and every
+// other seat's.
 type ReceiptOrigin struct {
 	TeamID    string `json:"team_id"`
 	ChannelID string `json:"channel_id"`
