@@ -389,10 +389,7 @@ func TestSeatRoomQuickReactionWhenTheSeatHeardItself(t *testing.T) {
 	s.setRow(func(r *CompanyRoom) { r.Members, r.MentionWake = []string{"ollie"}, []string{"ollie"} })
 	inputs := captureArrivalInputs(t, &s.gw.cfg)
 	line := roomLine(testChannelID, slackTimestamp(time.Now()), "", driftMention(botRiley))
-	s.gw.channelMembersProbe = func(string) (map[string]bool, bool) {
-		time.Sleep(200 * time.Millisecond) // the arrival looks at the empty cache
-		return map[string]bool{botRiley: true}, true
-	}
+	s.gw.channelMembersProbe = func(string) (map[string]bool, bool) { return map[string]bool{botRiley: true}, true }
 	s.seat(rileyAppID, "riley-secret", "U0AAAAAA2", line)
 	s.wait()
 	s.switchboard(line)

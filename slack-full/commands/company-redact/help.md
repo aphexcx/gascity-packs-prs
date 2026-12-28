@@ -42,8 +42,8 @@ gc slack company-redact (--receipt <id> | --origin <team>:<channel>:<ts>)
 - `--receipt <id>` — the receipt whose body to redact. Mutually exclusive
   with `--origin`.
 - `--origin <team>:<channel>:<ts>` — select the receipt by message origin. A line
-  that a seat's own app heard beside the switchboard has one receipt per app; the
-  command then lists them and asks for `--receipt`. Redact each one.
+  that two seats' own apps heard outside the directory rooms has one receipt per
+  app; the command then lists them and asks for `--receipt`. Redact each one.
 
 ## Errors
 

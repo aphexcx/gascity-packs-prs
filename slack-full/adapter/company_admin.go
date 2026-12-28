@@ -624,9 +624,9 @@ func redriveReceiptID(body companyRedriveRequest) (id, selector string, err erro
 	return receiptID(o), o.TeamID + ":" + o.ChannelID + ":" + o.TS, nil
 }
 
-// receiptIDOfLine resolves an origin to the one receipt of that line. A line a
-// seat's own app heard beside the switchboard has one receipt per app: acting
-// on one of them in silence would, for a redaction, leave the text in the
+// receiptIDOfLine resolves an origin to the one receipt of that line. A line that
+// two seats' apps heard outside the directory rooms has one receipt per app:
+// acting on one of them in silence would, for a redaction, leave the text in the
 // other, so the caller is asked to name it. derived is the id for an origin
 // no receipt matches.
 func receiptIDOfLine(store *IngressReceiptStore, o ReceiptOrigin, derived string) (string, error) {

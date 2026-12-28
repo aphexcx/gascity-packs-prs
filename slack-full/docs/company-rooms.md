@@ -68,10 +68,9 @@ apps at 10 workspace-wide; on paid plans bots are not billed member seats
 
 The switchboard model satisfies the durable-request-ledger drafts'
 single-admission-owner constraint: a directory room has one receipt per
-message, whichever of the listed apps or the switchboard brought it. (A seat's regular app hears the
-rooms that list it beside the switchboard, or alone where the switchboard does
-not sit, and other channels on a road of its own: see "A Seat's Own App in
-Channels".)
+message, whichever of our apps brought it, the switchboard or any seat's. (A
+seat's regular app hears the channels outside the directory on a road of its own:
+see "A Seat's Own App in Channels".)
 If an enclave must not be visible to the shared switchboard, that
 enclave gets its own switchboard app and directory.
 
@@ -85,8 +84,8 @@ behave identically). Membership is therefore part of the room contract:
 
 - The switchboard bot and every directory member's bot must be invited to
   each directory room. A directory room the switchboard has not joined is
-  heard only through a member seat's regular app, when that app subscribes to
-  channel messages ("A Seat's Own App in Channels"). With neither it produces
+  heard only through a seat's regular app that sits there, when that app subscribes
+  to channel messages ("A Seat's Own App in Channels"). With neither it produces
   zero events — an invisible failure unless surfaced. The importer's warning
   that such a room is inert knows the switchboard only.
 - `gc slack import-company-directory` and `gc slack peers` verify
@@ -680,8 +679,9 @@ there the row decides (below).
   sits in a room whose row does not list it does not hear that room: a line that
   tags only another agent wakes only that agent, also when no other app of ours
   brought it. To let the seat hear the room, list it in the row. (A tag of an
-  agent the row omits still wakes it when Slack's member list shows its bot in the
-  room, as it did before seats had apps of their own. An envelope that
+  agent the row omits still wakes it when the switchboard's app can read the room's
+  member list and the agent's bot is on it, as it did before seats had apps of
+  their own. An envelope that
   names another workspace's team names no room: the seat hears it as in any other
   channel, on its `dm_bindings` session.) The seat's copy and the switchboard's
   share the room's one receipt, so the line is delivered once when both apps sit

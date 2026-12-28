@@ -14,8 +14,9 @@ import (
 
 // company_seat_claim_test.go: one line wakes a seat once, whichever app's copy
 // comes first (gp-rhakg). The switchboard's copy can reach a seat's session on
-// its own: through the roster-drift overlay of a directory room, a thread the
-// seat posted in, a mention-only binding, or a handle address.
+// its own: through a thread the seat posted in, a mention-only binding, or a handle
+// address. In a directory room either copy wakes a tagged seat that the row omits,
+// by the live member list.
 
 // oldPath is the switchboard's road for a channel outside the directory, wired
 // to the harness's gateway and fake gc.
@@ -73,12 +74,9 @@ var oldPathRoads = []struct {
 
 func TestSeatClaimOldPathAndSeatCopyWakeOnce(t *testing.T) {
 	for _, road := range oldPathRoads {
-		for _, seatFirst := range []bool{true, false} {
-			name := road.name + ", switchboard first"
-			if seatFirst {
-				name = road.name + ", seat first"
-			}
-			t.Run(name, func(t *testing.T) {
+		for _, order := range []string{"switchboard first", "seat first", "seat first, restart between"} {
+			seatFirst := order != "switchboard first"
+			t.Run(road.name+", "+order, func(t *testing.T) {
 				h, gc, _ := setupSeatChannel(t)
 				p := newOldPath(t, h, gc)
 				road.arrange(t, p)
@@ -86,6 +84,9 @@ func TestSeatClaimOldPathAndSeatCopyWakeOnce(t *testing.T) {
 				ev.ThreadTS = road.thread
 				if seatFirst {
 					sendSeatLine(t, h, ollieAppID, ev)
+				}
+				if order == "seat first, restart between" {
+					h.gw.seatLines = newSeatLineLedger() // what a restart forgets: the receipt answers
 				}
 				p.send(t, claimLineTS, road.thread, road.text)
 				if !seatFirst {
@@ -148,7 +149,7 @@ func TestSeatClaimLeavesASeatThatSendsNoCopyAlone(t *testing.T) {
 }
 
 // sage's bot sits in a directory room whose row does not list her. A tag wakes
-// her through the roster-drift overlay on the switchboard's copy.
+// her through the roster-drift overlay, on whichever copy comes first.
 func TestSeatClaimRosterDriftOverlayAndSeatCopyWakeOnce(t *testing.T) {
 	for _, seatFirst := range []bool{true, false} {
 		for _, restart := range []bool{false, true} {

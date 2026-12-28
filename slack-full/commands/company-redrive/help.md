@@ -28,8 +28,8 @@ gc slack company-redrive (--receipt <id> | --origin <team>:<channel>:<ts>) \
 - `--receipt <id>` — the receipt to redrive. Mutually exclusive with
   `--origin`.
 - `--origin <team>:<channel>:<ts>` — select the receipt by message origin. A line
-  that a seat's own app heard beside the switchboard has one receipt per app; the
-  command then lists them and asks for `--receipt`.
+  that two seats' own apps heard outside the directory rooms has one receipt per
+  app; the command then lists them and asks for `--receipt`.
 - `--target <session>` — restrict to this target session; repeatable.
   Default is every `failed` target.
 - `--include-failed` — **required** to touch a target whose detail begins
