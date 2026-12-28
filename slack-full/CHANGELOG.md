@@ -153,6 +153,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   adapter hold the shell forms of the commands that sessions ran in 30 days, without a
   word of their own, and fail when the answer for one of them changes unsaid.
 
+- **A company room shared with another workspace** (gp-i0qy0, gp-wdx1p). A
+  message whose envelope carries the other workspace's team id is not taken by
+  the room, and until now nothing said so: one log line now names both team ids,
+  the channel and the ts. The message keeps the legacy path, as before. A post of
+  an outside bot that names no app id was looked up every minute without end when
+  Slack refused to show the bot. It now ends as `no_delivery` (`unknown_bot`)
+  with the sixth refusal, after about half an hour, and `gc slack company-status`
+  shows the six and no next lookup. A post that names a seat is still looked up
+  until Slack answers, and so is every post while Slack is down: a lookup without
+  an answer counts for nothing.
+
 - **Delivered means that a turn was given the line** (gp-stu6i). gc's success
   only says that it typed the text at the session's pane. Claude Code loses typed
   lines at a handoff, and between two conversations of a seat nobody is there, so
