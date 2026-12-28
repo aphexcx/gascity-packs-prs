@@ -1018,9 +1018,17 @@ func (g *companyGateway) deliverReceipt(origin ReceiptOrigin) deliverOutcome {
 				// could not see this wake. Start it now (it waits on nothing);
 				// a second observation is absorbed by the attempt marker and
 				// the stopwatch's first-only line.
-				// A seat's copy leaves it to the switchboard's (takeOverSeatCopy).
-				if g.seatOfRoomCopy(r) == "" {
-					g.observeAdmittedArrival(r, body)
+				// A seat's copy leaves it to the switchboard's. That one may have
+				// come during the probe above and looked at the cold cache too:
+				// the receipt says so. One that comes later finds the cache warm.
+				cur := r
+				if g.seatOfRoomCopy(r) != "" {
+					if fresh, err := store.Get(origin); err == nil && fresh != nil {
+						cur = fresh
+					}
+				}
+				if g.seatOfRoomCopy(cur) == "" {
+					g.observeAdmittedArrival(cur, body)
 				}
 			} else {
 				// Admitted but nobody woken (bot author, empty ambient set,

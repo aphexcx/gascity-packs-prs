@@ -9,21 +9,20 @@ import (
 	"time"
 )
 
-// company_seat_ears.go: does a seat's own app still hear the channels it sits
-// in? Slack sends an app one copy of each line. In a directory room the
-// switchboard's app hears too, so a person's line there says that a copy for each
-// seat of the row is due. When those stay away the seat's app has gone deaf: its
-// subscription, its rights or its address changed, or it left the room. One
-// subscription serves all of an app's channels, so this speaks for the channels
-// only the seat's app is in as well. Nothing is asked of Slack: the status reads
-// what came in.
+// company_seat_ears.go: does a seat's own app still hear the rooms it sits in?
+// Slack sends an app one copy of each line. In a directory room the switchboard's
+// app hears too, so a person's line there says that a copy for each seat of the
+// row is due. When those stay away in a room, the seat's app has gone deaf there:
+// its subscription (public and private channels have one each), its rights or its
+// address changed, or it is not in the room. Nothing is asked of Slack: the status
+// reads what came in.
 
 const (
 	// seatEarGrace outlasts Slack's retries of a copy it could not hand over
 	// (at once, after one minute, after five).
 	seatEarGrace = 10 * time.Minute
-	// seatEarDeafAfter is how many lines in a row have to be missed. One can be
-	// lost on its way.
+	// seatEarDeafAfter is how many lines in a row have to be missed in a room. One
+	// can be lost on its way.
 	seatEarDeafAfter = 3
 	// seatEarKeep bounds the missed lines on record. A longer row is as deaf.
 	seatEarKeep = 500
@@ -37,8 +36,13 @@ type seatEars struct {
 
 type seatEar struct {
 	heardAt time.Time
-	// newest is the Slack ts of the newest line heard. Slack's ts is the time of
-	// the line, whichever app is told of it, so an older line is not due.
+	rooms   map[string]*seatEarRoom // by channel id
+}
+
+type seatEarRoom struct {
+	name string
+	// newest is the Slack ts of the newest line heard here. Slack's ts is the time
+	// of the line, whichever app is told of it, so an older line is not due.
 	newest string
 	due    []seatEarLine
 }
@@ -48,6 +52,10 @@ type seatEarLine struct {
 	at time.Time
 }
 
+func (l seatEarLine) heardBy(newest string) bool {
+	return newest != "" && compareSlackTS(l.ts, newest) <= 0
+}
+
 func (e *seatEars) clock() time.Time {
 	if e.now != nil {
 		return e.now()
@@ -55,46 +63,52 @@ func (e *seatEars) clock() time.Time {
 	return time.Now()
 }
 
-// of returns the ear of an app. The caller holds e.mu.
-func (e *seatEars) of(appID string) *seatEar {
+// at returns the ear of an app and its part for a channel. The caller holds e.mu.
+func (e *seatEars) at(appID, channel string) (*seatEar, *seatEarRoom) {
 	if e.byApp == nil {
 		e.byApp = map[string]*seatEar{}
 	}
 	ear := e.byApp[appID]
 	if ear == nil {
-		ear = &seatEar{}
+		ear = &seatEar{rooms: map[string]*seatEarRoom{}}
 		e.byApp[appID] = ear
 	}
-	return ear
+	room := ear.rooms[channel]
+	if room == nil {
+		room = &seatEarRoom{}
+		ear.rooms[channel] = room
+	}
+	return ear, room
 }
 
 // heard notes a channel line that an app's own copy brought.
-func (e *seatEars) heard(appID, ts string) {
+func (e *seatEars) heard(appID, channel, ts string) {
 	if _, _, ok := splitSlackTS(ts); !ok {
 		return
 	}
 	e.mu.Lock()
 	defer e.mu.Unlock()
-	ear := e.of(appID)
+	ear, room := e.at(appID, channel)
 	ear.heardAt = e.clock()
-	if ear.newest == "" || compareSlackTS(ts, ear.newest) > 0 {
-		ear.newest = ts
+	if !(seatEarLine{ts: ts}).heardBy(room.newest) {
+		room.newest = ts
 	}
-	ear.due = slices.DeleteFunc(ear.due, func(l seatEarLine) bool { return compareSlackTS(l.ts, ear.newest) <= 0 })
+	room.due = slices.DeleteFunc(room.due, func(l seatEarLine) bool { return l.heardBy(room.newest) })
 }
 
-// expect notes a line that the switchboard heard where the app sits too.
-func (e *seatEars) expect(appID, ts string) {
+// expect notes a line that the switchboard heard in a room where the app sits too.
+func (e *seatEars) expect(appID string, in *CompanyRoom, ts string) {
 	if _, _, ok := splitSlackTS(ts); !ok {
 		return
 	}
 	e.mu.Lock()
 	defer e.mu.Unlock()
-	ear := e.of(appID)
-	if (ear.newest != "" && compareSlackTS(ts, ear.newest) <= 0) || len(ear.due) >= seatEarKeep {
-		return
+	_, room := e.at(appID, in.ChannelID)
+	room.name = in.Name
+	line := seatEarLine{ts: ts, at: e.clock()}
+	if !line.heardBy(room.newest) && len(room.due) < seatEarKeep {
+		room.due = append(room.due, line)
 	}
-	ear.due = append(ear.due, seatEarLine{ts: ts, at: e.clock()})
 }
 
 // expectSeatCopies is told of the switchboard's first copy of a room line. Only a
@@ -105,23 +119,41 @@ func (g *companyGateway) expectSeatCopies(env slackEventEnvelope, ev slackMessag
 	}
 	dir, apps := g.dirStore.Snapshot(), g.agentAppsSnapshot()
 	for _, name := range room.Members {
-		agent, ok := dir.AgentByName(name)
-		if !ok || !g.isSeatApp(slackEventEnvelope{APIAppID: agent.AppID}, apps) {
-			continue
+		if agent, ok := dir.AgentByName(name); ok && g.isSeatApp(slackEventEnvelope{APIAppID: agent.AppID}, apps) {
+			g.ears.expect(agent.AppID, room, ev.TS)
 		}
-		g.ears.expect(agent.AppID, ev.TS)
 	}
+}
+
+// missed counts the lines that are missing for good, in all rooms, and names the
+// rooms where the row is long enough to say that the app is deaf there.
+func (ear *seatEar) missed(now time.Time) (n int, since time.Time, deafIn []string) {
+	for _, room := range ear.rooms {
+		here := 0
+		for _, l := range room.due {
+			if now.Sub(l.at) < seatEarGrace {
+				continue
+			}
+			here++
+			if since.IsZero() || l.at.Before(since) {
+				since = l.at
+			}
+		}
+		n += here
+		if here >= seatEarDeafAfter {
+			deafIn = append(deafIn, room.name)
+		}
+	}
+	slices.Sort(deafIn)
+	return n, since, deafIn
 }
 
 // seatEarsHealthz is one /healthz line for each registered seat app that has
 // heard a channel or should have. onDisk is the newest line of each app by the
 // receipts, for what a restart forgot.
 func (g *companyGateway) seatEarsHealthz(apps *AgentApps, onDisk map[string]time.Time) string {
-	dir := g.dirStore.Snapshot()
-	if dir == nil {
-		return ""
-	}
-	agents := slices.SortedFunc(slices.Values(dir.Agents()), func(a, b CompanyAgent) int { return cmp.Compare(a.Name, b.Name) })
+	agents := slices.Clone(g.dirStore.Snapshot().Agents()) // the directory's own
+	slices.SortFunc(agents, func(a, b CompanyAgent) int { return cmp.Compare(a.Name, b.Name) })
 	e := &g.ears
 	e.mu.Lock()
 	defer e.mu.Unlock()
@@ -131,37 +163,31 @@ func (g *companyGateway) seatEarsHealthz(apps *AgentApps, onDisk map[string]time
 		if !g.isSeatApp(slackEventEnvelope{APIAppID: agent.AppID}, apps) {
 			continue
 		}
-		last, missed, since := onDisk[agent.AppID], 0, time.Time{}
+		last, missed, since, deafIn := onDisk[agent.AppID], 0, time.Time{}, []string(nil)
 		if ear := e.byApp[agent.AppID]; ear != nil {
 			if ear.heardAt.After(last) {
 				last = ear.heardAt
 			}
-			for _, l := range ear.due {
-				if now.Sub(l.at) < seatEarGrace {
-					continue
-				}
-				if missed++; missed == 1 {
-					since = l.at
-				}
-			}
+			missed, since, deafIn = ear.missed(now)
 		}
 		if last.IsZero() && missed == 0 {
 			continue
 		}
 		state, lastText := "ok", "none"
+		if len(deafIn) > 0 {
+			state = "deaf"
+		}
 		if !last.IsZero() {
 			lastText = last.UTC().Format(time.RFC3339)
-		}
-		switch {
-		case missed < seatEarDeafAfter:
-		case last.IsZero():
+		} else if state == "deaf" {
 			state = "never_heard"
-		default:
-			state = "deaf"
 		}
 		fmt.Fprintf(&out, "seat_app_ears=%s agent=%s last_room_line=%s missed=%d", state, agent.Name, lastText, missed)
 		if missed > 0 {
 			fmt.Fprintf(&out, " missed_since=%s", since.UTC().Format(time.RFC3339))
+		}
+		if len(deafIn) > 0 {
+			fmt.Fprintf(&out, " rooms=%s", strings.Join(deafIn, ","))
 		}
 		out.WriteString("\n")
 	}

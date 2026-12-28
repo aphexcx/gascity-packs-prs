@@ -1606,10 +1606,11 @@ def read_current_turn_mpim(session: str) -> dict[str, Any] | None:
 def read_current_turn_seat_channel(session: str) -> dict[str, Any] | None:
     """Parse ``seat_channel/<session>.json``: the last line the seat's own app
     heard in a channel (None if absent). A namespace of its own, as for dm and
-    mpim, so a busy channel never clobbers an unanswered private turn."""
+    mpim, so a busy channel never clobbers an unanswered private turn. The
+    adapter hashes a session name that is no file name (``rig/session``)."""
     folder = turns_dir() / "seat_channel"
     for name in session_name_aliases(session):
-        data = _read_json(folder / f"{name}.json")
+        data = _read_json(folder / f"{sanitize_component(name)}.json")
         if data is not None:
             return parse_current_turn(data)
     return None

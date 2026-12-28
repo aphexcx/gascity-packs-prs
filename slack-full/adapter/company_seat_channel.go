@@ -53,7 +53,7 @@ func (g *companyGateway) tryHandleSeatEvent(w http.ResponseWriter, r *http.Reque
 		if ev.ChannelType == "im" || ev.ChannelType == "mpim" || (ev.ChannelType == "" && strings.HasPrefix(ev.Channel, "D")) {
 			return false
 		}
-		g.ears.heard(env.APIAppID, ev.TS)
+		g.ears.heard(env.APIAppID, ev.Channel, ev.TS)
 		g.admitSeatChannelMessage(w, r, env, ev)
 		return true
 	}
@@ -180,6 +180,8 @@ func (g *companyGateway) hydrateRoomLine(r *IngressReceipt, msg CompanyMessage) 
 	}
 	token, err := g.ownerTokenFor(seat)
 	if err != nil || token == "" {
+		log.Printf("company: seat token unavailable receipt=%s agent=%s: %v", r.ID, seat, err)
+		g.dmTokenMissing.Add(1)
 		return h
 	}
 	own := g.hydrateDM(token, msg)
@@ -191,20 +193,18 @@ func (g *companyGateway) hydrateRoomLine(r *IngressReceipt, msg CompanyMessage) 
 }
 
 // roomAckAgent returns the seat whose app places the marks on a room line, or ""
-// for the switchboard: the seat whose token read the room for this line. When
-// nobody could read it, the seat whose copy alone has come.
+// for the switchboard, which places them as soon as it has shown that it sits in
+// the room: its copy has come, or it read the room for this line.
 func (g *companyGateway) roomAckAgent(r *IngressReceipt) string {
-	if r == nil {
-		return ""
+	seat := g.seatOfRoomCopy(r)
+	if seat == "" || len(r.Hydration) == 0 {
+		return seat
 	}
 	var h companyHydration
-	if len(r.Hydration) > 0 {
-		_ = json.Unmarshal(r.Hydration, &h)
+	if json.Unmarshal(r.Hydration, &h) == nil && h.ContextStatus == companyContextAvailable && h.ReadBy == "" {
+		return ""
 	}
-	if h.ReadBy != "" || h.ContextStatus == companyContextAvailable {
-		return h.ReadBy
-	}
-	return g.seatOfRoomCopy(r)
+	return seat
 }
 
 // deliverSeatChannelReceipt is the delivery worker of a seat-channel receipt,

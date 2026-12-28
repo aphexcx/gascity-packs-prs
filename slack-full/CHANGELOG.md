@@ -13,15 +13,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **A seat's regular Slack app hears any channel it is invited into**
   (gp-rhakg). Each line a person writes there wakes that seat's one
   `dm_bindings` session, with no directory row for the channel, on durable
-  receipts of its own (`kind: seat_channel`). The seat's copy never enters the
-  switchboard's road or uses up its copy. One line wakes a seat once, whichever
-  app's copy comes first.
-  The answer goes into the line's thread through
-  `reply-current --turn-ref`. `gc slack react`, `gc slack read` and the
-  read-back after a seat's own post now use the seat's token wherever its app
-  sits, and a seat whose token is missing is refused instead of acting through
-  the switchboard. `/healthz` shows `company_seat_channel_*` once a seat has
-  heard a channel.
+  receipts of its own (`kind: seat_channel`; for a directory room that lists the
+  seat see the next entry). The seat's copy never uses up the switchboard's. One
+  line wakes a seat once, whichever app's copy comes first. The answer goes into
+  the line's thread through `reply-current --turn-ref`. `gc slack react`,
+  `gc slack read` and the read-back after a seat's own post now use the seat's
+  token wherever its app sits, and a seat whose token is missing is refused
+  instead of acting through the switchboard. `/healthz` shows
+  `company_seat_channel_*` once a seat has heard a channel.
 
 - **A directory room is heard where only a seat's own app sits** (gp-0c48l). In a
   room whose row lists the seat, its app's copy of a line and the switchboard's
@@ -31,9 +30,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   cannot read the room. For an app that takes direct messages only, add the
   channel events and scopes first (`manifest/README.md`).
 - **`/healthz` says when a seat's app has gone deaf** (gp-0c48l):
-  `seat_app_ears=ok|deaf|never_heard agent=… last_room_line=… missed=N`, from the
-  lines the switchboard heard where the seat's app should have heard them too. It
-  asks nothing of Slack.
+  `seat_app_ears=ok|deaf|never_heard agent=… last_room_line=… missed=N`, and the
+  rooms, from the lines the switchboard heard where the seat's app should have
+  heard them too. It asks nothing of Slack.
 
 - **Seat own-app posting on `/publish` and `/publish-file`** (gp-bs9bt).
   Sessions that resolve to a seat (matched through `dm_bindings.json` or

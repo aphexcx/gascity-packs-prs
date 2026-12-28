@@ -36,6 +36,7 @@ const (
 type roomSlack struct {
 	mu    sync.Mutex
 	in    map[string][]string // channel -> tokens of the apps in it
+	blind string              // a token that Slack lets read no channel
 	calls []string            // token|method|channel
 	posts []string            // text of every chat.postMessage taken
 }
@@ -69,7 +70,7 @@ func (s *roomSlack) serve(w http.ResponseWriter, r *http.Request) {
 	defer s.mu.Unlock()
 	s.calls = append(s.calls, token+"|"+method+"|"+channel)
 	w.Header().Set("Content-Type", "application/json")
-	if channel != "" && !slices.Contains(s.in[channel], token) {
+	if channel != "" && (!slices.Contains(s.in[channel], token) || (token == s.blind && strings.HasPrefix(method, "conversations."))) {
 		_, _ = w.Write([]byte(`{"ok":false,"error":"channel_not_found"}`))
 		return
 	}
@@ -259,7 +260,11 @@ func TestSeatRoomBothAppsDeliverOneLineOnce(t *testing.T) {
 				s.switchboard(line)
 			}
 		}
-		return s.wantOnly("ollie-main", 1)
+		body := s.wantOnly("ollie-main", 1)
+		if got := slices.Compact(s.slack.tokensOf("conversations.history", testChannelID)); !slices.Equal(got, []string{plantedSwitchboard}) {
+			t.Errorf("%v: the context was read with %v, want the switchboard's token alone", copies, got)
+		}
+		return body
 	}
 	today := run(t, "switchboard")
 	for _, copies := range [][]string{{"seat", "switchboard"}, {"switchboard", "seat"}, {"seat", "switchboard", "seat", "switchboard"}} {
@@ -276,15 +281,21 @@ func TestSeatRoomBothAppsDeliverOneLineOnce(t *testing.T) {
 // whichever copy came first, and the seat's copy alone never wakes it.
 func TestSeatRoomLeavesTheMentionOnlySessionAsItWas(t *testing.T) {
 	mayor := mentionOnlyBinding{SessionID: seatRoomMayor, SessionName: "mayor", Handle: "mayor"}
-	for _, tc := range []struct{ name, text string }{
-		{"the switchboard is tagged", "<@" + sbBotUser + "> can you look?"},
-		{"the seat is tagged", "<@U0AAAAAA1> can you look?"},
-		{"nobody is tagged", "can you look?"},
+	for _, tc := range []struct {
+		name, thread, text string
+		wakes              int
+	}{
+		{"the switchboard is tagged", "", "<@" + sbBotUser + "> can you look?", 1},
+		{"the session is addressed by its handle", "", "@mayor: can you look?", 1},
+		{"a reply in a thread the session posted in", seatRoomRoot, "can you look?", 1},
+		{"the seat is tagged", "", "<@U0AAAAAA1> can you look?", 0},
+		{"nobody is tagged", "", "can you look?", 0},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			line := roomLine(testChannelID, "1700000000.005020", "", tc.text)
+			line := roomLine(testChannelID, "1700000000.005020", tc.thread, tc.text)
 			run := func(copies ...string) map[string][]string {
 				s := newSeatRoom(t, map[string][]string{testChannelID: {plantedSwitchboard, plantedOllie}}, mayor)
+				s.gw.cfg.ownThreads.record(testChannelID, seatRoomRoot, seatRoomMayor)
 				for _, c := range copies {
 					if c == "seat" {
 						s.ollie(line)
@@ -296,6 +307,9 @@ func TestSeatRoomLeavesTheMentionOnlySessionAsItWas(t *testing.T) {
 				return s.got()
 			}
 			today := run("switchboard")
+			if len(today[seatRoomMayor]) != tc.wakes {
+				t.Fatalf("today the mention-only session gets %d, want %d", len(today[seatRoomMayor]), tc.wakes)
+			}
 			for _, copies := range [][]string{{"seat", "switchboard"}, {"switchboard", "seat"}} {
 				got := run(copies...)
 				for _, session := range []string{seatRoomMayor, "ollie-main", "the old path"} {
@@ -350,6 +364,97 @@ func TestSeatRoomSwitchboardCopyStaysANewArrival(t *testing.T) {
 				t.Errorf("new arrivals = %d, want %d", got, tc.want)
 			}
 		})
+	}
+}
+
+// The switchboard's copy arrives while the seat's is still asking who sits in the
+// channel: the tagged seat is woken by that answer, and the quick reaction the
+// switchboard's copy asks for is not lost between the two.
+func TestSeatRoomQuickReactionSurvivesALateCopy(t *testing.T) {
+	s := newSeatRoom(t, map[string][]string{testChannelID: {plantedSwitchboard, plantedOllie}})
+	df := baseDirectoryFile()
+	df.Rooms[0].MentionWake = []string{"ollie"}
+	if err := os.WriteFile(s.dirPath, marshalDirectory(t, df), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.dirStore.Load(s.dirPath); err != nil {
+		t.Fatal(err)
+	}
+	inputs := captureArrivalInputs(t, &s.gw.cfg)
+	line := roomLine(testChannelID, slackTimestamp(time.Now()), "", driftMention(botRiley))
+	s.gw.channelMembersProbe = func(string) (map[string]bool, bool) {
+		s.switchboard(line)
+		time.Sleep(200 * time.Millisecond) // its arrival looks at the empty cache
+		return map[string]bool{botRiley: true}, true
+	}
+	s.ollie(line)
+	s.wait()
+	requireArrivalInput(t, inputs, true)
+}
+
+// The switchboard's copy meets a receipt that a delivery writes at the same
+// moment: it reads it again and takes it over. When the store refuses, the copy is
+// not acknowledged, and Slack's next try does all of it.
+func TestSeatRoomTakeOverUnderContention(t *testing.T) {
+	mayor := mentionOnlyBinding{SessionID: seatRoomMayor, SessionName: "mayor", Handle: "mayor"}
+	line := roomLine(testChannelID, "1700000000.005035", "", "<@"+sbBotUser+"> can you look?")
+	for _, refusals := range []int{1, commitReceiptStaleRetries + 1} {
+		t.Run(fmt.Sprintf("%d refusals", refusals), func(t *testing.T) {
+			s := newSeatRoom(t, map[string][]string{testChannelID: {plantedSwitchboard, plantedOllie}}, mayor)
+			s.ollie(line)
+			s.wait()
+			origin := ReceiptOrigin{TeamID: testTeamID, ChannelID: testChannelID, TS: "1700000000.005035"}
+			left := refusals
+			s.gw.beforeReceiptUpdate = func() {
+				if left == 0 {
+					return
+				}
+				left--
+				if r, err := s.receipts.Get(origin); err != nil || r == nil || s.receipts.Update(r) != nil {
+					t.Errorf("the other writer: %v, %v", r, err)
+				}
+			}
+			env := sbEnvelope(t, switchAppID, "EvLate", sbBotUser, line)
+			first := s.rig.socket(t, "env-late", env, 0)
+			if wantAck := refusals == 1; first.acked != wantAck {
+				t.Fatalf("the switchboard's copy: %+v, want acknowledged %v", first, wantAck)
+			}
+			s.rig.socket(t, "env-late", env, 1)
+			got := s.got()
+			if len(got[seatRoomMayor]) != 1 || len(got["ollie-main"]) != 1 {
+				t.Errorf("deliveries: %d to the mention-only session and %d to the seat, want 1 and 1", len(got[seatRoomMayor]), len(got["ollie-main"]))
+			}
+		})
+	}
+}
+
+// Without a usable token of its own the seat still gets the line, says that the
+// room could not be read, and the loss of its marks is counted once.
+func TestSeatRoomWithoutTheSeatsTokenIsCounted(t *testing.T) {
+	s := newSeatRoom(t, map[string][]string{testChannelID: {plantedOllie}})
+	s.gw.visibleAcks = true
+	s.gw.secretsDir = filepath.Join(t.TempDir(), "none")
+	s.gc.respStatus = func(n int) int {
+		if n > 0 {
+			return http.StatusBadRequest
+		}
+		return 0
+	}
+	s.ollie(roomLine(testChannelID, "1700000000.005085", "", "is the report ready?"))
+	if body := s.wantOnly("ollie-main", 1); !strings.Contains(body, "room context unavailable") {
+		t.Errorf("the reminder does not say that the room could not be read:\n%s", body)
+	}
+	s.ollie(roomLine(testChannelID, "1700000000.005086", "", "is the report ready?")) // this one fails in gc
+	s.wait()
+	counted := s.gw.dmTokenMissing.Load()
+	if counted == 0 {
+		t.Error("a missing seat token is counted nowhere")
+	}
+	calls := len(s.slack.calls)
+	s.gw.sweepOnce()
+	s.wait()
+	if now := s.gw.dmTokenMissing.Load(); now != counted || len(s.slack.calls) != calls {
+		t.Errorf("the sweep went on: counted %d then %d, calls %d then %d", counted, now, calls, len(s.slack.calls))
 	}
 }
 
@@ -468,6 +573,8 @@ func TestSeatRoomOwnPostsDoNotComeBack(t *testing.T) {
 	if got := s.got(); len(got) != 0 {
 		t.Fatalf("the seat's own posts woke %v", got)
 	}
+	s.ollie(roomLine(testChannelID, "1700000000.005062", seatRoomRoot, "thank you"))
+	s.wantOnly("ollie-main", 1) // a person's answer to them does come
 }
 
 // Two seats' apps in one room: the row still says who wakes, and each line wakes
@@ -486,28 +593,43 @@ func TestSeatRoomTwoSeatAppsKeepToTheRow(t *testing.T) {
 
 // ---- the marks a person sees ---------------------------------------------------
 
-// The marks come from the app that can place them: the switchboard's wherever it
-// can read the room, the seat's own where it cannot.
+// The marks come from an app in the room: the switchboard's as soon as its copy has
+// come or it has read the room, the seat's own where it does not sit.
 func TestSeatRoomMarksComeFromAnAppInTheRoom(t *testing.T) {
+	both := []string{plantedSwitchboard, plantedOllie}
 	for _, tc := range []struct {
-		name string
-		in   []string
-		want string
+		name  string
+		in    []string
+		blind string
+		late  bool // the switchboard's copy is still to come
+		want  string
 	}{
-		{"only the seat's app", []string{plantedOllie}, plantedOllie},
-		{"both apps", []string{plantedSwitchboard, plantedOllie}, plantedSwitchboard},
+		{name: "only the seat's app", in: []string{plantedOllie}, late: true, want: plantedOllie},
+		{name: "both apps", in: both, want: plantedSwitchboard},
+		{name: "both apps, the switchboard's copy is late", in: both, late: true, want: plantedSwitchboard},
+		{name: "both apps, the switchboard could not read", in: both, blind: plantedSwitchboard, want: plantedSwitchboard},
 	} {
 		for _, fails := range []bool{false, true} {
 			t.Run(fmt.Sprintf("%s, delivery fails %v", tc.name, fails), func(t *testing.T) {
 				s := newSeatRoom(t, map[string][]string{testChannelID: tc.in})
-				s.gw.visibleAcks = true
+				s.gw.visibleAcks, s.slack.blind = true, tc.blind
 				if fails {
 					s.gc.respStatus = func(int) int { return http.StatusBadRequest }
 				}
 				line := roomLine(testChannelID, "1700000000.005080", "", "is the report ready?")
+				busy := cap(s.gw.cfg.dispatchSem)
+				for i := 0; i < busy; i++ {
+					s.gw.cfg.dispatchSem <- struct{}{} // both copies are in before the delivery
+				}
 				s.ollie(line)
-				if len(tc.in) > 1 {
+				if !tc.late {
 					s.switchboard(line)
+				}
+				for i := 0; i < busy; i++ {
+					<-s.gw.cfg.dispatchSem
+				}
+				if err := s.gw.recoverPending(); err != nil {
+					t.Fatal(err)
 				}
 				s.wait()
 				for _, method := range []string{"reactions.add", "chat.postMessage"} {

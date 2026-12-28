@@ -1,7 +1,10 @@
 package main
 
 import (
+	"encoding/json"
 	"fmt"
+	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
 	"time"
@@ -53,12 +56,20 @@ func TestSeatAppEarsLine(t *testing.T) {
 	next("switchboard")
 	want("a line whose copy may still come", "seat_app_ears=ok agent=ollie last_room_line=2026-01-02T03:10:00Z missed=0")
 	next("switchboard")
+	now = now.Add(10 * time.Minute)
+	want("two lines without its copy", "seat_app_ears=ok agent=ollie last_room_line=2026-01-02T03:10:00Z missed=2 missed_since=2026-01-02T04:15:00Z")
 	next("switchboard")
 	next("switchboard")
 	now = now.Add(20 * time.Minute)
-	want("four lines without its copy", "seat_app_ears=deaf agent=ollie last_room_line=2026-01-02T03:10:00Z missed=4 missed_since=2026-01-02T04:15:00Z")
+	deaf := "seat_app_ears=deaf agent=ollie last_room_line=2026-01-02T03:10:00Z missed=4 missed_since=2026-01-02T04:15:00Z rooms=orchestrator-team"
+	want("four lines without its copy", deaf)
+	// Another channel goes on: Slack subscribes an app to public and to private
+	// channels apart, and an app can be taken out of one room.
+	s.ollie(roomLine("C0SEATOPEN", "1700000050.000100", "", "elsewhere"))
+	s.wait()
+	want("hearing another channel", strings.Replace(deaf, "03:10:00Z missed", "05:00:00Z missed", 1))
 	next("seat")
-	want("it hears again", "seat_app_ears=ok agent=ollie last_room_line=2026-01-02T04:55:00Z missed=0")
+	want("it hears again", "seat_app_ears=ok agent=ollie last_room_line=2026-01-02T05:05:00Z missed=0")
 }
 
 // An app that asks Slack for direct messages alone has never heard a room, which
@@ -73,9 +84,23 @@ func TestSeatAppEarsNeverHeard(t *testing.T) {
 	bot := roomLine(testChannelID, "1700000005.000100", "", "a bot's line is no measure")
 	bot["bot_id"] = "B0OTHERBOT"
 	s.switchboard(bot)
+	// Nor is a line that the switchboard itself read only later.
+	env := slackEventEnvelope{Type: "event_callback", TeamID: testTeamID, APIAppID: switchAppID, EventID: "backfill:late", replayed: true}
+	env.Event, _ = json.Marshal(roomLine(testChannelID, "1700000006.000100", "", "read later"))
+	if !s.gw.tryHandleEvent(httptest.NewRecorder(), httptest.NewRequest(http.MethodPost, "/slack/events", nil), env, s.gw.agentAppsSnapshot()) {
+		t.Fatal("the room did not take the line read later")
+	}
 	s.wait()
 	now = now.Add(time.Hour)
-	if d := s.gw.healthzDetail(); !strings.Contains(d, "\nseat_app_ears=never_heard agent=ollie last_room_line=none missed=3 missed_since=2026-01-02T03:00:00Z\n") {
+	// The status sorts by name, and leaves the directory in its own order.
+	agents := s.dirStore.Snapshot().Agents()
+	agents[0], agents[1] = agents[1], agents[0]
+	defer func() {
+		if a := s.dirStore.Snapshot().Agents(); a[0].Name != "riley" {
+			t.Errorf("the status changed the directory: %v", a)
+		}
+	}()
+	if d := s.gw.healthzDetail(); !strings.Contains(d, "\nseat_app_ears=never_heard agent=ollie last_room_line=none missed=3 missed_since=2026-01-02T03:00:00Z rooms=orchestrator-team\n") {
 		t.Errorf("status: %q", d)
 	}
 }

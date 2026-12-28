@@ -89,7 +89,7 @@ def write_turn(outbound, **overrides) -> dict:
         "owner_app_id": "A0AAAAAA1", "delivered_at": "2026-12-22T12:00:00Z",
     }
     turn.update(overrides)
-    for folder, name in (("by-ref", TURN_REF), ("seat_channel", turn["session"])):
+    for folder, name in (("by-ref", TURN_REF), ("seat_channel", outbound.sanitize_component(turn["session"]))):
         path = outbound.turns_dir() / folder
         path.mkdir(parents=True, exist_ok=True)
         (path / f"{name}.json").write_text(json.dumps(turn))
@@ -390,6 +390,19 @@ def test_a_newer_seat_channel_turn_is_never_answered_in_the_old_channel(
     assert ordinary["sent"] == []
     for named in (CHANNEL, "1700000000.006000", OLD_CHANNEL, OLD_TS):
         assert named in str(refused.value)
+
+
+@pytest.mark.parametrize("command", ["upload", "react"])
+@pytest.mark.parametrize("session", ["packs/ollie-dm", "ollie-" + "x" * 64])
+def test_a_newer_turn_is_found_under_a_name_that_is_no_file_name(
+        city, ordinary, monkeypatch, tmp_path, command, session) -> None:
+    # The adapter names the file of such a session by its hash.
+    write_turn(city, session=session, delivered_at="2026-12-22T12:00:05Z")
+    monkeypatch.setenv("GC_SESSION_NAME", session)
+    with pytest.raises(SystemExit) as refused:
+        upload_or_react(command, tmp_path)
+    assert ordinary["sent"] == []
+    assert CHANNEL in str(refused.value)
 
 
 @pytest.mark.parametrize("command", ["upload", "react"])

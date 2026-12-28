@@ -88,9 +88,10 @@ func (g *companyGateway) hasReactHook() bool {
 }
 
 // checkAckActor counts, at the first delivery attempt, a DM whose owner token is
-// missing: its acks degrade (noteDMAckDegraded).
+// missing: its acks degrade (noteDMAckDegraded). Whose app marks a room line that
+// a seat's own app brought is known only later (roomAckAgent).
 func (g *companyGateway) checkAckActor(r *IngressReceipt) {
-	if !g.visibleAcks || !g.hasReactHook() || r.AckState != ackStateNone {
+	if !g.visibleAcks || !g.hasReactHook() || r.AckState != ackStateNone || !isDMFamilyKind(r.Kind) {
 		return
 	}
 	if _, ok := g.ackActorToken(r); !ok {
@@ -152,7 +153,7 @@ func (g *companyGateway) applyTerminalAck(r *IngressReceipt) {
 	}
 	token, ok := g.ackActorToken(r)
 	if !ok {
-		g.noteDMAckDegraded(r) // DM owner token missing → acks degrade, but COUNTED
+		g.noteDMAckDegraded(r) // owner token missing → acks degrade, but COUNTED
 		return
 	}
 	switch r.Status {
@@ -261,14 +262,14 @@ func endedUnknown(r *IngressReceipt) bool {
 // channel, so the ack genuinely cannot happen — this makes the degradation
 // observable on company_dm_token_missing instead of being a silent no-op. It
 // commits the durable ackStateDegraded cursor so the count is once-per-receipt
-// (a redrive short-circuits) and no further ack calls are attempted. No-op for
-// non-dm-family receipts (rooms always resolve the switchboard token, so they
-// never reach here) and idempotent once the cursor is degraded. The mpim ack
-// actor is the admission owner, so its missing token degrades and counts on the
-// shared company_dm_token_missing gauge exactly as a DM (spec §Acks: degradation
-// counters shared).
+// (a redrive short-circuits) and no further ack calls are attempted. Idempotent
+// once the cursor is degraded. A room line reaches here only when its marks are
+// the seat's to place (roomAckAgent); the switchboard token always resolves. The
+// mpim ack actor is the admission owner, so its missing token degrades and counts
+// on the shared company_dm_token_missing gauge exactly as a DM (spec §Acks:
+// degradation counters shared).
 func (g *companyGateway) noteDMAckDegraded(r *IngressReceipt) {
-	if r == nil || !isDMFamilyKind(r.Kind) || r.AckState == ackStateDegraded {
+	if r == nil || r.AckState == ackStateDegraded {
 		return
 	}
 	g.dmTokenMissing.Add(1)
