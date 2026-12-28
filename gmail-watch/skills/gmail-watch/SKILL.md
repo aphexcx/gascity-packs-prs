@@ -14,9 +14,10 @@ nothing in the mailbox.
 
 ## Before it goes on
 
-It is off until your owner says yes. Run `gc gmail-watch status` first. When it
-says that no yes or no is on record, ask your owner once, in the chat where the
-two of you talk one to one, in their language:
+It is off until your owner says yes. Look first whether your owner answered
+already, in your own notes and with `gc gmail-watch status`. When neither holds a
+yes or a no, ask your owner once, in the chat where the two of you talk one to
+one, in their language:
 
 > Shall I look every few minutes whether a person wrote to my mail address, and
 > answer? Each time uses a little of your AI plan.
@@ -35,7 +36,9 @@ After a no, and at any time your owner says stop:
 gc gmail-watch off
 ```
 
-It keeps the answer. Do not ask again.
+It keeps the answer. Do not ask again. While the watch is not on this box, the
+command is not there: a no then stands in your own notes, and you do not ask
+again.
 
 Never switch it on when this box signs in to Google as your owner or as another
 person. The watch is for a mailbox that is yours alone.

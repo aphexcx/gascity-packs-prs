@@ -16,7 +16,8 @@ address would wait there as before.
 
 Ask the owner first, once, in the words of
 [skills/gmail-watch/SKILL.md](skills/gmail-watch/SKILL.md). Without a clear yes,
-stop here.
+stop here. A no then stands in the assistant's own notes, since the pack is not
+there yet to keep it, and the owner is not asked again.
 
 From the city's own directory, the folder that holds its `city.toml`, with the
 commit you were given and the assistant's own address:
