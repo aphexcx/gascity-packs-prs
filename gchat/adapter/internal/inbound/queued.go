@@ -46,19 +46,30 @@ func tookWhole(m wire.DeliveryMember) bool {
 	return m.Status == "delivered" || (m.Status == "pending" && m.ExpectedBytes > 0 && m.DeliveredBytes == m.ExpectedBytes)
 }
 
+// beforeToolCall begins gc's word on a session at work that gets the message
+// when its tool call ends. Its agent can read its owner.
+const beforeToolCall = "waits for the session's next tool call"
+
 // queue holds a change whose receipt concluded as pending without the whole
 // text in every terminal. It names the sessions that had not taken it.
 func (p *Processor) queue(id string, d wire.Delivery) error {
 	var sessions []string
+	away := len(d.Members) == 0
 	for _, m := range d.Members {
-		if m.SessionID != "" && !tookWhole(m) {
+		if tookWhole(m) {
+			continue
+		}
+		away = away || !strings.HasPrefix(m.Error, beforeToolCall)
+		if m.SessionID != "" {
 			sessions = append(sessions, m.SessionID)
 		}
 	}
 	// The agent cannot read its owner now. A seat that is back within the
 	// notice's own wait clears this by the delivery.
-	if err := p.noticeResult(id, "failed", sessions, time.Time{}); err != nil {
-		return err
+	if away {
+		if err := p.noticeResult(id, "failed", sessions, time.Time{}); err != nil {
+			return err
+		}
 	}
 	return p.update(func(l *ledger.Ledger) {
 		if c := l.Changes[id]; c != nil && c.Status == "pending" {

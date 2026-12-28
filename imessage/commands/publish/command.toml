@@ -1,0 +1,2 @@
+description = "Send text to one opened chat"
+run = "../publish.sh"

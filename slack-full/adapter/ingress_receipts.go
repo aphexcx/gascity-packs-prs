@@ -240,7 +240,8 @@ type TargetDelivery struct {
 	Unsure      bool      `json:"unsure,omitempty"`
 	BehindCut   bool      `json:"behind_cut,omitempty"`
 	// TypedAt: gc typed the text of the last post, and the session's transcript
-	// has not shown it yet. TypedInto names the conversation it was typed to.
+	// has not shown it yet, or only in a conversation on its way out. TypedInto
+	// names the conversation it was typed to, or that had it on its way out.
 	// AtSession: a live conversation was at the pane when the line was last looked
 	// for, so the line stands in its queue. EarlierSession: gc typed a copy
 	// before that this conversation or an earlier one may have (company_typed.go). PastQueue: see lineLook.

@@ -136,7 +136,9 @@ func (g *companyGateway) heldBack(r *IngressReceipt, key string, td *TargetDeliv
 		return true
 	}
 	if !looked && g.arrivedMeanwhile(r, td) {
-		g.showArrived(r)
+		if td.arrived() {
+			g.showArrived(r)
+		}
 		return true
 	}
 	// A try without a session counts, and the sweep makes the next one. A pass for
