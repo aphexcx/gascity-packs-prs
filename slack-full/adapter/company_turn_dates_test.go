@@ -271,3 +271,17 @@ func TestMentionOnlyRecordOfALineByHandleWithoutABinding(t *testing.T) {
 		})
 	}
 }
+
+// gc can hold a line for hours and deliver it then.
+func TestMentionOnlyRecordOfAHeldLineIsDatedByItsArrival(t *testing.T) {
+	clock := virtualLaneClock(t)
+	log, b := newMentionOnlyDeliveryLog(), mentionOnlyBinding{SessionID: "mayor-session", SessionName: "mayor"}
+	log.record(b, mentionOnlyDelivery{ChannelID: "C1", TS: "100.000001", ReceivedAt: clock.now(), Provisional: true})
+	clock.sleep(config{}, 2*time.Hour)
+	log.confirm(b, "C1", "100.000001")
+	for _, name := range []string{"mayor", "mayor-session"} {
+		if got := log.forSession(name); len(got) != 1 || got[0].Provisional || !got[0].PostedAt.Equal(clock.now()) {
+			t.Errorf("%s: records = %+v, want one that arrived at %s", name, got, clock.now())
+		}
+	}
+}
