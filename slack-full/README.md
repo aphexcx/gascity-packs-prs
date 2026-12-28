@@ -77,6 +77,8 @@ off again. Set `BUSY_REACTION=` (empty) to have no such reaction.
   older messages that the same person wrote at the top of the channel for the
   same assistant. It stays on a message that came later, on one of another
   person or for another assistant, and on one inside another thread.
+- Without an answer it goes after 30 minutes, when the next message or answer
+  passes through the adapter.
 - A handle and a mention of the bot count as two assistants, also when the same
   session answers both.
 

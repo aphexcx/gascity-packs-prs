@@ -345,3 +345,69 @@ func TestBusyAnswered_AnswerToAHeldLineClearsOlderMessages(t *testing.T) {
 	room.recover()
 	room.expect()
 }
+
+// After 30 minutes the hourglass is taken off, not only forgotten.
+
+func TestBusyOverdue_AnswerAfterThirtyMinutesClears(t *testing.T) {
+	for _, tc := range []struct{ name, replyTo string }{
+		{"in the thread", "100.2"},
+		{"at the top of the channel", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			room := newBusyRoom(t)
+			room.say(alice, "100.1", "", toBot)
+			room.say(alice, "100.2", "", toBot)
+			room.wait(busyReactionTTL + time.Minute)
+			room.answer(tc.replyTo)
+			room.expect("remove C1/100.1", "remove C1/100.2")
+		})
+	}
+}
+
+func TestBusyOverdue_TakenOffWhenSomethingPasses(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		pass func(*busyRoom)
+		also []string
+	}{
+		{"a message with an hourglass", func(b *busyRoom) { b.send(bob, "C2", "200.1", "", toBot) }, []string{"add C2/200.1"}},
+		{"a message without one", func(b *busyRoom) { b.send(bob, "C2", "200.1", "", "just talking") }, nil},
+		{"an answer elsewhere", func(b *busyRoom) { clearBusyReactionBefore(b.cfg, "C2", "", "999.1") }, nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			room := newBusyRoom(t)
+			room.say(alice, "100.1", "", toBot)
+			room.wait(busyReactionTTL - time.Minute)
+			room.say(alice, "100.2", "", toBot) // 100.1 is not overdue yet
+			room.wait(2 * time.Minute)
+			tc.pass(room)
+			room.expect(append(tc.also, "remove C1/100.1")...)
+			if _, ok := room.cfg.busyMarks.pending("C1", "100.2"); !ok {
+				t.Error("the mark that is not overdue is gone")
+			}
+		})
+	}
+}
+
+// An overdue message that arrives again gets its hourglass anew. Taking the
+// old one off then would race the new add and leave a live message bare.
+func TestBusyOverdue_MessageMarkedAgainKeepsItsHourglass(t *testing.T) {
+	room := newBusyRoom(t)
+	room.say(alice, "100.1", "", toBot)
+	room.wait(busyReactionTTL + time.Minute)
+	room.say(alice, "100.1", "", toBot)
+	room.answer("100.1")
+	room.expect("remove C1/100.1")
+}
+
+// An addition took the hourglass over from an earlier one in the same thread.
+// That one is bare already, so only the addition's is overdue.
+func TestBusyOverdue_NoCallForAnHourglassThatMovedOn(t *testing.T) {
+	room := newBusyRoom(t)
+	room.say(alice, "100.2", "99.1", toBot)
+	room.send(alice, "C1", "100.3", "99.1", toBot)
+	room.expect("add C1/100.3", "remove C1/100.2")
+	room.wait(busyReactionTTL + time.Minute)
+	room.send(bob, "C2", "200.1", "", "just talking")
+	room.expect("remove C1/100.3")
+}

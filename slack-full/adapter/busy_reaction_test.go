@@ -950,9 +950,10 @@ func TestBusyReactionRegistry_SameMessageRemarkMergesAddDone(t *testing.T) {
 	}
 }
 
-// (g) A mark past busyReactionTTL is dead: the publish consumes the
-// stale entry but fires no reactions.remove.
-func TestBusyReaction_ExpiredMarkDoesNotRemove(t *testing.T) {
+// (g) A mark past busyReactionTTL still sits on its message: an answer
+// that comes late consumes the entry and takes the emoji off like any
+// other (gp-i9lia; until then it dropped the entry and left the emoji).
+func TestBusyReaction_ExpiredMarkIsRemovedByALateAnswer(t *testing.T) {
 	slackStub, reactions := newReactionRecordingSlackStub(t)
 	withSlackAPIStub(t, slackStub)
 
@@ -964,7 +965,7 @@ func TestBusyReaction_ExpiredMarkDoesNotRemove(t *testing.T) {
 		defer mu.Unlock()
 		return current
 	}
-	marks.mark("C1", "100.000010", "100.000010")
+	close(marks.mark("C1", "100.000010", "100.000010"))
 	mu.Lock()
 	current = current.Add(busyReactionTTL + time.Minute)
 	mu.Unlock()
@@ -981,9 +982,12 @@ func TestBusyReaction_ExpiredMarkDoesNotRemove(t *testing.T) {
 		t.Fatalf("publish receipt delivered = %v (err=%v)", receipt.Delivered, err)
 	}
 
+	if got := reactions.await(t, 2*time.Second); got.op != "remove" || got.name != "hourglass" || got.timestamp != "100.000010" {
+		t.Errorf("reaction = (%s, %s on %s), want (remove, hourglass on 100.000010)", got.op, got.name, got.timestamp)
+	}
 	reactions.assertNoCall(t, 300*time.Millisecond)
 	if n := marks.size(); n != 0 {
-		t.Errorf("registry has %d entries after expired-take, want 0 (stale entry dropped)", n)
+		t.Errorf("registry has %d entries after the late answer, want 0", n)
 	}
 }
 

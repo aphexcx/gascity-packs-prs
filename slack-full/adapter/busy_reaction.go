@@ -1,6 +1,7 @@
 package main
 
 import (
+	"slices"
 	"sync"
 	"time"
 )
@@ -31,19 +32,18 @@ import (
 // (takeOlder, gp-i9lia).
 //
 // The registry is memory-only and best-effort by design: a mark whose
-// reply never arrives expires after busyReactionTTL (the entry is
-// dropped and the reaction simply stops being removable), and an
-// adapter restart forgets pending marks. Nothing here may block or
-// fail the dispatch or publish paths.
+// reply never arrives is overdue after busyReactionTTL, and the next
+// message or answer that passes through takes its reaction off
+// (nextOverdue; there is no timer). An adapter restart forgets pending
+// marks. Nothing here may block or fail the dispatch or publish paths.
 
 // busyReactionDefault is the emoji added when BUSY_REACTION is unset.
 const busyReactionDefault = "hourglass"
 
-// busyReactionTTL bounds how long a pending busy mark stays
-// removable. A reply landing later than this is either a very slow
-// agent or a session that died mid-task; in both cases silently
-// keeping the map entry forever is worse than leaving a stale
-// hourglass on one old message.
+// busyReactionTTL bounds how long a message wears its busy reaction
+// without an answer. After that it is either a very slow agent or a
+// session that died mid-task, and "still working" is no longer a thing
+// to promise: the reaction comes off and the map entry goes with it.
 const busyReactionTTL = 30 * time.Minute
 
 // busyReactionMaxEntries hard-caps the registry so a pathological
@@ -168,6 +168,9 @@ type busyReactionRegistry struct {
 	// immediate removal instead. Entries expire after
 	// busyTombstoneTTL and are swept opportunistically.
 	tombstones map[busyReactionKey]busyTombstone
+	// overdue holds the reactions of swept marks until nextOverdue
+	// hands them out for removal.
+	overdue []busyOverdue
 	// now is the clock; nil means time.Now. Injectable so tests can
 	// drive TTL expiry without sleeping.
 	now func() time.Time
@@ -295,6 +298,12 @@ type busyDisplaced struct {
 	mark      busyTaken
 }
 
+// busyOverdue is a swept mark whose reaction is still on its message.
+type busyOverdue struct {
+	channel string
+	mark    busyTaken
+}
+
 // The returned channel is the mark's addDone: the caller's add
 // goroutine MUST close it once its reactions.add call has returned so
 // the remove side can order remove-after-add. Always non-nil — a
@@ -318,9 +327,9 @@ func (r *busyReactionRegistry) mark(channel, threadKey, messageTS string) chan s
 // reply-current and the alias-dispatch instructions thread replies
 // under the inbound's OWN ts (Slack normalizes either form into the
 // same thread), so a thread-reply inbound is additionally marked under
-// its own ts. Both entries share one addDone; consuming one leaves the
-// sibling to expire by TTL, whose eventual redundant reactions.remove
-// is benign ("no_reaction" counts as delivered).
+// its own ts. Both entries share one addDone. A reply consumes both; when
+// a re-target displaces the root entry, removeBusyReaction drops the
+// sibling (dropSibling).
 //
 // superseded returns the marks these writes displaced (a human
 // re-targeting the same thread before the first reply lands, codex
@@ -546,7 +555,8 @@ func (r *busyReactionRegistry) restoreDisplaced(channel string, restore []busyDi
 // `gc slack reply-current` posts at channel root with no thread ts,
 // so a delivered root publish clears every busy affordance pending in
 // that conversation rather than leaving hourglasses stuck forever.
-// Expired entries are dropped, not returned.
+// An entry past its TTL is returned like any other: its reaction is still
+// on the message.
 func (r *busyReactionRegistry) takeConversation(channel string) []busyTaken {
 	return r.takeConversationBefore(channel, "")
 }
@@ -580,9 +590,6 @@ func (r *busyReactionRegistry) takeConversationBefore(channel, cutoffTS string) 
 		}
 		delete(r.entries, k)
 		r.tombstoneLocked(k, now)
-		if now.Sub(m.addedAt) > busyReactionTTL {
-			continue
-		}
 		for _, t := range append([]busyTaken{m.busyTaken}, m.stale...) {
 			if !seen[t.messageTS] {
 				seen[t.messageTS] = true
@@ -622,12 +629,11 @@ func (r *busyReactionRegistry) takeMessage(channel, threadTS, messageTS string) 
 			continue
 		}
 		delete(r.entries, key)
-		expired := now.Sub(m.addedAt) > busyReactionTTL
-		if !expired && !seen[m.messageTS] {
+		if !seen[m.messageTS] {
 			seen[m.messageTS] = true
 			taken = append(taken, m.busyTaken)
 		}
-		if len(m.stale) > 0 && !expired {
+		if len(m.stale) > 0 {
 			// Re-park the ancestors: first becomes the key's mark,
 			// the rest stay stale on it.
 			r.entries[key] = busyReactionMark{busyTaken: m.stale[0], addedAt: now, stale: mergeStale(nil, m.stale[1:])}
@@ -644,10 +650,8 @@ func (r *busyReactionRegistry) takeMessage(channel, threadTS, messageTS string) 
 // a reply threading under one alias is the clearing event for both;
 // leaving the sibling behind would strand it (and any ancestors an
 // overlapping failed re-target parked on it) with no later clearing
-// event. All consumed keys are tombstoned. An expired entry is
-// deleted but NOT returned — the caller must not fire a
-// reactions.remove for a mark past its TTL (its stale ancestors
-// expire with it).
+// event. All consumed keys are tombstoned. An entry past its TTL is
+// returned like any other: a late answer clears its message too.
 func (r *busyReactionRegistry) take(channel, threadKey string) []busyTaken {
 	return r.takeBefore(channel, threadKey, "")
 }
@@ -686,13 +690,9 @@ func (r *busyReactionRegistry) takeBefore(channel, threadKey, cutoffTS string) [
 	}
 	delete(r.entries, key)
 	r.tombstoneLocked(key, now)
-	expired := now.Sub(m.addedAt) > busyReactionTTL
 	seen := map[string]bool{}
 	var taken []busyTaken
-	collect := func(cm busyReactionMark, cmExpired bool) {
-		if cmExpired {
-			return
-		}
+	collect := func(cm busyReactionMark) {
 		for _, t := range append([]busyTaken{cm.busyTaken}, cm.stale...) {
 			if !seen[t.messageTS] {
 				seen[t.messageTS] = true
@@ -700,14 +700,14 @@ func (r *busyReactionRegistry) takeBefore(channel, threadKey, cutoffTS string) [
 			}
 		}
 	}
-	collect(m, expired)
+	collect(m)
 	for k, sib := range r.entries {
 		if k.channel != channel || sib.messageTS != m.messageTS {
 			continue
 		}
 		delete(r.entries, k)
 		r.tombstoneLocked(k, now)
-		collect(sib, now.Sub(sib.addedAt) > busyReactionTTL)
+		collect(sib)
 	}
 	return taken
 }
@@ -790,8 +790,7 @@ func (r *busyReactionRegistry) keysOfLocked(channel, messageTS string) []busyRea
 
 // takeAnsweredStaleLocked implements takeBefore's skip branch for one key
 // whose own mark is newer than cutoffTS: the stale ancestors on messages
-// older than the cutoff leave the entry and are returned (unless expired),
-// and the key gets a cutoff tombstone so the marks displaced by the newer
+// older than the cutoff leave the entry and are returned, and the key gets a cutoff tombstone so the marks displaced by the newer
 // inbound — held by its goroutine for a possible restore — are blocked below
 // the cutoff too. Called with r.mu held.
 func (r *busyReactionRegistry) takeAnsweredStaleLocked(key busyReactionKey, cutoffTS string, now time.Time) []busyTaken {
@@ -810,9 +809,6 @@ func (r *busyReactionRegistry) takeAnsweredStaleLocked(key busyReactionKey, cuto
 	m.stale = kept
 	r.entries[key] = m
 	r.tombstoneBeforeLocked(key, now, cutoffTS)
-	if now.Sub(m.addedAt) > busyReactionTTL {
-		return nil
-	}
 	return taken
 }
 
@@ -842,11 +838,70 @@ func (r *busyReactionRegistry) size() int {
 	return len(r.entries)
 }
 
-// sweepLocked drops expired marks and tombstones. Called with r.mu held.
+// nextOverdue hands out one message whose mark is past its TTL, for the
+// removal of its reaction (gp-i9lia). It looks anew on every call: a message
+// that was marked again in the meantime, by a redelivery or a recovery, keeps
+// its reaction for the new mark's sake, because a removal now would race the
+// new add.
+func (r *busyReactionRegistry) nextOverdue() (channel string, mark busyTaken, ok bool) {
+	if r == nil {
+		return "", busyTaken{}, false
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.sweepLocked(r.clock())
+	for len(r.overdue) > 0 {
+		next := r.overdue[0]
+		// markBoth's two entries for one message run out together.
+		r.overdue = slices.DeleteFunc(r.overdue, func(o busyOverdue) bool {
+			return o.channel == next.channel && o.mark.messageTS == next.mark.messageTS
+		})
+		if !r.markedLocked(next.channel, next.mark.messageTS) {
+			return next.channel, next.mark, true
+		}
+	}
+	return "", busyTaken{}, false
+}
+
+// markedLocked reports whether a mark, or an ancestor riding on one, is on
+// messageTS. Called with r.mu held.
+func (r *busyReactionRegistry) markedLocked(channel, messageTS string) bool {
+	for k, m := range r.entries {
+		if k.channel == channel && (m.messageTS == messageTS ||
+			slices.ContainsFunc(m.stale, func(t busyTaken) bool { return t.messageTS == messageTS })) {
+			return true
+		}
+	}
+	return false
+}
+
+// dropSibling forgets the entry under gone's own ts when gone's reaction is
+// coming off. markBoth made it beside the thread root's entry, and only that
+// one is displaced by an addition in the thread: left behind, it would run out
+// and cost a removal for a message that is bare already. The shared addDone
+// tells it from a newer mark on the same message.
+func (r *busyReactionRegistry) dropSibling(channel string, gone busyTaken) {
+	if r == nil || gone.addDone == nil {
+		return
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	key := busyReactionKey{channel: channel, threadKey: gone.messageTS}
+	if m, ok := r.entries[key]; ok && m.messageTS == gone.messageTS && m.addDone == gone.addDone && len(m.stale) == 0 {
+		delete(r.entries, key)
+		r.tombstoneLocked(key, r.clock())
+	}
+}
+
+// sweepLocked drops expired tombstones, and moves expired marks with their
+// stale ancestors to overdue. Called with r.mu held.
 func (r *busyReactionRegistry) sweepLocked(now time.Time) {
 	for k, m := range r.entries {
 		if now.Sub(m.addedAt) > busyReactionTTL {
 			delete(r.entries, k)
+			for _, t := range append([]busyTaken{m.busyTaken}, m.stale...) {
+				r.overdue = append(r.overdue, busyOverdue{channel: k.channel, mark: t})
+			}
 		}
 	}
 	for k, t := range r.tombstones {

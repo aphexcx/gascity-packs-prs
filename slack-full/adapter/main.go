@@ -3866,6 +3866,28 @@ func clearBusyReactionBefore(cfg config, conversationID, threadKey, cutoffTS str
 	for _, tk := range taken {
 		go removeBusyReaction(cfg, conversationID, tk)
 	}
+	clearOverdueBusyReactions(cfg)
+}
+
+// clearOverdueBusyReactions takes the busy emoji off every message, in any
+// channel, whose mark is past busyReactionTTL. It runs whenever a message or
+// an answer passes through, so it needs no timer. The removals go one after
+// the other in their own goroutine: a night's worth of them must not spend
+// Slack's rate limit at once, nor hold up the caller.
+func clearOverdueBusyReactions(cfg config) {
+	if cfg.busyReaction == "" || cfg.slackBotToken == "" {
+		return
+	}
+	channel, tk, ok := cfg.busyMarks.nextOverdue()
+	if !ok {
+		return
+	}
+	go func() {
+		for ok {
+			removeBusyReaction(cfg, channel, tk)
+			channel, tk, ok = cfg.busyMarks.nextOverdue()
+		}
+	}()
 }
 
 // removeBusyReaction removes the busy emoji from one marked message,
@@ -3875,6 +3897,7 @@ func clearBusyReactionBefore(cfg config, conversationID, threadKey, cutoffTS str
 // logged only, and "no_reaction" is benign — the emoji already came
 // off (human removed it, or the add never landed).
 func removeBusyReaction(cfg config, channel string, tk busyTaken) {
+	cfg.busyMarks.dropSibling(channel, tk)
 	if tk.addDone != nil {
 		select {
 		case <-tk.addDone:
@@ -5072,7 +5095,8 @@ func processSlackEvent(cfg config, aliasReg *handleAliasRegistry, threadReg *thr
 	// stuck forever. The reactions.add itself still fires only after
 	// the forward succeeds (an emoji on a message no agent received
 	// would be a lie); a failed forward cancels the mark. A mark whose
-	// reply never arrives expires after busyReactionTTL. If alias
+	// reply never arrives is overdue after busyReactionTTL, and the next
+	// message or answer takes its emoji off. If alias
 	// dispatch later fails, reactAliasDispatchFailure posts ⚠️ on the
 	// same TS — semantically distinct (busy affordance vs. delivery
 	// failure). Best-effort: errors are logged and don't block the
@@ -5434,6 +5458,7 @@ func processSlackEvent(cfg config, aliasReg *handleAliasRegistry, threadReg *thr
 	if busyEligible {
 		busyAddDone, busyDisplacedMarks = cfg.busyMarks.markBoth(msg.Channel, msg.ThreadTS, msg.TS, busyAskedOf(inbound))
 	}
+	clearOverdueBusyReactions(cfg)
 	// Mention-only injections, now that the busy mark exists (codex r2
 	// P2): a session replying before the channel copy lands clears the
 	// mark instead of stranding the hourglass the add below would leave.
