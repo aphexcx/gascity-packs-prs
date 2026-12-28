@@ -172,10 +172,10 @@ func TestALineIsFoundByTheFirstCopyThatWasPosted(t *testing.T) {
 	}
 }
 
-// The looks that go by gc's answers end a line at the first session that has it,
-// and gc can name one session of a channel that has two. An earlier copy says
-// nothing about the other: a line that it missed must not end without a word. So
-// these looks do not take the earlier copies, whatever sessions gc named.
+// The looks that go by gc's answers ask the sessions that gc named, and gc can
+// name one session of a channel that has two. An earlier copy says nothing about
+// the other: a line that it missed must not end without a word. So these looks do
+// not take the earlier copies, whatever sessions gc named.
 func TestAnEarlierCopyDoesNotEndALineByTheSessionsThatGCNamed(t *testing.T) {
 	r, now := round2Recovery(t)
 	msg := testPending("C1", slackTSFromTime(*now), lateLineText).inbound

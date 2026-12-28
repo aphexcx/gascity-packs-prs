@@ -21,7 +21,9 @@
 // restart, the in-doubt rule's marked copy) finds the file and, when its
 // hash matches, reuses it without a second download. An audio transcript
 // is cached beside it as <file>.transcript.txt (0600), so the words of a
-// file are asked for once.
+// file are asked for once. An answer without words is kept beside it too: a
+// message gc cannot type yet is rendered at every try, about once a minute for
+// up to a day. Its words are asked for once more after 15 minutes, then never.
 //
 // THE LIMITS (WHATSAPP_MEDIA_* in index.js, mirroring wecom's): maxBytes
 // per file (default 100MB), quotaBytes over the whole store (default
@@ -63,6 +65,7 @@ import { lastFour, writeFileAtomic } from './ledger.js';
 
 const KINDS = new Set(['image', 'document', 'audio', 'video', 'sticker']);
 const TRANSCRIPT_SUFFIX = '.transcript.txt';
+const ASK_AGAIN_MS = 15 * 60 * 1000;
 const utf8 = new TextEncoder();
 
 // --- text hygiene ------------------------------------------------------------
@@ -89,6 +92,12 @@ function oneLine(s, max = 200) {
 }
 
 // --- names -------------------------------------------------------------------
+
+// A file name from the chat stays on one line wherever it is printed: no
+// separator but the plain space and no control sign, C1 and bidi ones too.
+export function plainName(name) {
+  return name.replace(/(?! )[\s\p{Cc}\p{Bidi_Control}]/gu, '_');
+}
 
 function capUtf8Bytes(s, max) {
   if (utf8.encode(s).length <= max) return s;
@@ -124,19 +133,16 @@ function extensionOf(name) {
 }
 
 // safeFilename keeps the sender's filename recognizable while defusing
-// what could escape or damage the store: separators, NUL and control
-// characters, angle brackets (so a path quoted in the message text never
-// needs neutralizing), leading dots. Capped at 140 UTF-8 bytes so
+// what could escape or damage the store: slashes, the signs plainName takes
+// out, angle brackets (so a path quoted in the message text never needs
+// neutralizing), leading dots. Capped at 140 UTF-8 bytes so
 // "<wamid>-<name>.transcript.txt" stays under the 255-byte component limit;
 // a short extension survives the cap.
 export function safeFilename(name) {
   const trimmed = String(name ?? '').trim();
   if (trimmed === '') return 'file';
   let cleaned = '';
-  for (const ch of trimmed) {
-    const code = ch.codePointAt(0);
-    cleaned += (ch === '/' || ch === '\\' || ch === '<' || ch === '>' || code < 0x20 || code === 0x7f) ? '_' : ch;
-  }
+  for (const ch of trimmed) cleaned += (ch === '/' || ch === '\\' || ch === '<' || ch === '>') ? '_' : plainName(ch);
   while (cleaned.startsWith('.')) cleaned = `_${cleaned.slice(1)}`;
   const maxBytes = 140;
   if (utf8.encode(cleaned).length > maxBytes) {
@@ -376,6 +382,10 @@ function describeGatewayError(err) {
   return 'the download failed';
 }
 
+// Where the answer without words for an audio file is kept. The dot in front:
+// show.js lists every name that begins with the message id as a file of it.
+const noWordsFile = (dest) => path.join(path.dirname(dest), `.${path.basename(dest)}.no-words.json`);
+
 // readStored returns the bytes of a regular file at p, or null.
 function readStored(p) {
   try {
@@ -403,27 +413,44 @@ export function createMedia({
   voiceTextGraceMs = 5000,
   statfs = fs.statfsSync,
   fetchImpl = fetch,
+  clock = Date.now,
 }) {
   const quota = createStoreQuota({ dir: mediaDir, quotaBytes, minFreeBytes, statfs });
   const keyOf = typeof apiKey === 'function' ? apiKey : () => resolveElevenLabsKey();
 
   // The transcript for saved audio: the cache beside the file, else
   // voice-text where voice notes are switched on, else Scribe (or the
-  // injected transcribe), cached on success. Returns {transcript} or
+  // injected transcribe), cached on success. An ask that gave no words is kept
+  // as {asks, at, note}. Without a key, or with a switch that cannot be read,
+  // nobody got the recording: that is no ask. Returns {transcript} or
   // {transcriptNote}.
   async function transcriptFor(bytes, dest, name, mime, who) {
     const cacheFile = `${dest}${TRANSCRIPT_SUFFIX}`;
     const cached = readStored(cacheFile);
     if (cached) return { transcript: cached.toString('utf8') };
+    let before;
+    try { before = JSON.parse(readStored(noWordsFile(dest))); } catch { /* as never asked */ }
+    if (before && (before.asks > 1 || clock() - before.at < ASK_AGAIN_MS)) return { transcriptNote: before.note };
+    const keep = (note) => {
+      try {
+        writeFileAtomic(noWordsFile(dest), JSON.stringify({ asks: before ? 2 : 1, at: clock(), note }));
+      } catch (err) {
+        log(`media ${who}: the answer without words not kept (${err.code ?? err.message})`);
+      }
+    };
     let transcript;
+    let asked = false;
     try {
       if (voiceNotesOn(voiceText, cityDir)) {
+        asked = true;
         transcript = await transcribeWithVoiceText(dest, { command: voiceText, timeoutMs: transcribeTimeoutMs, graceMs: voiceTextGraceMs });
       } else if (typeof transcribe === 'function') {
+        asked = true;
         transcript = String(await transcribe(bytes, name) ?? '').trim();
       } else {
         const key = String(keyOf() ?? '').trim();
         if (!key) return { transcriptNote: 'no key' };
+        asked = true;
         transcript = await transcribeWithScribe(bytes, name, {
           apiKey: key, url: scribeURL, timeoutMs: transcribeTimeoutMs, mime: mimeEssence(mime), fetchImpl,
         });
@@ -431,11 +458,17 @@ export function createMedia({
     } catch (err) {
       const reason = err?.noKey ? 'no key' : oneLine(err?.message ?? err, 120);
       log(`media ${who}: not transcribed (${err?.logged ?? reason})`);
+      if (asked && !err?.noKey) keep(reason);
       return { transcriptNote: reason };
     }
-    if (!transcript) return { transcriptNote: 'empty transcript' };
+    if (!transcript) {
+      log(`media ${who}: not transcribed (empty transcript)`);
+      keep('empty transcript');
+      return { transcriptNote: 'empty transcript' };
+    }
     try {
       writeFileAtomic(cacheFile, transcript);
+      fs.rmSync(noWordsFile(dest), { force: true });
     } catch (err) {
       log(`media ${who}: transcript not cached (${err.code ?? err.message})`);
     }

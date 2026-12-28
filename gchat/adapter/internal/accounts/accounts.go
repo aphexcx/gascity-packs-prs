@@ -71,6 +71,12 @@ type Account struct {
 	// past. It is stopped for a second one that was refused or ended with an
 	// error: that one keeps its file, by which gc gchat auth --account finds it.
 	Idle string `json:"idle,omitempty"`
+	// Heard is when the service was last ready for a message, or since when it
+	// is at work on the one it has in hand. Free is since when it has had
+	// nothing in hand, on end; it is not said while it has. An adapter from
+	// before these says neither.
+	Heard time.Time `json:"heard,omitzero"`
+	Free  time.Time `json:"free,omitzero"`
 
 	seen time.Time
 }
@@ -146,6 +152,12 @@ func (b *Book) said(service string) (a Account, ok bool) {
 		a.seen = info.ModTime()
 	}
 	return a, true
+}
+
+// Last is what this service's file says of it, also from before a restart.
+func (b *Book) Last() Account {
+	a, _ := b.said(b.service)
+	return a
 }
 
 // Peers returns the city's other Google Chat services. A stopped one is among
@@ -309,6 +321,63 @@ func (b *Book) Tell(ctx context.Context, m Message, self string, peers []Account
 		return true, nil
 	}
 	return b.mine(teller, peers), nil
+}
+
+// LeavesTo names the service a new message is left to at once, or nobody: the
+// one other account it tags, while that one hears it. An answer under the wrong
+// name is worse than a late one. The caller keeps a note of the message, by
+// which it asks Left.
+func (b *Book) LeavesTo(m Message, self string, peers []Account) string {
+	space, id, ok := split(m.Name)
+	if b.Alone() || !ok || slices.Contains(m.Tagged, self) || b.read("told/"+space+"/"+id) != "" {
+		return ""
+	}
+	service, now := "", b.now()
+	for _, peer := range peers {
+		if peer.UserID == "" || !slices.Contains(m.Tagged, peer.UserID) {
+			continue
+		}
+		if service != "" || !b.hears(peer, m.Name, now) {
+			return ""
+		}
+		service = peer.Service
+	}
+	return service
+}
+
+// Left says what became of a message that was left to a service: whether that
+// one told it, and if not, whether it still hears it.
+func (b *Book) Left(message, to string, since time.Time) (told, waits bool) {
+	space, id, _ := split(message)
+	if teller := b.read("told/" + space + "/" + id); teller != "" {
+		return teller != b.service, false
+	}
+	a, ok := b.said(to)
+	return false, ok && b.hears(a, message, since)
+}
+
+// Take claims a message that was left to another service, as Tell claims one,
+// and reports whether this service tells it.
+func (b *Book) Take(message string) bool {
+	space, id, _ := split(message)
+	teller, err := b.claim("told/"+space+"/"+id, b.service)
+	return err != nil || teller == b.service
+}
+
+// hears reports whether an account can still be expected to take a message that
+// was seen at since: it is in the room and was ready within the last stale. One
+// that had nothing in hand all that time, for stale on end, does not hear of
+// the message, as after it was taken out of a room that its list still names.
+func (b *Book) hears(a Account, message string, since time.Time) bool {
+	space, _, _ := strings.Cut(message, "/messages/")
+	now := b.now()
+	if a.Idle != "" || !slices.Contains(a.Spaces, space) || now.Sub(a.Heard) > stale {
+		return false
+	}
+	if a.Free.After(since) {
+		since = a.Free
+	}
+	return a.Free.IsZero() || now.Sub(since) <= stale
 }
 
 // mine also takes over from a service that is no longer in the folder, and not

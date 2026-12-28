@@ -240,7 +240,8 @@ type TargetDelivery struct {
 	Unsure      bool      `json:"unsure,omitempty"`
 	BehindCut   bool      `json:"behind_cut,omitempty"`
 	// TypedAt: gc typed the text of the last post, and the session's transcript
-	// has not shown it yet. TypedInto names the conversation it was typed to.
+	// has not shown it yet, or only in a conversation on its way out. TypedInto
+	// names the conversation it was typed to, or that had it on its way out.
 	// AtSession: a live conversation was at the pane when the line was last looked
 	// for, so the line stands in its queue. EarlierSession: gc typed a copy
 	// before that this conversation or an earlier one may have (company_typed.go). PastQueue: see lineLook.
@@ -366,7 +367,9 @@ type IngressReceipt struct {
 	// correlation_pending or ambiguous_pending_delegations park counts one
 	// attempt only when a redrive re-ran resolveResultWake and found the
 	// posting intent still in flight, and schedules the next eligible pass at
-	// min(60s*2^(n-1), 15min). NOTE omitzero on RecoveryNextAt, not omitempty:
+	// min(60s*2^(n-1), 15min). An author_resolution_pending park of a post that
+	// names no seat counts the lookups that Slack refused, on the same schedule.
+	// NOTE omitzero on RecoveryNextAt, not omitempty:
 	// encoding/json's omitempty never elides a struct, so a zero 0001-01-01
 	// timestamp would otherwise pollute every receipt's cross-language wire
 	// shape (go.mod is go >= 1.24, omitzero available).

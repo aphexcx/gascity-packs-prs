@@ -279,6 +279,21 @@ func (d *CompanyDirectory) RoomByChannel(teamID, channelID string) (*CompanyRoom
 	return r, ok
 }
 
+// RoomTeam reports the team id that a room of this channel is registered
+// under. For a caller whose own (team_id, channel_id) named no room: a channel
+// shared with another workspace can arrive under that workspace's team id.
+func (d *CompanyDirectory) RoomTeam(channelID string) (string, bool) {
+	if d == nil {
+		return "", false
+	}
+	for i := range d.rooms {
+		if d.rooms[i].ChannelID == channelID {
+			return d.rooms[i].TeamID, true
+		}
+	}
+	return "", false
+}
+
 // AgentByBotUserID resolves the agent whose bot user id equals id — the
 // match used to test a native mention against the directory.
 func (d *CompanyDirectory) AgentByBotUserID(id string) (*CompanyAgent, bool) {

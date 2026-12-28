@@ -41,6 +41,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- **Names, pictures and handles survive a reboot** (gp-s7ava). With
+  `GC_CITY_PATH` set, the identity store and the handle-alias store are now by
+  default `identities.json` and `handle-aliases.json` in the city's `.gc/slack`
+  folder, like the other registries. They were in `/tmp/gc-slack-adapter`,
+  which a reboot empties. The first start copies the old files into the city
+  when it has none; the old ones stay, and an older version still reads them.
+  `IDENTITY_STORE_PATH` and `HANDLE_ALIAS_STORE_PATH` win as before, and then
+  nothing is copied. A script of yours that reads the files in `/tmp` needs the
+  new path.
 - **`scripts/slack_tail.py` knows no user id of its own** (gp-xeupq). With
   `ALLOW` or `WITHHOLD` set it needs `ME_ID`, your bot's Slack user id, to say
   whether a hidden message tags the bot. Without it the script says so in one
@@ -81,6 +90,80 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **A line whose post got no answer from gc, and that a conversation on its way out
+  was given, is that conversation's line** (gp-ctksr): when that one is over, the
+  receipt no longer says `given_to_a_conversation_on_its_way_out`, the mail about an
+  unread line goes out, and the line is posted to the next conversation unless the
+  one before answered it. Tests show that no team, channel or timestamp in an event
+  leads the write of that receipt out of its store (gp-qlhhd).
+- **Acknowledged delivery no longer counts a line as delivered that a tool hook gave
+  to a conversation on its way out** (gp-ctksr): with `SLACK_ACKED_DELIVERY=on` the
+  ledger keeps its copy until that conversation finishes a turn after the line or
+  reacts or replies to it, and else posts it to the next one. The next one gets it
+  once, from the ledger and not from the handoff carry, also when the incarnation
+  stays the same over the handoff (gp-qlhhd). A line that the conversation on its way
+  out answered in Slack, by the session's reply on record in the line's thread or by
+  that conversation's own file, is settled and goes to no other one (gp-qlhhd).
+- **A line that a session gets between two tool calls is known as delivered.** gc
+  can hand a message to a session at work through its client's tool hooks. The
+  transcript records that in an entry of its own, which the adapter did not read:
+  it would have posted the line a second time. It now reads that entry. A line that
+  still waits for the next tool call says so on its receipt
+  (`waits_for_the_next_tool_call`) and is not posted again. A line given during a
+  turn to a conversation on its way out (after `gc handoff`) is delivered only when
+  that conversation finishes a turn after it; else the next one gets it, once
+  (`given_to_a_conversation_on_its_way_out` until then). The adapter asks for
+  nothing: gc decides by the session's own setting, so either side can be
+  installed first. Install this version before you switch the setting on.
+- **A line that was answered just before a handoff stays settled** (gp-xmnxe).
+  A session that read a line, answered it and handed off between two looks of the
+  adapter got the line again in its next conversation, on every road, or the line
+  ended in a dead letter with a loss mail after thirty minutes. gc serves only the
+  present conversation. The adapter now reads the earlier one from the file that
+  Claude Code keeps of it, and settles the line when that conversation ended a turn
+  after it, or answered it in Slack. A line that was read and not answered still goes
+  to the next conversation, also when the session placed a reaction on it.
+
+- **A session that leaves is known however it calls the command** (gp-9721e). A line
+  given to a session in its last turn was settled as answered, and lost, when the
+  session left by the claim wrapper of the Gas City pack (`gc <alias> claim`), by gc
+  at a quoted path, or by a command in an `if`: the closing word after it counted as
+  an answer. The adapter now reads a command as a shell does. So an answer whose
+  title or text has a `&`, a `;` or a bar in it is known as one, and a command that
+  leaves is not taken for run when it is only quoted, or stands in a branch that the
+  command's own output shows was not taken. Such a line came a second time. Where a
+  command cannot be followed to its end, may run a text that it holds, or keeps gc's
+  words from its output, each leave that it shows counts as one, so that a line rather
+  comes a second time than is lost.
+- **More commands that leave are known** (gp-xuqee). A line was lost behind each of
+  these. A flag behind a script is the script's own: `bash leave.sh -c` runs the script,
+  and `bash -s -- -c` reads its input. A here-document that a shell reads in a function
+  belongs to the function, also when the function ends in the line that announces it,
+  and so does a here-string. One in the substitution of a here-document is read too.
+  bash takes an apostrophe in a double-quoted `${ }` for the start of a text and zsh does
+  not, so a command with one is read both ways; an answer in Slack with one in its text
+  counts again, and its line no longer comes a second time. Where the two readings hold
+  different answers, Slack's receipts count only for the reading with more of them, and
+  with as many in both only for one whose every answer the other has too, so a receipt
+  for one reply does not settle the line of another that did not run. Where the words behind
+  `env`, `timeout` or another program that runs a command cannot all be placed, as in
+  `env -u NAME "$SHELL" -c '...'`, each of them is taken for the command and each text
+  for a script, and a `--` before the text of `eval` and `trap` is skipped.
+- **That reading is measured against real commands** (gp-xuqee). The tests of the
+  adapter hold the shell forms of the commands that sessions ran in 30 days, without a
+  word of their own, and fail when the answer for one of them changes unsaid.
+
+- **A company room shared with another workspace** (gp-i0qy0, gp-wdx1p). A
+  message whose envelope carries the other workspace's team id is not taken by
+  the room, and until now nothing said so: one log line now names both team ids,
+  the channel and the ts. The message keeps the legacy path, as before. A post of
+  an outside bot that names no app id was looked up every minute without end when
+  Slack refused to show the bot. It now ends as `no_delivery` (`unknown_bot`)
+  with the sixth refusal, after about half an hour, and `gc slack company-status`
+  shows the six and no next lookup. A post that names a seat is still looked up
+  until Slack answers, and so is every post while Slack is down: a lookup without
+  an answer counts for nothing.
+
 - **Delivered means that a turn was given the line** (gp-stu6i). gc's success
   only says that it typed the text at the session's pane. Claude Code loses typed
   lines at a handoff, and between two conversations of a seat nobody is there, so
@@ -106,6 +189,28 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   that was, how long ago it is, and that it is not a new message. Before, only a
   replayed dead letter was marked, with the time it was given up. The replay
   limit of 24 hours now counts from the writing of the line.
+- **A reply counts only for a line that the session had before it** (gp-d8i42).
+  Claude Code keeps a second copy of its requests in a conversation's file, and the
+  adapter read such a copy as if the command had run again. When a session answered in
+  a thread, was given a second line there and handed off without a word on it, the copy
+  of the older reply settled the second line: nobody answered it and nobody was told.
+  Now the next conversation gets it, or, when gc never said that the line had arrived,
+  a mail tells of its loss. The copy of a command that names `gc handoff` and
+  did not run it counted as a handoff, and a line that was answered came a second time.
+- **A line that a handoff carries on says that it may be there already** (gp-5r3iz).
+  The next conversation of a session gets a line again when the one before was given it
+  and the adapter found no answer. That one can have answered all the same. The copy was
+  marked only from three minutes on, and only as late. Now it says
+  `You may have this already: look before you act on it.` at any age, from the handoff
+  carry and, with `SLACK_ACKED_DELIVERY=on`, from the ledger.
+- **A line with a control character is known again** (gp-wdnbu). gc since gascity
+  8d729799f2 takes control characters out of the text that a session sees, all
+  but tab and line breaks. The adapter counted them when it looked for a line by
+  its text, so a line that held one, such as pasted terminal output with colour
+  codes, had arrived and was reported as not seen, or could be posted a second
+  time. They no longer count, so the line is found under the old gc and under the
+  new one, also by a record from before this change where the old gc showed the
+  line. Take this version together with or before such a gc.
 - **A person's line is tried again within 30 seconds** (gp-57rt3, gp-1xi0) when
   gc did not take it. The pause grew to five minutes for a buffered line and to
   fifteen for a held one. The second failure in a row is mailed once, with the
@@ -128,6 +233,34 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   Once those had the line, it ended, and nobody read gc's conclusion: a session
   that gc could not reach got no second copy, and no mail said so. The adapter
   now reads the conclusion first, and the line is for every session it names.
+  So it is when the line is given up before that (gp-b0mbb): a late proof of one
+  session no longer closes the loss for the others. A session that was replaced
+  meanwhile raises no "not seen" mail. The lines of `SLACK_ACKED_DELIVERY` are
+  followed the same way, also when an older gc needed more than 15 seconds.
+- **With `SLACK_ACKED_DELIVERY` on, the hold loop and the ledger know each
+  other's copies** (gp-r8qa5). When the target restarted while its line was on
+  the way, both could send it a copy. And nobody followed the ledger's
+  own replay when gc answered it with `pending`: a line that was read came again
+  at the next restart, with a false "not seen" mail and a false overdue alarm,
+  and a send that failed was not tried again.
+- **A held line ends when each of its sessions has it** (gp-xfnj3). In a channel
+  with several sessions the first one that showed the line, or reacted to it,
+  ended it for all, and nobody heard of the one that missed it. So it was when a
+  delivery took more than 15 seconds: gc then names one session only.
+- **A deletion reaches the session** (gp-xfnj3). When a message was deleted
+  between two posts, or while one was out, the old text in a session ended the
+  line, and the notice of the deletion was not posted again.
+- **A `no_route` that names a session no longer ends the look** (gp-xfnj3) for a
+  copy that landed. A line that showed up a minute later was called lost.
+- **Each outage has its own mail and starts with the short pause** (gp-xfnj3). A
+  line that waited behind the one gc answered kept the old outage's mail, so a new
+  outage right after it was not mailed. An answer that did not land the line did
+  not reset the pause.
+- **Hold notices and loss mails fit the line** (gp-xfnj3). A hold notice that
+  could not be sent is dropped when the line is lost, as it was when the outcome
+  was known. A line that joins a hold for which only a stall mail went out gets
+  its own notice. The mail about one room member's lost copy says that it may have
+  arrived.
 - **A start waits for the adapter it replaces** (gp-57rt3), up to three minutes
   for its port and as long for the lock file beside the spool, and reads no state
   before it has both. A new adapter whose port was still held quit and stayed
@@ -226,6 +359,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   asked by session, so the adapter now also asks by room. If gc cannot
   answer, or is too old to list bindings by room, the direct copy still goes
   out.
+
+- **Adapter env files that hold shell code** (gp-lwp7m). The `gc slack`
+  commands no longer pick single lines out of an adapter env file that only
+  a shell can read, so a message cannot go to an address from a branch that
+  never runs. If any line is not a comment or a plain `NAME=value`, the
+  commands use nothing from the file and name it in one line on stderr.
+  Before upgrading, replace `$NAME`, `$(...)`, `~` and other shell code in
+  that file with the values themselves.
 
 - **Bot-tag alarm retries and mention-only delivery** (gp-tmjh1). A later
   tag now gets a fresh alarm key when the previous send timed out. Retries

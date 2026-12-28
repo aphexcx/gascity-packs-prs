@@ -15,10 +15,14 @@ PACK = Path(__file__).resolve().parents[1]
 
 
 def isolated_path(root):
+    """The tools of the pack's scripts, and no gc: the caller's own path may hold a real one."""
     tools = root / "tools"
     tools.mkdir()
-    for name in ("sh", "bash", "dirname", "basename", "find", "sed", "printenv", "curl", "jq"):
+    for name in ("sh", "bash", "env", "python3", "dirname", "basename", "find", "sed", "printenv", "curl", "jq",
+                 "awk", "cat", "cut", "grep", "mv", "od", "paste", "sort", "tr", "wc"):
         (tools / name).symlink_to(shutil.which(name))
+    if shutil.which("gc", path=str(tools)):
+        raise RuntimeError("a gc can be reached; no test runs")
     return str(tools)
 
 
@@ -183,7 +187,7 @@ class ProxyFixture(unittest.TestCase):
         self.addCleanup(thread.join)
         self.addCleanup(self.server.server_close)
         self.addCleanup(self.server.shutdown)
-        self.env = {"PATH": os.environ["PATH"], "HOME": str(self.root),
+        self.env = {"PATH": isolated_path(self.root), "HOME": str(self.root),
                     "GC_PACK_DIR": str(PACK), "GC_CITY_NAME": "examplecity",
                     "GC_API_BASE_URL": f"http://127.0.0.1:{self.server.server_port}"}
         self.prefix = "/v0/city/examplecity"
@@ -198,6 +202,10 @@ class ProxyFixture(unittest.TestCase):
 
 
 class ProxyCommandsTest(ProxyFixture):
+    def test_a_script_finds_the_tools_of_the_fixture_and_no_gc(self):
+        self.assertEqual(self.env["PATH"], str(self.root / "tools"))
+        self.assertFalse(os.path.lexists(self.root / "tools/gc"))
+
     def test_join_takes_exactly_one_room(self):
         for args, reason in [
             (("--request",), "--space is required"),
@@ -554,7 +562,6 @@ class DoctorTest(ProxyFixture):
     # Use the same in-process proxy, but only inherit the fixture helpers.
     def setUp(self):
         super().setUp()
-        self.env["PATH"] = isolated_path(self.root)
         self.pack = self.root / "pack"
         shutil.copytree(PACK / "commands", self.pack / "commands")
         if (PACK / "doctor").exists():

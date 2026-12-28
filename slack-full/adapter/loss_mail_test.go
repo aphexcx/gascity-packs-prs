@@ -311,6 +311,7 @@ func TestAnUnprovenLossSaysThatTheLineMayHaveArrived(t *testing.T) {
 	for reason, want := range map[string]bool{
 		"verify by hand: delivery proof unavailable": true,
 		queuedUnseenReason:                           true,
+		roomMemberBoundReason:                        true,
 		"422 Unprocessable Entity":                   false,
 	} {
 		var body string

@@ -8,9 +8,11 @@ without a regression test for this specific CLI.
 
 from __future__ import annotations
 
+import http.server
 import json
 import pathlib
 import sys
+import threading
 from typing import Any
 
 import pytest
@@ -36,6 +38,67 @@ def _import_modules():
     import slack_intake_common  # type: ignore
     import slack_chat_publish_to_channel  # type: ignore
     return slack_chat_publish_to_channel, slack_intake_common
+
+
+@pytest.fixture()
+def listen():
+    """Start local /publish listeners; each returns its URL and the bodies it got."""
+    servers = []
+
+    def start() -> tuple[str, list[dict[str, Any]]]:
+        bodies: list[dict[str, Any]] = []
+
+        class Handler(http.server.BaseHTTPRequestHandler):
+            def do_POST(self) -> None:  # noqa: N802 — stdlib API name
+                bodies.append(json.loads(self.rfile.read(int(self.headers["Content-Length"]))))
+                reply = b'{"delivered": true, "message_id": "1700.001"}'
+                self.send_response(200)
+                self.send_header("Content-Length", str(len(reply)))
+                self.end_headers()
+                self.wfile.write(reply)
+
+            def log_message(self, *args: Any) -> None:
+                return
+
+        server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        servers.append(server)
+        return f"http://127.0.0.1:{server.server_port}", bodies
+
+    yield start
+    for server in servers:
+        server.shutdown()
+        server.server_close()
+
+
+def test_publish_to_channel_never_posts_to_an_address_in_an_inactive_branch(
+        monkeypatch: pytest.MonkeyPatch, tmp_path: pathlib.Path, listen) -> None:
+    active, active_bodies = listen()
+    inactive, inactive_bodies = listen()
+    default, default_bodies = listen()
+    env_file = tmp_path / "adapter-env"
+    env_file.write_text(
+        f"GC_API_BASE_URL={active}\n"
+        "if false; then\n"
+        f"GC_API_BASE_URL={inactive}\n"
+        "fi\n",
+        encoding="utf-8",
+    )
+    monkeypatch.setenv("GC_SLACK_ADAPTER_ENV", str(env_file))
+    monkeypatch.delenv("GC_API_BASE_URL")
+    monkeypatch.setenv("SLACK_ADAPTER_PUBLISH_URL", "")
+    monkeypatch.delenv("SLACK_ADAPTER_PUBLISH_URL")
+    pub, common = _import_modules()
+    # Stand in for the built-in address, where a local gc may be running.
+    monkeypatch.setattr(common, "DEFAULT_GC_API", default)
+
+    rc = pub.main(["--session", "gc-1", "--conversation-id", "CTEST", "--body", "fixture"])
+
+    assert inactive_bodies == []
+    # The file is not plain, so its first address is not used either.
+    assert active_bodies == []
+    assert rc == 0
+    assert [body["text"] for body in default_bodies] == ["fixture"]
 
 
 def test_publish_to_channel_success_returns_zero(

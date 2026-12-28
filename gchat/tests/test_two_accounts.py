@@ -318,18 +318,23 @@ class SecretsTest(TwoAccountsFixture):
         self.assertIn("project=project-of-gchat-2\n", result.stdout, result.stderr)
 
     def test_in_a_city_with_one_account_the_shell_says_whose_files(self):
+        # auth asks whose the paths are only when no secrets file is named.
+        state = str(self.secrets("gchat-2").parent / "state.json")
+        self.env["GCHAT_STATE_FILE"] = state
+        result = self.run_script(self.pack / "commands/auth.sh", "--check")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn(f"state={state}\n", result.stdout)
+        # The doctor keeps what the adapter prints to itself, so the adapter writes it down.
         self.env["GC_GCHAT_ADAPTER_ENV"] = str(self.secrets("gchat-2") / "env")
-        for script, args in (("commands/auth.sh", ("--check",)), ("doctor/gchat/run.sh", ())):
-            with self.subTest(script=script):
-                self.adapter.write_text(self.adapter.read_text() + 'printf "%s" "$GCHAT_PROJECT_ID" > "$0.read"\n')
-                self.run_script(self.pack / script, *args)
-                self.assertEqual(Path(f"{self.adapter}.read").read_text(), "project-of-gchat-2")
+        self.adapter.write_text(self.adapter.read_text() + 'printf "%s" "$GCHAT_PROJECT_ID" > "$0.read"\n')
+        self.run_script(self.pack / "doctor/gchat/run.sh")
+        self.assertEqual(Path(f"{self.adapter}.read").read_text(), "project-of-gchat-2")
 
     def test_the_second_service_ignores_paths_the_supervisor_inherited(self):
         run = self.pack / "adapter/run.sh"
         run.parent.mkdir()
         shutil.copyfile(PACK / "adapter/run.sh", run)
-        inherited = {"PATH": os.environ["PATH"], "GC_GCHAT_ADAPTER_ENV": str(self.secrets("gchat") / "env"),
+        inherited = {"GC_GCHAT_ADAPTER_ENV": str(self.secrets("gchat") / "env"),
                      "GCHAT_STATE_FILE": str(self.secrets("gchat").parent / "state.json")}
         for service, project, state in (("gchat-2", "project-of-gchat-2", ""), ("gchat", "project-of-gchat", inherited["GCHAT_STATE_FILE"])):
             with self.subTest(service=service):
@@ -341,7 +346,6 @@ class SecretsTest(TwoAccountsFixture):
 
     def test_stopwatch_reads_the_account_it_names(self):
         self.two()
-        self.env["PATH"] = os.environ["PATH"]
         shutil.copyfile(PACK / "pack.toml", self.pack / "pack.toml")
         services = {"one": self.city / ".gc/services/gchat", "two": self.city / ".gc/services/gchat-2"}
         for account, folder in services.items():

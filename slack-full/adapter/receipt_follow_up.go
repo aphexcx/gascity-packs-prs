@@ -886,6 +886,16 @@ func (r deliveryReceipt) counted() bool {
 	return slices.ContainsFunc(r.members, func(m deliveryReceiptMember) bool { return m.ExpectedOK && m.Expected > 0 })
 }
 
+// servedSessions names those that gc gave the whole line, not only queued it for.
+func (r deliveryReceipt) servedSessions() (sessions []string) {
+	for _, m := range r.members {
+		if m.SessionID != "" && m.roomState() == memberCovered && !m.queued() {
+			sessions = append(sessions, m.SessionID)
+		}
+	}
+	return sessions
+}
+
 type roomMemberState uint8
 
 // Two selectors can resolve to one session. A complete or queued copy

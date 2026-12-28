@@ -37,6 +37,9 @@ import (
 // gc-px8.7 (was gc-cby.30).
 var defaultTestDispatchSem chan struct{}
 
+// productionOldStoreDir is oldStoreDir as the adapter has it; TestMain moves it.
+var productionOldStoreDir = oldStoreDir
+
 // TestMain initializes the shared test dispatch semaphore. Production
 // main() initializes cfg.dispatchSem from cfg.dispatchConcurrency;
 // tests that exercise dispatch goroutines without going through main
@@ -47,6 +50,8 @@ var defaultTestDispatchSem chan struct{}
 func TestMain(m *testing.M) {
 	defaultTestDispatchSem = make(chan struct{}, 50)
 	slackAPIBase = "http://127.0.0.1:9/api"
+	// No test, and no adapter a test starts, looks at a live adapter's files.
+	oldStoreDir = "/nonexistent/gc-slack-adapter"
 	os.Exit(m.Run())
 }
 

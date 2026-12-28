@@ -20,9 +20,10 @@ import (
 func (a *application) self() accounts.Account {
 	cfg := a.s.Config()
 	self := accounts.Account{Name: cfg.Identity().Name, Subscription: cfg.Secrets.Subscription}
-	if a.waits {
+	if a.waits && !a.ran {
 		self.Idle = accounts.Waiting
 	}
+	self.Heard, self.Free = a.hears(time.Now())
 	if c := a.chatClient.Load(); c != nil {
 		self.UserID = c.IdentityUserID()
 	}
@@ -44,6 +45,39 @@ func (a *application) self() accounts.Account {
 	return self
 }
 
+// hand is told when this service takes a line in hand, one that arrives or one
+// on its way to gc, and when it has none any more.
+func (a *application) hand(in bool) {
+	a.handMu.Lock()
+	defer a.handMu.Unlock()
+	a.inHand, a.free = time.Time{}, time.Time{}
+	if in {
+		a.inHand = time.Now()
+	}
+}
+
+// hears is what this service says of itself to the other one: when it was last
+// ready for a line, and since when it has had none in hand, on end. It is asked
+// at every look, also while the service is signed out or a delivery hangs, so
+// the first does not move then. That one goes by half minutes, and the file is
+// not written at every look.
+func (a *application) hears(now time.Time) (heard, free time.Time) {
+	a.handMu.Lock()
+	defer a.handMu.Unlock()
+	switch {
+	case a.s.Health().State != "ready":
+		a.free = time.Time{}
+	case !a.inHand.IsZero():
+		a.heard = a.inHand
+	default:
+		a.heard = now
+		if a.free.IsZero() {
+			a.free = now
+		}
+	}
+	return a.heard.UTC().Truncate(min(6*a.accountsTick(), 30*time.Second)), a.free.UTC()
+}
+
 // alone is how far back the first service writes down what it did before it met
 // a second one: more than the hour a first read of a room can reach back, and
 // mostly short enough to be done while the second one waits. If it is not, that
@@ -63,7 +97,9 @@ func (a *application) announce() error {
 		// It is here, and not ready: what it writes down now is not the word of
 		// a service that is gone.
 		self := a.self()
-		self.Idle = accounts.Waiting
+		if !a.ran {
+			self.Idle = accounts.Waiting
+		}
 		_ = a.accounts.Announce(self) // a folder that cannot be written is said below
 		a.mu.Lock()
 		kept := inbound.Kept(a.l, time.Now().Add(-alone))
@@ -79,6 +115,9 @@ func (a *application) announce() error {
 // anything. A second service gives the first one a moment to answer, because
 // two services with one account name would take each other's callback at gc.
 func (a *application) meetAccounts(ctx context.Context) error {
+	// After a restart its file still says that it hears, and a line for it is
+	// left to it meanwhile. Its past stands in the folder already.
+	defer func() { a.ran = false }()
 	a.waits = !a.accounts.First()
 	if err := a.announce(); err != nil || !a.waits {
 		return err
@@ -119,7 +158,15 @@ func runs(lock string) bool {
 
 // keepAnnounced lives as long as the service, also while it is not signed in.
 func (a *application) keepAnnounced(ctx context.Context, clash chan<- error) {
-	for sleep(ctx, a.accountsTick()) == nil {
+	t := time.NewTicker(a.accountsTick())
+	defer t.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-t.C:
+		case <-a.turnedReady:
+		}
 		if err := a.announce(); err != nil {
 			clash <- err
 			return

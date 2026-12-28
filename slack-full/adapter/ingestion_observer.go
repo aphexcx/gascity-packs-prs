@@ -3,6 +3,7 @@ package main
 import (
 	"bufio"
 	"bytes"
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -22,6 +23,7 @@ import (
 	"strings"
 	"syscall"
 	"time"
+	"unicode"
 )
 
 const ingestionWindow = 3 * time.Minute
@@ -70,7 +72,9 @@ type ingestionObserver struct {
 	fetch           func(context.Context, string) ([]json.RawMessage, error)
 	notify          func(context.Context, []inboundJournalRecord) error
 	resolved        map[string]string
+	conversations   map[string]string // which one each session is in, in this pass
 	preparedBatches []ingestionAlertBatch
+	replayed        map[string]bool // lines that a session was proven to have by the ledger's direct replay
 }
 
 func ingestionDigest(text string) string {
@@ -78,9 +82,12 @@ func ingestionDigest(text string) string {
 	return hex.EncodeToString(d[:])
 }
 
-// Mirrors gc's promptsafe boundary stripping for the extmsg envelope. A
-// future incompatible renderer fails closed as unseen, never as ingested.
+// Mirrors gc's promptsafe.SanitizeForSystemReminder for the extmsg envelope: the
+// control characters go, then the reminder tags, so that a tag which one held
+// apart goes too. A future incompatible renderer fails closed as unseen, never
+// as ingested.
 func ingestionSanitize(text string) string {
+	text = withoutControls(text)
 	for {
 		next := strings.ReplaceAll(strings.ReplaceAll(text, "</system-reminder>", ""), "<system-reminder>", "")
 		if next == text {
@@ -88,6 +95,17 @@ func ingestionSanitize(text string) string {
 		}
 		text = next
 	}
+}
+
+// withoutControls takes out the control characters that gc takes out of a text
+// before a session sees it: all but tab, LF and CR.
+func withoutControls(text string) string {
+	return strings.Map(func(r rune) rune {
+		if unicode.IsControl(r) && r != '\t' && r != '\n' && r != '\r' {
+			return -1
+		}
+		return r
+	}, text)
 }
 
 func ingestionObserverDisabled() bool {
@@ -147,13 +165,43 @@ func (o *ingestionObserver) pending() (map[string]inboundJournalRecord, error) {
 		}
 		return a.Created.Before(b.Created)
 	})
+	o.replayed = make(map[string]bool)
 	for key, row := range rows {
+		if row.Status == "ingested" && row.ledgerReplay() {
+			o.noteReplay(row)
+		}
 		needsCompletion := row.Status == "delivered_unseen" && row.Alerted && row.Phase != "ingestion_alert"
 		if ingestionSettled(row, now) && !needsCompletion {
 			delete(rows, key)
 		}
 	}
 	return rows, err
+}
+
+// ledgerReplay reports the row of a copy that the ledger of acknowledged delivery
+// sent to its target alone. A reaction or a reply that proves it replaces its kind.
+func (r inboundJournalRecord) ledgerReplay() bool {
+	return r.ProofKind == "session" && r.IncarnationKey != ""
+}
+
+// noteReplay remembers a proven replay under each name of its session.
+func (o *ingestionObserver) noteReplay(r inboundJournalRecord) {
+	for _, session := range []string{r.TargetSessions[0], r.CanonicalSessionID} {
+		if session != "" {
+			o.replayed[originKey(r.Channel, r.MessageTS)+"|"+session] = true
+		}
+	}
+}
+
+// replayProof is the proof of the copies before a replay that the session was
+// proven to have.
+func (o *ingestionObserver) replayProof(r inboundJournalRecord) *ingestionEvidence {
+	for _, session := range []string{r.TargetSessions[0], r.CanonicalSessionID} {
+		if session != "" && o.replayed[originKey(r.Channel, r.MessageTS)+"|"+session] {
+			return &ingestionEvidence{SessionID: session, Timestamp: o.now(), Kind: "replay", MessageTS: r.MessageTS}
+		}
+	}
+	return nil
 }
 
 type queuedProofIndex map[string]map[string]bool // receipt ID -> proven sessions
@@ -170,6 +218,9 @@ func (j *inboundJournal) queuedProven() (queuedProofIndex, error) {
 	}
 	proven := queuedProofIndex{}
 	for _, r := range rows {
+		if r.Evidence != nil && r.Evidence.Kind == "replay" {
+			continue // of one line, and the receipt can be that of several
+		}
 		if r.ReceiptID != "" && r.Status == "ingested" && len(r.TargetSessions) > 0 {
 			if proven[r.ReceiptID] == nil {
 				proven[r.ReceiptID] = map[string]bool{}
@@ -245,7 +296,8 @@ func (j *inboundJournal) ingestionStateLocked(pruningAt time.Time) (map[string]i
 	started := make(map[string]time.Time)
 	held := make(map[string]bool)
 	concluded := make(map[string]bool)
-	retired := make(map[string]bool) // provisional queued rows a conclusion ended
+	queued := make(map[string][]string) // by line, the sessions that gc's answers to the post queued it for
+	retired := make(map[string]bool)    // provisional queued rows a conclusion ended
 	skipped := 0
 	defer func() {
 		if skipped > 0 {
@@ -357,6 +409,9 @@ func (j *inboundJournal) ingestionStateLocked(pruningAt time.Time) (map[string]i
 			if r.Phase == "accepted" && r.ReceiptID != "" && receiptStatusPending(r.Status) {
 				held[identity] = true
 			}
+			if r.Phase == "accepted" {
+				queued[identity] = append(queued[identity], r.QueuedSessions...)
+			}
 			if r.Phase == "concluded" || r.Phase == receiptFollowUpEnded || receiptStatusPositive(r.Status) {
 				concluded[identity] = true
 			}
@@ -366,7 +421,14 @@ func (j *inboundJournal) ingestionStateLocked(pruningAt time.Time) (map[string]i
 				// owns it again. Retire that session's provisional queued
 				// observation, so it raises no unseen alarm of its own
 				// (gp-ffcs gate r1 MINOR 4; gp-oq5a). A proof still counts.
-				for _, session := range r.TargetSessions {
+				// The same holds for a queued session that a conclusion with a
+				// name in every row leaves out: gc's quick answer had the id of
+				// a session that was replaced since (gp-b0mbb).
+				sessions := r.TargetSessions
+				if r.AllNamed {
+					sessions = slices.Concat(sessions, queued[identity])
+				}
+				for _, session := range sessions {
 					key := ingestionKey(r, session)
 					if slices.Contains(r.HandoffSessions, session) {
 						delete(retired, key)
@@ -419,6 +481,7 @@ func (j *inboundJournal) ingestionStateLocked(pruningAt time.Time) (map[string]i
 					// restart a handoff's original observation deadline.
 					handoff := earlierIngestionTime(old.DeliveredAt, copy.DeliveredAt)
 					canonical := old.CanonicalSessionID
+					conversation := cmp.Or(copy.Conversation, old.Conversation)
 					completion := copy.Status == "delivered_unseen" && copy.Alerted && copy.Phase == "ingestion_alert"
 					if old.Status == "ingested" ||
 						(old.Status == "delivered_unseen" && copy.Status != "ingested" && !completion) ||
@@ -426,7 +489,7 @@ func (j *inboundJournal) ingestionStateLocked(pruningAt time.Time) (map[string]i
 						copy = old
 						recordDays.selected = days[key].selected
 					}
-					copy.DeliveredAt = handoff
+					copy.DeliveredAt, copy.Conversation = handoff, conversation
 					if canonical != "" {
 						copy.CanonicalSessionID = canonical
 					}
@@ -504,12 +567,15 @@ func (o *ingestionObserver) step(ctx context.Context) error {
 	// CanonicalSessionID remains pinned, but a new delivery may use a name
 	// reassigned to a different session since the previous pass.
 	o.resolved = make(map[string]string)
+	o.conversations = make(map[string]string)
 	batches := make(map[string][]inboundJournalRecord)
 	keys := make([]string, 0, len(rows))
 	for key := range rows {
 		keys = append(keys, key)
 	}
 	sort.Strings(keys)
+	// Replays first: the proof of one counts in this pass for the copy before it.
+	sort.SliceStable(keys, func(i, j int) bool { return rows[keys[i]].ledgerReplay() && !rows[keys[j]].ledgerReplay() })
 	var failures []error
 	for _, key := range keys {
 		if ctx.Err() != nil {
@@ -543,13 +609,21 @@ func (o *ingestionObserver) step(ctx context.Context) error {
 			cache[session] = messages
 			fetchErr[session] = err
 		}
+		present := ""
+		if fetchErr[session] == nil {
+			present = o.conversation(session, messages)
+		}
 		if canonical := o.resolved[session]; canonical != "" && r.CanonicalSessionID == "" {
 			r.CanonicalSessionID, r.Phase = canonical, "ingestion_target"
+			r.Conversation = cmp.Or(r.Conversation, present)
 			if err := o.cfg.inboundJournal.append(r); err != nil {
 				return err
 			}
 		}
 		proof := ingestionTranscriptProof(messages, r)
+		if proof == nil {
+			proof = o.cfg.inboundRecovery.carryProof(messages, r)
+		}
 		if proof != nil && o.cfg.ackedDelivery != nil {
 			o.cfg.ackedDelivery.AckFromTranscript(ctx, r.Channel, r.MessageTS, session, proof)
 		}
@@ -560,7 +634,34 @@ func (o *ingestionObserver) step(ctx context.Context) error {
 				return err
 			}
 		}
+		if proof == nil {
+			// The proof of the ledger's replay is good for the copy before it. The
+			// ledger's acknowledgement is not: a line queued in a conversation that
+			// ends is enough for it, and the next conversation still needs the line.
+			proof = o.replayProof(r)
+		}
+		if proof == nil && present != "" && present != r.Conversation {
+			// Another conversation has begun since the last look. The one on
+			// record may have answered the line meanwhile. It is asked once: after
+			// a no the line is for the present one.
+			if proof = o.endedProof(r, r.Conversation); proof == nil {
+				if r.Conversation = present; r.Phase != "ingestion_alert" {
+					r.Phase = "ingestion_target"
+				}
+				if err := o.cfg.inboundJournal.append(r); err != nil {
+					return err
+				}
+			}
+		}
 		if proof != nil {
+			if r.ledgerReplay() {
+				o.noteReplay(r)
+			}
+			if proof.Kind == "replay" {
+				// Before the append: the hold loop does not read this proof back
+				// from the journal. It has none of the lines that rode along.
+				o.cfg.inboundRecovery.queuedVerdict(r.ReceiptID, originKey(r.Channel, r.MessageTS), r.TargetSessions[0], true)
+			}
 			if err := o.markIngested(r, proof); err != nil {
 				return err
 			}
@@ -569,7 +670,9 @@ func (o *ingestionObserver) step(ctx context.Context) error {
 			// every message its envelope carried.
 			held, _, _ := o.cfg.inboundRecovery.queuedHeld(r.ReceiptID)
 			for message := range held {
-				o.cfg.inboundRecovery.queuedVerdict(r.ReceiptID, message, r.TargetSessions[0], true)
+				if proof.Kind != "replay" {
+					o.cfg.inboundRecovery.queuedVerdict(r.ReceiptID, message, r.TargetSessions[0], true)
+				}
 			}
 			o.cfg.inboundRecovery.forgetHandoffCarry(r)
 			continue
@@ -733,6 +836,34 @@ func (o *ingestionObserver) reportQueued(r inboundJournalRecord, held map[string
 		}
 	}
 	return covered, all
+}
+
+func (o *ingestionObserver) conversation(session string, messages []json.RawMessage) string {
+	name, ok := o.conversations[session]
+	if !ok {
+		name = conversationOf(messages).id
+		if o.conversations == nil {
+			o.conversations = map[string]string{}
+		}
+		o.conversations[session] = name
+	}
+	return name
+}
+
+// endedProof asks a conversation that is over whether it answered the lines of r.
+func (o *ingestionObserver) endedProof(r inboundJournalRecord, ended string) *ingestionEvidence {
+	var proof *ingestionEvidence
+	var lines [][]string
+	for _, w := range ingestionMessageWindows(r) {
+		lines = append(lines, []string{w.MessageTS, w.ThreadTS})
+	}
+	if !answeredInEnded(o.cfg.claudeProjectsDir, ended, func(entry json.RawMessage) bool {
+		proof = ingestionProof(entry, r)
+		return proof != nil
+	}, lines...) {
+		return nil
+	}
+	return proof
 }
 
 func (o *ingestionObserver) markIngested(r inboundJournalRecord, proof *ingestionEvidence) error {
@@ -1206,6 +1337,9 @@ func ingestionEntryProof(raw json.RawMessage, r inboundJournalRecord) (*ingestio
 	for _, text := range in.Hook {
 		proven = proven || ingestionMatchesHook(text, r)
 	}
+	for _, text := range in.ToolContext {
+		proven = proven || ingestionMatchesToolContext(text, r)
+	}
 	if !proven {
 		return nil, "", in.Conv
 	}
@@ -1226,6 +1360,8 @@ type transcriptInput struct {
 	// HookWhole is all of that output, where the entry keeps it. The session
 	// was given Hook, which can be only its beginning.
 	HookWhole string
+	// ToolContext holds what gc's tool hook handed over during the turn.
+	ToolContext []string
 }
 
 // readTranscriptInput reads one entry. ok is false for an entry that cannot be
@@ -1325,6 +1461,10 @@ func readTranscriptInput(raw json.RawMessage) (in transcriptInput, ok bool) {
 		} else if in.HookWhole != "" {
 			in.Hook = append(in.Hook, in.HookWhole)
 		}
+	} else if entry.Type == "attachment" && entry.Attachment.Type == toolContextEntry &&
+		isToolContextHook(entry.Attachment.HookEvent, entry.Attachment.HookName) {
+		in.Subtype = toolContextEntry
+		in.ToolContext = toolContextTexts(entry.Attachment.Content)
 	} else if entry.Type == "user" && entry.Message.Role == "user" {
 		var text string
 		if json.Unmarshal(entry.Message.Content, &text) == nil {
@@ -1353,7 +1493,8 @@ func readTranscriptInput(raw json.RawMessage) (in transcriptInput, ok bool) {
 // by its event or, when the entry records no event, by its name (or a name's
 // "Event:" prefix), that exited 0 where the entry records an exit code. A
 // tool hook's output (PreToolUse, PostToolUse) is not put in front of the
-// model, so it proves nothing.
+// model, so it proves nothing. What such a hook gives the model has an entry
+// of its own (toolContextEntry).
 func ingestionQueueHook(event, name string, exitCode json.RawMessage) bool {
 	if event == "" {
 		event, _, _ = strings.Cut(name, ":")
@@ -1418,7 +1559,7 @@ func ingestionMatches(text string, r inboundJournalRecord) bool {
 			continue
 		}
 		block := text[i : offset+end+len(close)]
-		if r.ProofKind == "session" && lineDigest(block) == r.PayloadSHA256 {
+		if r.ProofKind == "session" && isLine(block, r.PayloadSHA256) {
 			return true
 		}
 		if r.ProofKind != "extmsg" {
@@ -1466,7 +1607,7 @@ func ingestionPayloadBefore(body string, last int, r inboundJournalRecord) bool 
 				break
 			}
 			actorEnd := from + n + len(separator)
-			if lineDigest(body[actorEnd:last]) == r.PayloadSHA256 {
+			if isLine(body[actorEnd:last], r.PayloadSHA256) {
 				return true
 			}
 			from = actorEnd

@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- A message that gc hands to a busy agent between two tool calls is found in the
+  session's log. Before, the adapter did not read that entry and would have
+  posted the message once more. While such a message waits for the agent's tool call
+  to end, its owner is not told that the agent cannot read. A message given during a
+  turn to a conversation on its way out (after `gc handoff`) counts as delivered only
+  when that conversation finishes a turn after it; else it is posted once more, marked
+  as a possible repeat.
 - A message whose POST gc does not answer is no longer given up as `POST
   response unavailable`, `re-post not confirmed` or `interrupted POST`. It
   stays in the ledger as `unanswered`, over a restart too, and the later
@@ -32,6 +39,10 @@
   `--account NAME`. An answer goes out by the account its message came in by; a
   send that could mean two accounts is refused with both names. A message both
   accounts see reaches the city once. A city with one account is unchanged.
+- With two accounts, a message that tags one of them is told by that one also
+  when it is busy, and no longer by the other after three seconds. The other one
+  keeps a note of it, and tells it when the tagged account was not ready for two
+  minutes, or had nothing in hand for two minutes and did not take it.
 - A config file with a second `[[identity]]` block is refused at the start. It
   was accepted, and the second account was never served. Before an update, check
   that `config.toml` has one block.

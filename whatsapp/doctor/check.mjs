@@ -6,13 +6,12 @@
 // adapter's own code (../adapter/src/journal.js), so the row and the adapter
 // can never disagree about what a line means.
 
-import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { readdirSync, readFileSync, statSync } from 'node:fs';
 import http from 'node:http';
 import path from 'node:path';
-import { fileURLToPath } from 'node:url';
 
+import { readEnvFile } from '../adapter/src/env-file.js';
 import { entryState, foldLines, readLines, JOURNAL_FILE, PROBE_RETENTION_MS } from '../adapter/src/journal.js';
 
 const WEEK_MS = 7 * 24 * 60 * 60 * 1000;
@@ -32,30 +31,6 @@ function stateDir() {
   if (e.WHATSAPP_STATE_DIR) return e.WHATSAPP_STATE_DIR;
   if (e.GC_CITY_PATH) return path.join(e.GC_CITY_PATH, '.gc', 'whatsapp');
   return '';
-}
-
-function envFile() {
-  // Execute only the pack's resolver, never the selected env file.
-  return execFileSync('sh', [fileURLToPath(new URL('../adapter/env-file.sh', import.meta.url))], { encoding: 'utf8' });
-}
-
-// Literal assignments only: an expansion or a command is reported, never run.
-function readEnvFile(names) {
-  const file = envFile();
-  let text;
-  try { text = readFileSync(file, 'utf8'); } catch { return { missingFile: file }; }
-  const values = Object.fromEntries(names.map((name) => [name, process.env[name] || '']));
-  const dynamic = new Set();
-  for (const line of text.split('\n')) {
-    const match = line.match(/^\s*(?:export\s+)?([A-Z_]+)=(.*)$/);
-    if (!match || !names.includes(match[1])) continue;
-    const [, name, raw] = match;
-    const literal = raw.trim().match(/^(?:'([^']*)'|"([^"$`\\]*)"|([^\s'"$`\\;|&<>#()]*))\s*(?:#.*)?$/);
-    if (!literal) { dynamic.add(name); continue; }
-    dynamic.delete(name);
-    values[name] = literal[1] ?? literal[2] ?? literal[3];
-  }
-  return { file, values, dynamic };
 }
 
 function env() {

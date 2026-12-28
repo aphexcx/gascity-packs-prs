@@ -17,7 +17,9 @@ hands incoming messages to gc.
   started by `adapter/run.sh`. The script reads the service's secrets file,
   names the file and every required key when either is missing, and runs a
   `gc-teams-adapter` found on `PATH` (or named by `GC_TEAMS_ADAPTER_BIN`)
-  before it builds one with Go.
+  before it builds one with Go. Built Linux adapters come from the fork's
+  `teams-linux-<arch>-<short commit>` releases, described in
+  [pack binary releases](../docs/ops/pack-binary-releases.md).
 - The adapter asks the key holder for a token at start and again five
   minutes before each one expires. Its state is `initializing` until the
   first token, `ready` while tokens come, and `needs-sign-in` while the key

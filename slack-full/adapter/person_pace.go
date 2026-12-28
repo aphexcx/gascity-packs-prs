@@ -39,11 +39,13 @@ func (e inboundRecoveryEntry) dueForAPerson(now time.Time, personWaits bool) boo
 }
 
 // stallRun is a run of posts that gc did not take. The lines that waited carry it,
-// not their channel: so it ends with them, whatever way they leave the buffer.
+// not their channel: so it ends with them, whatever way they leave the buffer, or
+// with an answer of gc (gcAnswered).
 type stallRun struct {
 	failures int         // guarded by the coalescer's mu
 	mailed   bool        // likewise; true also while the mail is on its way
 	told     atomic.Bool // the mail went out
+	ended    atomic.Bool // gc answered: a line that still waits is in no outage now
 }
 
 // toldOperator reports that a mail spoke for the lines of this run.
@@ -66,7 +68,7 @@ func (c *inboundCoalescer) failedAgainLocked(lines []pendingChannelInbound) {
 // in its side lane long after the lines around it are gone.
 func stallOf(lines []pendingChannelInbound) *stallRun {
 	for _, p := range lines {
-		if !p.reaction && p.stall != nil {
+		if !p.reaction && p.stall != nil && !p.stall.ended.Load() {
 			return p.stall
 		}
 	}

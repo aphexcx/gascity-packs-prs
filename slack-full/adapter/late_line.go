@@ -29,17 +29,58 @@ func lineWrittenAt(ts string) (time.Time, bool) {
 }
 
 // markLateLine puts before a late line when it was written, so that an old
-// order does not pass for a new one (gp-57rt3). It replaces the mark of an
-// earlier try.
+// order does not pass for a new one (gp-57rt3).
 func markLateLine(ts, text string, now time.Time) string {
 	written, ok := lineWrittenAt(ts)
 	if !ok || now.Sub(written) < lateLineAge {
 		return text
 	}
-	lead, mark := lateMark(written, now, lateLineAdvice)
+	_, mark := lateMark(written, now, lateLineAdvice)
+	return putMark(text, mark, written)
+}
+
+// markSecondCopy marks a copy for the conversation behind one that was given the
+// line already. That one can have answered it and left no sign that the adapter
+// reads, so the copy says that it may be the second one, also before it is late. In a
+// post of several lines each mark says it.
+func markSecondCopy(ts, text string, now time.Time) string {
+	written, ok := lineWrittenAt(ts)
+	if !ok {
+		return text
+	}
+	mark := youngMark(written) + lateLineTwice
+	if now.Sub(written) >= lateLineAge {
+		_, mark = lateMark(written, now, lateLineTwice)
+	}
+	return lateMarkLine.ReplaceAllStringFunc(putMark(text, mark, written), ofSecondCopy)
+}
+
+// ofSecondCopy gives a mark the last sentence of a second copy.
+func ofSecondCopy(mark string) string {
+	line := strings.TrimSuffix(mark, "\n")
+	if lead, late := strings.CutSuffix(line, lateLineAdvice); late {
+		return lead + lateLineTwice + mark[len(line):]
+	}
+	return mark
+}
+
+// youngMark begins the mark of a second copy that is not late yet. It names no age,
+// for the reason that ageStep gives.
+func youngMark(written time.Time) string {
+	return triedAgainMark + " " + written.Format(time.RFC3339) + ". "
+}
+
+// putMark puts a mark before a line that was written then. It replaces the mark of
+// an earlier try, and what was a second copy stays one.
+func putMark(text, mark string, written time.Time) string {
+	late, _ := lateMark(written, written, "")
 	for _, at := range lateMarkLine.FindAllStringSubmatchIndex(text, -1) {
-		if start := max(at[0], at[3]); strings.HasPrefix(text[start:], lead) {
-			return text[:start] + mark + "\n" + text[at[1]:]
+		old := text[max(at[0], at[3]):]
+		if strings.HasPrefix(old, late) || strings.HasPrefix(old, youngMark(written)) {
+			if strings.HasSuffix(strings.TrimSuffix(text[:at[1]], "\n"), lateLineTwice) {
+				mark = ofSecondCopy(mark)
+			}
+			return text[:len(text)-len(old)] + mark + "\n" + text[at[1]:]
 		}
 	}
 	return prefixReminder(text, mark)
@@ -48,9 +89,10 @@ func markLateLine(ts, text string, now time.Time) string {
 // lateMarkLine matches a mark as the adapter writes it: a whole line, in a digest
 // behind the line's own "[ts] sender: ". A sender's name and a line's text can
 // hold the same words, and those count: without them two lines can look like one.
-var lateMarkLine = regexp.MustCompile(`(?m)^(\[\d+\.\d+\] [^\n]*: )?` + regexp.QuoteMeta(lateLineMark) +
+var lateMarkLine = regexp.MustCompile(`(?m)^(\[\d+\.\d+\] [^\n]*: )?(?:` + regexp.QuoteMeta(lateLineMark) +
 	`(?:It was written at \S+, (?:more than )?\d+ [a-z]+ ago\. (?:` + regexp.QuoteMeta(lateLineAdvice) + `|` + regexp.QuoteMeta(lateLineTwice) + `)` +
-	`|When it was written is not known\. The adapter gave it up at \S+\.)(?:\n|\z)`)
+	`|When it was written is not known\. The adapter gave it up at \S+\.)` +
+	`|` + regexp.QuoteMeta(triedAgainMark) + ` \S+Z\. ` + regexp.QuoteMeta(lateLineTwice) + `)(?:\n|\z)`)
 
 // lateMark is the one sentence that calls a copy late, on every road: here and
 // in markLateCopy. lead is its part that every try of the line has in common.
@@ -60,9 +102,18 @@ func lateMark(written, now time.Time, advice string) (lead, mark string) {
 }
 
 // lineDigest identifies a line's text in a session. Two copies of a line differ
-// in their marks only, so the marks do not count.
+// in their marks only, so the marks do not count. Nor do the control characters:
+// gc since gascity 8d729799f2 does not show them to a session, and before that it
+// did.
 func lineDigest(text string) string {
-	return ingestionDigest(stripLateMarks(text))
+	return ingestionDigest(stripLateMarks(withoutControls(text)))
+}
+
+// isLine reports whether a text in a session is the line with this digest. An
+// adapter before this rule counted the control characters, and its records
+// outlive the update.
+func isLine(text, digest string) bool {
+	return lineDigest(text) == digest || ingestionDigest(stripLateMarks(text)) == digest
 }
 
 // budgetLen is what a text takes of the reminder budget. The marks do not count:
@@ -73,7 +124,7 @@ func budgetLen(text string) int {
 }
 
 func stripLateMarks(text string) string {
-	if !strings.Contains(text, lateLineMark) {
+	if !strings.Contains(text, lateLineMark) && !strings.Contains(text, triedAgainMark) {
 		return text
 	}
 	return lateMarkLine.ReplaceAllString(text, "${1}")
