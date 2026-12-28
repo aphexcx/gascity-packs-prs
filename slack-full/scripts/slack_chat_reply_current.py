@@ -667,7 +667,8 @@ def main(argv: list[str]) -> int:
     conv = _resolve_conversation(args, session_id)
     if not conv.get("conversation_id"):
         raise SystemExit("could not resolve a target conversation_id")
-    common.refuse_to_guess("reply-current", rooms, {"channel_id": conv["conversation_id"]})
+    common.refuse_to_guess("reply-current", rooms, {
+        "channel_id": conv["conversation_id"], "lane": conv.get("mention_only")})
     if not conv.get("account_id"):
         raise SystemExit("missing slack account_id (SLACK_WORKSPACE_ID env)")
 

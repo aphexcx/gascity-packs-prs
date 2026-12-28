@@ -242,9 +242,9 @@ def main(argv: list[str]) -> int:
         # the gc path (gc's reply_to_message_id contract), the thread ROOT
         # for a mention-only (bindingless adapter) delivery.
         thread_ts = match[0]
-        same = (match[1] or {}).get("conversation_id") == conv["conversation_id"]
-        common.refuse_to_guess("upload", rooms, {
-            "channel_id": conv["conversation_id"], "ts": thread_ts if same else ""})
+    same = (thread_current_match or ("", {}))[1].get("conversation_id") == conv["conversation_id"]
+    common.refuse_to_guess("upload", rooms, {
+        "channel_id": conv["conversation_id"], "ts": thread_ts if same else ""})
 
     try:
         if via == "adapter":

@@ -1630,8 +1630,8 @@ the mention-only delivery log *before* its company-room/DM dispatch: a
 mention-only delivery newer than the session's company current-turn
 pointer (or the one `--turn-ts` names) is answered through the adapter
 (`posted_at` in the log is when the line was last tried or reached the session);
-an explicit `--turn-ref`, `--origin-ts` or `--kind room|dm|mpim` still
-pins the company turn. Inspect bindings with `gc slack status`, the registry file
+an explicit `--turn-ref` pins the company turn, and `--origin-ts` or
+`--kind room|dm|mpim` do while the session heard one room alone. Inspect bindings with `gc slack status`, the registry file
 (`SLACK_MENTION_ONLY_BINDINGS_FILE`), or `GET …/svc/slack/mention-only`;
 remove one with `DELETE …/svc/slack/mention-only?channel_id=&session_id=`.
 

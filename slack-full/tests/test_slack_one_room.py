@@ -39,6 +39,7 @@ class Session:
         self.file = tmp_path / "report.pdf"
         self.file.write_bytes(b"made up")
         self.posts = record_posts(monkeypatch, outbound)
+        self.log_fails = ""  # what the adapter answers in place of the lane's records
 
     # --- the roads a line comes by; minutes is how long ago ---
 
@@ -115,6 +116,8 @@ def session(city, monkeypatch, tmp_path):  # noqa: F811
     def gc(method, url, body=None, **_k):
         if method == "POST":
             conv = body.get("conversation") or body
+            if "/extmsg/outbound" in url and conv["conversation_id"] != BOUND:
+                return {"Receipt": {"Delivered": False, "FailureKind": "auth"}}  # gc holds no binding for it
             s.sent.append((conv["conversation_id"], body.get("reply_to_message_id") or body.get("thread_ts") or ""))
             return {"Receipt": {"Delivered": True, "MessageID": "1700000000.009000"}, "delivered": True,
                     "message_id": "1700000000.009000"}
@@ -134,6 +137,8 @@ def session(city, monkeypatch, tmp_path):  # noqa: F811
             return {"items": [{"Status": "active", "Conversation": {
                 "scope_id": "test-city", "provider": "slack", "account_id": "T0AAAAAAA",
                 "conversation_id": BOUND, "kind": "room"}}]}
+        if "/mention-only/deliveries" in url and s.log_fails:
+            raise common.GCAPIError(f"GET {url} {s.log_fails}")
         if "/mention-only/deliveries" in url:
             return {"items": s.records if query["session_id"] == "ollie-dm" else []}
         if "/mention-only" in url:
@@ -189,8 +194,8 @@ def test_a_line_taken_back_does_not_uncover_an_older_room(session, capsys, comma
     ("upload", [f"--conversation-id {BOUND} --thread-ts {TS[BOUND]}",
                 f"--conversation-id {LANE} --thread-ts {TS[LANE]}", f"--conversation-id {DM} --kind dm"]),
     ("react", [f"--conversation-id {room} --message-id {TS[room]}" for room in (BOUND, LANE, DM)]),
-    ("reply-current", [f"--conversation-id {BOUND} --reply-to {TS[BOUND]}",
-                       f"--conversation-id {LANE} --reply-to {TS[LANE]}", f"--turn-ref {REF[DM]}"]),
+    *((reply, [f"--conversation-id {BOUND} --turn-ts {TS[BOUND]}", f"--conversation-id {LANE} --turn-ts {TS[LANE]} --via adapter",
+               f"--turn-ref {REF[DM]}"]) for reply in ("reply-current", "reply-current --thread-current", "reply-current --no-thread")),
 ])
 def test_the_refusal_names_each_room_in_the_form_the_command_takes(session, capsys, command, rooms) -> None:
     session.bound(minutes=9)
@@ -200,9 +205,13 @@ def test_the_refusal_names_each_room_in_the_form_the_command_takes(session, caps
     assert "nothing was sent" in said
     places = [said.index(room) for room in rooms]
     assert places == sorted(places, reverse=True), "newest first"
-    # What it says works: the session goes on with the oldest room at once.
-    assert session.run(command.split()[0], *rooms[0].split()) == 0
-    assert session.sent == [(BOUND, TS[BOUND])]
+    # What it says works in each room, also in one that gc holds no binding for.
+    again = command.replace(" --thread-current", "") if command.startswith("upload") else command
+    threaded = not command.startswith("reply") or "--thread-current" in command
+    for room, flags in zip((BOUND, LANE), rooms):
+        session.sent.clear()
+        assert session.run(again, *flags.split()) == 0
+        assert session.sent == [(room, TS[room] if threaded else "")]
 
 
 def test_the_refusal_threads_no_direct_message(session, capsys) -> None:
@@ -253,6 +262,16 @@ def test_a_line_that_is_still_being_tried_counts(session, capsys, command) -> No
     assert LANE in session.refused(capsys, command)
 
 
+@pytest.mark.parametrize("command", [*GUESSING, "upload"])
+def test_a_command_stops_when_the_lanes_records_cannot_be_read(session, capsys, command) -> None:
+    session.bound(minutes=6)
+    session.log_fails = "failed: timed out"
+    assert "cannot tell" in session.refused(capsys, command)
+    session.log_fails = "-> 404: no such route"  # an adapter without the lane
+    assert session.run(command) == 0
+    assert [room for room, _ in session.sent] == [BOUND]
+
+
 @pytest.mark.parametrize("command", GUESSING)
 def test_a_line_counts_from_its_last_try(session, capsys, command) -> None:
     session.turn(SEAT, minutes=90, tried=2, pointer=False)
@@ -299,12 +318,15 @@ def test_a_line_of_somebody_else_does_not_count(session, command) -> None:
 @pytest.mark.parametrize("command, anchored", [("upload --thread-current", True), ("upload", False), ("react", True),
                                                ("reply-current", False), ("reply-current --thread-current", True)])
 @pytest.mark.parametrize("road, room", [("bound", BOUND), ("lane", LANE)])
-def test_one_room_alone_works_as_before(session, command, anchored, road, room) -> None:
+def test_one_room_alone_works_as_before(session, capsys, command, anchored, road, room) -> None:
     getattr(session, road)(minutes=5)
     getattr(session, road)(minutes=2)
+    if (command, road) == ("upload", "lane"):
+        # It goes to the room the session is bound to: that is a second one.
+        said = session.refused(capsys, command)
+        assert BOUND in said and LANE in said
+        return
     assert session.run(command) == 0
-    if command == "upload":
-        room = BOUND  # it goes to the room the session is bound to
     assert session.sent == [(room, TS[room] if anchored else "")]
 
 
@@ -351,7 +373,9 @@ def test_a_reply_with_its_turn_reference_is_not_touched(session) -> None:
     assert [(p["token"], p["channel"], p["thread_ts"]) for p in session.posts] == [(SEAT_TOKEN, SEAT, TS[SEAT])]
 
 
-def test_a_reply_that_names_the_line_by_its_ts_is_not_touched(session) -> None:
+def test_a_reply_that_names_the_line_by_its_ts_is_not_touched(session, monkeypatch) -> None:
+    import slack_intake_common as common
+    monkeypatch.setattr(common, "session_is_mention_only_in", lambda *_a: True)
     session.lane(minutes=5)
     session.turn(SEAT, minutes=2)
     assert session.run(f"reply-current --turn-ts {TS[LANE]} --thread-current") == 0

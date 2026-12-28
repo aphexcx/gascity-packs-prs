@@ -1009,7 +1009,7 @@ def session_is_mention_only_in(session_id: str, channel_id: str) -> bool:
     return False
 
 
-def mention_only_deliveries_via_adapter(session_id: str) -> list[dict[str, Any]]:
+def mention_only_deliveries_via_adapter(session_id: str, *, strict: bool = False) -> list[dict[str, Any]]:
     """Recent mention-only injections for session_id, newest first.
 
     Queried under every identifier the session is known by (id,
@@ -1021,7 +1021,8 @@ def mention_only_deliveries_via_adapter(session_id: str) -> list[dict[str, Any]]
 
     Best-effort: any transport/shape problem yields [] — the caller's
     gc-side lookup is unaffected. Records missing the fields the reply
-    tooling anchors on (channel_id, ts) are dropped.
+    tooling anchors on (channel_id, ts) are dropped. ``strict`` raises instead,
+    unless the adapter has no such route (404).
     """
     if not session_id:
         return []
@@ -1035,7 +1036,9 @@ def mention_only_deliveries_via_adapter(session_id: str) -> list[dict[str, Any]]
         qs = urllib.parse.urlencode({"session_id": ident})
         try:
             res = _adapter_json("GET", "/mention-only/deliveries?" + qs)
-        except (AdapterError, GCAPIError, OSError, ValueError):
+        except (AdapterError, GCAPIError, OSError, ValueError) as exc:
+            if strict and "-> 404" not in str(exc):
+                raise GCAPIError(str(exc)) from exc
             continue
         items = res.get("items") if isinstance(res, dict) else None
         for item in items or []:
@@ -1323,14 +1326,15 @@ def rooms_heard(session_id: str) -> list[dict[str, Any]]:
     were tried, in the last 30 minutes.
 
     Newest first, each with its newest line: ``channel_id``, ``at``, ``ts``,
-    ``thread_ts`` and ``turn_ref``. A gc event names no message, so ``ts`` is ""
-    there. Raises :class:`SystemExit` when gc cannot be asked.
+    ``thread_ts``, ``turn_ref`` and ``lane`` (mention-only). A gc event names no
+    message, so ``ts`` is "" there. Raises :class:`SystemExit` when gc or the
+    adapter cannot be asked.
     """
     now = datetime.datetime.now(datetime.timezone.utc)
     try:
         lines = [_heard(_event_time({"ts": _mention_only_heard_at(d)}) or now, d["channel_id"], d["ts"],
-                        d.get("thread_ts") or "", reached=not d.get("provisional"))
-                 for d in mention_only_deliveries_via_adapter(session_id)]
+                        d.get("thread_ts") or "", lane=True, reached=not d.get("provisional"))
+                 for d in mention_only_deliveries_via_adapter(session_id, strict=True)]
         lines += _company_lines(session_identity_candidates(session_id), now)
         for window in ("30m", "2h", "48h"):
             if window != "30m" and any(line["reached"] and line["at"] >= now - ONE_ROOM_WINDOW for line in lines):
@@ -1351,8 +1355,9 @@ def company_rooms_heard(session_name: str) -> list[dict[str, Any]]:
 
 
 def _heard(at: datetime.datetime, channel: str, ts: str = "", root: str = "", turn_ref: str = "",
-           *, reached: bool = True) -> dict[str, Any]:
-    return {"at": at, "channel_id": channel, "ts": ts, "thread_ts": root, "turn_ref": turn_ref, "reached": reached}
+           *, lane: bool = False, reached: bool = True) -> dict[str, Any]:
+    return {"at": at, "channel_id": channel, "ts": ts, "thread_ts": root, "turn_ref": turn_ref,
+            "lane": lane, "reached": reached}
 
 
 def _company_lines(names: set[str], now: datetime.datetime) -> list[dict[str, Any]]:
@@ -1394,7 +1399,7 @@ def refuse_to_guess(
         at = f" (heard {line['at']:%H:%MZ})" if line.get("at") else ""
         named.append(_name_line(command, line) + at)
     more = f", or one of {len(rooms) - len(named)} more" if len(rooms) > len(named) else ""
-    without = "without --thread-current and " if command in ("upload", "reply-current") else ""
+    without = "without --thread-current and " if command == "upload" else ""
     raise SystemExit(
         f"gc slack {command}: nothing was sent. The command names no room, and lines of {len(rooms)} rooms or "
         f"direct messages came to this session lately. Give the same command again {without}with the one "
@@ -1408,12 +1413,13 @@ def _name_line(command: str, line: dict[str, Any]) -> str:
         return f"--turn-ref {line['turn_ref']}"
     if command == "react":
         return f"--conversation-id {channel} --message-id {ts or '<ts>'}"
+    if command != "upload":  # --turn-ts goes with --thread-current and with --no-thread
+        return (f"--conversation-id {channel}" + (f" --turn-ts {ts}" if ts else "")
+                + (" --via adapter" if line.get("lane") else ""))  # gc holds no binding for a lane's room
     direct = channel.startswith("D")
     if not root or root == ts:  # a direct message is answered beside it, not in a thread
         root = "" if direct else ts
-    flag = "--thread-ts" if command == "upload" else "--reply-to"
-    return (f"--conversation-id {channel}" + (" --kind dm" if direct and command == "upload" else "")
-            + (f" {flag} {root}" if root else ""))
+    return f"--conversation-id {channel}" + (" --kind dm" if direct else "") + (f" --thread-ts {root}" if root else "")
 
 
 def _transcript_items_desc(

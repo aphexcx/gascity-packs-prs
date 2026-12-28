@@ -47,7 +47,8 @@ gc slack upload --file ./evidence.jpg \
 
 ## Without `--conversation-id`
 
-The command names no room, so it acts only when one room alone can be meant.
+The upload goes to the room the session is bound to, or with `--thread-current`
+to the one it last heard. The command names no room, so it acts only when one room alone can be meant.
 When lines of more than one room or direct message reached this session, or were
 tried, in the last 30 minutes, nothing is sent: the command names the rooms, with
 the flags to add for each. (After a longer quiet it looks at the half hour before

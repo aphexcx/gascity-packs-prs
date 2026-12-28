@@ -494,7 +494,7 @@ def test_latest_inbound_prefers_newer_mention_only_delivery(
                 "payload": {"provider": "slack", "conversation_id": "D1", "target_session": "jg-mayor-1"}}
     monkeypatch.setattr(common, "_scan_gc_inbound_events", lambda sid: gc_event)
     monkeypatch.setattr(common, "mention_only_deliveries_via_adapter",
-                        lambda sid: [_delivery("C1", "2.000", "1.000", "2026-09-10T08:00:00Z")])
+                        lambda sid, **_k: [_delivery("C1", "2.000", "1.000", "2026-09-10T08:00:00Z")])
 
     event = common.find_latest_inbound_for_session("jg-mayor-1")
     payload = event["payload"]
@@ -523,7 +523,7 @@ def test_latest_inbound_skips_provisional_mention_only_delivery(
                 "payload": {"provider": "slack", "conversation_id": "D1", "target_session": "jg-mayor-1"}}
     monkeypatch.setattr(common, "_scan_gc_inbound_events", lambda sid: gc_event)
     newer = dict(_delivery("C1", "2.000", "1.000", "2026-09-10T08:00:00Z"), provisional=True)
-    monkeypatch.setattr(common, "mention_only_deliveries_via_adapter", lambda sid: [newer])
+    monkeypatch.setattr(common, "mention_only_deliveries_via_adapter", lambda sid, **_k: [newer])
     assert common.find_latest_inbound_for_session("jg-mayor-1") is gc_event
     assert common.mention_only_delivery_by_ts("jg-mayor-1", "C1", "2.000")[0] == "1.000"
 
@@ -534,7 +534,7 @@ def test_latest_inbound_keeps_gc_event_when_newer(monkeypatch: pytest.MonkeyPatc
                 "payload": {"provider": "slack", "conversation_id": "D1", "target_session": "jg-mayor-1"}}
     monkeypatch.setattr(common, "_scan_gc_inbound_events", lambda sid: gc_event)
     monkeypatch.setattr(common, "mention_only_deliveries_via_adapter",
-                        lambda sid: [_delivery("C1", "2.000", received_at="2026-09-10T00:30:00.123456789Z")])
+                        lambda sid, **_k: [_delivery("C1", "2.000", received_at="2026-09-10T00:30:00.123456789Z")])
     assert common.find_latest_inbound_for_session("jg-mayor-1") is gc_event
 
 
@@ -543,11 +543,11 @@ def test_latest_inbound_falls_back_to_mention_only_when_gc_has_nothing(
     (common,) = _import()
     monkeypatch.setattr(common, "_scan_gc_inbound_events", lambda sid: None)
     monkeypatch.setattr(common, "mention_only_deliveries_via_adapter",
-                        lambda sid: [_delivery("C1", "3.000")])
+                        lambda sid, **_k: [_delivery("C1", "3.000")])
     event = common.find_latest_inbound_for_session("jg-mayor-1")
     assert event["payload"]["message_id"] == "3.000"
     # And nothing at all when both sources are empty / unreachable.
-    monkeypatch.setattr(common, "mention_only_deliveries_via_adapter", lambda sid: [])
+    monkeypatch.setattr(common, "mention_only_deliveries_via_adapter", lambda sid, **_k: [])
     assert common.find_latest_inbound_for_session("jg-mayor-1") is None
 
 
@@ -616,7 +616,7 @@ def test_ambient_bind_conflict_uses_live_registry_even_without_local_record(
 
 def test_mention_only_delivery_by_ts(monkeypatch: pytest.MonkeyPatch) -> None:
     (common,) = _import()
-    monkeypatch.setattr(common, "mention_only_deliveries_via_adapter", lambda sid: [
+    monkeypatch.setattr(common, "mention_only_deliveries_via_adapter", lambda sid, **_k: [
         _delivery("C1", "5.000", "4.000"), _delivery("C1", "6.000"),
     ])
     assert common.mention_only_delivery_by_ts("jg-mayor-1", "C1", "5.000") == (
@@ -661,7 +661,7 @@ def test_reply_current_thread_current_on_mention_only_delivery_goes_via_adapter(
     monkeypatch.setattr(common, "_request", fake_request)
     monkeypatch.setattr(common, "_scan_gc_inbound_events", lambda sid: None)
     monkeypatch.setattr(common, "mention_only_deliveries_via_adapter",
-                        lambda sid: [_delivery("C0EXAMPLE2", "2.000", "1.000")])
+                        lambda sid, **_k: [_delivery("C0EXAMPLE2", "2.000", "1.000")])
     monkeypatch.setattr(common, "look_up_binding",
                         lambda _sid: pytest.fail("binding lookup must not run"))
 
@@ -694,7 +694,7 @@ def test_reply_current_turn_ts_resolves_mention_only_delivery(
     monkeypatch.setattr(common, "find_latest_inbound_thread_for_session",
                         lambda sid: pytest.fail("--turn-ts must not scan"))
     monkeypatch.setattr(common, "mention_only_deliveries_via_adapter",
-                        lambda sid: [_delivery("C1", "7.000", "6.000")])
+                        lambda sid, **_k: [_delivery("C1", "7.000", "6.000")])
 
     code = rc.main(["--session", "jg-mayor-1", "--conversation-id", "C1",
                     "--turn-ts", "7.000", "--body", "reply"])
@@ -876,7 +876,7 @@ def test_upload_thread_current_pending_room_delivery_does_not_unlock_the_old_thr
     captured = _upload_capture(monkeypatch, common)
     confirmed = _delivery("C0EXAMPLE2", "1.000", received_at="2026-09-10T08:00:00Z")
     pending = dict(_delivery("C0EXAMPLE2", "3.000", received_at="2026-09-10T08:10:00Z"), provisional=True)
-    monkeypatch.setattr(common, "mention_only_deliveries_via_adapter", lambda _sid: [pending, confirmed])
+    monkeypatch.setattr(common, "mention_only_deliveries_via_adapter", lambda _sid, **_k: [pending, confirmed])
     _fake_company_outbound(monkeypatch, "dm", "2026-09-10T08:05:00Z")
     f = tmp_path / "shot.png"
     f.write_bytes(b"\x89PNG")
@@ -896,7 +896,7 @@ def test_upload_thread_current_confirmed_delivery_newer_than_company_turn_upload
     captured = _upload_capture(monkeypatch, common)
     older = _delivery("C0EXAMPLE2", "1.000", received_at="2026-09-10T08:00:00Z")
     newest = _delivery("C0EXAMPLE2", "3.000", "2.000", received_at="2026-09-10T08:10:00Z")
-    monkeypatch.setattr(common, "mention_only_deliveries_via_adapter", lambda _sid: [newest, older])
+    monkeypatch.setattr(common, "mention_only_deliveries_via_adapter", lambda _sid, **_k: [newest, older])
     _fake_company_outbound(monkeypatch, "dm", "2026-09-10T07:39:00Z")
     f = tmp_path / "shot.png"
     f.write_bytes(b"\x89PNG")
@@ -916,7 +916,7 @@ def test_provisional_record_resolves_only_when_it_is_the_sessions_sole_inbound(
     common, upload = _import("slack_chat_upload")
     captured = _upload_capture(monkeypatch, common)
     pending = dict(_delivery("C0EXAMPLE2", "3.000", received_at="2026-09-10T08:10:00Z"), provisional=True)
-    monkeypatch.setattr(common, "mention_only_deliveries_via_adapter", lambda _sid: [pending])
+    monkeypatch.setattr(common, "mention_only_deliveries_via_adapter", lambda _sid, **_k: [pending])
     assert common.select_mention_only_delivery([pending]) is pending
     assert common.find_latest_inbound_thread_for_session("jg-mayor-1")[0] == "3.000"
     f = tmp_path / "shot.png"

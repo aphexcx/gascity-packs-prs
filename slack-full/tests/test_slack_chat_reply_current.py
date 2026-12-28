@@ -2087,7 +2087,7 @@ def _company_pointer_and_mention_only(
     monkeypatch.setattr(common, "_scan_gc_inbound_events", lambda _sid: None)
     monkeypatch.setattr(
         common, "mention_only_deliveries_via_adapter",
-        lambda _sid: [_mention_only_delivery("C0EXAMPLE2", "2.000", "1.000",
+        lambda _sid, **_k: [_mention_only_delivery("C0EXAMPLE2", "2.000", "1.000",
                                              delivery_received_at)])
     monkeypatch.setattr(common, "look_up_binding",
                         lambda _sid: pytest.fail("binding lookup must not run"))
@@ -2130,7 +2130,7 @@ def test_thread_current_provisional_mention_only_delivery_never_beats_company_po
     common = rc.common
     provisional = dict(_mention_only_delivery("C0EXAMPLE2", "2.000", "1.000", "2026-09-10T08:00:00Z"),
                        provisional=True)
-    monkeypatch.setattr(common, "mention_only_deliveries_via_adapter", lambda _sid: [provisional])
+    monkeypatch.setattr(common, "mention_only_deliveries_via_adapter", lambda _sid, **_k: [provisional])
 
     with pytest.raises(SystemExit) as exc:
         rc.main(["--session", "ollie-main", "--body", "answering the room", "--thread-current"])
@@ -2162,7 +2162,7 @@ def test_upload_thread_current_refuses_mention_only_room_behind_a_newer_company_
 
     # A mention-only delivery an hour later: its room is the only one.
     rc.common.mention_only_deliveries_via_adapter = (
-        lambda _sid: [_mention_only_delivery("C0EXAMPLE2", "2.000", "1.000", "2026-09-10T10:00:00Z")])
+        lambda _sid, **_k: [_mention_only_delivery("C0EXAMPLE2", "2.000", "1.000", "2026-09-10T10:00:00Z")])
     assert upload.main(["--file", str(f), "--session", "ollie-main", "--thread-current"]) == 0
     assert legacy_posts[0][0] == _MO_ADAPTER_BASE + "/publish-file"
     assert legacy_posts[0][1]["reply_to_message_id"] == "1.000"
@@ -2233,7 +2233,7 @@ def test_turn_ts_pins_the_named_mention_only_room_over_a_newer_one(
     common = sys.modules["slack_intake_common"]  # the instance rc imported
     monkeypatch.setattr(
         common, "mention_only_deliveries_via_adapter",
-        lambda _sid: [
+        lambda _sid, **_k: [
             _mention_only_delivery("C2NEWER", "5.000", "4.000", "2026-09-10T08:30:00Z"),
             _mention_only_delivery("C1OLDER", "2.000", "1.000", "2026-09-10T08:00:00Z"),
         ])
