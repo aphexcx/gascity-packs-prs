@@ -156,8 +156,7 @@ def slack_get(method: str, params: dict[str, str], token: str | SeatApp) -> dict
                     f"{method}: rate limited after {attempts} attempts",
                     error="ratelimited") from exc
             if exc.code == 404 and isinstance(token, SeatApp):
-                raise SlackAPIError("the Slack adapter does not know this request (HTTP 404): it "
-                                    "may be older than this command and need a restart") from exc
+                raise SlackAPIError("HTTP 404", error="seat_read_unknown") from exc
             detail = exc.read().decode("utf-8", errors="replace")[:300]
             raise SlackAPIError(f"{method} -> HTTP {exc.code}: {detail}") from exc
         except urllib.error.URLError as exc:
@@ -204,6 +203,10 @@ def _friendly_api_error(exc: SlackAPIError, conversation_id: str, thread_ts: str
     check_env = "" if seat else " — check the adapter env file"
     hints = {
         "seat_read_refused": f"--as {seat} refused: {exc}",
+        "seat_read_unknown": (
+            "the Slack adapter does not know this request (HTTP 404): it may be older "
+            "than this command and need a restart"
+        ),
         "not_in_channel": (
             f"{bot} is not a member of {conversation_id} — invite it in Slack "
             "(/invite the app's bot user in that channel) and retry"
@@ -232,7 +235,7 @@ def _friendly_api_error(exc: SlackAPIError, conversation_id: str, thread_ts: str
         ),
         "transport": f"{exc}; check the network connection and retry the read",
     }
-    return hints.get(exc.error, str(exc))
+    return hints.get(exc.error, f"{exc} (asked through the Slack adapter)" if seat else str(exc))
 
 
 # --- fetch ----------------------------------------------------------------

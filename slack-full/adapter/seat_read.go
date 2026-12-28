@@ -117,7 +117,7 @@ func seatReadToken(ctx context.Context, cfg config, req seatReadRequest) (token,
 	if cfg.companyGateway == nil || cfg.companyGateway.dirStore == nil {
 		return "", "this city has no seats with a Slack app of their own"
 	}
-	if !keys["mayor"] && !keys[canonicalSessionKey(cfg.cityName+"/mayor")] {
+	if !keys["mayor"] {
 		apps, postsOnly, _ := seatAgents(cfg, keys)
 		own := ""
 		for own = range apps {

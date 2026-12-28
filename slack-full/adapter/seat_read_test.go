@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
+	"io"
 	"io/fs"
 	"log"
 	"net/http"
@@ -15,6 +16,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 )
 
 // Tests for gp-24bd8: `gc slack read --as SEAT`. The adapter reads with the
@@ -66,6 +68,8 @@ func seatReadSessions() map[string]map[string]any {
 		"ci-wisp-mayor":  session("ci-wisp-mayor", "mayor", "inst-mayor"),
 		"ci-wisp-poster": session("ci-wisp-poster", "poster", "inst-poster"),
 		"ci-wisp-worker": session("ci-wisp-worker", "rig/worker", "inst-worker"),
+		"ci-wisp-two":    session("ci-wisp-two", "two", "inst-two"),
+		"ci-wisp-abroad": session("ci-wisp-abroad", "abroad", "inst-abroad"),
 		"ci-wisp-closed": closed,
 		"ci-ticket":      ticket,
 		"ci-wisp-blank":  blank,
@@ -88,6 +92,8 @@ func newSeatReadRig(t *testing.T) *seatReadRig {
 	gc := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		id := r.URL.Path[strings.LastIndex(r.URL.Path, "/")+1:]
 		switch rec, ok := sessions[id]; {
+		case strings.HasSuffix(r.URL.Path, "/extmsg/adapters"): // an adapter that starts
+			w.WriteHeader(http.StatusOK)
 		case id == "ci-wisp-down":
 			http.Error(w, "gc is starting", http.StatusServiceUnavailable)
 		case ok && r.Method == http.MethodGet && strings.HasSuffix(r.URL.Path, "/v0/city/test-city/bead/"+id):
@@ -143,15 +149,25 @@ func newSeatReadRig(t *testing.T) *seatReadRig {
 	t.Cleanup(slack.Close)
 	withSlackAPIStub(t, slack)
 
+	// The session "two" has a row for either app, "abroad" is bound in another city.
 	directory := standardSeatDirectory()
+	directory.Agents = append(directory.Agents, CompanyAgent{Name: "abroad-desk", AppID: "A0ABROAD1", BotUserID: "U0ABROAD1"})
 	fix := newSeatPublishFixture(t, gc.URL, &directory,
 		&companyBindingsFile{
 			SchemaVersion: 1,
-			Bindings:      []CompanyBinding{{Room: "example-room", Agent: "cards", Session: "cards"}},
-			PostsOnly:     []PostsOnlyRow{{Agent: "boxes-intake", Session: "poster"}},
+			Bindings: []CompanyBinding{
+				{Room: "example-room", Agent: "cards", Session: "cards"},
+				{Room: "example-room", Agent: "boxes-intake", Session: "two"},
+				{Room: "example-room", Agent: "abroad-desk", Session: "abroad", City: "other-city"},
+			},
+			PostsOnly: []PostsOnlyRow{{Agent: "boxes-intake", Session: "poster"}},
 		},
-		&dmBindingsFile{SchemaVersion: 1, DMBindings: []DMBinding{{Agent: "boxes-intake", Session: "boxes.intake"}}},
-		writeSecretsTokens(t, map[string]string{"boxes-intake": seatTestBoxesToken, "cards": seatTestCardsToken}))
+		&dmBindingsFile{SchemaVersion: 1, DMBindings: []DMBinding{
+			{Agent: "boxes-intake", Session: "boxes.intake"},
+			{Agent: "cards", Session: "two"},
+			{Agent: "abroad-desk", Session: "abroad", City: "other-city"},
+		}},
+		writeSecretsTokens(t, map[string]string{"boxes-intake": seatTestBoxesToken, "cards": seatTestCardsToken, "abroad-desk": "xoxb-seat-abroad-test"}))
 	rig.cfg = fix.cfg
 
 	mux := http.NewServeMux()
@@ -209,7 +225,7 @@ func (rig *seatReadRig) noTokenIn(t *testing.T, texts ...string) {
 		return nil
 	})
 	for _, text := range texts {
-		for _, token := range []string{seatTestBoxesToken, seatTestCardsToken, seatTestSwitchboardToken, "inst-"} {
+		for _, token := range []string{seatTestBoxesToken, seatTestCardsToken, seatTestSwitchboardToken, "xoxb-", "inst-"} {
 			if strings.Contains(text, token) {
 				t.Errorf("a token stands in:\n%s", text)
 			}
@@ -317,6 +333,9 @@ func TestSeatReadWhoMay(t *testing.T) {
 		{"the mayor with another's", "ci-wisp-mayor", "inst-mayor", "cards", seatReadCardsDM, ""},
 		{"another seat", "ci-wisp-cards", "inst-cards", "boxes-intake", seatReadDeskDM, `only with its own app, "cards"`},
 		{"a session without a seat", "ci-wisp-worker", "inst-worker", "boxes-intake", seatReadDeskDM, "no Slack app of its own"},
+		{"a session with two apps, with one", "ci-wisp-two", "inst-two", "boxes-intake", seatReadDeskDM, "more than one Slack app"},
+		{"a session with two apps, with the other", "ci-wisp-two", "inst-two", "cards", seatReadCardsDM, "more than one Slack app"},
+		{"a session bound in another city", "ci-wisp-abroad", "inst-abroad", "abroad-desk", seatReadShared, "no Slack app of its own"},
 		{"a session that only posts with the app", "ci-wisp-poster", "inst-poster", "boxes-intake", seatReadDeskDM, "may post"},
 		{"one that names another session", "ci-wisp-desk", "inst-cards", "boxes-intake", seatReadDeskDM, "not the session"},
 		{"one that names the mayor", "ci-wisp-mayor", "inst-cards", "boxes-intake", seatReadDeskDM, "not the session"},
@@ -420,6 +439,14 @@ func TestSeatReadHandsOnSlacksTrouble(t *testing.T) {
 	}
 
 	rig.answer = func(w http.ResponseWriter, _ *http.Request) bool {
+		_, _ = w.Write(bytes.Repeat([]byte(" "), seatReadMaxBytes+1))
+		return true
+	}
+	if got := rig.ask(t, history); got.OK || got.Error != "response_cut" {
+		t.Errorf("an endless answer arrived as %.100s", got.raw)
+	}
+
+	rig.answer = func(w http.ResponseWriter, _ *http.Request) bool {
 		panic(http.ErrAbortHandler)
 	}
 	if got := rig.ask(t, history); got.OK || got.Error != "transport" || got.Detail == "" {
@@ -438,6 +465,57 @@ func TestSeatReadHandsOnSlacksTrouble(t *testing.T) {
 		t.Errorf("a failing proxy arrived as %d %s", got.status, got.raw)
 	}
 	rig.noTokenIn(t, got.raw, fmt.Sprint(got.header))
+}
+
+// The adapter as gc starts it has the route, and its own log holds no token.
+func TestSeatReadInTheRunningAdapter(t *testing.T) {
+	rig := newSeatReadRig(t)
+	rig.answer = func(w http.ResponseWriter, r *http.Request) bool { // what a start asks of Slack
+		if _, reads := seatReadMethods[strings.TrimPrefix(r.URL.Path, "/")]; reads {
+			return false
+		}
+		_, _ = fmt.Fprint(w, `{"ok":false,"error":"not_here"}`)
+		return true
+	}
+	state := filepath.Dir(rig.cfg.companyDMBindingsPath)
+	p := startRegistrationProcess(t, rig.cfg.gcAPIBase, "SLACK_TEST_API_BASE="+slackAPIBase,
+		"SLACK_BOT_TOKEN="+seatTestSwitchboardToken, "SLACK_COMPANY_SECRETS_DIR="+rig.cfg.companySecretsDir,
+		"SLACK_COMPANY_DIRECTORY_PATH="+filepath.Join(state, "company_directory.json"),
+		"SLACK_COMPANY_BINDINGS_PATH="+filepath.Join(state, "company_bindings.json"),
+		"SLACK_COMPANY_DM_BINDINGS_PATH="+rig.cfg.companyDMBindingsPath)
+	p.waitHealth(t, "ok", 20*time.Second)
+	client := *p.client
+	client.Timeout = seatReadTimeout
+	ask := func(session, instance string) string {
+		t.Helper()
+		body, err := json.Marshal(seatReadRequest{Seat: "boxes-intake", SessionID: session, InstanceToken: instance,
+			Method: "conversations.history", Params: map[string]string{"channel": seatReadDeskDM}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		resp, err := client.Post("http://gc-service/internal/seat-read", "application/json", bytes.NewReader(body))
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer resp.Body.Close()
+		answer, err := io.ReadAll(resp.Body)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(answer)
+	}
+	read, refused := ask("ci-wisp-desk", "inst-desk"), ask("ci-wisp-cards", "inst-cards")
+	if !strings.Contains(read, "first line to the desk") || !strings.Contains(refused, seatReadRefused) {
+		t.Errorf("the desk got %s\nanother seat got %s", read, refused)
+	}
+	written, err := os.ReadFile(p.log)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n := strings.Count(string(written), "seat read:"); n != 2 {
+		t.Errorf("the log has %d lines of the 2 reads:\n%s", n, written)
+	}
+	rig.noTokenIn(t, read, refused, string(written))
 }
 
 // A seat whose token does not load is told so; the reason stays in the log.

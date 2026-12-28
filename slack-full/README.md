@@ -513,8 +513,8 @@ back the answer without it. A seat may name itself, the mayor any seat. A post
 trusts the session id it is given; a read does not. The caller's
 `GC_INSTANCE_TOKEN` must be the one in gc's record of that session, so a session
 that only names another one is refused. A session that first copies the other's
-instance token out of gc's records is not: every session of a city can read
-those records. The adapter logs each page read and each refusal with the
+instance token out of gc's records, or changes its own record there, is not:
+every session of a city can read and write them. The adapter logs each page read and each refusal with the
 session and the seat.
 
 ### Held inbound deliveries and dead-letter replay
