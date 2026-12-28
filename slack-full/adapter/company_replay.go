@@ -284,7 +284,9 @@ func (g *companyGateway) orderPendingForReplay(pending []*IngressReceipt) (chain
 // correlation/ambiguity parks partition by their derived root; everything else
 // passes through in store order.
 func (g *companyGateway) replayRoot(r *IngressReceipt) (rootTriple, bool) {
-	if r == nil {
+	// A seat's copy of a channel line is never a result: the switchboard's copy
+	// carries results to their requester.
+	if r == nil || r.Kind == receiptKindSeatChannel {
 		return rootTriple{}, false
 	}
 	store := g.store()
@@ -486,7 +488,7 @@ func (g *companyGateway) enqueueForRoot(origin ReceiptOrigin) bool {
 		return false
 	}
 	r, err := store.Get(origin)
-	if err != nil || r == nil {
+	if err != nil || r == nil || r.Kind == receiptKindSeatChannel {
 		return false
 	}
 	msg := decodeCompanyMessage(origin, store.receiptBody(r))

@@ -94,7 +94,8 @@ def _company_turn_not_older_than(session_id: str, conversation_id: str, message_
     except ImportError:
         return None
     readers = {"room": "read_current_turn", "dm": "read_current_turn_dm",
-               "mpim": "read_current_turn_mpim"}
+               "mpim": "read_current_turn_mpim",
+               "seat_channel": "read_current_turn_seat_channel"}
     try:
         source = outbound.resolve_reply_pointer_source(session_name)
         if source is None:
@@ -217,6 +218,14 @@ def main(argv: list[str]) -> int:
         if latest:
             mid, thread_root, latest_conv = latest
             thread_current_match = (mid, latest_conv)
+            turn = common.newer_seat_channel_turn(session_id, latest_conv or {}, mid)
+            if turn:
+                raise SystemExit(
+                    f"--thread-current: this session's latest line, {turn['ts']} in "
+                    f"{turn['channel_id']} (thread {turn['thread_root_ts']}), came through its "
+                    f"own app, after {mid} in {(latest_conv or {}).get('conversation_id')} "
+                    f"(thread {thread_root or mid}); nothing was uploaded. Pass "
+                    "--conversation-id and --thread-ts of the thread you mean")
             if (latest_conv or {}).get("mention_only"):
                 mention_only_conv = latest_conv
                 # The adapter hands thread_ts to Slack as-is, and Slack

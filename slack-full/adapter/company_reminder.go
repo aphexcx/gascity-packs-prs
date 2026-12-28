@@ -16,7 +16,8 @@ import (
 // envelope_format "short": "Slack <C>:", "- <author> (<kind>): <text>", the
 // ts= line and the Reply line) around this pack's text slot (thread anchor,
 // context preamble, body, files). Every line kept beyond that form is marked K1-K5
-// with its reason beside it; nothing else is kept.
+// with its reason beside it, and K6 is a seat channel's own (company_seat_channel.go);
+// nothing else is kept.
 //
 // Determinism: a redrive under the same Idempotency-Key must render the same
 // bytes, so the renderer reads only frozen inputs — the receipt's hydration (with
@@ -54,6 +55,7 @@ const companyTurnRules = "[company turn rules — sent once per session per adap
 type companyReminderSurface struct {
 	noun  string
 	label string
+	note  string // a line of the surface's own beside the trust line, or ""
 }
 
 var (
@@ -243,6 +245,7 @@ func renderCompanyCompactReminder(surface companyReminderSurface, in companyRemi
 	// K4: company rooms carry text from outside the operator's team and from
 	// other agents, read by seats that can hold customer credentials.
 	b.WriteString(companyReminderTrustLine)
+	b.WriteString(surface.note)
 	if in.View != nil && in.View.Rules {
 		// K5, once per session per adapter run: a session whose prompt lacks
 		// the slack-v0 fragment has no other source for these rules. Written

@@ -354,10 +354,16 @@ func (g *companyGateway) deliverDMTargets(r *IngressReceipt, origin ReceiptOrigi
 			log.Printf("company dm: pointer write receipt=%s session=%s: %v", id, td.Session, perr)
 			continue
 		}
-		body := renderCompanyDMReminder(companyReminderInput{
+		in := companyReminderInput{
 			AuthorID: companyReminderAuthorID(hydration, msg), Text: msg.Text,
 			Hydration: hydration, View: td.View, Turn: &ptr,
-		})
+		}
+		body := ""
+		if r.Kind == receiptKindSeatChannel {
+			body = renderSeatChannelReminder(owner, msg, in)
+		} else {
+			body = renderCompanyDMReminder(in)
+		}
 		body = markWrittenAt(td, origin.TS, body, now)
 		if post, err := g.persistPost(r, key, &td); err != nil {
 			log.Printf("company dm: record the post receipt=%s session=%s: %v", id, td.Session, err)
