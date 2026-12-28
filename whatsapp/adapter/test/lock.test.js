@@ -90,7 +90,7 @@ for (const signal of ['SIGTERM', 'SIGKILL']) {
     assert.ok(ms < 5000, `went on only after ${ms} ms`);
     assert.ok(hasJournalOpen(second));
     r.gw.addText(PHONE, 'wamid.AFTER', 'hello');
-    await waitFor(() => r.gc.count('wamid.AFTER') === 1, { what: 'the second adapter delivering' });
+    await r.pumpUntil(() => r.gc.count('wamid.AFTER') === 1, { what: 'the second adapter delivering' });
   });
 }
 
@@ -111,7 +111,7 @@ test('a child of the first adapter that outlives it does not hold the lock', { t
       audio: { id: 'media-1', mime_type: 'audio/ogg; codecs=opus', sha256: crypto.createHash('sha256').update(OGG).digest('base64'), voice: true },
     },
   });
-  await waitFor(() => fs.existsSync(pidFile), { what: 'the child of the first adapter' });
+  await r.pumpUntil(() => fs.existsSync(pidFile), { what: 'the child of the first adapter' });
   const child = Number(fs.readFileSync(pidFile, 'utf8'));
   t.after(() => { try { process.kill(child, 'SIGKILL'); } catch { /* ended */ } });
 
@@ -128,7 +128,7 @@ test('a send to a waiting adapter is held, and goes out once when its turn comes
   const r = await city(t);
   r.gw.addText(PHONE, 'wamid.OPEN', 'hello');
   const first = r.another();
-  await waitFor(() => r.gc.count('wamid.OPEN') === 1, { what: 'the first adapter delivering' });
+  await r.pumpUntil(() => r.gc.count('wamid.OPEN') === 1, { what: 'the first adapter delivering' });
   const second = r.another({ WHATSAPP_GATEWAY_TIMEOUT_MS: '30000' });
   await waitFor(second.waits, { what: 'the second adapter waiting' });
 
@@ -153,7 +153,7 @@ test('a publish running in the old adapter ends, though gc calls the waiting one
   const r = await city(t);
   r.gw.addText(PHONE, 'wamid.OPEN', 'hello');
   const first = r.another();
-  await waitFor(() => r.gc.count('wamid.OPEN') === 1, { what: 'the first adapter delivering' });
+  await r.pumpUntil(() => r.gc.count('wamid.OPEN') === 1, { what: 'the first adapter delivering' });
   const second = r.another({ WHATSAPP_GATEWAY_TIMEOUT_MS: '30000' });
   await waitFor(second.waits, { what: 'the second adapter waiting' });
   // From the reload on, gc's own path to the service leads to the second.
@@ -183,7 +183,7 @@ test('a send held past its time limit is answered as not ready, and never goes o
   const r = await city(t);
   r.gw.addText(PHONE, 'wamid.OPEN', 'hello');
   const first = r.another();
-  await waitFor(() => r.gc.count('wamid.OPEN') === 1, { what: 'the first adapter delivering' });
+  await r.pumpUntil(() => r.gc.count('wamid.OPEN') === 1, { what: 'the first adapter delivering' });
   const second = r.another(); // the rig's limit is 600 ms
   await waitFor(second.waits, { what: 'the second adapter waiting' });
 
@@ -242,6 +242,6 @@ for (const [name, prepare] of [
       assert.equal(adapter.log().match(/starting without the lock/g)?.length, 1, adapter.log());
     }
     r.gw.addText(PHONE, 'wamid.NOLOCK', 'hello');
-    await waitFor(() => r.gc.count('wamid.NOLOCK') >= 1, { what: 'a message delivered' });
+    await r.pumpUntil(() => r.gc.count('wamid.NOLOCK') >= 1, { what: 'a message delivered' });
   });
 }
