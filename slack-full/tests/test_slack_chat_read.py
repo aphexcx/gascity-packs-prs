@@ -82,7 +82,7 @@ class ScriptedSlackAPI:
                     outer.requests.append({"path": self.path, "body": body,
                                            "headers": dict(self.headers)})
                 status, payload = outer.handlers[self.path](body, dict(self.headers))
-                answer = json.dumps(payload).encode()
+                answer = payload if isinstance(payload, bytes) else json.dumps(payload).encode()
                 self.send_response(status)
                 if status == 429:
                     self.send_header("Retry-After", "7")
@@ -976,8 +976,8 @@ def test_as_waits_pages_and_takes_smaller_pages(slack_api, seat_session, capsys)
     (404, {"error": "not found"},
      "gc slack read: the Slack adapter does not know this request (HTTP 404): it may be older "
      "than this command and need a restart"),
-    (503, "starting",
-     'gc slack read: conversations.history -> HTTP 503: "starting" (asked through the Slack adapter)'),
+    (503, b"starting\n",  # as an adapter that starts answers
+     "gc slack read: conversations.history -> HTTP 503: starting (asked through the Slack adapter)"),
 ])
 def test_as_says_why_in_one_line(slack_api, seat_session, status, answer, says):
     mod, _ = seat_session

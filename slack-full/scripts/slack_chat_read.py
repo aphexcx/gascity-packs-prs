@@ -235,7 +235,7 @@ def _friendly_api_error(exc: SlackAPIError, conversation_id: str, thread_ts: str
         ),
         "transport": f"{exc}; check the network connection and retry the read",
     }
-    return hints.get(exc.error, f"{exc} (asked through the Slack adapter)" if seat else str(exc))
+    return hints.get(exc.error, f"{str(exc).strip()} (asked through the Slack adapter)" if seat else str(exc))
 
 
 # --- fetch ----------------------------------------------------------------
