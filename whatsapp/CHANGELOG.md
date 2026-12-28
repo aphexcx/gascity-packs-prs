@@ -1,5 +1,14 @@
 # Changelog
 
+## Unreleased (fewer questions back)
+
+- The WhatsApp skill sends the assistant to nobody for leave. When it is not
+  sure that a file went out, it asks the person whether it came. A file whose
+  path the adapter cannot verify is copied into the city directory and sent from
+  there. A file that helps the owner is sent without asking.
+- The rule for the update template stays: only for an actual update. The skill
+  and the prompt fragment no longer name a founder for it.
+
 ## Unreleased (gp-a0re2)
 
 - A voice note that got no words is no longer sent to the transcription service
