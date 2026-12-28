@@ -80,6 +80,12 @@ func validIngestionAct(act ingestionSessionAct) bool {
 // Caller holds j.mu. This cache is only an accelerator: overflow falls back to
 // the bounded durable journal so eviction cannot turn a seen line into an alarm.
 func (j *inboundJournal) cacheSessionActLocked(act ingestionSessionAct) {
+	if act.Kind == "reaction" && act.Emoji != "" && act.Emoji == j.busyEmoji {
+		if j.busyReacted == nil {
+			j.busyReacted = make(map[string]bool)
+		}
+		j.busyReacted[act.Channel+"|"+act.MessageTS] = true
+	}
 	if !validIngestionAct(act) {
 		return
 	}
@@ -99,21 +105,18 @@ func (j *inboundJournal) cacheSessionActLocked(act ingestionSessionAct) {
 	j.sessionActs[key] = act
 }
 
-// sessionReacted reports that a session put emoji on the message itself. It
-// knows what the act cache holds: up to seven days, across restarts, and
-// nothing while SLACK_INGESTION_OBSERVER_DISABLED is set.
-func (j *inboundJournal) sessionReacted(channel, messageTS, emoji string) bool {
+// sessionPutBusy reports that a session put the busy emoji on the message
+// itself. It says so too when nothing is recorded that could tell.
+func (j *inboundJournal) sessionPutBusy(channel, messageTS string) bool {
 	if j == nil {
 		return false
 	}
+	if ingestionObserverDisabled() {
+		return true
+	}
 	j.mu.Lock()
 	defer j.mu.Unlock()
-	for _, act := range j.sessionActs {
-		if act.Kind == "reaction" && act.Channel == channel && act.MessageTS == messageTS && act.Emoji == emoji {
-			return true
-		}
-	}
-	return false
+	return j.busyReacted[channel+"|"+messageTS]
 }
 
 func sessionActEvidence(act ingestionSessionAct, r inboundJournalRecord) *ingestionEvidence {

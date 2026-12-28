@@ -1154,7 +1154,7 @@ func loadConfigFromLookup(lookup func(string) (string, bool)) (config, error) {
 	}
 
 	if days, err := strconv.Atoi(envOrFn("SLACK_INBOUND_JOURNAL_RETENTION_DAYS", "7")); err == nil && days > 0 && days <= 365 {
-		cfg.inboundJournal = &inboundJournal{dir: companyStateDirDefault(cfg.cityPath, "inbound-journal"), retentionDays: days}
+		cfg.inboundJournal = &inboundJournal{dir: companyStateDirDefault(cfg.cityPath, "inbound-journal"), retentionDays: days, busyEmoji: cfg.busyReaction}
 	} else {
 		return cfg, fmt.Errorf("SLACK_INBOUND_JOURNAL_RETENTION_DAYS must be 1..365")
 	}
@@ -3872,7 +3872,7 @@ func clearBusyReactionBefore(cfg config, conversationID, threadKey, cutoffTS str
 	// must be told apart, off the caller's path: the journal can be busy.
 	if cfg.slackBotToken != "" && !busyNameShared(cfg) && cfg.busyMarks.firstAnswer(conversationID, threadKey) {
 		go func() {
-			if !cfg.inboundJournal.sessionReacted(conversationID, threadKey, cfg.busyReaction) {
+			if !cfg.inboundJournal.sessionPutBusy(conversationID, threadKey) {
 				removeBusyReaction(cfg, conversationID, busyTaken{messageTS: threadKey})
 			}
 		}()
@@ -5363,6 +5363,7 @@ func processSlackEvent(cfg config, aliasReg *handleAliasRegistry, threadReg *thr
 		// Buffered chatter takes no busy mark (untargeted, not a bot
 		// mention), so the lane runs ahead of the enqueue.
 		runMentionOnly()
+		clearOverdueBusyReactions(cfg)
 		// A ts the channel audience already received is the trailing
 		// half of a bot-mention pair (message + app_mention, same ts)
 		// whose urgent twin delivered first. Buffering it would hand

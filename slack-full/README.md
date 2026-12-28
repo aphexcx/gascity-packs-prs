@@ -81,8 +81,11 @@ off again. Set `BUSY_REACTION=` (empty) to have no such reaction.
   passes through the adapter.
 - A restart of the adapter forgets which messages wear it. An answer in a thread
   then takes it off the message that the answer names, the first one of the
-  thread as a rule. On the other messages from before the restart it stays. One
-  that a session put on that message itself stays too.
+  thread as a rule. It stays on the other messages from before the restart, and
+  on that one too when a later message in its thread got an hourglass since.
+  One that a session put on a message itself stays. With
+  `SLACK_INGESTION_OBSERVER_DISABLED=1` the adapter cannot tell the two apart, and
+  takes none off after a restart.
 - A handle and a mention of the bot count as two assistants, also when the same
   session answers both.
 

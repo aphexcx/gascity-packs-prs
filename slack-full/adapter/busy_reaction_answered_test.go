@@ -341,7 +341,9 @@ func TestBusyAnswered_AnswerToAHeldLineClearsOlderMessages(t *testing.T) {
 	room.send(alice, "C1", "100.2", "", toBot)
 	room.expect("add C1/100.2", "remove C1/100.2")
 	room.answer("100.2")
-	room.expect("remove C1/100.1")
+	// HOLD took the hourglass and the mark off 100.2, so the answer sends the
+	// one removal of an answer without a mark. It does no harm.
+	room.expect("remove C1/100.1", "remove C1/100.2")
 	room.recover()
 	room.expect()
 }
@@ -372,6 +374,10 @@ func TestBusyOverdue_TakenOffWhenSomethingPasses(t *testing.T) {
 	}{
 		{"a message with an hourglass", func(b *busyRoom) { b.send(bob, "C2", "200.1", "", toBot) }, []string{"add C2/200.1"}},
 		{"a message without one", func(b *busyRoom) { b.send(bob, "C2", "200.1", "", "just talking") }, nil},
+		{"a message that waits in the burst buffer", func(b *busyRoom) {
+			b.cfg.coalescer = coalescingTestConfig(b.cfg.gcAPIBase, time.Hour).coalescer
+			b.send(bob, "C2", "200.1", "", "just talking")
+		}, nil},
 		{"an answer elsewhere", func(b *busyRoom) { clearBusyReactionBefore(b.cfg, "C2", "", "999.1") }, nil},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -405,6 +411,7 @@ func TestBusyOverdue_MessageMarkedAgainKeepsItsHourglass(t *testing.T) {
 func TestBusyOverdue_NoCallForAnHourglassThatMovedOn(t *testing.T) {
 	room := newBusyRoom(t)
 	room.say(alice, "100.2", "99.1", toBot)
+	room.say(alice, "100.2", "99.1", toBot) // Slack sends a mention of the bot twice
 	room.send(alice, "C1", "100.3", "99.1", toBot)
 	room.expect("add C1/100.3", "remove C1/100.2")
 	room.wait(busyReactionTTL + time.Minute)
@@ -435,6 +442,36 @@ func TestBusyUnmarked_AnswerToAThreadMessageAfterARestart(t *testing.T) {
 	room.expect("remove C1/100.2")
 }
 
+// A line that was held and recovered wears its hourglass again. Its flag on
+// disk outlives the restart, but the flag takes nothing off by itself.
+func TestBusyUnmarked_RecoveredLineAfterARestart(t *testing.T) {
+	room := heldRoom(t, "100.1")
+	room.send(alice, "C1", "100.1", "", toBot)
+	room.expect("add C1/100.1", "remove C1/100.1")
+	room.recover()
+	room.expect("add C1/100.1")
+	room.restart()
+	if err := installInboundRecovery(&room.cfg); err != nil {
+		t.Fatal(err)
+	}
+	room.answer("100.1")
+	room.expect("remove C1/100.1")
+}
+
+// A held addition says nothing about the message it was added to.
+func TestBusyUnmarked_HeldAdditionAfterARestart(t *testing.T) {
+	room := heldRoom(t, "100.3")
+	room.say(alice, "100.1", "", toBot)
+	room.send(alice, "C1", "100.3", "100.1", toBot)
+	room.expect("add C1/100.3", "remove C1/100.3")
+	room.restart()
+	if err := installInboundRecovery(&room.cfg); err != nil {
+		t.Fatal(err)
+	}
+	room.answer("100.1")
+	room.expect("remove C1/100.1")
+}
+
 func TestBusyUnmarked_NoCall(t *testing.T) {
 	for _, tc := range []struct {
 		name    string
@@ -447,10 +484,22 @@ func TestBusyUnmarked_NoCall(t *testing.T) {
 			b.cfg.busyReaction, b.cfg.companyVisibleAcks = ackEmojiEyes, true
 		}},
 		{"the session put that emoji there itself", "100.1", func(b *busyRoom) {
-			b.cfg.inboundJournal = &inboundJournal{dir: b.t.TempDir()}
+			b.cfg.inboundJournal = &inboundJournal{dir: b.t.TempDir(), busyEmoji: busyReactionDefault}
 			body := `{"conversation":{"conversation_id":"C1"},"message_id":"100.1","emoji":":hourglass:","session_id":"gc-1"}`
 			handleReact(b.cfg)(httptest.NewRecorder(), httptest.NewRequest(http.MethodPost, "/react", strings.NewReader(body)))
 			b.expect("add C1/100.1")
+		}},
+		{"the session put it there after more acts than the cache holds", "100.1", func(b *busyRoom) {
+			b.cfg.inboundJournal = &inboundJournal{dir: b.t.TempDir(), busyEmoji: busyReactionDefault}
+			at := time.Now()
+			for i := 0; i <= ingestionActCacheLimit; i++ {
+				b.cfg.inboundJournal.cacheSessionActLocked(ingestionSessionAct{Kind: "reaction", Source: "session_react", Channel: "C1", MessageTS: "50.1", Emoji: "eyes", SessionID: "gc-1", Timestamp: at.Add(time.Duration(i))})
+			}
+			b.cfg.inboundJournal.recordSessionAct(ingestionSessionAct{Kind: "reaction", Source: "session_react", Channel: "C1", MessageTS: "100.1", Emoji: busyReactionDefault, SessionID: "gc-1"})
+		}},
+		{"nobody keeps count of what a session puts there", "100.1", func(b *busyRoom) {
+			b.t.Setenv("SLACK_INGESTION_OBSERVER_DISABLED", "1")
+			b.cfg.inboundJournal = &inboundJournal{dir: b.t.TempDir(), busyEmoji: busyReactionDefault}
 		}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

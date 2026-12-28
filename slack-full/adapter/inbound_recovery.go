@@ -2730,7 +2730,6 @@ func (r *inboundRecovery) takeBusyBefore(marks *busyReactionRegistry, channel, t
 	if asked.author == "" || (cutoff != "" && compareSlackTS(topTS, cutoff) >= 0) {
 		topTS = ""
 	}
-	heldInThread := false
 	if r != nil {
 		changed := false
 		for key, e := range r.state.Entries {
@@ -2744,7 +2743,6 @@ func (r *inboundRecovery) takeBusyBefore(marks *busyReactionRegistry, channel, t
 			e.BusyReaction = false
 			r.state.Entries[key] = e
 			changed = true
-			heldInThread = heldInThread || inThread
 		}
 		if changed {
 			if err := r.saveLocked(); err != nil {
@@ -2756,11 +2754,7 @@ func (r *inboundRecovery) takeBusyBefore(marks *busyReactionRegistry, channel, t
 	if thread == "" {
 		return marks.takeConversationBefore(channel, cutoff)
 	}
-	taken := append(marks.takeBefore(channel, thread, cutoff), marks.takeOlder(channel, asked, topTS)...)
-	if heldInThread {
-		marks.firstAnswer(channel, thread) // HOLD took this hourglass off already
-	}
-	return taken
+	return append(marks.takeBefore(channel, thread, cutoff), marks.takeOlder(channel, asked, topTS)...)
 }
 
 // heldAtTop reports whether msg is at the top of its channel, not in a thread.

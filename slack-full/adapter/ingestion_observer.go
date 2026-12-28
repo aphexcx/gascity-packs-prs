@@ -273,6 +273,7 @@ func (j *inboundJournal) ingestionStateLocked(pruningAt time.Time) (map[string]i
 	sort.Strings(paths)
 	j.sessionActs = make(map[string]ingestionSessionAct)
 	j.sessionActsOverflow = false
+	j.busyReacted = make(map[string]bool)
 	j.preparedBatches = make(map[string]ingestionAlertBatch)
 	j.coverageDays = make(map[string]string)
 	batchDays := make(map[string]string)

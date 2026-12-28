@@ -497,6 +497,9 @@ func TestBusyReaction_ConfigDefaultsAndOverrides(t *testing.T) {
 			if cfg.busyReaction != tc.want {
 				t.Errorf("busyReaction = %q, want %q", cfg.busyReaction, tc.want)
 			}
+			if got := cfg.inboundJournal.busyEmoji; got != tc.want {
+				t.Errorf("the journal watches for %q, want %q", got, tc.want)
+			}
 		})
 	}
 }

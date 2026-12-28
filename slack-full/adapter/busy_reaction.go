@@ -337,9 +337,7 @@ func (r *busyReactionRegistry) mark(channel, threadKey, messageTS string) chan s
 // re-targeting the same thread before the first reply lands, codex
 // r3): those messages already carry a busy reaction that no registry
 // entry points at anymore. Once the displacing inbound's forward
-// SUCCEEDS the caller must remove those reactions (TTL expiry only
-// deletes metadata, never the Slack-side emoji); if the forward
-// fails, the caller restores them via cancelBoth instead (codex r5).
+// SUCCEEDS the caller must remove those reactions; if the forward fails, the caller restores them via cancelBoth instead (codex r5).
 // Deduplicated by message ts and never includes messageTS itself.
 //
 // asked is who wrote the message and whom it was meant for. Without it the
@@ -386,6 +384,14 @@ func (r *busyReactionRegistry) markThread(channel, threadTS, messageTS string, a
 	if threadTS != "" && threadTS != messageTS {
 		for _, old := range r.markWithDoneLocked(channel, messageTS, mark) {
 			collect(messageTS, old, true)
+		}
+		// A re-mark (Slack sends a mention of the bot twice) merged each
+		// entry's adds by itself. One channel for both, or dropSibling
+		// cannot tell that they are one mark.
+		root, own := busyReactionKey{channel: channel, threadKey: rootKey}, busyReactionKey{channel: channel, threadKey: messageTS}
+		if m, ok := r.entries[root]; ok && r.entries[own].addDone != nil {
+			m.addDone = r.entries[own].addDone
+			r.entries[root] = m
 		}
 	}
 	return addDone, superseded
@@ -814,7 +820,8 @@ func (r *busyReactionRegistry) keysOfLocked(channel, messageTS string) []busyRea
 
 // takeAnsweredStaleLocked implements takeBefore's skip branch for one key
 // whose own mark is newer than cutoffTS: the stale ancestors on messages
-// older than the cutoff leave the entry and are returned, and the key gets a cutoff tombstone so the marks displaced by the newer
+// older than the cutoff leave the entry and are returned, and the key gets a
+// cutoff tombstone so the marks displaced by the newer
 // inbound — held by its goroutine for a possible restore — are blocked below
 // the cutoff too. Called with r.mu held.
 func (r *busyReactionRegistry) takeAnsweredStaleLocked(key busyReactionKey, cutoffTS string, now time.Time) []busyTaken {
