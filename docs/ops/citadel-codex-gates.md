@@ -7,16 +7,18 @@ Existing default profile settings are preserved.
 
 ## Profile compatibility and measurements
 
-GPT-6.2 Astra requires Codex CLI 0.166.0 or later. The profile was tested
-with Codex CLI 0.167.0, which reads `city.config.toml` in the Codex home for `-p city`.
+With a ChatGPT sign-in, GPT-6.3 Astra requires Codex CLI 0.177.1 or later.
+GPT-6.2 Astra, the older gate model, required 0.166.0. The profile was tested
+with Codex CLI 0.167.0 while that older model was the gate's; that version reads
+`city.config.toml` in the Codex home for `-p city`.
 It rejects a same-name legacy `[profiles.city]` table in `config.toml`.
 The requested legacy table was tested and removed; the base file is
 byte-identical to its backup, `~/.codex/config.toml.bak-20260906-185000`.
 See [OpenAI profile documentation](https://learn.chatgpt.com/docs/config-file/config-advanced#profiles)
 and the installed CLI's `codex --help`.
 
-The city overlay sets `model = "gpt-6.2-astra"` and
-`model_reasoning_effort = "xhigh"`. It disables `features.plugins`,
+Set `model = "gpt-6.3-astra"` and `model_reasoning_effort = "xhigh"` in the
+city overlay. The overlay disables `features.plugins`,
 `features.apps`, `features.recommended_plugins`, and `features.remote_plugin`,
 and sets `enabled = false` for all eleven configured plugins and both configured
 MCP servers (`node_repl` and `computer-use`). The system and user skills remain
@@ -45,16 +47,19 @@ Raw local evidence is in `~/city/assets/ops/gp-mj2q/`. `codex -p city mcp list`
 confirmed both servers disabled. The rendered city prompt has no recommended
 plugin catalogue or plugin skill entries.
 
-## GPT-6.2 Astra until a Codex release bundles it
+## GPT-6.3 Astra on a Codex CLI that does not bundle it
 
-Set `model_catalog_json` to a local copy of OpenAI's `codex-rs/models-manager/models.json` from `openai/codex` commit `6c0cee502` or later.
+Codex CLI 0.178.0 bundles the model's metadata; 0.177.1 does not. `codex debug models --bundled` prints what the installed CLI bundles. If `gpt-6.3-astra` is not in it, add the catalog entry below.
+
+Set `model_catalog_json` to a local copy of OpenAI's `codex-rs/models-manager/models.json` from `openai/codex` commit `219674a39` or later.
+Replace a copy taken earlier for the older model, `gpt-6.2-astra` (commit `6c0cee502`): it does not list `gpt-6.3-astra`.
 Place it at the top level, above the file's first TOML table, because Codex silently ignores it under a table.
 Use the city's `city.config.toml` for this top-level key so it applies only to `-p city`, or use `config.toml` in a Codex home dedicated to the city.
 Keep the key out of a base `config.toml` shared with ordinary sessions.
 Every session sharing that file would use the replacement catalog, changing instructions and metadata for existing models, and a missing catalog file would stop every command in that home.
-Without the entry, the CLI warns ``Model metadata for `gpt-6.2-astra` not found. Defaulting to fallback metadata; this can degrade performance and cause issues.`` and uses generic metadata.
-Add `gpt-6.2-astra` to the CLIProxyAPI hub's model catalog so it can route the ID. Otherwise it returns HTTP 400, “unknown provider for model gpt-6.2-astra”.
-Remove these overrides once the Codex release bundles the metadata and the hub's upstream catalog lists the ID.
+Without the entry, the CLI warns ``Model metadata for `gpt-6.3-astra` not found. Defaulting to fallback metadata; this can degrade performance and cause issues.`` and uses generic metadata.
+Add `gpt-6.3-astra` to the CLIProxyAPI hub's model catalog so it can route the ID. Otherwise it returns HTTP 400, “unknown provider for model gpt-6.3-astra”.
+Remove these overrides once the installed Codex CLI bundles the metadata and the hub's upstream catalog lists the ID.
 
 ## Gate helper
 
@@ -69,8 +74,12 @@ codex-gate.sh exec "$PROMPT_FILE" -C "$REPO" --output "$REVIEW_OUTPUT" --model g
 ```
 
 Set `REVIEW_CLASS` to the bead's recorded class: QUICK, STANDARD, DEEP or SAFETY.
-The class is never defaulted; a review without `--class` or `--bead` refuses
-with rc 2. Alternatively, `--bead "$BEAD"` reads `gc.review_class` from the bead.
+Alternatively, `--bead "$BEAD"` reads `gc.review_class` from the bead, as the
+worker prompt's review command does. The class is never defaulted. When neither
+option names one, the current city helper takes the class from the changed paths
+and an older one refuses with rc 2. The current helper also refuses, with rc 2,
+a named class that differs from the paths' answer, unless `--class-named-by`
+gives a ruling that allows it.
 SAFETY returns CLEAN only with no finding at any severity, including MINORs,
 as required by the repository's SAFETY review text. `--evidence-dir DIR` takes
 an existing absolute directory for evidence outside the repository; this rig's
@@ -130,7 +139,7 @@ The body and ego app's source file are unchanged. The original directory symlink
 was saved at `~/.agents/ego-browser.bak-20260906-185347`, outside skill discovery.
 Claude-side skills, including superpowers, were not modified.
 
-The mayor owns `city.toml` and sets the `codex-astra` provider's model default there when the city switches to GPT-6.2 Astra.
+The mayor owns `city.toml` and sets the `codex-astra` provider's model default there when the city switches to GPT-6.3 Astra.
 Its command and resume command still need `-p city` to select the new profile.
-The plain `codex` provider also needs the explicit GPT-6.2 Astra model and city profile
+The plain `codex` provider also needs the explicit GPT-6.3 Astra model and city profile
 if it is used for city work. No city.toml change is included in this task.

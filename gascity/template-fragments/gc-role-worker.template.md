@@ -206,13 +206,29 @@ installed helper so the final verdict is validated:
 
 ```bash
 "$GC_CITY_PATH/assets/ops/mayor-tools/codex-gate.sh" review \
-  --base "$REVIEW_BASE" -C "$REPO_DIR" --output "$REVIEW_OUTPUT"
+  --base "$REVIEW_BASE" --bead "$CLAIMED_BEAD_ID" \
+  -C "$REPO_DIR" --output "$REVIEW_OUTPUT"
 ```
 
 The helper picks the model, so the command names none. It invokes
 `codex -p city exec --skip-git-repo-check` with that model and read-only
-execution. For a prompt-file gate, replace `review --base "$REVIEW_BASE"` with
+execution. `--bead` gives it the review class the bead records in
+`gc.review_class`: QUICK, STANDARD, DEEP or SAFETY. The pack's own copy of the
+helper takes no class: leave `--bead` out there. For a prompt-file gate, replace
+`review --base "$REVIEW_BASE" --bead "$CLAIMED_BEAD_ID"` with
 `exec "$PROMPT_FILE"`.
+When the helper refuses over the class (exit 2), its message says which case it
+is. Never make up a class or a ruling:
+
+- The bead records no class: replace `--bead` and its value with `--class` and
+  the class the bead's text names.
+- The recorded class is below what the changed paths call for: leave `--bead`
+  out, and the paths decide.
+- The recorded class is above it: add `--class-named-by` with the ruling the
+  bead cites, in the form the message prints.
+
+When the bead gives no such class or ruling, ask the mayor for it by mail.
+
 Provision the `city` profile and helper on the host before using these commands.
 Honor the bead's reviewer requirements: Codex-built changes still need a Fable
 adversarial review when the bead requests the cross-model gate.
