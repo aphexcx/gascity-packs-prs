@@ -504,8 +504,9 @@ def test_bead_comments_are_part_of_its_spec_and_the_comment_verb_is_named() -> N
             "not serve it (a city may serve workflow beads from such a store), go on without it, "
             "say so in your close reason, and put a comment the bead requires there instead; any "
             "other failure of a read or write the bead requires follows its failure contract. "
-            "A write refused because the bead is no longer yours is not that case: re-read its "
-            "status and assignee, and stop by the reassignment rule of the bounded wait below.") in held
+            "A write refused because the bead is no longer yours is not that case. Then, and before "
+            "each push or pull request, re-read its status and assignee; when it is no longer yours, "
+            "stop by the reassignment rule of the bounded wait below.") in held
     assert "refuses one of these verbs" not in held
 
 
