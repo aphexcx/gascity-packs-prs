@@ -1624,7 +1624,9 @@ reminder itself prescribes the bindingless
 form, which no company-room pointer can divert. `reply-current` consults
 the mention-only delivery log *before* its company-room/DM dispatch: a
 mention-only delivery newer than the session's company current-turn
-pointer (or the one `--turn-ts` names) is answered through the adapter;
+pointer (or the one `--turn-ts` names) is answered through the adapter.
+Both count from the post that reached the session, not from an earlier one that
+gc refused (`posted_at` beside `received_at` in the log);
 an explicit `--turn-ref`, `--origin-ts` or `--kind room|dm|mpim` still
 pins the company turn. Inspect bindings with `gc slack status`, the registry file
 (`SLACK_MENTION_ONLY_BINDINGS_FILE`), or `GET …/svc/slack/mention-only`;

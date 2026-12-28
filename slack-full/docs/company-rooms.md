@@ -303,6 +303,10 @@ for that message; they do not add to it.
 | Registered company bot with native company-agent mentions | Only the mentioned, eligible members |
 | Unknown bot, webhook/integration, or the switchboard itself | Nobody |
 
+The table is about the agents the room's row lists. A seat whose own app sits in
+the room without being listed hears it beside this table (see
+[A Seat's Own App in Channels](#a-seats-own-app-in-channels)).
+
 The native mention set of a message is the union of `<@U…>` user elements
 in its `rich_text` blocks and canonical `<@U…>` / `<@U…|label>` tokens in
 its top-level `text`, matched exactly against directory `bot_user_id`s.
@@ -544,7 +548,9 @@ command; the room name, team id and receipt id stay in the persisted turn.
 The switchboard persists that turn under `company-current-turn/by-ref/` before
 waking the agent; records are create-once and retained for the same seven-day
 window as ingress receipts. The mutable per-session pointer remains only for
-pre-rollout compatibility. Post-rollout `delegate` and `reply-current` fail
+commands without a turn reference. It names the last line the session got or may
+have got, with the time of the post that brought it: while gc refuses a newer
+line, the pointer goes back to the line before. Post-rollout `delegate` and `reply-current` fail
 closed without the reminder's `--turn-ref`, then verify the referenced session,
 agent binding, directory room route, and turn kind before posting. Thus another
 room waking the same named session cannot redirect an in-progress reply or
@@ -666,8 +672,12 @@ seat's own post wake nobody.
   warning sign say so. The one road this cannot see is gc's own: do not also
   bind the seat's session to the channel with `bind-room`, or it gets each line
   twice.
-- **In a directory room the row decides.** Where a room's row lists the seat,
-  the row alone says who wakes, on the room's own binding. (An envelope that
+- **A room whose row lists the seat: the row decides.** The row alone says who
+  wakes, on the room's own binding. Where a seat's app sits in a room whose row
+  does not list the seat, the row decides nothing for it: the seat hears each
+  person's line as in a channel outside the directory, one that tags only
+  another agent too. Before such an app gets the channel events, take it out of
+  that room, or list the seat in the row. (An envelope that
   names another workspace's team names no room: the seat hears it as in any other
   channel, on its `dm_bindings` session.) The seat's copy and the switchboard's
   share the room's one receipt, so the line is delivered once when both apps sit

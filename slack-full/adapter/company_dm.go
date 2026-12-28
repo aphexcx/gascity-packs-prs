@@ -341,8 +341,8 @@ func (g *companyGateway) deliverDMTargets(r *IngressReceipt, origin ReceiptOrigi
 		// The immutable DM turn and compatibility pointer
 		// (company-current-turn/dm/<session>.json) are durable before the gc POST.
 		// room=nil → the pointer's kind is "dm" and it lands in the DM namespace.
-		ptr := companyPointerFromTarget(r, nil, td, threadRootTS, now)
-		ptr, perr := persistCurrentTurn(g.turnsDir, ptr)
+		ptr := companyPointerFromTarget(r, nil, td, threadRootTS, g.now())
+		ptr, perr := g.turns.hand(g.turnsDir, ptr)
 		if perr != nil {
 			td.Attempts++
 			td.UpdatedAt = now

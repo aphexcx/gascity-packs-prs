@@ -385,6 +385,7 @@ func (g *companyGateway) noteHeldLines(r *IngressReceipt, plan bool) {
 // next one of its session go.
 func (g *companyGateway) settleHeldLines(r *IngressReceipt) {
 	id := receiptID(r.Origin)
+	g.settleTurns(r)
 	g.noteHeldLines(r, true)
 	for _, td := range r.Targets {
 		if td.Status == companyTargetPending {

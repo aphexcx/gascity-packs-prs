@@ -149,6 +149,7 @@ type companyGateway struct {
 	intentsDir     string
 	delegationsDir string
 	turnsDir       string
+	turns          currentTurns // the tries behind the pointers in turnsDir
 	locksDir       string
 	// turnRecordsPrunedAt throttles the immutable turn-record retention scan;
 	// the delivery sweep itself runs every minute, while this directory only
@@ -1214,8 +1215,8 @@ func (g *companyGateway) deliverReceipt(origin ReceiptOrigin) deliverOutcome {
 		// the gc POST on every wake, so Python verbs can select this exact route
 		// the instant the turn can act. A state-write failure is retryable: skip
 		// the POST and leave the target pending for the sweep.
-		ptr := companyPointerFromTarget(r, room, td, threadRootTS, now)
-		ptr, perr := persistCurrentTurn(g.turnsDir, ptr)
+		ptr := companyPointerFromTarget(r, room, td, threadRootTS, g.now())
+		ptr, perr := g.turns.hand(g.turnsDir, ptr)
 		if perr != nil {
 			td.Attempts++
 			td.UpdatedAt = now

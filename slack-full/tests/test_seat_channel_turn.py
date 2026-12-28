@@ -7,6 +7,7 @@ token, and ``gc slack read`` reads on it wherever the seat's app sits.
 
 from __future__ import annotations
 
+import argparse
 import json
 import os
 import pathlib
@@ -443,6 +444,36 @@ def test_a_reaction_to_a_delivery_gc_still_holds_goes_by_the_time_alone(city, or
     ordinary.update(heard="", deliveries=[{**MENTION_ONLY_DELIVERY, "provisional": True}])
     assert upload_or_react("react", tmp_path) == 0
     assert ordinary["sent"] == [("react", OLD_CHANNEL, OLD_TS)]
+
+
+# gc refused the lane's first post of it: it came at 12:00:00 and the session has
+# it since 12:00:05.
+REFUSED_FIRST = {**MENTION_ONLY_DELIVERY, "posted_at": "2026-12-22T12:00:05.2Z"}
+
+
+@pytest.mark.parametrize("command", ["upload", "react"])
+def test_a_delivery_gc_refused_first_counts_from_its_last_post(city, ordinary, tmp_path, command) -> None:
+    write_turn(city, delivered_at="2026-12-22T12:00:02Z")
+    ordinary.update(heard="", deliveries=[REFUSED_FIRST])
+    assert upload_or_react(command, tmp_path) == 0
+    assert ordinary["sent"] == [(command, OLD_CHANNEL, OLD_TS)]
+
+
+def test_a_reply_goes_by_the_last_post_of_a_delivery_gc_refused_first(city, ordinary) -> None:
+    import slack_chat_reply_current as reply_current
+    write_turn(city, delivered_at="2026-12-22T12:00:02Z")
+    ordinary.update(deliveries=[REFUSED_FIRST])
+    args = argparse.Namespace(session="", turn_ts="")
+    assert reply_current._mention_only_delivery_superseding_company(
+        args, "ollie-dm", city, "seat_channel") == REFUSED_FIRST
+
+
+def test_the_latest_inbound_goes_by_the_last_post_of_a_delivery_gc_refused_first(city, ordinary) -> None:
+    import slack_intake_common as common
+    between = {**MENTION_ONLY_DELIVERY, "ts": "1700000000.005999", "received_at": "2026-12-22T12:00:03Z"}
+    ordinary.update(heard="2026-12-22T12:00:02Z", deliveries=[between, REFUSED_FIRST])
+    latest = common.find_latest_inbound_for_session("ci-wisp-made-up")
+    assert latest["payload"].get("message_id") == OLD_TS
 
 
 @pytest.mark.parametrize("command", ["upload", "react"])

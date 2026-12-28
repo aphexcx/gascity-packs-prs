@@ -1046,22 +1046,29 @@ def mention_only_deliveries_via_adapter(session_id: str) -> list[dict[str, Any]]
     return out
 
 
+def _mention_only_heard_at(d: dict[str, Any]) -> str:
+    """Since when the session has the delivery: its last post. gc can refuse the
+    first posts of a line, long after it came from Slack (received_at, the only
+    time a record of the alias road or of an older adapter has)."""
+    return d.get("posted_at") or d.get("received_at") or ""
+
+
 def _mention_only_delivery_order(d: dict[str, Any]) -> tuple[datetime.datetime, str]:
     # Whole seconds, the precision mention_only_delivery_supersedes compares
-    # at: within one second received_at is the order the adapter's lane
+    # at: within one second the time is the order the adapter's lane
     # goroutines started in, so the Slack ts — the messages' own order —
     # breaks the tie (citadel read r4 NOTE 6).
-    received = _event_time({"ts": d.get("received_at") or ""})
-    if received is not None:
-        received = received.replace(microsecond=0)
-    return (received or datetime.datetime.min.replace(tzinfo=datetime.timezone.utc), d.get("ts") or "")
+    heard = _event_time({"ts": _mention_only_heard_at(d)})
+    if heard is not None:
+        heard = heard.replace(microsecond=0)
+    return (heard or datetime.datetime.min.replace(tzinfo=datetime.timezone.utc), d.get("ts") or "")
 
 
 def _mention_only_event(delivery: dict[str, Any], session_id: str) -> dict[str, Any]:
     """Render an adapter delivery record as an extmsg.inbound-shaped event."""
     return {
         "type": "extmsg.inbound",
-        "ts": delivery.get("received_at") or "",
+        "ts": _mention_only_heard_at(delivery),
         "subject": session_id,
         "payload": {
             "provider": "slack",
@@ -1110,16 +1117,17 @@ def mention_only_delivery_supersedes(delivery: dict[str, Any] | None, pointer_de
     pointer_delivered_at.
 
     Only a CONFIRMED delivery STRICTLY newer than the pointer wins. The
-    adapter stamps company pointers at whole-second RFC3339 while
-    mention-only received_at keeps fractional seconds (codex r4 P1), so the
+    adapter stamps company pointers at whole-second RFC3339 while a
+    mention-only record keeps fractional seconds (codex r4 P1), so the
     two are compared at the shared precision: same-second is a tie, and ties
     — like unparseable timestamps and provisional records — keep the company
-    surface (never auto-route a private reply into a public room).
+    surface (never auto-route a private reply into a public room). Both times
+    are those of the try that reached the session.
     """
     if not delivery or delivery.get("provisional"):
         return False
     pointer_time = _event_time({"ts": pointer_delivered_at or ""})
-    delivery_time = _event_time({"ts": delivery.get("received_at") or ""})
+    delivery_time = _event_time({"ts": _mention_only_heard_at(delivery)})
     if pointer_time is None or delivery_time is None:
         return False
     return delivery_time.replace(microsecond=0) > pointer_time.replace(microsecond=0)
@@ -1323,7 +1331,7 @@ def newer_seat_channel_turn(
     turn = max(turns, key=lambda t: t["delivered_at"])
     channel = conversation.get("conversation_id") or ""
     if conversation.get("mention_only"):
-        heard_at = next((d.get("received_at") for d in mention_only_deliveries_via_adapter(session_id)
+        heard_at = next((_mention_only_heard_at(d) for d in mention_only_deliveries_via_adapter(session_id)
                          if d.get("channel_id") == channel and d.get("ts") == message_id), "")
     else:
         event = find_latest_inbound_for_session(session_id) or {}

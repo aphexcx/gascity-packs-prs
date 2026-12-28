@@ -539,6 +539,9 @@ type mentionOnlyDelivery struct {
 	ThreadTS   string    `json:"thread_ts,omitempty"`
 	Reason     string    `json:"reason"`
 	ReceivedAt time.Time `json:"received_at"`
+	// PostedAt is the time of the post that gc took. It can refuse the first
+	// ones, so the session has the line from here on, not from ReceivedAt.
+	PostedAt time.Time `json:"posted_at,omitzero"`
 	// Provisional: logged ahead of the POST, gc has not concluded the
 	// injection yet (it does so at the session's next idle boundary). The
 	// pack scripts resolve an explicit ts against such a record but never
@@ -588,6 +591,23 @@ func (l *mentionOnlyDeliveryLog) confirm(b mentionOnlyBinding, channel, ts strin
 		for i := range l.bySession[k] {
 			if d := &l.bySession[k][i]; d.ChannelID == channel && d.TS == ts {
 				d.Provisional = false
+			}
+		}
+	}
+}
+
+// posted dates the (channel, ts) record by the post of it that gc took.
+func (l *mentionOnlyDeliveryLog) posted(b mentionOnlyBinding, channel, ts string, at time.Time) {
+	if l == nil {
+		return
+	}
+	keys := b.logKeys()
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	for _, k := range keys {
+		for i := range l.bySession[k] {
+			if d := &l.bySession[k][i]; d.ChannelID == channel && d.TS == ts {
+				d.PostedAt = at.UTC()
 			}
 		}
 	}
@@ -1346,6 +1366,9 @@ func deliverMentionOnlyEach(cfg config, targets []mentionOnlyTarget, inbound ext
 			p = postMentionOnlyInjection(cfg, t.binding.SessionID, body, lane.confirm, inbound)
 			verdict = p.receipt.verdict(cfg.deliveryReceiptGate)
 		}
+		if p.accepted && verdict != receiptUnconfirmed {
+			cfg.mentionOnlyDeliveries.posted(t.binding, channel, ts, t.open.postedAt)
+		}
 		if p.accepted && !p.landed && (verdict == receiptVouched || verdict == receiptUnsupported) && lane.looksForReading() {
 			// The session may read the line at any moment, and its reply must
 			// find it: for that, gc's word is enough.
@@ -1481,7 +1504,11 @@ func noteMentionOnlyHold(cfg config, lane mentionOnlyLane, t mentionOnlyTarget, 
 		channel: channel,
 		ts:      ts,
 		repost: func() (deliveryReceipt, error) {
+			at := mentionOnlyNow()
 			p := postMentionOnlyInjection(cfg, session, body, lane.confirm, inbound)
+			if p.accepted {
+				cfg.mentionOnlyDeliveries.posted(t.binding, channel, ts, at)
+			}
 			switch {
 			case p.uncertain:
 				return deliveryReceipt{}, fmt.Errorf("%w: mention-only recovery copy to %s was accepted and never confirmed", errReceiptFollowUpStuck, session)

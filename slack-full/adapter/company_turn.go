@@ -45,7 +45,10 @@ type companyCurrentTurn struct {
 	City string `json:"city,omitempty"`
 	// BoundBy is TargetDelivery.BoundBy: the binding a room turn's reply is
 	// checked against when it is not the room's.
-	BoundBy     string `json:"bound_by,omitempty"`
+	BoundBy string `json:"bound_by,omitempty"`
+	// DeliveredAt is the time of the line's first try in the by-ref record, and
+	// of the try it stands for in the pointer: the commands compare pointers by
+	// it, to find what the session heard last.
 	DeliveredAt string `json:"delivered_at"`
 }
 
@@ -75,10 +78,10 @@ func validCompanyTurnReference(ref string) bool {
 }
 
 // persistCurrentTurn creates the immutable by-ref record first, then advances
-// the legacy per-session pointer to the exact bytes that won the create-once
-// claim. The returned value is that durable record and must be used to render
-// the wake, so a retry after a partial write cannot advertise divergent
-// routing metadata.
+// the legacy per-session pointer to the bytes that won the create-once claim,
+// with the time of this try. The returned value is that durable record and must
+// be used to render the wake, so a retry after a partial write cannot advertise
+// divergent routing metadata.
 func persistCurrentTurn(turnsDir string, p companyCurrentTurn) (companyCurrentTurn, error) {
 	if strings.TrimSpace(turnsDir) == "" {
 		return companyCurrentTurn{}, errors.New("company: current-turn dir unset")
@@ -91,7 +94,9 @@ func persistCurrentTurn(turnsDir string, p companyCurrentTurn) (companyCurrentTu
 	if err != nil {
 		return companyCurrentTurn{}, err
 	}
-	if err := writeCurrentTurnPointer(turnsDir, persisted); err != nil {
+	pointer := persisted
+	pointer.DeliveredAt = p.DeliveredAt
+	if err := writeCurrentTurnPointer(turnsDir, pointer); err != nil {
 		return companyCurrentTurn{}, err
 	}
 	return persisted, nil
@@ -277,22 +282,21 @@ func writeCurrentTurnPointer(turnsDir string, p companyCurrentTurn) error {
 	if err != nil {
 		return err
 	}
-	dir := turnsDir
-	switch p.Kind {
-	case receiptKindDM:
-		dir = filepath.Join(turnsDir, "dm")
-	case receiptKindMpim:
-		dir = filepath.Join(turnsDir, "mpim")
-	case receiptKindSeatChannel:
-		dir = filepath.Join(turnsDir, receiptKindSeatChannel)
-	}
-	if dir != turnsDir {
-		if err := os.MkdirAll(dir, 0o700); err != nil {
+	path := currentTurnPointerPath(turnsDir, p.Kind, p.Session)
+	if isDMFamilyKind(p.Kind) {
+		if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
 			return err
 		}
 	}
-	filename := companySanitizeComponent(p.Session) + ".json"
-	return companyWriteFileAtomic(filepath.Join(dir, filename), data)
+	return companyWriteFileAtomic(path, data)
+}
+
+// currentTurnPointerPath names a session's pointer file for one kind of turn.
+func currentTurnPointerPath(turnsDir, kind, session string) string {
+	if isDMFamilyKind(kind) { // dm, mpim, seat_channel
+		turnsDir = filepath.Join(turnsDir, kind)
+	}
+	return filepath.Join(turnsDir, companySanitizeComponent(session)+".json")
 }
 
 // marshalCurrentTurn encodes the pointer with the byte-for-byte fixture shape

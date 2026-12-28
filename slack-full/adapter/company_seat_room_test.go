@@ -721,3 +721,45 @@ func TestSeatRoomWritesNoTokenAnywhere(t *testing.T) {
 		t.Error("a token's text stands in the log")
 	}
 }
+
+// seatRoomReceipt reads the receipt of one line of the directory room.
+func (s *seatRoom) seatRoomReceipt(ts string) *IngressReceipt {
+	s.t.Helper()
+	r, err := s.receipts.Get(ReceiptOrigin{TeamID: testTeamID, ChannelID: testChannelID, TS: ts})
+	if err != nil || r == nil {
+		s.t.Fatalf("receipt of %s = %v, %v", ts, r, err)
+	}
+	return r
+}
+
+// The seat's app read the room, then the switchboard's copy came: from then on
+// the marks are the switchboard's.
+func TestSeatRoomMarksGoOverToTheSwitchboard(t *testing.T) {
+	s := newSeatRoom(t, map[string][]string{testChannelID: {plantedSwitchboard, plantedOllie}})
+	s.slack.blind = plantedSwitchboard
+	const ts = "1700000000.005210"
+	line := roomLine(testChannelID, ts, "", "is the report ready?")
+	for _, step := range []struct {
+		send func(map[string]any)
+		want string
+	}{{s.ollie, plantedOllie}, {s.switchboard, plantedSwitchboard}} {
+		step.send(line)
+		s.wait()
+		if token, ok := s.gw.ackActorToken(s.seatRoomReceipt(ts)); !ok || token != step.want {
+			t.Errorf("the marks go out with %q, want %q", token, step.want)
+		}
+	}
+}
+
+// Without the seat's token a failed line gives its marks up, once and for good.
+func TestSeatRoomMissingTokenEndsTheMarks(t *testing.T) {
+	s := newSeatRoom(t, map[string][]string{testChannelID: {plantedOllie}})
+	s.gw.visibleAcks, s.gw.secretsDir = true, filepath.Join(t.TempDir(), "none")
+	s.gc.respStatus = func(int) int { return http.StatusBadRequest }
+	const ts = "1700000000.005220"
+	s.ollie(roomLine(testChannelID, ts, "", "is the report ready?"))
+	s.wait()
+	if r := s.seatRoomReceipt(ts); r.Status != ingressStatusFailed || r.AckState != ackStateDegraded {
+		t.Errorf("status %q, marks %q, want failed and degraded", r.Status, r.AckState)
+	}
+}
