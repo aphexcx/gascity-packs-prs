@@ -27,7 +27,8 @@ struct MadeUpStore {
         error INTEGER DEFAULT 0, is_sent INTEGER DEFAULT 1, is_delivered INTEGER DEFAULT 1,
         date_edited INTEGER DEFAULT 0, date_retracted INTEGER DEFAULT 0, message_summary_info BLOB,
         associated_message_guid TEXT, associated_message_type INTEGER DEFAULT 0,
-        associated_message_emoji TEXT, thread_originator_guid TEXT);
+        associated_message_emoji TEXT, thread_originator_guid TEXT,
+        is_audio_message INTEGER DEFAULT 0);
       CREATE TABLE chat (ROWID INTEGER PRIMARY KEY AUTOINCREMENT, guid TEXT, style INTEGER,
         chat_identifier TEXT, service_name TEXT DEFAULT 'iMessage', display_name TEXT,
         account_id TEXT, account_login TEXT, last_addressed_handle TEXT);
@@ -35,7 +36,8 @@ struct MadeUpStore {
       CREATE TABLE chat_handle_join (chat_id INTEGER, handle_id INTEGER);
       CREATE TABLE chat_message_join (chat_id INTEGER, message_id INTEGER);
       CREATE TABLE attachment (ROWID INTEGER PRIMARY KEY AUTOINCREMENT, filename TEXT,
-        transfer_name TEXT, uti TEXT, mime_type TEXT, total_bytes INTEGER, is_sticker INTEGER);
+        transfer_name TEXT, uti TEXT, mime_type TEXT, total_bytes INTEGER, is_sticker INTEGER,
+        user_info BLOB);
       CREATE TABLE message_attachment_join (message_id INTEGER, attachment_id INTEGER);
       """)
     try db.run("INSERT INTO handle (id) VALUES (?)", Self.person)

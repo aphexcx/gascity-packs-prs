@@ -169,15 +169,49 @@ import Testing
     #expect(try inspect(made.path).store == false)
   }
 
-  /// The same empty tables made once more, with one word of their schema left out.
-  @Test(arguments: ["", " AUTOINCREMENT", " destination_caller_id TEXT,"])
-  func anEmptyStoreThatLacksAPartIsBroken(part: String) throws {
+  @Test(arguments: ["message", "chat"])
+  func rowsUnderTheNumberZeroAreABrokenStore(table: String) throws {
+    try made.db.run("UPDATE sqlite_sequence SET seq = 0 WHERE name = ?", table)
+    #expect(try inspect(made.path).store == false)
+    // An empty table may have that number.
+    let new = try MadeUpStore(seeded: false)
+    try new.db.run("INSERT INTO sqlite_sequence VALUES (?, 0)", table)
+    #expect(try inspect(new.path).store == true)
+  }
+
+  /// Each column in turn is renamed in an empty store of its own, so that the store lacks it.
+  /// The line does without two: it never reads the one, and has another place for the other.
+  @Test func anEmptyStoreThatLacksAColumnOfTheLineIsBroken() throws {
+    let columns = try MadeUpStore(seeded: false).db.prepare(
+      "SELECT t.name, c.name FROM sqlite_master t JOIN pragma_table_info(t.name) c"
+        + " WHERE t.name NOT LIKE 'sqlite_%' AND c.pk = 0 ORDER BY t.name, c.cid"
+    ).map { row in row.compactMap { $0 as? String } }
+    #expect(columns.count == 42)
+    var spare: [String] = []
+    for column in columns {
+      let new = try MadeUpStore(seeded: false)
+      try new.db.execute("ALTER TABLE \(column[0]) RENAME COLUMN \(column[1]) TO absent")
+      if try inspect(new.path).store == true { spare.append(column.joined(separator: ".")) }
+    }
+    #expect(spare == ["chat.chat_identifier", "message.associated_message_emoji"])
+  }
+
+  /// The same empty tables made once more, with one part left out of one table or of them all.
+  @Test(arguments: [
+    ["", ""], ["", " AUTOINCREMENT"], ["message (", " AUTOINCREMENT"], ["chat (", " AUTOINCREMENT"],
+    ["", " destination_caller_id TEXT,"],
+  ])
+  func anEmptyStoreThatLacksAPartIsBroken(place: [String]) throws {
+    let part = place[1]
     let new = try MadeUpStore(seeded: false)
     let tables = try new.db.prepare("SELECT sql FROM sqlite_master WHERE name NOT LIKE 'sqlite_%'")
       .compactMap { $0[0] as? String }
     #expect(tables.count == 7)
     let again = try Connection(new.path + ".again")
-    for table in tables { try again.execute(table.replacingOccurrences(of: part, with: "")) }
+    for table in tables {
+      let spoiled = table.hasPrefix("CREATE TABLE " + place[0])
+      try again.execute(spoiled ? table.replacingOccurrences(of: part, with: "") : table)
+    }
     #expect(try inspect(new.path + ".again").store == part.isEmpty)
   }
 
