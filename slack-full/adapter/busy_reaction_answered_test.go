@@ -1,0 +1,347 @@
+package main
+
+import (
+	"context"
+	"encoding/json"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"slices"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+)
+
+// Tests for gp-i9lia: the hourglass goes from every message that was
+// answered. Each one runs the real inbound and publish paths against a
+// stand-in for Slack and one for gc; time is the registry's own clock.
+
+// busyRoom is one channel C1 with an adapter in it. The stand-in for Slack
+// gives every post the ts 999.000001, so a message with a lower ts came
+// before the assistant's answer and one with a higher ts after it.
+type busyRoom struct {
+	t         *testing.T
+	cfg       config
+	reactions *reactionRecorder
+
+	mu      sync.Mutex
+	at      time.Time
+	forward func(ts string) (status int, body string) // gc's answer to one message; nil accepts
+}
+
+func newBusyRoom(t *testing.T) *busyRoom {
+	t.Helper()
+	slackStub, reactions := newReactionRecordingSlackStub(t)
+	withSlackAPIStub(t, slackStub)
+	room := &busyRoom{t: t, reactions: reactions, at: time.Now()}
+	room.cfg = busyTestConfig(room.gcStub())
+	room.restart()
+	return room
+}
+
+func (b *busyRoom) gcStub() string {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		raw, _ := io.ReadAll(r.Body)
+		var in struct {
+			Message struct {
+				ProviderMessageID string `json:"provider_message_id"`
+			} `json:"message"`
+			ProviderMessageID string `json:"provider_message_id"`
+		}
+		_ = json.Unmarshal(raw, &in)
+		b.mu.Lock()
+		forward := b.forward
+		b.mu.Unlock()
+		if forward == nil {
+			w.WriteHeader(http.StatusAccepted)
+			return
+		}
+		status, body := forward(in.Message.ProviderMessageID + in.ProviderMessageID)
+		w.WriteHeader(status)
+		_, _ = io.WriteString(w, body)
+	}))
+	b.t.Cleanup(srv.Close)
+	return srv.URL
+}
+
+// restart empties the marks, as a new process of the adapter does.
+func (b *busyRoom) restart() {
+	b.cfg.busyMarks = newBusyReactionRegistry()
+	b.cfg.busyMarks.now = func() time.Time {
+		b.mu.Lock()
+		defer b.mu.Unlock()
+		return b.at
+	}
+}
+
+func (b *busyRoom) wait(d time.Duration) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.at = b.at.Add(d)
+}
+
+// send runs one Slack message through the inbound path.
+func (b *busyRoom) send(user, channel, ts, threadTS, text string) {
+	b.t.Helper()
+	raw, err := json.Marshal(slackMessageEvent{Type: "message", Channel: channel, User: user, TS: ts, ThreadTS: threadTS, Text: text})
+	if err != nil {
+		b.t.Fatal(err)
+	}
+	env := slackEventEnvelope{Type: "event_callback", Event: raw, Authorizations: []slackEventAuthorization{{UserID: testBotUserID, IsBot: true}}}
+	processSlackEvent(b.cfg, newTestHandleAliasRegistry(b.t), nil, nil, nil, nil, env, func() {})
+}
+
+// say is send for a message that gets its hourglass.
+func (b *busyRoom) say(user, ts, threadTS, text string) {
+	b.t.Helper()
+	b.send(user, "C1", ts, threadTS, text)
+	b.expect("add C1/" + ts)
+}
+
+// answer publishes the assistant's words; replyTo "" is the top of the channel.
+func (b *busyRoom) answer(replyTo string) {
+	b.t.Helper()
+	req := httptest.NewRequest(http.MethodPost, "/publish", strings.NewReader(publishBody("C1", replyTo)))
+	rec := httptest.NewRecorder()
+	handlePublish(b.cfg, nil, nil, newPublishDedupCache(publishDedupTTL))(rec, req)
+	var receipt publishReceipt
+	if err := json.Unmarshal(rec.Body.Bytes(), &receipt); err != nil || !receipt.Delivered {
+		b.t.Fatalf("answer not delivered: status %d, body %s", rec.Code, rec.Body.String())
+	}
+}
+
+// expect waits for exactly these reaction calls, in any order, and for no other.
+func (b *busyRoom) expect(want ...string) {
+	b.t.Helper()
+	got := []string{}
+	limit := time.After(3 * time.Second)
+	for len(got) < len(want) {
+		select {
+		case rec := <-b.reactions.ch:
+			got = append(got, rec.op+" "+rec.channel+"/"+rec.timestamp)
+		case <-limit:
+			slices.Sort(got)
+			slices.Sort(want)
+			b.t.Fatalf("reaction calls = %v, want %v", got, want)
+		}
+	}
+	for quiet := time.After(150 * time.Millisecond); ; {
+		select {
+		case rec := <-b.reactions.ch:
+			got = append(got, rec.op+" "+rec.channel+"/"+rec.timestamp)
+			continue
+		case <-quiet:
+		}
+		break
+	}
+	slices.Sort(got)
+	slices.Sort(want)
+	if !slices.Equal(got, want) {
+		b.t.Fatalf("reaction calls = %v, want %v", got, want)
+	}
+}
+
+const (
+	alice = "U_ALICE"
+	bob   = "U_BOB"
+	toBot = "<@" + testBotUserID + "> please look"
+)
+
+// The plain case: four messages at the top of the channel, one answer in
+// the thread of the last one.
+func TestBusyAnswered_OlderMessagesOfTheSamePersonAreCleared(t *testing.T) {
+	for _, tc := range []struct{ name, text string }{
+		{"to the bot itself", toBot},
+		{"to a handle", "@mayor please look"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			room := newBusyRoom(t)
+			for _, ts := range []string{"100.1", "100.2", "100.3", "100.4"} {
+				room.say(alice, ts, "", tc.text)
+			}
+			room.answer("100.4")
+			room.expect("remove C1/100.1", "remove C1/100.2", "remove C1/100.3", "remove C1/100.4")
+			if n := room.cfg.busyMarks.size(); n != 0 {
+				t.Errorf("%d marks left, want none", n)
+			}
+		})
+	}
+}
+
+// A file can be the whole answer.
+func TestBusyAnswered_FileAnswerClearsOlderMessages(t *testing.T) {
+	room := newBusyRoom(t)
+	room.say(alice, "100.1", "", toBot)
+	room.say(alice, "100.2", "", toBot)
+	clearBusyReaction(room.cfg, "C1", "100.2")
+	room.expect("remove C1/100.1", "remove C1/100.2")
+}
+
+// What the answer to 100.4 does not answer keeps its hourglass, while the
+// older 100.1 of the same person goes.
+func TestBusyAnswered_HourglassStaysOn(t *testing.T) {
+	for _, tc := range []struct{ name, user, ts, thread, text string }{
+		{"a message that came after the answer", alice, "1000.1", "", toBot},
+		{"a message between the answered one and the answer", alice, "100.5", "", toBot},
+		{"a message of another person", bob, "100.2", "", toBot},
+		{"a message for another assistant", alice, "100.2", "", "@deploy please look"},
+		{"a message in another thread", alice, "100.2", "99.1", toBot},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			room := newBusyRoom(t)
+			room.say(alice, "100.1", "", toBot)
+			room.say(tc.user, tc.ts, tc.thread, tc.text)
+			room.say(alice, "100.4", "", toBot)
+			room.answer("100.4")
+			room.expect("remove C1/100.1", "remove C1/100.4")
+			if ts, ok := room.cfg.busyMarks.pending("C1", tc.ts); !ok || ts != tc.ts {
+				t.Errorf("mark of %s = (%q, %v), want it kept", tc.ts, ts, ok)
+			}
+			// Its own answer still clears it.
+			if tc.ts != "1000.1" {
+				room.answer(tc.ts)
+				room.expect("remove C1/" + tc.ts)
+			}
+		})
+	}
+}
+
+// An addition in the thread moves the hourglass to the addition. The answer
+// there still answers the message at the top, but only when the addition is
+// of the same person and for the same assistant.
+func TestBusyAnswered_AfterAnAdditionInTheThread(t *testing.T) {
+	for _, tc := range []struct {
+		name, user, text string
+		want             []string
+	}{
+		{"by the same person", alice, toBot, []string{"remove C1/100.1", "remove C1/100.3"}},
+		{"by another person", bob, toBot, []string{"remove C1/100.3"}},
+		{"for another assistant", alice, "@deploy please look", []string{"remove C1/100.3"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			room := newBusyRoom(t)
+			room.say(alice, "100.1", "", toBot)
+			room.say(alice, "100.2", "", toBot)
+			room.send(tc.user, "C1", "100.3", "100.2", tc.text)
+			room.expect("add C1/100.3", "remove C1/100.2")
+			room.answer("100.2")
+			room.expect(tc.want...)
+		})
+	}
+}
+
+// The race of codex r8, on the new road: an addition to an older message is
+// on its way to gc, and holds that message's mark, when the answer to a later
+// one arrives. When the addition then fails, the older message must not get
+// its mark back: nothing would clear it any more.
+func TestBusyAnswered_FailedAdditionDoesNotRestoreAnAnsweredMark(t *testing.T) {
+	room := newBusyRoom(t)
+	room.say(alice, "100.1", "", toBot)
+	room.say(alice, "100.2", "", toBot)
+	started, fail := make(chan struct{}), make(chan struct{})
+	room.mu.Lock()
+	room.forward = func(ts string) (int, string) {
+		if ts != "100.3" {
+			return http.StatusAccepted, ""
+		}
+		close(started)
+		<-fail
+		return http.StatusInternalServerError, ""
+	}
+	room.mu.Unlock()
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		room.send(bob, "C1", "100.3", "100.1", toBot)
+	}()
+	<-started
+	room.answer("100.2")
+	room.expect("remove C1/100.2")
+	close(fail)
+	<-done
+	room.expect("remove C1/100.1")
+	if n := room.cfg.busyMarks.size(); n != 0 {
+		t.Errorf("%d marks left, want none", n)
+	}
+}
+
+// heldRoom is a room whose gc holds the lines in held: the adapter takes
+// their hourglass off and keeps a flag on disk to put it back.
+func heldRoom(t *testing.T, held ...string) *busyRoom {
+	t.Helper()
+	room := newBusyRoom(t)
+	marks := room.cfg.busyMarks
+	room.cfg = recoveryTestConfig(t, room.gcStub())
+	room.cfg.handlePrefix = "@"
+	room.cfg.slackBotToken, room.cfg.busyReaction, room.cfg.busyMarks = "test", busyReactionDefault, marks
+	if err := installInboundRecovery(&room.cfg); err != nil {
+		t.Fatal(err)
+	}
+	room.forward = func(ts string) (int, string) {
+		status := "delivered"
+		if slices.Contains(held, ts) {
+			status = "pending"
+		}
+		return http.StatusOK, `{"delivery":{"receipt_id":"r` + ts + `","status":"` + status + `","members":[{"session_id":"s1","status":"` + status + `"}]}}`
+	}
+	return room
+}
+
+// recover lets gc report every held line as delivered.
+func (b *busyRoom) recover() {
+	b.t.Helper()
+	r := b.cfg.inboundRecovery
+	r.now = func() time.Time { return time.Now().Add(time.Minute) }
+	r.poll = func(_ context.Context, id string) (receiptPollState, deliveryReceipt, error) {
+		return receiptPollConcluded, recoveryReceipt(id, "s1", true), nil
+	}
+	r.tick(false)
+	for key, e := range r.state.Entries {
+		if e.DeliveredAt.IsZero() {
+			b.t.Fatalf("held line %s was not recovered", key)
+		}
+	}
+}
+
+// The held lines go by the same rule: one that was answered through a later
+// message gets no hourglass when it is recovered, any other one does.
+func TestBusyAnswered_HeldLineAnsweredThroughALaterMessage(t *testing.T) {
+	for _, tc := range []struct {
+		name, user, thread, text string
+		restored                 bool
+	}{
+		{"of the same person", alice, "", toBot, false},
+		{"of another person", bob, "", toBot, true},
+		{"for another assistant", alice, "", "@deploy please look", true},
+		{"in another thread", alice, "99.1", toBot, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			room := heldRoom(t, "100.1")
+			room.send(tc.user, "C1", "100.1", tc.thread, tc.text)
+			room.expect("add C1/100.1", "remove C1/100.1")
+			room.say(alice, "100.2", "", toBot)
+			room.answer("100.2")
+			room.expect("remove C1/100.2")
+			room.recover()
+			if tc.restored {
+				room.expect("add C1/100.1")
+			} else {
+				room.expect()
+			}
+		})
+	}
+}
+
+// The answered message can be the held one: the session got it from gc's own
+// queue. The older messages of the same person are answered all the same.
+func TestBusyAnswered_AnswerToAHeldLineClearsOlderMessages(t *testing.T) {
+	room := heldRoom(t, "100.2")
+	room.say(alice, "100.1", "", toBot)
+	room.send(alice, "C1", "100.2", "", toBot)
+	room.expect("add C1/100.2", "remove C1/100.2")
+	room.answer("100.2")
+	room.expect("remove C1/100.1")
+	room.recover()
+	room.expect()
+}

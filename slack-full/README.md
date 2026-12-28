@@ -28,7 +28,7 @@ each with a budget of 1,500 milliseconds from first sight. Delivery to gc runs
 independently of choices and channel requests. The reaction request target is
 two seconds from first sight; channel confirmation can take longer.
 
-Slack rejects an acknowledgement that overlaps `BUSY_REACTION`, and rejects enabling both `ACK_REACTION` and `SLACK_COMPANY_VISIBLE_ACKS`. The busy reaction retains its existing add/remove lifecycle. There is no local reaction pace; a channel refusal is not retried by the arrival path.
+Slack rejects an acknowledgement that overlaps `BUSY_REACTION`, and rejects enabling both `ACK_REACTION` and `SLACK_COMPANY_VISIBLE_ACKS`. The busy reaction has its own rules, below. There is no local reaction pace; a channel refusal is not retried by the arrival path.
 
 Slack words times use Slack post timestamps, including file-share timestamps. With `ACK_REACTION` unset the stopwatch makes no Slack call of its own, so an upload whose answer carries no shares gets no words line. Existing session acts and authenticated company self-echo receipts feed the stopwatch; no second session observer is added. Standalone state defaults to the city's `.gc/slack` directory, or `/tmp/gc-slack-adapter` without a city.
 
@@ -64,6 +64,21 @@ This pack lives at `slack-full/` in the
 [`gastownhall/gascity-packs`](https://github.com/gastownhall/gascity-packs)
 catalog. A city opts in by importing it from that repository (see
 "Install" below).
+
+## The hourglass on a message (`BUSY_REACTION`)
+
+A message for the assistant, by a handle or by a mention of the bot, gets the
+`BUSY_REACTION` emoji (default `hourglass`) when gc has it. The answer takes it
+off again. Set `BUSY_REACTION=` (empty) to have no such reaction.
+
+- An answer at the top of the channel takes it off every older message in that
+  channel.
+- An answer in a thread takes it off the messages of that thread, and off the
+  older messages that the same person wrote at the top of the channel for the
+  same assistant. It stays on a message that came later, on one of another
+  person or for another assistant, and on one inside another thread.
+- A handle and a mention of the bot count as two assistants, also when the same
+  session answers both.
 
 ## Tiering
 

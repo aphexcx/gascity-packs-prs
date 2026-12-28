@@ -181,7 +181,9 @@
 //     colons) added to a targeted inbound
 //     message when it is dispatched and removed
 //     when the agent's reply is published back
-//     into the same conversation/thread — the
+//     into the same conversation/thread, there
+//     also from the same person's older messages
+//     at the top of the channel — the
 //     channel-native replacement for Slack
 //     Assistant-mode assistant.threads.setStatus
 //     (hq-xizo). Set-but-empty (BUSY_REACTION=)
@@ -3838,7 +3840,9 @@ func recordDeliveredPublish(cfg config, conversationID, replyTo, messageTS, sess
 // channel-root reply — and clears every pending mark in the
 // conversation (codex r3): the agent answered in-channel, and a busy
 // emoji nothing will ever remove is worse than clearing a sibling
-// thread's affordance early. Shared by handlePublish and
+// thread's affordance early. A threaded reply also clears the older
+// messages at the top of the channel by the same person for the same
+// assistant (gp-i9lia). Shared by handlePublish and
 // handlePublishFile — either reply shape (text or file) is the
 // agent's answer (hw-94w5k codex r1).
 //
@@ -5428,7 +5432,7 @@ func processSlackEvent(cfg config, aliasReg *handleAliasRegistry, threadReg *thr
 	busyHeld := false
 	finishBusyRemoval := func() {}
 	if busyEligible {
-		busyAddDone, busyDisplacedMarks = cfg.busyMarks.markBoth(msg.Channel, msg.ThreadTS, msg.TS)
+		busyAddDone, busyDisplacedMarks = cfg.busyMarks.markBoth(msg.Channel, msg.ThreadTS, msg.TS, busyAskedOf(inbound))
 	}
 	// Mention-only injections, now that the busy mark exists (codex r2
 	// P2): a session replying before the channel copy lands clears the

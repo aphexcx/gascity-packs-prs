@@ -2704,18 +2704,39 @@ func (r *inboundRecovery) restoreBusy(e inboundRecoveryEntry) (chan struct{}, []
 	if r.busyMarks == nil || !r.state.Entries[key].BusyReaction {
 		return nil, nil
 	}
-	return r.busyMarks.markThread(e.Inbound.Conversation.ConversationID, e.Inbound.ReplyToMessageID, e.Inbound.ProviderMessageID, true)
+	return r.busyMarks.markThread(e.Inbound.Conversation.ConversationID, e.Inbound.ReplyToMessageID, e.Inbound.ProviderMessageID, busyAskedOf(e.Inbound), true)
 }
 
+// takeBusyBefore takes the marks that an answer in thread ("" is the top of
+// the channel) clears. In a thread these are the thread's own and those of the
+// older messages at the top of the channel by the same person for the same
+// assistant (takeOlder). The held lines go by the same rule, or a recovery
+// would put the hourglass back on a message that has its answer (gp-i9lia).
 func (r *inboundRecovery) takeBusyBefore(marks *busyReactionRegistry, channel, thread, cutoff string) []busyTaken {
 	if r != nil {
 		r.mu.Lock()
 		defer r.mu.Unlock()
+	}
+	asked, topTS, marked := marks.answeredBy(channel, thread)
+	if r != nil && !marked && thread != "" {
+		// The answered message can itself be a held line.
+		for _, e := range r.state.Entries {
+			msg := e.Inbound
+			if e.BusyReaction && msg.Conversation.ConversationID == channel && msg.ProviderMessageID == thread && heldAtTop(msg) {
+				asked, topTS = busyAskedOf(msg), thread
+			}
+		}
+	}
+	if asked.author == "" || (cutoff != "" && compareSlackTS(topTS, cutoff) >= 0) {
+		topTS = ""
+	}
+	if r != nil {
 		changed := false
 		for key, e := range r.state.Entries {
 			msg := e.Inbound
-			if !e.BusyReaction || msg.Conversation.ConversationID != channel ||
-				(thread != "" && thread != msg.ReplyToMessageID && thread != msg.ProviderMessageID) ||
+			inThread := thread == "" || thread == msg.ReplyToMessageID || thread == msg.ProviderMessageID
+			older := topTS != "" && busyAskedOf(msg) == asked && heldAtTop(msg) && compareSlackTS(msg.ProviderMessageID, topTS) < 0
+			if !e.BusyReaction || msg.Conversation.ConversationID != channel || (!inThread && !older) ||
 				(cutoff != "" && compareSlackTS(msg.ProviderMessageID, cutoff) >= 0) {
 				continue
 			}
@@ -2733,7 +2754,12 @@ func (r *inboundRecovery) takeBusyBefore(marks *busyReactionRegistry, channel, t
 	if thread == "" {
 		return marks.takeConversationBefore(channel, cutoff)
 	}
-	return marks.takeBefore(channel, thread, cutoff)
+	return append(marks.takeBefore(channel, thread, cutoff), marks.takeOlder(channel, asked, topTS)...)
+}
+
+// heldAtTop reports whether msg is at the top of its channel, not in a thread.
+func heldAtTop(msg externalInboundMessage) bool {
+	return msg.ReplyToMessageID == "" || msg.ReplyToMessageID == msg.ProviderMessageID
 }
 
 // A delayed history write only clears its own intent; it cannot overwrite a

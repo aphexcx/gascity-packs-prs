@@ -26,6 +26,10 @@ import (
 // both shapes (replies to a root message thread under the root's own
 // ts), so a single lookup form covers both.
 //
+// A reply in the thread of a message at the top of the channel also clears
+// the older messages there by the same person for the same assistant
+// (takeOlder, gp-i9lia).
+//
 // The registry is memory-only and best-effort by design: a mark whose
 // reply never arrives expires after busyReactionTTL (the entry is
 // dropped and the reaction simply stops being removable), and an
@@ -116,10 +120,21 @@ type busyReactionKey struct {
 // here instead of being lost, so every reaction added under the key
 // is eventually removed when the key's current mark concludes.
 type busyReactionMark struct {
-	messageTS string
-	addedAt   time.Time
-	addDone   chan struct{}
-	stale     []busyTaken
+	busyTaken
+	addedAt time.Time
+	stale   []busyTaken
+}
+
+// busyAsked is who wrote a marked message and whom it was meant for: the
+// handle it addressed, "" for the bot itself (gp-i9lia).
+type busyAsked struct {
+	author string
+	target string
+}
+
+// busyAskedOf reads busyAsked from an inbound, live or held on disk.
+func busyAskedOf(msg externalInboundMessage) busyAsked {
+	return busyAsked{author: msg.Actor.ID, target: msg.ExplicitTarget}
 }
 
 // busyThreadKey derives the registry thread key for an inbound
@@ -254,9 +269,22 @@ func (r *busyReactionRegistry) clock() time.Time {
 // busyTaken is one consumed mark: the ts the reaction sits on and the
 // channel its add goroutine closes on completion (remove-after-add
 // ordering).
+//
+// asked and topTS say what an answer to this message also answers: the older
+// messages at the top of the channel with the same asked (takeOlder). topTS
+// is the top-level message this mark speaks for: the message itself, or, for
+// an addition in that message's thread with the same asked, the thread's
+// first message. "" means that the mark speaks for its own thread only.
 type busyTaken struct {
 	messageTS string
 	addDone   chan struct{}
+	asked     busyAsked
+	topTS     string
+}
+
+// atTop reports whether the marked message itself is at the top of the channel.
+func (t busyTaken) atTop() bool {
+	return t.topTS != "" && t.topTS == t.messageTS
 }
 
 // busyDisplaced is a mark displaced by a re-target, together with the
@@ -279,7 +307,7 @@ func (r *busyReactionRegistry) mark(channel, threadKey, messageTS string) chan s
 	if r != nil {
 		r.mu.Lock()
 		defer r.mu.Unlock()
-		r.markWithDoneLocked(channel, threadKey, messageTS, addDone)
+		r.markWithDoneLocked(channel, threadKey, busyTaken{messageTS: messageTS, addDone: addDone})
 	}
 	return addDone
 }
@@ -302,13 +330,20 @@ func (r *busyReactionRegistry) mark(channel, threadKey, messageTS string) chan s
 // deletes metadata, never the Slack-side emoji); if the forward
 // fails, the caller restores them via cancelBoth instead (codex r5).
 // Deduplicated by message ts and never includes messageTS itself.
-func (r *busyReactionRegistry) markBoth(channel, threadTS, messageTS string) (addDone chan struct{}, superseded []busyDisplaced) {
-	return r.markThread(channel, threadTS, messageTS, false)
+//
+// asked is who wrote the message and whom it was meant for. Without it the
+// mark goes by its own thread only.
+func (r *busyReactionRegistry) markBoth(channel, threadTS, messageTS string, asked ...busyAsked) (addDone chan struct{}, superseded []busyDisplaced) {
+	var by busyAsked
+	if len(asked) > 0 {
+		by = asked[0]
+	}
+	return r.markThread(channel, threadTS, messageTS, by, false)
 }
 
 // Recovery may finish after a newer targeted reply. Check the current
 // thread and write both keys under the same lock as live marks.
-func (r *busyReactionRegistry) markThread(channel, threadTS, messageTS string, restoring bool) (addDone chan struct{}, superseded []busyDisplaced) {
+func (r *busyReactionRegistry) markThread(channel, threadTS, messageTS string, asked busyAsked, restoring bool) (addDone chan struct{}, superseded []busyDisplaced) {
 	if r == nil {
 		return make(chan struct{}), nil
 	}
@@ -322,6 +357,11 @@ func (r *busyReactionRegistry) markThread(channel, threadTS, messageTS string, r
 		}
 	}
 	addDone = make(chan struct{})
+	mark := busyTaken{messageTS: messageTS, addDone: addDone, asked: asked}
+	if root := r.entries[busyReactionKey{channel: channel, threadKey: rootKey}]; asked.author != "" &&
+		(rootKey == messageTS || (root.asked == asked && root.topTS == rootKey)) {
+		mark.topTS = rootKey
+	}
 	seen := map[string]bool{messageTS: true}
 	collect := func(key string, old busyTaken, ok bool) {
 		if ok && !seen[old.messageTS] {
@@ -329,11 +369,11 @@ func (r *busyReactionRegistry) markThread(channel, threadTS, messageTS string, r
 			superseded = append(superseded, busyDisplaced{threadKey: key, mark: old})
 		}
 	}
-	for _, old := range r.markWithDoneLocked(channel, rootKey, messageTS, addDone) {
+	for _, old := range r.markWithDoneLocked(channel, rootKey, mark) {
 		collect(rootKey, old, true)
 	}
 	if threadTS != "" && threadTS != messageTS {
-		for _, old := range r.markWithDoneLocked(channel, messageTS, messageTS, addDone) {
+		for _, old := range r.markWithDoneLocked(channel, messageTS, mark) {
 			collect(messageTS, old, true)
 		}
 	}
@@ -341,7 +381,7 @@ func (r *busyReactionRegistry) markThread(channel, threadTS, messageTS string, r
 }
 
 // markWithDoneLocked is the mark implementation with a caller-supplied
-// addDone, letting markBoth share one channel across its two entries.
+// mark, letting markBoth share one addDone across its two entries.
 // Returns every displaced pending reaction — the previous mark (when
 // its reaction sits on a DIFFERENT message) plus any stale ancestors
 // riding on it (codex r6). A re-mark of the SAME message (a retaken
@@ -350,34 +390,33 @@ func (r *busyReactionRegistry) markThread(channel, threadTS, messageTS string, r
 // reactions.add may still be in flight and could land after a remove
 // that only waited for the newer add — and keeps the previous entry's
 // stale ancestors.
-func (r *busyReactionRegistry) markWithDoneLocked(channel, threadKey, messageTS string, addDone chan struct{}) (displaced []busyTaken) {
-	if r == nil || channel == "" || threadKey == "" || messageTS == "" {
+func (r *busyReactionRegistry) markWithDoneLocked(channel, threadKey string, mark busyTaken) (displaced []busyTaken) {
+	if r == nil || channel == "" || threadKey == "" || mark.messageTS == "" {
 		return nil
 	}
 	now := r.clock()
 	r.sweepLocked(now)
 	key := busyReactionKey{channel: channel, threadKey: threadKey}
-	storeDone := addDone
 	var keepStale []busyTaken
 	if prev, present := r.entries[key]; present {
 		switch {
-		case prev.messageTS != messageTS:
-			displaced = append([]busyTaken{{messageTS: prev.messageTS, addDone: prev.addDone}}, prev.stale...)
+		case prev.messageTS != mark.messageTS:
+			displaced = append([]busyTaken{prev.busyTaken}, prev.stale...)
 		default:
 			keepStale = prev.stale
-			if prev.addDone != nil && prev.addDone != addDone {
-				prevDone := prev.addDone
+			if prev.addDone != nil && prev.addDone != mark.addDone {
+				prevDone, addDone := prev.addDone, mark.addDone
 				merged := make(chan struct{})
 				go func() {
 					<-prevDone
 					<-addDone
 					close(merged)
 				}()
-				storeDone = merged
+				mark.addDone = merged
 			}
 		}
 	}
-	r.entries[key] = busyReactionMark{messageTS: messageTS, addedAt: now, addDone: storeDone, stale: keepStale}
+	r.entries[key] = busyReactionMark{busyTaken: mark, addedAt: now, stale: keepStale}
 	// A fresh targeted inbound re-arms the thread: the next reply is a
 	// legitimate clearing event, so any consumed-key tombstone stops
 	// applying (tombstones only block RESTORING old marks, codex r8).
@@ -426,7 +465,7 @@ func (r *busyReactionRegistry) cancelBothTaken(channel, threadTS, messageTS stri
 		for _, k := range keys {
 			key := busyReactionKey{channel: channel, threadKey: k}
 			if m, ok := r.entries[key]; ok && m.messageTS == messageTS {
-				cancelled = append(cancelled, busyTaken{messageTS: m.messageTS, addDone: m.addDone})
+				cancelled = append(cancelled, m.busyTaken)
 				delete(r.entries, key)
 				perKey[k] = append(perKey[k], m.stale...)
 			}
@@ -448,7 +487,9 @@ func (r *busyReactionRegistry) cancelBothTaken(channel, threadTS, messageTS stri
 // (live tombstone, codex r8) blocks restoration entirely — that reply
 // was the thread's one clearing event, so a restored mark would never
 // be consumed; the blocked marks are returned for the caller to
-// remove their reactions instead. Ancestry is deduplicated and
+// remove their reactions instead. A mark that takeOlder's answer
+// covered while it was displaced is blocked the same way. Ancestry is
+// deduplicated and
 // bounded (busyStaleMaxPerEntry). Called with r.mu held.
 func (r *busyReactionRegistry) restoreLocked(channel string, now time.Time, perKey map[string][]busyTaken) (blocked []busyTaken) {
 	for k, marks := range perKey {
@@ -456,31 +497,26 @@ func (r *busyReactionRegistry) restoreLocked(channel string, now time.Time, perK
 			continue
 		}
 		key := busyReactionKey{channel: channel, threadKey: k}
-		if t, dead := r.tombstones[key]; dead {
-			var restorable []busyTaken
-			for _, m := range marks {
-				if t.blocks(m.messageTS, now) {
-					blocked = append(blocked, m)
-				} else {
-					restorable = append(restorable, m)
-				}
+		var restorable []busyTaken
+		for _, m := range marks {
+			t, dead := r.tombstones[key]
+			older, answered := r.tombstones[busyAskedKey(channel, m.asked)]
+			if (dead && t.blocks(m.messageTS, now)) || (answered && m.atTop() && older.blocks(m.messageTS, now)) {
+				blocked = append(blocked, m)
+			} else {
+				restorable = append(restorable, m)
 			}
-			if len(restorable) == 0 {
-				continue
-			}
-			marks = restorable
 		}
+		if len(restorable) == 0 {
+			continue
+		}
+		marks = restorable
 		if cur, taken := r.entries[key]; taken {
 			cur.stale = mergeStale(cur.stale, marks)
 			r.entries[key] = cur
 			continue
 		}
-		r.entries[key] = busyReactionMark{
-			messageTS: marks[0].messageTS,
-			addedAt:   now,
-			addDone:   marks[0].addDone,
-			stale:     mergeStale(nil, marks[1:]),
-		}
+		r.entries[key] = busyReactionMark{busyTaken: marks[0], addedAt: now, stale: mergeStale(nil, marks[1:])}
 	}
 	return blocked
 }
@@ -547,7 +583,7 @@ func (r *busyReactionRegistry) takeConversationBefore(channel, cutoffTS string) 
 		if now.Sub(m.addedAt) > busyReactionTTL {
 			continue
 		}
-		for _, t := range append([]busyTaken{{messageTS: m.messageTS, addDone: m.addDone}}, m.stale...) {
+		for _, t := range append([]busyTaken{m.busyTaken}, m.stale...) {
 			if !seen[t.messageTS] {
 				seen[t.messageTS] = true
 				taken = append(taken, t)
@@ -589,17 +625,12 @@ func (r *busyReactionRegistry) takeMessage(channel, threadTS, messageTS string) 
 		expired := now.Sub(m.addedAt) > busyReactionTTL
 		if !expired && !seen[m.messageTS] {
 			seen[m.messageTS] = true
-			taken = append(taken, busyTaken{messageTS: m.messageTS, addDone: m.addDone})
+			taken = append(taken, m.busyTaken)
 		}
 		if len(m.stale) > 0 && !expired {
 			// Re-park the ancestors: first becomes the key's mark,
 			// the rest stay stale on it.
-			r.entries[key] = busyReactionMark{
-				messageTS: m.stale[0].messageTS,
-				addedAt:   now,
-				addDone:   m.stale[0].addDone,
-				stale:     mergeStale(nil, m.stale[1:]),
-			}
+			r.entries[key] = busyReactionMark{busyTaken: m.stale[0], addedAt: now, stale: mergeStale(nil, m.stale[1:])}
 		}
 	}
 	return taken
@@ -662,7 +693,7 @@ func (r *busyReactionRegistry) takeBefore(channel, threadKey, cutoffTS string) [
 		if cmExpired {
 			return
 		}
-		for _, t := range append([]busyTaken{{messageTS: cm.messageTS, addDone: cm.addDone}}, cm.stale...) {
+		for _, t := range append([]busyTaken{cm.busyTaken}, cm.stale...) {
 			if !seen[t.messageTS] {
 				seen[t.messageTS] = true
 				taken = append(taken, t)
@@ -677,6 +708,70 @@ func (r *busyReactionRegistry) takeBefore(channel, threadKey, cutoffTS string) [
 		delete(r.entries, k)
 		r.tombstoneLocked(k, now)
 		collect(sib, now.Sub(sib.addedAt) > busyReactionTTL)
+	}
+	return taken
+}
+
+// busyAskedKey is the tombstone key of takeOlder. The NUL keeps it apart from
+// every thread key.
+func busyAskedKey(channel string, asked busyAsked) busyReactionKey {
+	return busyReactionKey{channel: channel, threadKey: asked.author + "\x00" + asked.target}
+}
+
+// answeredBy reports what an answer in the thread threadKey answers besides
+// that thread: the messages of asked at the top of the channel older than
+// topTS ("" means none). marked is false when the thread has no mark. It
+// consumes nothing.
+func (r *busyReactionRegistry) answeredBy(channel, threadKey string) (asked busyAsked, topTS string, marked bool) {
+	if r == nil {
+		return busyAsked{}, "", false
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	m, marked := r.entries[busyReactionKey{channel: channel, threadKey: threadKey}]
+	return m.asked, m.topTS, marked
+}
+
+// takeOlder removes and returns the marks on asked's messages at the top of
+// channel that are older than topTS, the message of asked that was answered
+// (gp-i9lia). A person who writes four messages and gets one answer, in the
+// thread of the last one, has their answer: nothing else would take the
+// hourglass off the other three. A mark on any other message stays, also when
+// it shares a key with one that goes.
+//
+// An older message whose mark is in the hands of an addition's dispatch right
+// now is not in the registry. The tombstone under asked's own key keeps
+// restoreLocked from parking it again, as codex r8 has it for one thread.
+func (r *busyReactionRegistry) takeOlder(channel string, asked busyAsked, topTS string) []busyTaken {
+	if r == nil || channel == "" || asked.author == "" || topTS == "" {
+		return nil
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	now := r.clock()
+	r.tombstoneBeforeLocked(busyAskedKey(channel, asked), now, topTS)
+	var taken []busyTaken
+	for k, m := range r.entries {
+		if k.channel != channel {
+			continue
+		}
+		var kept []busyTaken
+		for _, t := range append([]busyTaken{m.busyTaken}, m.stale...) {
+			if t.asked == asked && t.atTop() && compareSlackTS(t.messageTS, topTS) < 0 {
+				taken = append(taken, t)
+			} else {
+				kept = append(kept, t)
+			}
+		}
+		switch {
+		case len(kept) > len(m.stale):
+			// Nothing of this entry was answered.
+		case len(kept) == 0:
+			delete(r.entries, k)
+			r.tombstoneBeforeLocked(k, now, topTS)
+		default:
+			r.entries[k] = busyReactionMark{busyTaken: kept[0], addedAt: m.addedAt, stale: kept[1:]}
+		}
 	}
 	return taken
 }
