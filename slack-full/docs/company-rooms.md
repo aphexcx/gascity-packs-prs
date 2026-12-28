@@ -551,7 +551,7 @@ window as ingress receipts. The mutable per-session pointer remains only for
 pre-rollout compatibility: it names the last line that was tried. The time of a
 record's file is when its line was last tried or reached the session. A command
 that names no room asks for it: with lines of more than one room or direct
-message in the last 30 minutes it sends nothing and names them. Post-rollout `delegate` and `reply-current` fail
+message in the last 4 hours it sends nothing and names them. Post-rollout `delegate` and `reply-current` fail
 closed without the reminder's `--turn-ref`, then verify the referenced session,
 agent binding, directory room route, and turn kind before posting. Thus another
 room waking the same named session cannot redirect an in-progress reply or

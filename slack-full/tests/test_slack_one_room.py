@@ -2,7 +2,7 @@
 
 ``upload``, a bare ``react``, an implicit ``reply-current`` and ``delegate``
 refuse when lines of more than one room or direct message reached the session, or
-were tried, in the last 30 minutes. They used to pick the latest line, and an
+were tried, in the last 4 hours. They used to pick the latest line, and an
 order of deliveries was found twice in which that was the wrong room.
 """
 
@@ -126,7 +126,7 @@ def session(city, monkeypatch, tmp_path):  # noqa: F811
             number, unit = re.fullmatch(r"(\d+)([mh])", query["since"]).groups()
             window = int(number) * {"m": 1, "h": 60}[unit]
             items = [e for m, e in sorted(s.events, key=lambda e: -e[0]) if m < window]
-            return {"items": items, "total": len(items)}
+            return {"items": items[:int(query["limit"])], "total": len(items)}  # gc cuts the newest off
         if "/sessions" in url:
             return {"items": [{"id": "ci-wisp-made-up", "session_name": "ollie-dm"}]}
         if "/extmsg/transcript" in url:
@@ -183,6 +183,17 @@ def test_a_line_taken_back_does_not_uncover_an_older_room(session, capsys, comma
     session.turn(SEAT, minutes=4, pointer=False)
     said = session.refused(capsys, command)
     assert BOUND in said and shown(DM, command) in said
+
+
+@pytest.mark.parametrize("command", [*GUESSING, "upload"])
+@pytest.mark.parametrize("road", ["bound", "lane"])
+def test_a_long_answer_is_not_sent_to_the_room_that_wrote_in_between(session, capsys, command, road) -> None:
+    # 35 minutes of work on the line of one room, and a line of another room in
+    # minute 33.
+    session.turn(SEAT, minutes=35)
+    getattr(session, road)(minutes=2)
+    said = session.refused(capsys, command)
+    assert shown(SEAT, command) in said and {"bound": BOUND, "lane": LANE}[road] in said
 
 
 # --- the refusal ----------------------------------------------------------------
@@ -280,7 +291,7 @@ def test_a_command_stops_when_the_lanes_records_cannot_be_read(session, capsys, 
 
 @pytest.mark.parametrize("command", GUESSING)
 def test_a_line_counts_from_its_last_try(session, capsys, command) -> None:
-    session.turn(SEAT, minutes=90, tried=2, pointer=False)
+    session.turn(SEAT, minutes=300, tried=2, pointer=False)
     session.bound(minutes=5)
     assert shown(SEAT, command) in session.refused(capsys, command)
 
@@ -339,14 +350,14 @@ def test_one_room_alone_works_as_before(session, capsys, command, anchored, road
 @pytest.mark.parametrize("command", GUESSING)
 def test_an_older_room_is_not_taken_for_the_one_that_was_heard(session, capsys, command) -> None:
     # One room alone, and the command would go to another one by itself.
-    session.bound(minutes=45)
+    session.bound(minutes=250)
     session.turn(SEAT, minutes=3, pointer=False)
     said = session.refused(capsys, command)
     assert BOUND in said and shown(SEAT, command) in said
 
 
 def test_a_reply_is_not_sent_for_an_older_private_turn(session, capsys) -> None:
-    session.turn(DM, kind="dm", minutes=50)
+    session.turn(DM, kind="dm", minutes=300)
     session.bound(minutes=3)
     said = session.refused(capsys, "reply-current")
     assert BOUND in said and REF[DM] in said
@@ -389,37 +400,54 @@ def test_a_reply_that_names_the_line_by_its_ts_is_not_touched(session, monkeypat
 
 
 @pytest.mark.parametrize("command", GUESSING)
-def test_the_other_room_counts_for_thirty_minutes(session, capsys, command) -> None:
-    session.turn(SEAT, minutes=29.5, pointer=False)
+def test_the_other_room_counts_for_four_hours(session, capsys, command) -> None:
+    session.turn(SEAT, minutes=239.5, pointer=False)
     session.lane(minutes=1)
     assert shown(SEAT, command) in session.refused(capsys, command)
 
 
 @pytest.mark.parametrize("command", GUESSING)
-def test_the_other_room_is_over_in_the_31st_minute(session, command) -> None:
-    session.turn(SEAT, minutes=30.5, pointer=False)
+def test_a_line_of_hours_ago_counts_beside_a_new_one_of_another_road(session, capsys, command) -> None:
+    session.bound(minutes=200)
+    session.lane(minutes=1)
+    said = session.refused(capsys, command)
+    assert BOUND in said and LANE in said
+
+
+def test_the_newest_lines_count_when_gc_cuts_a_long_scan_off(session, capsys) -> None:
+    session.bound(minutes=90)
+    for _ in range(500):
+        session.bound(minutes=60, session="riley-room")
+    session.bound("C0FOURTH", minutes=2)
+    said = session.refused(capsys, "upload")
+    assert BOUND in said and "C0FOURTH" in said
+
+
+@pytest.mark.parametrize("command", GUESSING)
+def test_the_other_room_is_over_after_four_hours(session, command) -> None:
+    session.turn(SEAT, minutes=240.5, pointer=False)
     session.lane(minutes=1)
     assert session.run(command) == 0
     assert [room for room, _ in session.sent] == [LANE]
 
 
 @pytest.mark.parametrize("command", GUESSING)
-def test_after_a_quiet_half_hour_the_one_before_the_last_line_counts(session, capsys, command) -> None:
-    session.bound(minutes=50)
-    session.turn(SEAT, minutes=81, pointer=False)
+def test_after_four_quiet_hours_the_four_before_the_last_line_count(session, capsys, command) -> None:
+    session.bound(minutes=300)
+    session.turn(SEAT, minutes=541, pointer=False)
     assert session.run(command) == 0
     assert [room for room, _ in session.sent] == [BOUND]
     # Two rooms before a long answer are still two, whichever was the last.
     session.sent.clear()
-    for minutes in (79, 40):
+    for minutes in (539, 250):
         session.turn(SEAT, minutes=minutes, pointer=False)
         assert shown(SEAT, command) in session.refused(capsys, command)
 
 
 @pytest.mark.parametrize("command", ["upload --thread-current", "react"])
 def test_a_line_that_was_only_tried_does_not_end_the_answer_before_it(session, capsys, command) -> None:
-    # The session answers a line of 50 minutes ago. gc has one of another room
+    # The session answers a line of five hours ago. gc has one of another room
     # that no turn was given yet.
-    session.turn(DM, kind="dm", minutes=50)
+    session.turn(DM, kind="dm", minutes=300)
     session.lane(minutes=2, provisional=True)
     assert DM in session.refused(capsys, command)

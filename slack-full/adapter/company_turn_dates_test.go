@@ -11,7 +11,7 @@ import (
 )
 
 // company_turn_dates_test.go: a command that names no room refuses when lines of
-// more than one were tried or reached the session in the last half hour
+// more than one were tried or reached the session in the last 4 hours
 // (gp-0c48l). It asks the turn records and the mention-only lane's records, so
 // each says when its line was last tried, and when it arrived.
 
@@ -150,7 +150,7 @@ func TestTurnRecordIsDatedByEachTry(t *testing.T) {
 }
 
 // A line that gc typed behind a running turn is read when that turn ends. Until
-// then the adapter looks for it, and it arrives after the half hour.
+// then the adapter looks for it, and it can arrive hours after the post.
 func TestTurnRecordOfALineBehindARunningTurnIsDatedUntilItIsRead(t *testing.T) {
 	for name, road := range turnTryRoads {
 		t.Run(name, func(t *testing.T) {

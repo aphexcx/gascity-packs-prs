@@ -1130,7 +1130,7 @@ def mention_only_delivery_supersedes(delivery: dict[str, Any] | None, pointer_de
     two are compared at the shared precision: same-second is a tie, and ties
     — like unparseable timestamps and provisional records — keep the company
     surface (never auto-route a private reply into a public room). Between two
-    rooms of the last 30 minutes nothing is compared: refuse_to_guess.
+    rooms of the last 4 hours nothing is compared: refuse_to_guess.
     """
     if not delivery or delivery.get("provisional"):
         return False
@@ -1316,14 +1316,15 @@ def _newest_inbound(conv_id: str, provider: str) -> tuple[str, str, dict[str, st
 
 # Such a command acts only when every line of this time came from one room. The
 # latest line is no answer: a line can be taken behind a running turn, or refused
-# and tried again, and the session answers another one meanwhile.
-ONE_ROOM_WINDOW = datetime.timedelta(minutes=30)
+# and tried again, and the session answers another one meanwhile. A session can
+# work for a long time on one line, so the time is longer than an answer takes.
+ONE_ROOM_WINDOW = datetime.timedelta(hours=4)
 _REFUSAL_NAMES = 3
 
 
 def rooms_heard(session_id: str) -> list[dict[str, Any]]:
     """The Slack rooms and direct messages whose lines reached the session, or
-    were tried, in the last 30 minutes.
+    were tried, in the last 4 hours.
 
     Newest first, each with its newest line: ``channel_id``, ``at``, ``ts``,
     ``thread_ts``, ``turn_ref`` and ``lane`` (mention-only). A gc event names no
@@ -1336,8 +1337,8 @@ def rooms_heard(session_id: str) -> list[dict[str, Any]]:
                         d.get("thread_ts") or "", lane=True, reached=not d.get("provisional"))
                  for d in mention_only_deliveries_via_adapter(session_id, strict=True)]
         lines += _company_lines(session_identity_candidates(session_id), now)
-        for window in ("30m", "2h", "48h"):
-            if window != "30m" and any(line["reached"] and line["at"] >= now - ONE_ROOM_WINDOW for line in lines):
+        for window in ("30m", "4h", "48h"):  # a cut-off scan lacks the newest lines, a short one has them
+            if window == "48h" and any(line["reached"] and line["at"] >= now - ONE_ROOM_WINDOW for line in lines):
                 break
             lines += [_heard(_event_time(event) or now, event["payload"]["conversation_id"])
                       for event in _gc_inbound_events(session_id, (window,))

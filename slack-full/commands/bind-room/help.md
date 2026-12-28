@@ -39,7 +39,7 @@ delivered twice. The reminder prescribes the bindingless `gc slack publish-to-ch
 mention-only deliveries on their own (via the adapter's delivery log)
 and publish through the adapter, since the session holds no gc binding
 for the room. They refuse, and name the rooms, when the session heard more than
-one room or direct message in the last 30 minutes.
+one room or direct message in the last 4 hours.
 
 When gc reports no ambient participants or explicit direct binding, the
 command holds the room in a zero-participant gc conversation group and

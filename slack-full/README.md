@@ -1611,7 +1611,7 @@ through the adapter's delivery log (`GET
 adapter, because the session holds no gc binding for the room. **A command that
 names no room acts only when one room alone can be meant** (`reply-current`,
 `react`, `upload`): when lines of more than one room or direct message reached
-the session, or were tried, in the last 30 minutes, it sends nothing and names
+the session, or were tried, in the last 4 hours, it sends nothing and names
 the rooms, with the flags for each. A delivery
 stays *provisional* in that log until gc establishes it: a confirmed
 delivered result, or a `pending` receipt the adapter follows to gc's

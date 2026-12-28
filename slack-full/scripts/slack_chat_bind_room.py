@@ -97,7 +97,7 @@ Reply protocol when you receive a `Slack mention-only room delivery` reminder:
            --thread-ts <thread ts from the reminder> --body-file <tmpfile>
      (`gc slack reply-current --thread-current` also resolves this
      delivery while no other room or direct message reached you in the last
-     30 minutes; you hold no channel binding here, so peers are not fanned
+     4 hours; you hold no channel binding here, so peers are not fanned
      out either way)
 
 The order is non-negotiable even when you have an instant answer. React

@@ -870,7 +870,7 @@ def test_upload_thread_current_pending_room_delivery_does_not_unlock_the_old_thr
     """citadel gate r6 MAJOR (slack_chat_upload.py:102): an older CONFIRMED
     public-room delivery, a newer company DM, and a still-PROVISIONAL room
     delivery. The destination is the confirmed record (provisional ones are
-    never "latest"), and the DM came within the half hour: the pending record
+    never "latest"), and the DM came within the 4 hours: the pending record
     must not send the file into the old public thread."""
     common, upload = _import("slack_chat_upload")
     captured = _upload_capture(monkeypatch, common)
@@ -890,14 +890,14 @@ def test_upload_thread_current_pending_room_delivery_does_not_unlock_the_old_thr
 
 def test_upload_thread_current_confirmed_delivery_newer_than_company_turn_uploads(
         monkeypatch: pytest.MonkeyPatch, tmp_path: pathlib.Path) -> None:
-    """The rule's other side: the company turn is more than half an hour older
+    """The rule's other side: the company turn is more than 4 hours older
     than the confirmed delivery, so the delivery's room is the only one."""
     common, upload = _import("slack_chat_upload")
     captured = _upload_capture(monkeypatch, common)
     older = _delivery("C0EXAMPLE2", "1.000", received_at="2026-09-10T08:00:00Z")
     newest = _delivery("C0EXAMPLE2", "3.000", "2.000", received_at="2026-09-10T08:10:00Z")
     monkeypatch.setattr(common, "mention_only_deliveries_via_adapter", lambda _sid, **_k: [newest, older])
-    _fake_company_outbound(monkeypatch, "dm", "2026-09-10T07:39:00Z")
+    _fake_company_outbound(monkeypatch, "dm", "2026-09-10T04:09:00Z")
     f = tmp_path / "shot.png"
     f.write_bytes(b"\x89PNG")
 

@@ -37,7 +37,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   a bare `react` and an implicit `reply-current` went to the room of the latest
   line, which can be the wrong one when gc refuses a line and takes it later.
   When lines of more than one room or direct message reached the session, or were
-  tried, in the last 30 minutes, they now send nothing and name the rooms, with
+  tried, in the last 4 hours, they now send nothing and name the rooms, with
   the flags for each; `delegate` without its reference names them too. With one
   room alone nothing changes, and a command that names its room or carries a turn
   reference is not touched. `publish` keeps going to the room the session is bound

@@ -2102,7 +2102,7 @@ def test_thread_current_newer_mention_only_delivery_beats_company_pointer(
     adapter, and the company dispatch must not run."""
     rc, company_posts, legacy_posts = _company_pointer_and_mention_only(
         monkeypatch, tmp_path,
-        pointer_delivered_at="2026-09-10T07:00:00Z",
+        pointer_delivered_at="2026-09-10T03:00:00Z",
         delivery_received_at="2026-09-10T08:00:00Z")
 
     code = rc.main(["--session", "ollie-main", "--body", "on it", "--thread-current"])
@@ -2160,9 +2160,9 @@ def test_upload_thread_current_refuses_mention_only_room_behind_a_newer_company_
     assert "nothing was sent" in str(exc.value) and "C0AAAAAAA" in str(exc.value)
     assert legacy_posts == []
 
-    # A mention-only delivery an hour later: its room is the only one.
+    # A mention-only delivery five hours later: its room is the only one.
     rc.common.mention_only_deliveries_via_adapter = (
-        lambda _sid, **_k: [_mention_only_delivery("C0EXAMPLE2", "2.000", "1.000", "2026-09-10T10:00:00Z")])
+        lambda _sid, **_k: [_mention_only_delivery("C0EXAMPLE2", "2.000", "1.000", "2026-09-10T14:00:00Z")])
     assert upload.main(["--file", str(f), "--session", "ollie-main", "--thread-current"]) == 0
     assert legacy_posts[0][0] == _MO_ADAPTER_BASE + "/publish-file"
     assert legacy_posts[0][1]["reply_to_message_id"] == "1.000"
@@ -2175,7 +2175,7 @@ def test_thread_current_company_pointer_wins_when_newer_than_mention_only(
     rc, company_posts, legacy_posts = _company_pointer_and_mention_only(
         monkeypatch, tmp_path,
         pointer_delivered_at="2026-09-10T09:00:00Z",
-        delivery_received_at="2026-09-10T08:00:00Z")
+        delivery_received_at="2026-09-10T04:00:00Z")
 
     code = rc.main(["--session", "ollie-main", "--body", "answering the room", "--thread-current"])
     assert code == 0
@@ -2543,7 +2543,7 @@ def test_company_matching_explicit_reply_keeps_company_route(monkeypatch, tmp_pa
     """Naming the current company root must preserve the acting-agent route."""
     rc, company_posts, posts = _company_pointer_and_mention_only(
         monkeypatch, tmp_path, pointer_delivered_at="2026-09-10T09:00:00Z",
-        delivery_received_at="2026-09-10T08:00:00Z")
+        delivery_received_at="2026-09-10T04:00:00Z")
     argv = ["--body", "company answer", "--reply-to", "1700000000.000100"]
     if explicit_conversation:
         argv += ["--conversation-id", "C0AAAAAAA"]
@@ -2588,7 +2588,7 @@ def test_company_explicit_thread_without_channel_refuses_unbound_target(monkeypa
     """A thread-only override must resolve its channel before checking membership."""
     rc, company_posts, posts = _company_pointer_and_mention_only(
         monkeypatch, tmp_path, pointer_delivered_at="2026-09-10T09:00:00Z",
-        delivery_received_at="2026-09-10T08:00:00Z")
+        delivery_received_at="2026-09-10T04:00:00Z")
     common = sys.modules["slack_intake_common"]
     monkeypatch.setattr(common, "find_latest_inbound_for_session", lambda sid: {
         "payload": {"conversation_id": "C_UNBOUND"}})
