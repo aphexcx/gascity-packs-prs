@@ -29,7 +29,6 @@ import (
 	"gchat-adapter/internal/gcclient"
 	"gchat-adapter/internal/inbound"
 	"gchat-adapter/internal/ledger"
-	"gchat-adapter/internal/markdown"
 	"gchat-adapter/internal/neversilent"
 	"gchat-adapter/internal/owners"
 	"gchat-adapter/internal/provenance"
@@ -211,6 +210,15 @@ func (s *Server) clients() (*chat.Client, *gcclient.Client) {
 	return s.chat, s.gc
 }
 func (s *Server) configuration() config.Config { s.mu.RLock(); defer s.mu.RUnlock(); return s.cfg }
+
+// Config is the configuration in force, which a settings reload replaces.
+func (s *Server) Config() config.Config { return s.configuration() }
+
+// hint is config.Hint for a text the agent reads in an answer.
+func (s *Server) hint(text string) string {
+	cfg := s.configuration()
+	return cfg.Hint(text)
+}
 
 // ownerBook is the one answer to who is an owner, with cfg's settings.
 func (s *Server) ownerBook(cfg config.Config) *owners.Book {
@@ -460,10 +468,20 @@ func validSpace(space string) bool {
 	parts := strings.Split(space, "/")
 	return len(parts) == 2 && parts[0] == "spaces" && parts[1] != "" && parts[1] != "." && parts[1] != ".."
 }
+
+var errSpaceNotInInventory = errors.New("space not found in identity inventory")
+
 func (s *Server) failure(p wire.PublishRequest, err error) wire.PublishReceipt {
+	if errors.Is(err, errSpaceNotInInventory) {
+		return wire.PublishReceipt{Conversation: p.Conversation, FailureKind: "not_found"}
+	}
+	if errors.Is(err, errOtherText) || errors.Is(err, errOtherParts) {
+		return permanent(p)
+	}
 	kind, delay := chat.Classify(err)
 	var gcErr *gcclient.HTTPError
-	if errors.As(err, &gcErr) {
+	isGC := errors.As(err, &gcErr)
+	if isGC {
 		kind, delay = chat.Classify(&googleapi.Error{Code: gcErr.StatusCode, Header: http.Header{"Retry-After": []string{gcErr.RetryAfter}}})
 		if gcErr.StatusCode == http.StatusRequestTimeout || s.isNoAdapter(err) || gcclient.IsCityNotRunning(err) {
 			kind = "transient"
@@ -472,10 +490,109 @@ func (s *Server) failure(p wire.PublishRequest, err error) wire.PublishReceipt {
 	if kind == "transient" && delay == 0 {
 		delay = time.Second
 	}
-	return wire.PublishReceipt{Conversation: p.Conversation, FailureKind: kind, RetryAfter: int64(delay)}
+	receipt := wire.PublishReceipt{Conversation: p.Conversation, FailureKind: kind, RetryAfter: int64(delay)}
+	if !isGC {
+		if ge, ok := chat.ExtractGoogleError(err); ok {
+			receipt.Metadata = googleMetadata(ge)
+		}
+	}
+	return receipt
 }
 func permanent(p wire.PublishRequest) wire.PublishReceipt {
 	return wire.PublishReceipt{Conversation: p.Conversation, FailureKind: "permanent"}
+}
+
+func googleMetadata(ge chat.GoogleError) map[string]string {
+	m := make(map[string]string, 3)
+	if ge.HTTPStatus > 0 {
+		m["google_http_status"] = strconv.Itoa(ge.HTTPStatus)
+	}
+	if ge.Status != "" {
+		m["google_status"] = ge.Status
+	}
+	if ge.Reason != "" {
+		m["google_reason"] = ge.Reason
+	}
+	if len(m) == 0 {
+		return nil
+	}
+	return m
+}
+
+func googleErrorFromMetadata(m map[string]string) (chat.GoogleError, bool) {
+	if len(m) == 0 {
+		return chat.GoogleError{}, false
+	}
+	var ge chat.GoogleError
+	if raw := m["google_http_status"]; raw != "" {
+		if code, err := strconv.Atoi(raw); err == nil && code > 0 {
+			ge.HTTPStatus = code
+		}
+	}
+	ge.Status = m["google_status"]
+	ge.Reason = m["google_reason"]
+	if ge.HTTPStatus == 0 && ge.Status == "" && ge.Reason == "" {
+		return chat.GoogleError{}, false
+	}
+	return ge, true
+}
+
+func googleErrorForLog(err error, metadata map[string]string) (chat.GoogleError, bool) {
+	var gcErr *gcclient.HTTPError
+	if errors.As(err, &gcErr) {
+		return chat.GoogleError{}, false
+	}
+	if ge, ok := chat.ExtractGoogleError(err); ok {
+		return ge, true
+	}
+	return googleErrorFromMetadata(metadata)
+}
+
+func appendGoogleLogAttrs(attrs []any, ge chat.GoogleError) []any {
+	if ge.HTTPStatus > 0 {
+		attrs = append(attrs, "google_http_status", ge.HTTPStatus)
+	}
+	if ge.Status != "" {
+		attrs = append(attrs, "google_status", ge.Status)
+	}
+	if ge.Reason != "" {
+		attrs = append(attrs, "google_reason", ge.Reason)
+	}
+	return attrs
+}
+
+func applyGoogleMetadata(result *CommandResult, metadata map[string]string) {
+	ge, ok := googleErrorFromMetadata(metadata)
+	if !ok {
+		return
+	}
+	result.GoogleHTTPStatus = ge.HTTPStatus
+	result.GoogleStatus = ge.Status
+	result.GoogleReason = ge.Reason
+}
+
+func clearGoogleFields(result *CommandResult) {
+	result.GoogleHTTPStatus = 0
+	result.GoogleStatus = ""
+	result.GoogleReason = ""
+}
+
+func googleMetadataFromCommand(result CommandResult) map[string]string {
+	return googleMetadata(chat.GoogleError{
+		HTTPStatus: result.GoogleHTTPStatus,
+		Status:     result.GoogleStatus,
+		Reason:     result.GoogleReason,
+	})
+}
+
+func safeErrorReason(err error) string {
+	if err == nil {
+		return ""
+	}
+	if ge, ok := chat.ExtractGoogleError(err); ok {
+		return ge.Summary()
+	}
+	return err.Error()
 }
 
 // No caller has accepted responsibility for an automatic attempt's transient
@@ -488,6 +605,9 @@ func retryAutomatically(automatic bool, receipt wire.PublishReceipt) bool {
 // Log identifiers and classification only. Error strings and HTTP bodies may
 // contain credentials, URLs with tokens, or message text and must never be logged.
 func logCause(err error) (string, int) {
+	if errors.Is(err, errSpaceNotInInventory) {
+		return "not_found", 0
+	}
 	kind, _ := chat.Classify(err)
 	var googleErr *googleapi.Error
 	if errors.As(err, &googleErr) {
@@ -543,7 +663,15 @@ func (s *Server) logOutcome(operation string, p wire.PublishRequest, receipt wir
 	attrs := []any{"operation", operation, "space", p.Conversation.ConversationID, "key", p.IdempotencyKey, "message_id", receipt.MessageID}
 	if failed {
 		_, status := logCause(err)
-		s.opts.Logger.Warn(operation+" failed", append(attrs, "cause_kind", receipt.FailureKind, "http_status", status)...)
+		ge, hasGoogle := googleErrorForLog(err, receipt.Metadata)
+		if status == 0 && hasGoogle {
+			status = ge.HTTPStatus
+		}
+		attrs = append(attrs, "cause_kind", receipt.FailureKind, "failure_kind", receipt.FailureKind, "http_status", status)
+		if hasGoogle {
+			attrs = appendGoogleLogAttrs(attrs, ge)
+		}
+		s.opts.Logger.Warn(operation+" failed", attrs...)
 	} else if recovered {
 		s.opts.Logger.Info(operation+" recovered", append(attrs, "cause_kind", "", "http_status", http.StatusOK)...)
 	}
@@ -568,13 +696,26 @@ func (s *Server) publishHTTP(w http.ResponseWriter, r *http.Request) {
 // prepare runs under the send lock. A receipt is durable only after update
 // succeeds; failed saves never make in-memory progress look committed.
 func (s *Server) prepare(ctx context.Context, p wire.PublishRequest, upload *ledger.SendUpload, record bool, reference ...string) error {
-	return s.update(ctx, func(l *ledger.Ledger) error {
+	_, err := s.prepareSend(ctx, p, upload, record, reference...)
+	return err
+}
+
+// prepareSend also returns the record with its text, for the attempt that
+// follows. The ledger may lack that text: a retry brings its own, and a command
+// can return a failure, and so finish the send, while gc's callback still posts.
+func (s *Server) prepareSend(ctx context.Context, p wire.PublishRequest, upload *ledger.SendUpload, record bool, reference ...string) (saved *ledger.SendState, err error) {
+	err = s.update(ctx, func(l *ledger.Ledger) error {
 		if old := l.Sends[p.IdempotencyKey]; old != nil {
 			if old.Space != p.Conversation.ConversationID {
 				return errors.New("idempotency key already belongs to another conversation")
 			}
 			if old.Request != nil && old.Request.SessionID != p.SessionID {
 				return errors.New("idempotency key already belongs to another session")
+			}
+			if old.Receipt == nil || !old.Receipt.Delivered {
+				if err := s.restoreText(old, p); err != nil {
+					return err
+				}
 			}
 			if record && !old.Recorded && (old.Receipt == nil || !old.Receipt.Delivered) {
 				// A command retry or recovery sweep re-arms an undelivered
@@ -586,28 +727,23 @@ func (s *Server) prepare(ctx context.Context, p wire.PublishRequest, upload *led
 					old.NotRecordable = false
 				}
 			}
+			saved = l.Clone().Sends[p.IdempotencyKey]
+			// A caller's retry has its text at hand; only a sweep needs it saved.
+			settleText(old, p.Text)
 			return nil
 		}
-		// gc's reply reminder leads with the agent's handle; the speaker in
-		// Chat is already the identity, so the prefix is dropped.
-		cfg := s.configuration()
-		parts := markdown.Split(markdown.ToChat(markdown.StripHandle(p.Text, cfg.Identity().Agent, p.SessionID)), 32000)
-		if len(parts) == 0 {
-			parts = []string{""}
-		}
-		send := &ledger.SendState{Key: p.IdempotencyKey, Space: p.Conversation.ConversationID, Thread: p.ReplyToMessageID, Created: time.Now().UTC(), Request: &p, Upload: upload, RecordPending: record}
+		send := &ledger.SendState{Key: p.IdempotencyKey, Space: p.Conversation.ConversationID, Thread: p.ReplyToMessageID, Created: time.Now().UTC(), Parts: s.sendParts(p.IdempotencyKey, p), Request: &p, Upload: upload, RecordPending: record}
 		if len(reference) != 0 {
 			send.InReplyTo = reference[0]
 		}
 		if space := l.Spaces[send.Space]; space != nil {
 			send.SpaceName = space.DisplayName
 		}
-		for i, text := range parts {
-			send.Parts = append(send.Parts, ledger.SendPart{RequestID: fmt.Sprintf("%s-%d", p.IdempotencyKey, i+1), Text: text})
-		}
 		l.Sends[send.Key] = send
+		saved = l.Clone().Sends[p.IdempotencyKey]
 		return nil
 	})
+	return saved, err
 }
 
 func (s *Server) publish(ctx context.Context, p wire.PublishRequest, upload *ledger.SendUpload) (receipt wire.PublishReceipt, err error) {
@@ -644,14 +780,15 @@ func (s *Server) publish(ctx context.Context, p wire.PublishRequest, upload *led
 	if err = s.available(); err != nil {
 		return s.failure(p, err), err
 	}
-	if err = s.prepare(ctx, p, upload, false); err != nil {
-		return s.failure(p, err), err
-	}
-	l, err = s.snapshot(ctx)
+	send, err := s.prepareSend(ctx, p, upload, false)
 	if err != nil {
 		return s.failure(p, err), err
 	}
-	send := l.Sends[p.IdempotencyKey]
+	defer func() {
+		if err != nil {
+			s.endFailedSend(ctx, send.Key)
+		}
+	}()
 	if err := validateSendAddress(send); err != nil {
 		return permanent(p), err
 	}
@@ -669,7 +806,7 @@ func (s *Server) publish(ctx context.Context, p wire.PublishRequest, upload *led
 	if send.Upload != nil && send.Parts[0].MessageName == "" && send.Upload.ResourceName == "" && send.Upload.UploadToken == "" {
 		ref, e := c.UploadAttachment(ctx, send.Space, send.Upload.Path)
 		if e != nil {
-			return s.failure(p, e), e
+			return s.refused(ctx, p, e), e
 		}
 		send.Upload.ResourceName = ref.ResourceName
 		send.Upload.UploadToken = ref.AttachmentUploadToken
@@ -687,7 +824,7 @@ func (s *Server) publish(ctx context.Context, p wire.PublishRequest, upload *led
 		}
 		name, thread, sentAt, e := c.CreateMessageWithAttachmentsAndTime(ctx, send.Space, part.Text, send.Thread, part.RequestID, named, attachments)
 		if e != nil {
-			return s.failure(p, e), e
+			return s.refused(ctx, p, e), e
 		}
 		send.Parts[i].MessageName = name
 		send.Thread = thread
@@ -730,6 +867,7 @@ func (s *Server) publish(ctx context.Context, p wire.PublishRequest, upload *led
 		if v.NotRecordable || v.Recorded {
 			v.RecordPending = false
 		}
+		settleText(v, p.Text)
 		return nil
 	}); err != nil {
 		return s.failure(p, err), err
@@ -786,7 +924,7 @@ func (s *Server) namedWithClient(ctx context.Context, c *chat.Client, space stri
 			return kind == "SPACE", err
 		}
 	}
-	return false, &googleapi.Error{Code: http.StatusNotFound, Message: "space not found in identity inventory"}
+	return false, errSpaceNotInInventory
 }
 
 // PostNotice is separate from publishing and its session/reply bookkeeping.
@@ -820,17 +958,20 @@ type commandRequest struct {
 	IdempotencyKey string `json:"idempotency_key"`
 }
 type CommandResult struct {
-	ConversationID string `json:"conversation_id"`
-	SpaceName      string `json:"space_name"`
-	Thread         string `json:"thread"`
-	InReplyTo      string `json:"in_reply_to"`
-	Delivered      bool   `json:"delivered"`
-	Recorded       bool   `json:"recorded"`
-	MessageID      string `json:"message_id"`
-	Key            string `json:"key"`
-	Reason         string `json:"reason,omitempty"`
-	FailureKind    string `json:"failure_kind,omitempty"`
-	RetryAfter     int64  `json:"retry_after,omitempty"`
+	ConversationID   string `json:"conversation_id"`
+	SpaceName        string `json:"space_name"`
+	Thread           string `json:"thread"`
+	InReplyTo        string `json:"in_reply_to"`
+	Delivered        bool   `json:"delivered"`
+	Recorded         bool   `json:"recorded"`
+	MessageID        string `json:"message_id"`
+	Key              string `json:"key"`
+	Reason           string `json:"reason,omitempty"`
+	FailureKind      string `json:"failure_kind,omitempty"`
+	RetryAfter       int64  `json:"retry_after,omitempty"`
+	GoogleHTTPStatus int    `json:"google_http_status,omitempty"`
+	GoogleStatus     string `json:"google_status,omitempty"`
+	GoogleReason     string `json:"google_reason,omitempty"`
 }
 
 func (s *Server) commandHTTP(w http.ResponseWriter, r *http.Request) {
@@ -845,12 +986,15 @@ func (s *Server) commandHTTP(w http.ResponseWriter, r *http.Request) {
 		var lookupErr referenceLookupError
 		if errors.As(err, &lookupErr) {
 			_ = errors.As(err, &apiErr)
-			receipt := s.failure(wire.PublishRequest{}, err)
+			_, space, _ := parseMessageReference(cmd.To)
+			receipt := s.refused(r.Context(), wire.PublishRequest{Conversation: wire.Conversation{ConversationID: space}}, err)
 			reason := "could not read the --to message"
 			if apiErr != nil && (apiErr.Code == http.StatusNotFound || apiErr.Code == http.StatusForbidden) {
 				reason = "--to message does not exist or cannot be read"
 			}
-			respond(w, 200, CommandResult{Key: cmd.IdempotencyKey, Reason: reason, FailureKind: receipt.FailureKind, RetryAfter: receipt.RetryAfter})
+			res := CommandResult{Key: cmd.IdempotencyKey, Reason: refusalReason(receipt.Metadata, reason), FailureKind: receipt.FailureKind, RetryAfter: receipt.RetryAfter}
+			applyGoogleMetadata(&res, receipt.Metadata)
+			respond(w, 200, res)
 		} else {
 			problem(w, 400, err)
 		}
@@ -894,7 +1038,10 @@ func (s *Server) commandHTTP(w http.ResponseWriter, r *http.Request) {
 		// A DM's gc binding is distinct from a room binding.
 		if _, err := s.named(r.Context(), p.Conversation.ConversationID); err != nil {
 			r := s.failure(p, err)
-			respond(w, 200, CommandResult{Key: p.IdempotencyKey, Reason: err.Error(), FailureKind: r.FailureKind, RetryAfter: r.RetryAfter})
+			s.logPublish(p, r, err)
+			res := CommandResult{Key: p.IdempotencyKey, Reason: safeErrorReason(err), FailureKind: r.FailureKind, RetryAfter: r.RetryAfter}
+			applyGoogleMetadata(&res, r.Metadata)
+			respond(w, 200, res)
 			return
 		}
 		l, err = s.snapshot(r.Context())
@@ -938,6 +1085,9 @@ func commandOutcome(send *ledger.SendState) CommandResult {
 		result.Delivered, result.MessageID = r.Delivered, r.MessageID
 		result.FailureKind, result.RetryAfter = r.FailureKind, r.RetryAfter
 		receiptAddress(&result, r.Metadata)
+		if !r.Delivered {
+			applyGoogleMetadata(&result, r.Metadata)
+		}
 	}
 	if send.RecordingFailureKind != "" {
 		result.FailureKind = send.RecordingFailureKind
@@ -977,7 +1127,9 @@ func (s *Server) runCommand(ctx context.Context, p wire.PublishRequest, upload *
 		// commit and the separate pending-flag clear.
 		if send.RecordPending && (send.Recorded || (result.Delivered && send.NotRecordable)) {
 			err := s.update(ctx, func(l *ledger.Ledger) error {
-				l.Sends[p.IdempotencyKey].RecordPending = false
+				v := l.Sends[p.IdempotencyKey]
+				v.RecordPending = false
+				settleText(v, p.Text)
 				return nil
 			})
 			return result, err
@@ -987,8 +1139,8 @@ func (s *Server) runCommand(ctx context.Context, p wire.PublishRequest, upload *
 		if (automatic && !send.RecordPending) || send.Recorded || (result.Delivered && send.NotRecordable && send.RecordingFailureKind == "") {
 			return result, nil
 		}
-		if send.Request != nil {
-			p = *send.Request
+		if p, err = savedRequest(send, p); err != nil {
+			return refuseText(result, err)
 		}
 	}
 	if !result.Delivered {
@@ -1018,8 +1170,8 @@ func (s *Server) runCommand(ctx context.Context, p wire.PublishRequest, upload *
 		}
 		send = l.Sends[p.IdempotencyKey]
 		result = commandOutcome(send)
-		if send.Request != nil {
-			p = *send.Request
+		if p, err = savedRequest(send, p); err != nil {
+			return refuseText(result, err)
 		}
 	}
 	s.logOutcome("command_prepare", p, wire.PublishReceipt{Delivered: true}, nil)
@@ -1036,9 +1188,14 @@ func (s *Server) runCommand(ctx context.Context, p wire.PublishRequest, upload *
 		result.MessageID = r.MessageID
 		result.FailureKind = r.FailureKind
 		result.RetryAfter = r.RetryAfter
+		if r.Delivered {
+			clearGoogleFields(&result)
+		} else {
+			applyGoogleMetadata(&result, r.Metadata)
+		}
 		if e != nil || !r.Delivered {
 			if e != nil {
-				result.Reason = e.Error()
+				result.Reason = refusalReason(r.Metadata, safeErrorReason(e))
 			}
 			if retryAutomatically(automatic, r) {
 				return result, e
@@ -1047,12 +1204,14 @@ func (s *Server) runCommand(ctx context.Context, p wire.PublishRequest, upload *
 		}
 	}
 	_, g := s.clients()
+	var outReceiptMeta map[string]string
 	if g == nil {
 		err = errors.New("gc client is initializing")
 	} else {
 		var out wire.OutboundResult
 		out, err = g.Outbound(ctx, wire.OutboundRequest{SessionID: p.SessionID, Conversation: p.Conversation, Text: p.Text, ReplyToMessageID: p.ReplyToMessageID, IdempotencyKey: p.IdempotencyKey})
 		if err == nil {
+			outReceiptMeta = out.Receipt.Metadata
 			// Direct uploads are already delivered, even when gc's recording
 			// callback cannot retrieve their receipt. Keep the durable outcome.
 			if !result.Delivered {
@@ -1061,6 +1220,11 @@ func (s *Server) runCommand(ctx context.Context, p wire.PublishRequest, upload *
 				result.MessageID = out.Receipt.MessageID
 				result.FailureKind = out.Receipt.FailureKind
 				result.RetryAfter = out.Receipt.RetryAfter
+				if out.Receipt.Delivered {
+					clearGoogleFields(&result)
+				} else {
+					applyGoogleMetadata(&result, out.Receipt.Metadata)
+				}
 			}
 			result.Recorded = out.TranscriptEntry != nil
 		}
@@ -1071,7 +1235,7 @@ func (s *Server) runCommand(ctx context.Context, p wire.PublishRequest, upload *
 		} else {
 			// A 200 result can carry a failed callback even when that callback
 			// never reached this process. Account for every failed attempt.
-			s.logOutcome("gc_outbound", p, wire.PublishReceipt{Delivered: result.Delivered, MessageID: result.MessageID, FailureKind: result.FailureKind}, nil)
+			s.logOutcome("gc_outbound", p, wire.PublishReceipt{Delivered: result.Delivered, MessageID: result.MessageID, FailureKind: result.FailureKind, Metadata: outReceiptMeta}, nil)
 		}
 	}
 	if gcclient.IsNoBinding(err) {
@@ -1091,10 +1255,12 @@ func (s *Server) runCommand(ctx context.Context, p wire.PublishRequest, upload *
 				result.Delivered = true
 				result.MessageID = r.MessageID
 				result.FailureKind, result.RetryAfter = "", 0
+				clearGoogleFields(&result)
 			}
 			if !result.Delivered {
 				r := s.failure(p, err)
 				result.FailureKind, result.RetryAfter = r.FailureKind, r.RetryAfter
+				applyGoogleMetadata(&result, r.Metadata)
 				if !retryAutomatically(automatic, r) {
 					v.Receipt, v.RecordPending, v.RecordingReason = &r, false, result.Reason
 				}
@@ -1111,6 +1277,7 @@ func (s *Server) runCommand(ctx context.Context, p wire.PublishRequest, upload *
 				v.RecordingReason = result.Reason
 				v.RecordingFailureKind = result.FailureKind
 			}
+			settleText(v, p.Text)
 			return nil
 		})
 		return result, errors.Join(err, settleErr)
@@ -1124,6 +1291,7 @@ func (s *Server) runCommand(ctx context.Context, p wire.PublishRequest, upload *
 			receiptAddress(&result, r.Metadata)
 			result.Delivered, result.MessageID = true, r.MessageID
 			result.FailureKind, result.RetryAfter = "", 0
+			clearGoogleFields(&result)
 		}
 		result.Recorded = result.Recorded || v.Recorded
 		result.Reason = ""
@@ -1131,7 +1299,7 @@ func (s *Server) runCommand(ctx context.Context, p wire.PublishRequest, upload *
 			if result.Delivered {
 				result.Reason = "delivered but gc did not record a transcript entry"
 			} else {
-				result.Reason = "gc did not deliver the message"
+				result.Reason = refusalReason(outReceiptMeta, "gc did not deliver the message")
 			}
 		}
 		if retryAutomatically(automatic, wire.PublishReceipt{Delivered: result.Delivered, FailureKind: result.FailureKind}) {
@@ -1145,8 +1313,9 @@ func (s *Server) runCommand(ctx context.Context, p wire.PublishRequest, upload *
 		v.RecordingFailureKind = ""
 		v.RecordingReason = result.Reason
 		if !result.Delivered {
-			v.Receipt = &wire.PublishReceipt{Conversation: p.Conversation, FailureKind: result.FailureKind, RetryAfter: result.RetryAfter}
+			v.Receipt = &wire.PublishReceipt{Conversation: p.Conversation, FailureKind: result.FailureKind, RetryAfter: result.RetryAfter, Metadata: googleMetadataFromCommand(result)}
 		}
+		settleText(v, p.Text)
 		return nil
 	})
 	if err != nil {
@@ -1159,7 +1328,8 @@ func (s *Server) runCommand(ctx context.Context, p wire.PublishRequest, upload *
 // including cancellation just after prepare saved the intent.
 func (s *Server) failPreparedCommand(ctx context.Context, p wire.PublishRequest, cause error, automatic bool) (CommandResult, error) {
 	receipt := s.failure(p, cause)
-	result := CommandResult{Key: p.IdempotencyKey, Reason: cause.Error(), FailureKind: receipt.FailureKind, RetryAfter: receipt.RetryAfter}
+	result := CommandResult{Key: p.IdempotencyKey, Reason: safeErrorReason(cause), FailureKind: receipt.FailureKind, RetryAfter: receipt.RetryAfter}
+	applyGoogleMetadata(&result, receipt.Metadata)
 	s.logOutcome("command_prepare", p, receipt, cause)
 	err := s.settle(ctx, func(l *ledger.Ledger) error {
 		v := l.Sends[p.IdempotencyKey]
@@ -1174,6 +1344,7 @@ func (s *Server) failPreparedCommand(ctx context.Context, p wire.PublishRequest,
 		v.Receipt = &receipt
 		v.RecordPending = false
 		v.RecordingReason = result.Reason
+		settleText(v, p.Text)
 		return nil
 	})
 	return result, errors.Join(cause, err)
@@ -1190,6 +1361,7 @@ func (s *Server) stopRetry(ctx context.Context, p wire.PublishRequest, receipt w
 			v.RecordPending = false
 		}
 		v.RecordingReason = reason
+		settleText(v, p.Text)
 		return nil
 	})
 }
@@ -1214,6 +1386,7 @@ func (s *Server) direct(ctx context.Context, p wire.PublishRequest, upload *ledg
 		v.RecordingFailureKind = ""
 		v.RecordPending = v.Receipt == nil || !v.Receipt.Delivered
 		v.RecordingReason = reason
+		settleText(v, p.Text)
 		return nil
 	}); err != nil {
 		result.Reason = err.Error()
@@ -1221,6 +1394,7 @@ func (s *Server) direct(ctx context.Context, p wire.PublishRequest, upload *ledg
 	}
 	if result.Delivered {
 		result.FailureKind, result.RetryAfter = "", 0
+		clearGoogleFields(&result)
 		return result, nil
 	}
 	r, err := s.publish(ctx, p, upload)
@@ -1229,8 +1403,13 @@ func (s *Server) direct(ctx context.Context, p wire.PublishRequest, upload *ledg
 	result.MessageID = r.MessageID
 	result.FailureKind = r.FailureKind
 	result.RetryAfter = r.RetryAfter
+	if r.Delivered {
+		clearGoogleFields(&result)
+	} else {
+		applyGoogleMetadata(&result, r.Metadata)
+	}
 	if err != nil {
-		result.Reason = err.Error()
+		result.Reason = refusalReason(r.Metadata, safeErrorReason(err))
 	}
 	if !retryAutomatically(automatic, r) {
 		err = errors.Join(err, s.stopRetry(ctx, p, r, result.Reason))
@@ -1284,7 +1463,7 @@ func Registration(cfg *config.Config, base string) (wire.Registration, error) {
 	if cfg == nil || err != nil || u.Host == "" || (u.Scheme != "http" && u.Scheme != "https") {
 		return wire.Registration{}, errors.New("registrar: absolute gc callback URL required")
 	}
-	return wire.Registration{Provider: "gchat", AccountID: cfg.Identity().Name, CallbackURL: base, Capabilities: wire.Capabilities{SupportsAttachments: true, MaxMessageLength: 32000}, ReplyInstructions: "gc gchat reply-current --to {message_ts} --body-file <path>"}, nil
+	return wire.Registration{Provider: "gchat", AccountID: cfg.Identity().Name, CallbackURL: base, Capabilities: wire.Capabilities{SupportsAttachments: true, MaxMessageLength: 32000}, ReplyInstructions: cfg.Hint("gc gchat reply-current --to {message_ts} --body-file <path>")}, nil
 }
 
 // Register retries with bounded backoff until successful or canceled. The base
@@ -1425,7 +1604,7 @@ func (s *Server) react(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	if err != nil {
-		problem(w, 502, err)
+		s.reactProblem(r.Context(), w, v.Message, v.Remove, err)
 		return
 	}
 	if !v.Remove {
@@ -1440,6 +1619,41 @@ func (s *Server) react(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	respond(w, 200, map[string]any{"name": name, "removed": v.Remove})
+}
+
+type reactionProblem struct {
+	Error            string `json:"error"`
+	FailureKind      string `json:"failure_kind,omitempty"`
+	RetryAfter       int64  `json:"retry_after,omitempty"`
+	GoogleHTTPStatus int    `json:"google_http_status,omitempty"`
+	GoogleStatus     string `json:"google_status,omitempty"`
+	GoogleReason     string `json:"google_reason,omitempty"`
+}
+
+func (s *Server) reactProblem(ctx context.Context, w http.ResponseWriter, message string, remove bool, err error) {
+	space, _, _ := strings.Cut(message, "/messages/")
+	if !validSpace(space) {
+		space = ""
+	}
+	kind, delay := chat.Classify(err)
+	resp := reactionProblem{
+		Error:       safeErrorReason(err),
+		FailureKind: kind,
+		RetryAfter:  int64(delay),
+	}
+	if s.refusedForAccept(ctx, space, err) {
+		resp.Error = acceptText
+	}
+	attrs := []any{"operation", "react", "space", space, "remove", remove, "cause_kind", kind, "failure_kind", kind}
+	if ge, ok := chat.ExtractGoogleError(err); ok {
+		resp.GoogleHTTPStatus = ge.HTTPStatus
+		resp.GoogleStatus = ge.Status
+		resp.GoogleReason = ge.Reason
+		attrs = append(attrs, "http_status", ge.HTTPStatus)
+		attrs = appendGoogleLogAttrs(attrs, ge)
+	}
+	s.opts.Logger.Warn("react failed", attrs...)
+	respond(w, 502, resp)
 }
 
 func (s *Server) read(w http.ResponseWriter, r *http.Request) {
@@ -1760,9 +1974,14 @@ func (s *Server) status(w http.ResponseWriter, r *http.Request) {
 		RaisedEnd   time.Time `json:"raised_end,omitzero"`
 		Fragment    bool      `json:"fragment,omitempty"`
 		Members     int       `json:"members,omitempty"`
+		QueuedAt    time.Time `json:"queued_at,omitzero"`
+		// UnansweredAt is when gc first gave no clear answer to a POST.
+		UnansweredAt time.Time `json:"unanswered_at,omitzero"`
+		RaisedTo     string    `json:"raised_to,omitempty"`
+		Repeat       bool      `json:"repeat,omitempty"`
 	}
 	deliveries := make([]delivery, 0)
-	inFlight, stuck, held := 0, 0, 0
+	inFlight, stuck, held, queued, unanswered := 0, 0, 0, 0, 0
 	now := time.Now()
 	for _, change := range l.Changes {
 		if change.Status == "intent" && !change.HeldUntil.IsZero() {
@@ -1781,6 +2000,14 @@ func (s *Server) status(w http.ResponseWriter, r *http.Request) {
 		row := delivery{ID: change.ID, Status: change.Status, Reason: change.Reason, ReceiptID: change.ReceiptID, Created: change.Created,
 			Cause: change.Cause, Attempts: change.Attempts, NextAttempt: change.NextAttempt, Raised: change.Raised, RaisedEnd: change.RaisedEnd, Fragment: change.Fragment}
 		row.Members = len(change.Members)
+		row.QueuedAt, row.RaisedTo, row.Repeat = change.QueuedAt, change.RaisedTo, change.RepeatOf != ""
+		row.UnansweredAt = change.UnansweredAt
+		if inbound.IsQueued(change) {
+			queued++
+		}
+		if inbound.IsUnanswered(change) {
+			unanswered++
+		}
 		if !change.Created.IsZero() {
 			age := max(now.Sub(change.Created), 0)
 			seconds := int64(age / time.Second)
@@ -1799,7 +2026,8 @@ func (s *Server) status(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	status := map[string]any{"health": s.Health(), "subscription": l.Subscription, "spaces": spaces, "backlog": backlog, "counters": l.Counters, "unresolved": len(l.Unresolved), "unrecorded": pending, "quarantine": len(l.Quarantine), "last_event_time": lastEvent}
-	status["pending"], status["deliveries"], status["stuck"] = inFlight, deliveries, stuck
+	status["pending"], status["deliveries"], status["stuck"], status["queued"] = inFlight, deliveries, stuck, queued
+	status["unanswered"] = unanswered
 	status["jev_api_key"] = "not set"
 	s.mu.RLock()
 	if s.cfg.Acknowledgement.Key != "" {
@@ -1864,6 +2092,8 @@ func (s *Server) resolve(w http.ResponseWriter, r *http.Request) {
 			// The fragment mark bounds the POSTs of one life too.
 			c.Raised, c.RaisedEnd = time.Time{}, time.Time{}
 			c.NextAttempt, c.Posted, c.Cause, c.Fragment = time.Time{}, time.Time{}, "", false
+			c.QueuedAt, c.QueuedFor, c.RepeatOf, c.RaisedTo = time.Time{}, nil, "", ""
+			c.UnansweredAt = time.Time{}
 		} else {
 			c.Status = "committed"
 			c.Reason = "operator accepted"
@@ -1901,7 +2131,7 @@ func (s *Server) resolve(w http.ResponseWriter, r *http.Request) {
 			s.ObserveGCError(err)
 			// The replay is already durable. Report its state even if this
 			// pass could not finish (possibly on another message).
-			result["pass_error"] = "delivery pass could not complete; check gc gchat status"
+			result["pass_error"] = s.hint("delivery pass could not complete; check gc gchat status")
 		}
 		// As with settle, allow a short local-only read after the delivery
 		// budget expires. This never permits another POST or an unbounded wait.
@@ -1912,7 +2142,8 @@ func (s *Server) resolve(w http.ResponseWriter, r *http.Request) {
 			problem(w, 500, err)
 			return
 		}
-		result["status"], result["reason"] = inbound.ReplayResult(l.Changes[v.ID])
+		status, reason := inbound.ReplayResult(l.Changes[v.ID])
+		result["status"], result["reason"] = status, s.hint(reason)
 	}
 	respond(w, 200, result)
 }
@@ -2012,5 +2243,5 @@ func (s *Server) state(w http.ResponseWriter, r *http.Request) {
 	if v.Action == "reset" {
 		reason = "state reset; messages written before the reset history bound will not be delivered (gc gchat read still reads them); use state restore to keep them"
 	}
-	respond(w, 200, map[string]string{"state": s.Health().State, "reason": reason})
+	respond(w, 200, map[string]string{"state": s.Health().State, "reason": s.hint(reason)})
 }

@@ -11,15 +11,23 @@ teams_init() {
     teams_api=${GC_API_BASE_URL:-http://127.0.0.1:8372}
     teams_service_url=${teams_api%/}/v0/city/$(teams_uri "$GC_CITY_NAME")/svc/teams
 }
-teams_get() {
+teams_http() {
     # Keep the server's explanation on errors and never follow a redirect.
-    teams_response=$(curl -sS --connect-timeout 5 --max-time 15 -w '\n%{http_code}' "$1") || return $?
+    teams_response=$(curl -sS --connect-timeout 5 -w '\n%{http_code}' "$@") || return $?
     teams_newline='
 '
     teams_code=${teams_response##*"$teams_newline"}
     teams_body=${teams_response%"$teams_newline"*}
     case $teams_code in
         2??) printf '%s\n' "$teams_body" ;;
+        404)
+            # A command newer than the running adapter has no route there.
+            [ -z "${teams_newer_command:-}" ] || {
+                printf '%s\n' "gc teams: HTTP 404: $teams_body: the running gc-teams-adapter may be older than this pack" >&2
+                exit 4
+            }
+            teams_die "HTTP 404: $teams_body" ;;
         *) teams_die "HTTP $teams_code: $teams_body" ;;
     esac
 }
+teams_get() { teams_http --max-time 15 "$1"; }

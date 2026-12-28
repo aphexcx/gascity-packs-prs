@@ -562,7 +562,7 @@ Two related core behaviors complete the picture:
 ## Worker close provenance
 
 Workers require Beads **1.3.1+** and the Gas City pack at city scope, directly
-or through a derived pack. Before any normal close (shipped, no-op, blocked,
+or through a derived pack. Before any normal close (shipped, ran, no-op, blocked,
 or abandoned), discover `PROVENANCE_PACK_ALIAS` using direct `/gascity` rows
 from `gc import list`, then the nested `gc` binding used by bmad, superpowers,
 gstack, compound-engineering, and profiler. Transitive imports may have no row
@@ -632,12 +632,38 @@ Reviews are a JSON array, one object per known round/record:
 }]
 ```
 
-Use `gate` or `read` for those records. Preserve the exact verdict; each record
-names its reviewed full SHA and an immutable evidence path or URL. Earlier
-rounds can name earlier commits. A worker cannot record the mayor's future
+Use `gate` or `read` for those records. Preserve the exact verdict and an
+immutable evidence path or URL. The reviewed `sha` is a full Git commit
+(40 lowercase hex digits) or the SHA-256 digest of the reviewed file or
+stage's `SHA256SUMS` manifest (64 lowercase hex digits). Earlier rounds can
+name earlier revisions. A worker cannot record the mayor's future
 gate/read: those columns remain `unknown` until real records are appended.
 Omit unavailable optional flags (empty PR/evidence values are also accepted).
 Use `--outcome no-op`, `blocked`, or `abandoned` without manufacturing a SHA.
+
+Use `--outcome ran` for a completed run. Its report can serve as evidence.
+The lane supplies the outcome and commit SHA, and the recorder checks their
+form without verifying that a run happened or a commit exists.
+For `ran`, `staged` or `shipped`, record a file with
+`--artifact PATH --sha256 HEX` in place of `--commit`. Pass the absolute
+path to a regular file and its SHA-256 digest in lowercase hex. For a staged
+directory, pass the path to `SHA256SUMS` and hash the manifest itself.
+When recording `SHA256SUMS`, the recorder verifies each listed file in the
+folder against its digest, and the summary reads only the stored records.
+List at least one file, one per line, with 64 lowercase hex digits, two spaces
+or a space and a star, and a unique relative path without `..` components.
+Each path must resolve to a regular file inside the folder.
+If the artifact is in a Git work tree, Git must ignore it. The recorder
+writes the verified artifact path to `gc.work_commit`.
+
+The summary shows the outcome, path and digest prefix. For staged and ran
+artifacts, only reviews sealed with the recorded digest count. For shipped
+artifacts, Git SHA reviews in the same PR scope also count. Distinct qualifying
+SHAs appear as `conflicting` so a matching seal cannot hide a Git verdict.
+With neither a commit nor an artifact, the summary shows a sealed review in
+`--reviews` as the lane's statement because no deliverable on the record
+carries that digest.
+
 `--outcome staged` records finished work handed back open for a read: it is
 not a closing word, so the role gives the bead back instead of closing it
 (unless the bead's own contract says close), and a later `shipped` record on
@@ -659,10 +685,11 @@ The payload schema is `gc.worker-close.v1`:
 | Fact | kind / ref_kind | Reference | Payload fields beyond schema/fact |
 | --- | --- | --- | --- |
 | commit | commit / git-sha | full 40-digit lowercase SHA | sha |
+| artifact | used / transcript | SHA-256 digest | path, sha256 |
 | PR | handoff / pr | canonical GitHub PR URL | number, url |
-| review | used / transcript | record path or URL | stage, round, verdict, sha |
+| review | used / transcript | record path or URL | stage, round, verdict, sha, pr |
 | evidence | used / transcript | absolute evidence directory | none |
-| outcome | handoff / work-id | worker-close:OUTCOME | outcome, sha, pr, previous (prior outcome event id) |
+| outcome | handoff / work-id | worker-close:OUTCOME | outcome, pr, previous (prior outcome event id), optional sha or path and sha256 |
 
 The source starts with `gc-worker-close/v1/` and ends with the URL-safe base64
 SHA-256 of the canonical payload (62 characters total, within Beads' 64-character

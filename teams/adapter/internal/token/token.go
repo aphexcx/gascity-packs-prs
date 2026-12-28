@@ -30,6 +30,8 @@ const (
 // ErrNeedsSignIn is returned while the key holder refuses permanently.
 var ErrNeedsSignIn = errors.New("the Teams sign-in is needed again")
 
+var errAccountUnknown = errors.New("cannot verify the Teams sign-in account")
+
 // Minter is the key holder, as the Source uses it.
 type Minter interface {
 	Token(ctx context.Context, scopes []string) (keyholder.Token, error)
@@ -66,6 +68,7 @@ type Status struct {
 
 // Account is the key holder's account of the sign-in, from GET /v1/info.
 type Account struct {
+	SubjectID   string `json:"-"` // Graph's user id for outbound delivery
 	Subject     string `json:"subject,omitempty"`
 	ClientID    string `json:"client_id,omitempty"`
 	Tenant      string `json:"tenant,omitempty"`
@@ -79,10 +82,14 @@ type Source struct {
 	opts Options
 	gate chan struct{}
 
-	mu       sync.Mutex
-	tok      keyholder.Token
-	servedAt time.Time
-	status   Status
+	mu        sync.Mutex
+	tok       keyholder.Token
+	servedAt  time.Time
+	status    Status
+	graphID   string                               // last verified /me in this sign-in, even if /info omits the ID
+	recheck   func(context.Context, string) string // non-nil while Graph disputes the sign-in
+	signIn    context.Context
+	endSignIn context.CancelCauseFunc
 }
 
 // New returns a Source in initializing; Run or Token asks the key holder.
@@ -105,7 +112,8 @@ func New(m Minter, opts Options) *Source {
 	if opts.Log == nil {
 		opts.Log = slog.Default()
 	}
-	return &Source{m: m, opts: opts, gate: make(chan struct{}, 1),
+	signIn, end := context.WithCancelCause(context.Background())
+	return &Source{m: m, opts: opts, gate: make(chan struct{}, 1), signIn: signIn, endSignIn: end,
 		status: Status{State: Initializing, Reason: "asking the key holder for a token", Since: opts.Now().UTC()}}
 }
 
@@ -114,6 +122,14 @@ func (s *Source) Status() Status {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return s.status
+}
+
+// SignIn gives a send the lifetime of the current sign-in. A refusal cancels
+// it before any account lookup or notice. Recovery cannot revive old work.
+func (s *Source) SignIn() context.Context {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.signIn
 }
 
 // renewAt is when the current token is asked for again: Margin before it
@@ -191,20 +207,46 @@ func (s *Source) renew(ctx context.Context) (string, error) {
 	return s.failed(err)
 }
 
-// learn refreshes the account from the key holder's GET /v1/info, best
-// effort: the key holder answered a moment ago, and status shows which app
-// and tenant the box signs in through even before the first sign-in.
-func (s *Source) learn(ctx context.Context) {
+// learn reads the account without publishing it ahead of the token. A key
+// holder may omit IDs, but losing a previously reported ID is ambiguous.
+func (s *Source) learn(ctx context.Context, minted bool) (Account, error) {
 	infoCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	info, err := s.m.Info(infoCtx)
 	cancel()
 	if err != nil {
-		return
+		return Account{}, errAccountUnknown
 	}
+	if minted && ((info.SignedIn != nil && !*info.SignedIn) || (info.SubjectID == "" && s.Status().SubjectID != "")) {
+		return Account{}, errAccountUnknown
+	}
+	return Account{SubjectID: info.SubjectID, Subject: info.Subject, ClientID: info.ClientID, Tenant: info.Tenant,
+		LapsedAt: info.LapsedAt, LapsedError: info.LapsedError}, nil
+}
+
+// VerifyAccount binds Graph's /me answer to the exact token it saw. A
+// delayed answer for a retired token must not cancel a newer sign-in.
+func (s *Source) VerifyAccount(ctx context.Context, tok string, lookup func(context.Context, string) string) string {
+	id := lookup(ctx, tok)
 	s.mu.Lock()
-	s.status.Account = Account{Subject: info.Subject, ClientID: info.ClientID, Tenant: info.Tenant,
-		LapsedAt: info.LapsedAt, LapsedError: info.LapsedError}
-	s.mu.Unlock()
+	defer s.mu.Unlock()
+	if id == "" || s.status.State != Ready || tok != s.tok.AccessToken || !s.usable() {
+		return ""
+	}
+	if (s.status.SubjectID != "" && s.status.SubjectID != id) || (s.graphID != "" && s.graphID != id) {
+		s.recheck = lookup
+		s.stopAccount(errors.New("the Teams account changed"))
+		return ""
+	}
+	s.graphID = id
+	return id
+}
+
+// stopAccount runs under mu. Even a still-usable old token is unsafe when
+// the account cannot be established. Never revive work from this sign-in.
+func (s *Source) stopAccount(err error) {
+	s.endSignIn(err)
+	s.tok = keyholder.Token{}
+	s.status = Status{State: Initializing, Reason: err.Error() + "; retrying", Since: s.opts.Now().UTC(), Account: s.status.Account}
 }
 
 // served installs a new token. The account is learned and the outage ended
@@ -212,7 +254,22 @@ func (s *Source) learn(ctx context.Context) {
 // A token that has expired by then, served expired or run out during the
 // account lookup, is refused: it changes nothing and the caller fails.
 func (s *Source) served(ctx context.Context, tok keyholder.Token) error {
-	s.learn(ctx)
+	account, err := s.learn(ctx, true)
+	if err != nil {
+		return err
+	}
+	// Once /info and /me disagree, another /info alone cannot resolve
+	// the conflict. Check the replacement token before reporting ready.
+	s.mu.Lock()
+	recheck := s.recheck
+	s.mu.Unlock()
+	var verified string
+	if recheck != nil {
+		verified = recheck(ctx, tok.AccessToken)
+		if verified == "" || (account.SubjectID != "" && verified != account.SubjectID) {
+			return errAccountUnknown
+		}
+	}
 	if !s.opts.Now().Before(tok.ExpiresAt) {
 		return fmt.Errorf("the key holder served a token that expired at %s", tok.ExpiresAt.UTC().Format(time.RFC3339))
 	}
@@ -220,10 +277,23 @@ func (s *Source) served(ctx context.Context, tok keyholder.Token) error {
 		s.opts.Recovered()
 	}
 	s.mu.Lock()
+	if s.recheck != nil && recheck == nil {
+		// A lookup disputed the outgoing token during this renewal.
+		s.mu.Unlock()
+		return errAccountUnknown
+	}
 	was := s.status
+	if id := account.SubjectID; id != "" && ((was.SubjectID != "" && was.SubjectID != id) || (s.graphID != "" && s.graphID != id)) {
+		s.endSignIn(errors.New("the Teams account changed"))
+	}
 	s.tok, s.servedAt = tok, s.opts.Now()
+	if s.signIn.Err() != nil {
+		s.signIn, s.endSignIn = context.WithCancelCause(context.Background())
+		s.graphID = verified
+		s.recheck = nil
+	}
 	next := Status{State: Ready, Reason: "the key holder serves Graph tokens", Since: was.Since,
-		ExpiresAt: tok.ExpiresAt.UTC(), Account: was.Account}
+		ExpiresAt: tok.ExpiresAt.UTC(), Account: account}
 	if was.State != Ready {
 		next.Since = s.opts.Now().UTC()
 	}
@@ -241,11 +311,16 @@ func (s *Source) refused(ctx context.Context, code string) {
 	s.tok = keyholder.Token{}
 	s.status = Status{State: NeedsSignIn, Refusal: code, Since: was.Since, Account: was.Account,
 		Reason: fmt.Sprintf("the key holder refused the sign-in (%s): %s; asking again every %s", code, keyholder.Explain(code), s.opts.Retry)}
+	s.endSignIn(fmt.Errorf("%s: %s", NeedsSignIn, s.status.Reason))
 	if was.State != NeedsSignIn {
 		s.status.Since = s.opts.Now().UTC()
 	}
 	s.mu.Unlock()
-	s.learn(ctx)
+	if account, err := s.learn(ctx, false); err == nil {
+		s.mu.Lock()
+		s.status.Account = account
+		s.mu.Unlock()
+	}
 	if was.State != NeedsSignIn {
 		s.opts.Log.Warn("teams sign-in refused", "operation", "token", "code", code)
 	}
@@ -261,6 +336,9 @@ func (s *Source) failed(err error) (string, error) {
 	case s.status.State == NeedsSignIn:
 		// The refusal stands until the key holder serves a token again.
 		return "", fmt.Errorf("%w: %w", ErrNeedsSignIn, err)
+	case errors.Is(err, errAccountUnknown):
+		s.stopAccount(err)
+		return "", err
 	case s.usable():
 		s.status.Reason = "renewing the token failed; retrying: " + err.Error()
 		return s.tok.AccessToken, nil
@@ -286,6 +364,10 @@ func (s *Source) Run(ctx context.Context) {
 		}
 		s.mu.Lock()
 		state, fresh, renewAt := s.status.State, s.fresh(), s.renewAt()
+		var changed <-chan struct{}
+		if state == Ready {
+			changed = s.signIn.Done()
+		}
 		s.mu.Unlock()
 		var wait time.Duration
 		switch {
@@ -301,6 +383,15 @@ func (s *Source) Run(ctx context.Context) {
 		case <-ctx.Done():
 			t.Stop()
 			return
+		case <-changed:
+			// A Graph mismatch can invalidate a freshly minted token.
+			// Don't sleep until its original renewal time.
+			t.Stop()
+			select {
+			case <-ctx.Done():
+				return
+			case <-time.After(s.opts.MinBackoff):
+			}
 		case <-t.C:
 		}
 	}

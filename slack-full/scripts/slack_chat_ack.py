@@ -3,6 +3,7 @@
 
 - ``gc slack ack --delivery-id <id>`` -> POST /internal/inbound/ack
 - ``gc slack drain-unacked``          -> POST /internal/inbound/session-start
+- ``gc slack context-reset``          -> POST /internal/session/context-reset
 
 ``drain-unacked`` is wired into ``SessionStart`` hooks and obeys N1:
 it enforces a strict wall-clock hard bound (default 2.0s) and ALWAYS fails open
@@ -27,6 +28,7 @@ from typing import Any
 import slack_intake_common as common
 
 DEFAULT_DRAIN_TIMEOUT_SECONDS = 2.0
+DEFAULT_CONTEXT_RESET_TIMEOUT_SECONDS = 2.0
 DEFAULT_ACK_TIMEOUT_SECONDS = 5.0
 
 
@@ -219,6 +221,74 @@ def _cmd_drain_unacked(argv: list[str]) -> int:
     return 0
 
 
+def _cmd_context_reset(argv: list[str]) -> int:
+    """Fail-open SessionStart hook entrypoint for a compaction or /clear.
+
+    The provider replaced the session's context under the same gc session, so
+    the adapter drops what it recorded as delivered to that session and its
+    next reminder in each thread quotes the thread whole once. The hook line
+    calls it with no arguments; it is bounded and always exits 0, like
+    drain-unacked, so session start never stalls.
+    """
+    default_timeout = DEFAULT_CONTEXT_RESET_TIMEOUT_SECONDS
+    if raw_env := os.environ.get("SLACK_CONTEXT_RESET_TIMEOUT", "").strip():
+        try:
+            v = float(raw_env)
+            if v > 0:
+                default_timeout = v
+        except ValueError:
+            pass
+
+    parser = argparse.ArgumentParser(prog="gc slack context-reset")
+    parser.add_argument("--session", default="", help="Target session ID (default: $GC_SESSION_ID)")
+    parser.add_argument("--timeout", type=float, default=default_timeout, help="Hard wall-clock bound in seconds")
+    parser.add_argument("--json", dest="as_json", action="store_true", help="Emit JSON output")
+    try:
+        args = parser.parse_args(argv)
+    except SystemExit:
+        msg = "slack context-reset: fail-open (invalid arguments); the next reminder may count lines as delivered"
+        print(json.dumps({"ok": False, "fail_open": True, "reason": "invalid arguments"}) if "--json" in argv else msg)
+        return 0
+
+    bound = args.timeout if args.timeout and args.timeout > 0 else DEFAULT_CONTEXT_RESET_TIMEOUT_SECONDS
+    session_id = _resolve_session(args.session)
+
+    def _fail_open(reason: str) -> int:
+        clean = " ".join(str(reason).splitlines()).strip() or "unavailable"
+        if args.as_json:
+            print(json.dumps({"ok": False, "fail_open": True, "reason": clean, "bound_seconds": bound}))
+        else:
+            print(f"slack context-reset: fail-open ({clean}); the next reminder may count lines as delivered")
+        return 0
+
+    if not session_id:
+        return _fail_open("missing session_id")
+
+    try:
+        status, data = _post_json_bounded("/internal/session/context-reset", {"session_id": session_id}, bound)
+    except _HardDeadlineExceeded as exc:
+        return _fail_open(f"timeout {exc}")
+    except Exception as exc:  # noqa: BLE001 — fail open on any hook error (N1)
+        return _fail_open(str(exc))
+
+    if status != 200 or not data.get("ok"):
+        err = data.get("error") or f"HTTP {status}"
+        return _fail_open(f"refused ({err})")
+
+    def _count(key: str) -> int:
+        try:
+            return int(data.get(key) or 0)
+        except (TypeError, ValueError, OverflowError):
+            return 0
+
+    dropped, channel = _count("company"), _count("channel")
+    if args.as_json:
+        print(json.dumps({"ok": True, "session_id": session_id, "company": dropped, "channel": channel}))
+    else:
+        print(f"slack context-reset: ok session={session_id} company={dropped} channel={channel}")
+    return 0
+
+
 def _cmd_ack(argv: list[str]) -> int:
     parser = argparse.ArgumentParser(prog="gc slack ack")
     parser.add_argument("--delivery-id", required=True, help="Delivery ID from [acked-delivery:<id>]")
@@ -259,11 +329,13 @@ def _cmd_ack(argv: list[str]) -> int:
 
 def main(argv: list[str]) -> int:
     if not argv:
-        print("usage: slack_chat_ack.py <ack|drain-unacked> [args...]", file=sys.stderr)
+        print("usage: slack_chat_ack.py <ack|drain-unacked|context-reset> [args...]", file=sys.stderr)
         return 2
     sub, rest = argv[0], argv[1:]
     if sub == "drain-unacked":
         return _cmd_drain_unacked(rest)
+    if sub == "context-reset":
+        return _cmd_context_reset(rest)
     if sub == "ack":
         return _cmd_ack(rest)
     print(f"unknown subcommand: {sub}", file=sys.stderr)

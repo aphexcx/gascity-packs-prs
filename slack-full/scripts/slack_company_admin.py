@@ -13,14 +13,8 @@ listener:
     (``POST /internal/company/redrive``), reusing the recorded idempotency
     keys — never reposting to Slack.
 
-The receipt store has exactly one writer (Go, generation-CAS), so these verbs
-are thin clients: they never rewrite receipts. The internal listener is a UDS
-(``GC_SERVICE_SOCKET``, primary in gc's proxy_process mode — ``LISTEN_INTERNAL``
-is ignored when it is set) or a loopback TCP address. A base-URL string cannot
-express the UDS case, so the client is a connection factory:
-:func:`internal_connection` returns an :class:`http.client.HTTPConnection`
-subclass that dials ``GC_SERVICE_SOCKET`` when set, else TCP to
-``LISTEN_INTERNAL`` (default ``127.0.0.1:8766``). ``GC_SERVICE_SOCKET`` wins.
+The Go adapter owns the receipt store. Commands use the private city service
+proxy unless an explicit adapter socket or listener selects a direct connection.
 """
 
 from __future__ import annotations
@@ -32,6 +26,7 @@ import os
 import socket
 import sys
 import time
+import urllib.parse
 from typing import Any
 
 import slack_company_outbound as outbound
@@ -51,6 +46,10 @@ class AdminError(RuntimeError):
     """Raised on invalid operator input or an unrecoverable admin failure."""
 
 
+class AdminConnectionError(AdminError):
+    """The adapter could not be reached. Local status is still available."""
+
+
 # --- internal listener client (UDS / TCP) ----------------------------------
 
 class _UnixHTTPConnection(http.client.HTTPConnection):
@@ -65,8 +64,8 @@ class _UnixHTTPConnection(http.client.HTTPConnection):
         sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
         if self.timeout is not None and self.timeout is not socket._GLOBAL_DEFAULT_TIMEOUT:
             sock.settimeout(self.timeout)
-        sock.connect(self._unix_socket_path)
         self.sock = sock
+        sock.connect(self._unix_socket_path)
 
 
 def internal_connection(*, timeout: float = 15.0) -> http.client.HTTPConnection:
@@ -90,21 +89,53 @@ def internal_connection(*, timeout: float = 15.0) -> http.client.HTTPConnection:
     return http.client.HTTPConnection(host or "127.0.0.1", port_num, timeout=timeout)
 
 
+def _admin_target() -> tuple[http.client.HTTPConnection, str]:
+    """Return the connection and the prefix for the adapter's internal routes."""
+    city = os.environ.get("GC_CITY_NAME", "").strip()
+    api_socket = os.environ.get("GC_API_SOCKET", "").strip()
+    base = os.environ.get("GC_API_BASE_URL", "").strip()
+    if (os.environ.get("GC_SERVICE_SOCKET", "").strip()
+            or os.environ.get("LISTEN_INTERNAL", "").strip()
+            or not (api_socket or base)):
+        return internal_connection(), ""
+    if not city:
+        raise AdminError("GC_CITY_NAME is missing. Run gc slack status from the target city.")
+    prefix = "/v0/city/" + urllib.parse.quote(city, safe="") + "/svc/slack"
+    if api_socket:
+        return _UnixHTTPConnection(api_socket, timeout=15), prefix
+    try:
+        url = urllib.parse.urlsplit(base)
+        if (url.scheme not in ("http", "https") or not url.hostname
+                or url.username is not None or url.query or url.fragment):
+            raise ValueError
+        factory = http.client.HTTPSConnection if url.scheme == "https" else http.client.HTTPConnection
+        return factory(url.hostname, url.port, timeout=15), url.path.rstrip("/") + prefix
+    except ValueError as exc:
+        raise AdminError("Invalid GC_API_BASE_URL. Run gc slack status from the target city.") from exc
+
+
 def _internal_request(
     method: str, path: str, body: dict[str, Any] | None = None,
 ) -> tuple[int, Any]:
     """Issue one request to the internal listener; return (status, parsed_json)."""
-    conn = internal_connection()
+    conn, prefix = _admin_target()
     try:
         headers = {"Accept": "application/json"}
+        if prefix:
+            headers["X-GC-Request"] = "gc-slack-admin"
         payload = None
         if body is not None:
             payload = json.dumps(body).encode("utf-8")
             headers["Content-Type"] = "application/json"
-        conn.request(method, path, body=payload, headers=headers)
+        conn.request(method, prefix + path, body=payload, headers=headers)
         resp = conn.getresponse()
         status = resp.status
         raw = resp.read()
+    except (OSError, http.client.HTTPException) as exc:
+        raise AdminConnectionError(
+            f"adapter internal listener unreachable ({type(exc).__name__}). "
+            "Run gc slack status in the target city and check the Slack service before retrying."
+        ) from exc
     finally:
         conn.close()
     data: Any = None
@@ -202,13 +233,113 @@ def _collect_local_state(
     }
 
 
+# The adapter takes no mention-only line up again after a day
+# (companyMentionOnlyReplayMaxAge).
+_MENTION_ONLY_MAX_AGE_MINUTES = 24 * 60
+
+
+def _typed_line_state(target: dict[str, Any]) -> str:
+    """Where a line is that gc typed and no turn was seen to be given
+    (company_typed.go)."""
+    detail = target.get("detail")
+    if detail == "waits_for_the_next_tool_call":
+        return "waits for the session's next tool call"
+    if detail == "given_to_a_conversation_on_its_way_out":
+        return "given to a conversation on its way out"
+    if detail == "waits_in_gcs_queue":
+        return "waits in gc's own queue"
+    if not target.get("at_session"):
+        return "typed, no live session is known to have it"
+    if detail == "typed_and_the_transcript_is_silent":
+        return "typed into a live session that writes no transcript"
+    return "typed into a live session, not read yet"
+
+
+def _open_target_state(target: dict[str, Any]) -> str:
+    """What a pending target waits for. The adapter keeps it in these fields
+    (``TargetDelivery``)."""
+    if target.get("may_be_in_pane"):
+        return "may stand in the input line"
+    if target.get("typed_at"):
+        return _typed_line_state(target)
+    if target.get("posted_at"):
+        if target.get("refused_at"):
+            return "refused, looked for first"
+        if target.get("request_id") and not target.get("retry_at"):
+            return "accepted, no result yet"
+        return "nobody knows whether it landed"
+    if target.get("retry_at"):
+        if target.get("detail") == "waiting_behind_an_older_line":
+            return "waits behind an older line"
+        return "refused, tried again"
+    return "not posted yet"
+
+
+def _open_lines() -> dict[str, Any]:
+    """The lines on record that the adapter is not done with, oldest first.
+
+    Read from the receipts themselves, so that it also answers while the
+    adapter is stopped. A receipt that cannot be read is an error: an empty list
+    has to mean that nothing is open. The answer names the folder, because the
+    adapter can have been given another one than this shell.
+    """
+    folder = outbound.ingress_dir()
+    try:
+        entries = os.listdir(folder)
+        names = sorted(name for name in entries if name.endswith(".json"))
+    except OSError as exc:
+        raise AdminError(f"company-status: cannot read the receipts in {folder}: {exc.strerror}") from exc
+    now = outbound._now()
+    found: list[dict[str, Any]] = []
+    for name in names:
+        receipt = outbound._read_json(folder / name)
+        if receipt is None and not os.path.lexists(folder / name):
+            continue  # the adapter removed it meanwhile
+        received = outbound._parse_rfc3339((receipt or {}).get("received_at", ""))
+        if receipt is None or received is None:
+            raise AdminError(f"company-status: cannot read the receipt {folder / name}")
+        age = int((now - received).total_seconds() // 60)
+
+        def add(road: str, session: str, state: str) -> None:
+            found.append({"receipt": receipt.get("id", name[:-5]), "road": road,
+                          "session": session, "state": state, "age_minutes": age})
+
+        if receipt.get("status") in ("received", "routing"):
+            targets = [t for t in (receipt.get("targets") or {}).values() if t.get("status") == "pending"]
+            for target in sorted(targets, key=lambda t: t.get("session") or ""):
+                add("company", target.get("session") or "", _open_target_state(target))
+            if not receipt.get("targets"):
+                add("company", "", "no session chosen yet")
+        if age > _MENTION_ONLY_MAX_AGE_MINUTES:
+            continue
+        for entry in receipt.get("mention_only_pending") or []:
+            state = "nobody knows whether it landed"
+            if entry.get("not_there"):
+                state = "refused or waiting, tried again"
+            elif entry.get("typed_at"):
+                state = "typed, not read yet"
+            add("mention-only", entry.get("session_id") or "", state)
+        if receipt.get("mention_only_lane"):
+            add("mention-only", "", "no session chosen yet")
+    return {"folder": str(folder), "count": len(found),
+            "open": sorted(found, key=lambda line: -line["age_minutes"]),
+            "set_aside": sum(".json-" in name and name.endswith(".corrupt") for name in entries)}
+
+
 def cmd_company_status(argv: list[str]) -> int:
     parser = argparse.ArgumentParser(prog="slack company-status")
+    parser.add_argument("--open", action="store_true",
+                        help="List only the lines the adapter is not done with, without their text")
     parser.add_argument("--receipt", default="", help="Scope receipts to one receipt id")
     parser.add_argument("--origin", default="", help="<team>:<channel>:<ts>")
     parser.add_argument("--root", default="", help="<team>:<channel>:<root_ts>")
     parser.add_argument("--status", default="", help="Filter receipts by status")
     args = parser.parse_args(argv)
+    if args.open:
+        if args.receipt or args.origin or args.root or args.status:
+            parser.error("--open takes no filter: it answers for all lines of this adapter")
+        print(json.dumps(_open_lines(), indent=2))
+        return 0
 
     origin_filter = _parse_triple(args.origin, what="origin") if args.origin else None
     root_filter = _parse_triple(args.root, what="root") if args.root else None
@@ -224,7 +355,6 @@ def cmd_company_status(argv: list[str]) -> int:
         params.append(("status", args.status))
     path = "/internal/company/receipts"
     if params:
-        import urllib.parse
         path += "?" + urllib.parse.urlencode(params)
 
     receipts: list[dict[str, Any]] = []
@@ -235,16 +365,28 @@ def cmd_company_status(argv: list[str]) -> int:
             receipts = _extract_receipts(data)
         else:
             receipts_error = f"receipts endpoint returned HTTP {status}"
-    except OSError as exc:
-        receipts_error = f"adapter internal listener unreachable: {exc}"
+    except AdminConnectionError as exc:
+        receipts_error = str(exc)
 
     if args.receipt:
         receipts = [r for r in receipts if r.get("id") == args.receipt]
+
+    # Each bound seat's prompt check: a seat whose prompt lacks the slack-v0
+    # reply command gets the whole Reply command on every reminder.
+    reply_command: dict[str, Any] | None = None
+    try:
+        status, data = _internal_request("GET", "/reply-check")
+        if status == 200 and isinstance(data, dict):
+            reply_command = data.get("company") or {}
+    except AdminConnectionError:
+        pass
 
     out: dict[str, Any] = dict(local)
     out["receipts"] = receipts
     if receipts_error:
         out["receipts_error"] = receipts_error
+    if reply_command is not None:
+        out["reply_command"] = reply_command
     print(json.dumps(out, indent=2, sort_keys=True))
     return 0
 
@@ -432,7 +574,7 @@ def cmd_inbound_redrive(argv: list[str]) -> int:
 def main(argv: list[str]) -> int:
     if not argv:
         print("error: expected a subcommand "
-              "(company-status | company-redrive | company-redact)",
+              "(company-status | company-redrive | company-redact | inbound-redrive)",
               file=sys.stderr)
         return 2
     sub, rest = argv[0], argv[1:]

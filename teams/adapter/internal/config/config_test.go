@@ -46,6 +46,14 @@ func TestDefaultsAndPlaces(t *testing.T) {
 	}
 }
 
+func TestSupervisedServiceCanRegisterWithOnlyItsMountPath(t *testing.T) {
+	c, err := Load(env(map[string]string{"TEAMS_KEYHOLDER_SOCKET": "/run/kh.sock", "HOME": "/h",
+		"GC_SERVICE_URL_PREFIX": "/v0/city/test/svc/teams"}))
+	if err != nil || c.CityName != "test" || c.APIBase != "http://127.0.0.1:8372" {
+		t.Fatalf("city %q API %q error %v", c.CityName, c.APIBase, err)
+	}
+}
+
 func TestAgentAndGraphBaseOverrides(t *testing.T) {
 	c, err := Load(env(map[string]string{"TEAMS_KEYHOLDER_SOCKET": "/run/kh.sock", "HOME": "/h",
 		"TEAMS_AGENT": "ops", "TEAMS_GRAPH_API_BASE": "http://127.0.0.1:9/"}))

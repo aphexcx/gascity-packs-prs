@@ -4,10 +4,12 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"net/url"
 	"regexp"
 	"slices"
 	"strconv"
+	"strings"
 	"time"
 )
 
@@ -32,6 +34,51 @@ var (
 	odataResource = regexp.MustCompile(`^/?chats\('([^']+)'\)/messages\('([^']+)'\)$`)
 	pathResource  = regexp.MustCompile(`^/?chats/([^/]+)/messages/([^/]+)$`)
 )
+
+// lifecycleFields are the fields that Microsoft's page shows for a lifecycle
+// notice (learn.microsoft.com/graph/change-notifications-lifecycle-events).
+var lifecycleFields = []string{"subscriptionId", "subscriptionExpirationDateTime", "tenantId", "clientState", "lifecycleEvent"}
+
+// about is what the log may say of a refused item: fixed words and numbers.
+// No value from the wire goes into it, and no field name that is not one of
+// the five.
+func (v row) about(raw json.RawMessage) []any {
+	switch v.Kind {
+	case "lifecycle":
+	case "notification":
+		return []any{"kind", v.Kind}
+	default:
+		return []any{"kind", "other"}
+	}
+	var n notice
+	_ = json.Unmarshal(raw, &n) // what can be read of it is enough
+	event := "other"
+	for _, known := range []string{"reauthorizationRequired", "subscriptionRemoved", "missed"} {
+		if n.LifecycleEvent == known {
+			event = known
+		}
+	}
+	var item map[string]json.RawMessage
+	_ = json.Unmarshal(raw, &item)
+	var present []string
+	others := len(item)
+	for _, name := range lifecycleFields {
+		there := false
+		for field := range item {
+			// The decoder above takes a name in any capitals.
+			if strings.EqualFold(field, name) {
+				there = true
+				others--
+			}
+		}
+		if there {
+			present = append(present, name)
+		}
+	}
+	list := v.Payload.ValidationTokens
+	return []any{"kind", v.Kind, "event", event, "fields", strings.Join(present, " "),
+		"token_list", len(list) != 0 && string(list) != "null", "other_fields", others}
+}
 
 func validID(id string) bool { return idPattern.MatchString(id) && id != "." && id != ".." }
 
@@ -65,6 +112,7 @@ func (r *Reader) inbox(ctx context.Context) ([]row, error) {
 				return nil, errRemote
 			}
 			after = v.ID
+			r.top = max(r.top, v.ID)
 			rows = append(rows, v)
 		}
 		if after != page.Cursor {
@@ -73,14 +121,14 @@ func (r *Reader) inbox(ctx context.Context) ([]row, error) {
 	}
 }
 
-func (r *Reader) lifecycle(ctx context.Context, n notice, reject func(string)) error {
+func (r *Reader) lifecycle(ctx context.Context, row int64, n notice, reject func(string)) error {
 	if n.SubscriptionID == "" || n.SubscriptionID != r.s.Subscription {
 		reject("obsolete subscription")
 		return nil
 	}
 	switch n.LifecycleEvent {
 	case "reauthorizationRequired":
-		return r.maintain(ctx, true)
+		return r.confirm(ctx, row)
 	case "subscriptionRemoved":
 		return r.replace(ctx)
 	default:
@@ -135,40 +183,54 @@ func (r *Reader) resolve(ctx context.Context, n notice, reject func(string)) (me
 
 func (r *Reader) handle(ctx context.Context, v row, batch map[string][]message) error {
 	if len(v.Payload.Value) == 0 {
-		r.reject(v.ID, 0, "empty collection")
+		r.reject(v.ID, 0, "empty collection", v.about(nil)...)
 		return nil
 	}
 	// Decode token shape per collection. A malformed field must never
 	// prevent the rest of an inbox page from being read.
 	var tokens []string
 	if raw := v.Payload.ValidationTokens; len(raw) != 0 && json.Unmarshal(raw, &tokens) != nil {
-		for i := range v.Payload.Value {
-			r.reject(v.ID, i, "validation token")
+		for i, item := range v.Payload.Value {
+			r.reject(v.ID, i, "token list shape", v.about(item)...)
 		}
 		return nil
 	}
-	valid, err := r.validate(ctx, tokens)
-	if err != nil {
-		return err
+	// A row can stay longer than its tokens live. What was good once stays good.
+	checked := r.s.Checked[v.ID]
+	var fault string
+	if !checked {
+		var err error
+		if fault, err = r.validate(ctx, tokens); err != nil {
+			return err
+		}
 	}
 	for i, raw := range v.Payload.Value {
 		if r.s.Rejected[v.ID][i] {
 			continue
 		}
-		reject := func(reason string) { r.reject(v.ID, i, reason) }
+		reject := func(reason string) { r.reject(v.ID, i, reason, v.about(raw)...) }
 		var n notice
-		if json.Unmarshal(raw, &n) != nil || !r.matches(n.ClientState) {
+		switch {
+		case json.Unmarshal(raw, &n) != nil:
+			reject("item shape")
+			continue
+		case !checked && !r.matches(n.ClientState):
 			reject("clientState")
 			continue
-		}
+		case n.TenantID == "":
+			reject("company absent")
+			continue
+		case n.TenantID != r.account.Tenant:
+			reject("company not ours")
+			continue
 		// Basic lifecycle collections carry clientState without rich data.
-		if n.TenantID != r.account.Tenant || (!valid && (v.Kind != "lifecycle" || len(tokens) > 0)) {
-			reject("validation token")
+		case fault != "" && (v.Kind != "lifecycle" || len(tokens) > 0):
+			reject(fault)
 			continue
 		}
 		switch v.Kind {
 		case "lifecycle":
-			if err := r.lifecycle(ctx, n, reject); err != nil {
+			if err := r.lifecycle(ctx, v.ID, n, reject); err != nil {
 				return err
 			}
 		case "notification":
@@ -177,11 +239,16 @@ func (r *Reader) handle(ctx context.Context, v row, batch map[string][]message) 
 				return err
 			}
 			if m.ID != "" {
+				m.row = v.ID
 				batch[m.ChatID] = append(batch[m.ChatID], m)
 			}
 		default:
 			reject("kind")
 		}
+	}
+	// Only now has every item been looked at.
+	if fault == "" {
+		r.s.Checked[v.ID] = true
 	}
 	return nil
 }
@@ -194,12 +261,22 @@ func (r *Reader) drain(ctx context.Context) (err error) {
 	batch := map[string][]message{}
 	pending := map[int64]bool{}
 	defer func() {
-		if err != nil && len(r.s.Rejected) != 0 {
+		if err != nil && len(r.s.Rejected)+len(r.s.Checked) != 0 {
 			if saveErr := r.save(); saveErr != nil {
 				err = saveErr
 			}
 		}
 	}()
+	// Ask first about what gc was still working on. A message it holds after
+	// all goes back to its row and its chat, and is sent again below.
+	for key := range r.s.Waiting {
+		if err := r.receipt(ctx, key); err != nil && err != errHeld {
+			return err
+		}
+	}
+	for chat := range r.s.Kept {
+		batch[chat] = nil
+	}
 	for _, life := range []bool{true, false} {
 		for _, v := range rows {
 			if (v.Kind == "lifecycle") != life {
@@ -217,15 +294,28 @@ func (r *Reader) drain(ctx context.Context) (err error) {
 			}
 		}
 	}
-	if err := r.reconcile(ctx, batch); err != nil {
+	stay, err := r.reconcile(ctx, batch)
+	if err != nil {
 		return err
+	}
+	// A row with a message that gc holds is read again. One with a message
+	// that gc still works on only waits for its ack.
+	for id := range stay {
+		delete(pending, id)
+	}
+	for _, w := range r.s.Waiting {
+		for _, id := range w.Rows {
+			stay[id] = true
+		}
 	}
 	// A lost ack answer or crash after this save can only repeat the ack.
 	r.s.Rows = pending
-	r.s.Rejected = nil
+	maps.DeleteFunc(r.s.Rejected, func(id int64, _ map[int]bool) bool { return !stay[id] })
+	maps.DeleteFunc(r.s.Checked, func(id int64, _ bool) bool { return !stay[id] })
 	if err := r.save(); err != nil {
 		return err
 	}
+	rows = slices.DeleteFunc(rows, func(v row) bool { return stay[v.ID] })
 	for len(rows) > 0 {
 		n := min(500, len(rows))
 		ids := make([]int64, n)
@@ -248,48 +338,87 @@ func (r *Reader) drain(ctx context.Context) (err error) {
 	return nil
 }
 
+// wanted says that a chat can have begun while Microsoft was quiet, and that
+// the one more discovery between two daily ones is still to be made. It waits
+// until Microsoft tells the box of new chats again.
+func (r *Reader) wanted() bool {
+	s := &r.s
+	return s.Began && !s.LastExtra.After(s.LastDaily) && !r.silent(s.Confirmed)
+}
+
 // Reserve the daily scan before any network I/O. A new gap within that
-// window can catch up known chats once, without another discovery poll.
-func (r *Reader) reconcile(ctx context.Context, batch map[string][]message) error {
+// window can catch up known chats once. Only a time without notices, in which
+// a chat can have begun, adds one more discovery before the next daily one. It
+// is spent when the list was read to its end.
+// The chats to read are kept on disk until each is read: gc or Graph can fail
+// in between. It returns the rows of the messages that gc holds.
+func (r *Reader) reconcile(ctx context.Context, batch map[string][]message) (map[int64]bool, error) {
 	s := &r.s
 	now := r.now()
 	daily := now.Sub(s.LastDaily) >= 24*time.Hour
 	if s.Gap || daily {
 		if s.Gap {
-			s.Gap = false
 			s.LastGap = now
+			for id := range s.Cursor {
+				s.Unread[id] = true
+			}
 		}
 		if daily {
 			s.LastDaily = now
-		} else {
-			for id := range s.Cursor {
-				if _, ok := batch[id]; !ok {
-					batch[id] = nil
-				}
-			}
 		}
+		s.Gap = false
 		if err := r.save(); err != nil {
-			return err
+			return nil, err
 		}
 	}
-	if daily {
+	if daily || (r.wanted() && r.up() >= r.relist) {
 		if err := pages(ctx, r, "me/chats", func(c struct{ ID string }) error {
 			if validID(c.ID) {
-				if _, ok := batch[c.ID]; !ok {
-					batch[c.ID] = nil
-				}
+				s.Unread[c.ID] = true
 			}
 			return nil
 		}); err != nil {
-			return err
+			// The chats that are known go on. A wake does not bring the next
+			// try forward.
+			r.relist = r.up() + retryAfter
+			r.log.Warn("Teams chats not listed")
+		} else {
+			s.Began = false
+			if !daily {
+				s.LastExtra = now
+			}
+		}
+		if err := r.save(); err != nil {
+			return nil, err
 		}
 	}
+	for id := range s.Unread {
+		if _, ok := batch[id]; !ok {
+			batch[id] = nil
+		}
+	}
+	rows := map[int64]bool{}
 	for chat, live := range batch {
-		if err := r.catchUp(ctx, chat, live); err != nil {
-			return err
+		switch err := r.catchUp(ctx, chat, live); err {
+		case nil:
+			delete(s.Kept, chat)
+			delete(s.Unread, chat)
+		case errHeld:
+			// The rest of this chat waits behind that message. Others go on.
+			if !s.Kept[chat] {
+				r.log.Warn("Teams chat waits behind a draft in the agent's input line")
+			}
+			s.Kept[chat] = true
+			for _, m := range live {
+				if _, done := s.Results[m.deliveryKey()]; !done {
+					rows[m.row] = true
+				}
+			}
+		default:
+			return nil, err
 		}
 	}
-	return nil
+	return rows, nil
 }
 
 func (r *Reader) catchUp(ctx context.Context, chat string, live []message) error {
@@ -302,7 +431,7 @@ func (r *Reader) catchUp(ctx context.Context, chat string, live []message) error
 	path := "chats/" + url.PathEscape(chat) + "/messages?" + query.Encode()
 	var all []message
 	reason, err := readResource(ctx, func() error {
-		all = live
+		all = slices.Clone(live) // sorted below, and the caller still reads live
 		return pages(ctx, r, path, func(m message) error {
 			if m.ChatID != chat || !validID(m.ID) {
 				return errRemote

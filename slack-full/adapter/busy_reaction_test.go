@@ -305,17 +305,19 @@ func TestBusyReaction_PublishToSameThreadRemovesBusy(t *testing.T) {
 
 // (c) A /publish that matches no pending mark — unrelated
 // conversation (threaded or root), or unrelated thread in the same
-// conversation — fires no reactions.remove and leaves existing marks
-// untouched.
+// conversation — leaves existing marks and their messages untouched.
+// A threaded one costs one reactions.remove, for the message it answers
+// itself, whose mark a restart may have lost (gp-i9lia).
 func TestBusyReaction_UnrelatedPublishDoesNotRemove(t *testing.T) {
 	for _, tc := range []struct {
 		name         string
 		conversation string
 		replyTo      string
+		calls        int // for the answered message itself
 	}{
-		{name: "different conversation, threaded", conversation: "C_OTHER", replyTo: "100.000010"},
+		{name: "different conversation, threaded", conversation: "C_OTHER", replyTo: "100.000010", calls: 1},
 		{name: "different conversation, channel root", conversation: "C_OTHER", replyTo: ""},
-		{name: "different thread", conversation: "C1", replyTo: "555.000001"},
+		{name: "different thread", conversation: "C1", replyTo: "555.000001", calls: 1},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			slackStub, reactions := newReactionRecordingSlackStub(t)
@@ -332,6 +334,11 @@ func TestBusyReaction_UnrelatedPublishDoesNotRemove(t *testing.T) {
 				t.Fatalf("publish status = %d, want 200 (body=%s)", rec.Code, rec.Body.String())
 			}
 
+			for i := 0; i < tc.calls; i++ {
+				if got := reactions.await(t, 2*time.Second); got.op != "remove" || got.channel != tc.conversation || got.timestamp != tc.replyTo {
+					t.Errorf("reaction = (%s on %s/%s), want only a remove on %s/%s", got.op, got.channel, got.timestamp, tc.conversation, tc.replyTo)
+				}
+			}
 			reactions.assertNoCall(t, 300*time.Millisecond)
 			if _, ok := marks.pending("C1", "100.000010"); !ok {
 				t.Error("unrelated publish consumed the pending mark; want untouched")
@@ -489,6 +496,9 @@ func TestBusyReaction_ConfigDefaultsAndOverrides(t *testing.T) {
 			}
 			if cfg.busyReaction != tc.want {
 				t.Errorf("busyReaction = %q, want %q", cfg.busyReaction, tc.want)
+			}
+			if got := cfg.inboundJournal.busyEmoji; got != tc.want {
+				t.Errorf("the journal watches for %q, want %q", got, tc.want)
 			}
 		})
 	}
@@ -950,9 +960,10 @@ func TestBusyReactionRegistry_SameMessageRemarkMergesAddDone(t *testing.T) {
 	}
 }
 
-// (g) A mark past busyReactionTTL is dead: the publish consumes the
-// stale entry but fires no reactions.remove.
-func TestBusyReaction_ExpiredMarkDoesNotRemove(t *testing.T) {
+// (g) A mark past busyReactionTTL still sits on its message: an answer
+// that comes late consumes the entry and takes the emoji off like any
+// other (gp-i9lia; until then it dropped the entry and left the emoji).
+func TestBusyReaction_ExpiredMarkIsRemovedByALateAnswer(t *testing.T) {
 	slackStub, reactions := newReactionRecordingSlackStub(t)
 	withSlackAPIStub(t, slackStub)
 
@@ -964,7 +975,7 @@ func TestBusyReaction_ExpiredMarkDoesNotRemove(t *testing.T) {
 		defer mu.Unlock()
 		return current
 	}
-	marks.mark("C1", "100.000010", "100.000010")
+	close(marks.mark("C1", "100.000010", "100.000010"))
 	mu.Lock()
 	current = current.Add(busyReactionTTL + time.Minute)
 	mu.Unlock()
@@ -981,9 +992,12 @@ func TestBusyReaction_ExpiredMarkDoesNotRemove(t *testing.T) {
 		t.Fatalf("publish receipt delivered = %v (err=%v)", receipt.Delivered, err)
 	}
 
+	if got := reactions.await(t, 2*time.Second); got.op != "remove" || got.name != "hourglass" || got.timestamp != "100.000010" {
+		t.Errorf("reaction = (%s, %s on %s), want (remove, hourglass on 100.000010)", got.op, got.name, got.timestamp)
+	}
 	reactions.assertNoCall(t, 300*time.Millisecond)
 	if n := marks.size(); n != 0 {
-		t.Errorf("registry has %d entries after expired-take, want 0 (stale entry dropped)", n)
+		t.Errorf("registry has %d entries after the late answer, want 0", n)
 	}
 }
 

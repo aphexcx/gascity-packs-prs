@@ -1,0 +1,9 @@
+head def2deffd5ba3194d0d8d0c811d53d8fb2203167  go go1.27.3  cpus 32
+s4-count50 rc=0 pass=50 fail=0 wall=119s load1m=37.54->24.27 cmd: GOMAXPROCS=4 go test -count=50 -v -run ^TestAckedDeliveryScenario4AdapterSIGKILLRestart$ .
+retry-count50 rc=0 pass=50 fail=0 wall=15s load1m=24.27->31.76 cmd: GOMAXPROCS=4 go test -count=50 -v -run ^TestOwedRecordRetiredDuringTheRetryPassIsNotStranded$ .
+startup-count50 rc=0 pass=50 fail=0 wall=21s load1m=31.76->43.07 cmd: GOMAXPROCS=4 go test -count=50 -v -run ^TestAckedDeliveryStartupRemovesTempFilesAKilledSaveLeft$ .
+s4-race rc=0 pass=1 fail=0 wall=45s load1m=43.07->51.54 cmd: GOMAXPROCS=4 go test -race -count=1 -v -run ^TestAckedDeliveryScenario4AdapterSIGKILLRestart$ .
+retry-race rc=0 pass=1 fail=0 wall=6s load1m=51.54->56.70 cmd: GOMAXPROCS=4 go test -race -count=1 -v -run ^TestOwedRecordRetiredDuringTheRetryPassIsNotStranded$ .
+startup-race rc=0 pass=1 fail=0 wall=5s load1m=56.70->56.32 cmd: GOMAXPROCS=4 go test -race -count=1 -v -run ^TestAckedDeliveryStartupRemovesTempFilesAKilledSaveLeft$ .
+done 2026-12-20T07:35:54Z
+subset rc=0 wall=337s load1m=52.92->35.74

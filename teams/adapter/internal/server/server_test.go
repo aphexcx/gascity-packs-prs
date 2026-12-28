@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"teams-adapter/internal/inbound"
 	"teams-adapter/internal/token"
 )
 
@@ -18,7 +19,7 @@ func TestHealthzIsAlways200AndSaysOkOnlyWhenReady(t *testing.T) {
 	for state, header := range map[token.State]string{
 		token.Initializing: "degraded", token.NeedsSignIn: "degraded", token.Ready: "ok",
 	} {
-		h := New(func() token.Status { return token.Status{State: state, Reason: "because"} })
+		h := New(func() token.Status { return token.Status{State: state, Reason: "because"} }, "", nil)
 		rec := httptest.NewRecorder()
 		h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/healthz", nil))
 		if rec.Code != 200 || rec.Header().Get("X-GC-Health") != header {
@@ -37,7 +38,7 @@ func TestStatusReportsTheSignInWithoutAToken(t *testing.T) {
 		return token.Status{State: token.NeedsSignIn, Reason: "refused", Since: since, Refusal: "sign_in_lapsed",
 			Account: token.Account{Subject: "agent@example.com", ClientID: "example-client", Tenant: "example-tenant",
 				LapsedAt: "2030-01-02T03:00:00Z", LapsedError: "invalid_grant"}}
-	})
+	}, "", nil)
 	rec := httptest.NewRecorder()
 	h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/status", nil))
 	var body map[string]any
@@ -56,8 +57,43 @@ func TestStatusReportsTheSignInWithoutAToken(t *testing.T) {
 	}
 }
 
-func TestNoInboundOrOutboundRouteIsRegistered(t *testing.T) {
-	h := New(func() token.Status { return token.Status{State: token.Ready} })
+// The status says "not-hearing" in place of "ready" only. A sign-in that is
+// missing has its own word, and health goes by the sign-in alone.
+func TestStatusOfABoxThatDoesNotHear(t *testing.T) {
+	early, late := time.Date(2030, 1, 2, 3, 0, 0, 0, time.UTC), time.Date(2030, 1, 2, 4, 0, 0, 0, time.UTC)
+	for _, tc := range []struct {
+		state       token.State
+		in          inbound.Status
+		want, since string
+		health      string
+	}{
+		{token.Ready, inbound.Status{}, "ready because", "2030-01-02T03:00:00Z", "ok"},
+		{token.Ready, inbound.Status{NotHearing: "silence", Since: late}, "not-hearing silence", "2030-01-02T04:00:00Z", "ok"},
+		{token.Ready, inbound.Status{NotHearing: "silence"}, "not-hearing silence", "2030-01-02T03:00:00Z", "ok"},
+		{token.NeedsSignIn, inbound.Status{NotHearing: "silence", Since: late}, "needs-sign-in because", "2030-01-02T03:00:00Z", "degraded"},
+		{token.Initializing, inbound.Status{NotHearing: "silence", Since: late}, "initializing because", "2030-01-02T03:00:00Z", "degraded"},
+	} {
+		h := WithInbound(func() token.Status { return token.Status{State: tc.state, Reason: "because", Since: early} },
+			func() inbound.Status { return tc.in }, "", nil, nil)
+		for path, want := range map[string]string{"/status": tc.want, "/healthz": string(tc.state) + " because"} {
+			rec := httptest.NewRecorder()
+			h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, path, nil))
+			var body struct{ State, Reason, Since string }
+			if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil || body.State+" "+body.Reason != want {
+				t.Errorf("%s with %v: %s, want %s", path, tc.in, rec.Body, want)
+			}
+			if path == "/status" && body.Since != tc.since {
+				t.Errorf("since %s, want %s", body.Since, tc.since)
+			}
+			if path == "/healthz" && rec.Header().Get("X-GC-Health") != tc.health {
+				t.Errorf("health %s, want %s", rec.Header().Get("X-GC-Health"), tc.health)
+			}
+		}
+	}
+}
+
+func TestNoPublishRouteWithoutASender(t *testing.T) {
+	h := New(func() token.Status { return token.Status{State: token.Ready} }, "", nil)
 	for _, path := range []string{"/publish", "/reply-current", "/inbound", "/commands/send"} {
 		for _, method := range []string{http.MethodGet, http.MethodPost} {
 			rec := httptest.NewRecorder()

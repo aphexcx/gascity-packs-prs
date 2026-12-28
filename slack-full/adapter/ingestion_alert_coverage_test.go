@@ -175,7 +175,7 @@ func TestIngestionAdmissionEyesAreNotSessionProof(t *testing.T) {
 	wireAckSpy(h, spy)
 	ack := admitAckReceipt(t, h, r.MessageTS, r.ThreadTS, ingressStatusReceived, ackStateNone)
 	now = at.Add(time.Minute)
-	h.gw.applyAdmissionAck(ack)
+	h.gw.showArrived(ack)
 	calls, _ := spy.snapshot()
 	if len(calls) != 1 || calls[0].name != ackEmojiEyes || ack.AckState != ackStateEyes {
 		t.Fatalf("fixture did not place admission eyes: %+v", calls)

@@ -10,6 +10,7 @@ top_level=false
 body_set=false
 while [ "$#" -gt 0 ]; do
     case $1 in
+        --account) gchat_value "$@"; account=$2; shift 2 ;;
         --session) gchat_value "$@"; session=$2; shift 2 ;;
         --to) gchat_value "$@"; to=$2; shift 2 ;;
         --top-level) top_level=true; shift ;;
@@ -20,7 +21,7 @@ while [ "$#" -gt 0 ]; do
         --file) gchat_value "$@"; file=$2; shift 2 ;;
         --idempotency-key) gchat_value "$@"; key=$2; shift 2 ;;
         -h|--help)
-            printf '%s\n' "Usage: gc gchat $mode [--to MESSAGE] [--top-level] [--session ID] [--conversation-id spaces/ID] [--thread spaces/ID/threads/ID] [--body TEXT | --body-file PATH] [--idempotency-key KEY]" \
+            printf '%s\n' "Usage: gc gchat $mode [--account NAME] [--to MESSAGE] [--top-level] [--session ID] [--conversation-id spaces/ID] [--thread spaces/ID/threads/ID] [--body TEXT | --body-file PATH] [--idempotency-key KEY]" \
                 'Answer with the command printed by the turn: reply-current requires --to MESSAGE.' \
                 'Find MESSAGE on its Message id line or in the gchat: item of its first line.' \
                 'publish and upload require --to or --conversation-id; both must agree. Upload also requires --file PATH.' \
@@ -46,7 +47,6 @@ if [ -z "$to" ] && [ -z "$conversation" ]; then gchat_die '--to or --conversatio
 if [ -n "$body_file" ]; then
     [ -f "$body_file" ] && [ -r "$body_file" ] || gchat_die "body file is not readable: $body_file"
 fi
-gchat_init
 if [ -n "$to" ]; then
     # Validate spelling only. The server derives the space and thread.
     printf '%s' "$to" | jq -Rse '
@@ -59,6 +59,7 @@ if [ -n "$to" ]; then
     ' >/dev/null ||
         gchat_die '--to must name a Chat message: spaces/SPACE/messages/MESSAGE, or its gchat: item or adapter change id'
 fi
+gchat_init send "$to" "$conversation"
 session=${session:-${GC_SESSION_ID:-}}
 if [ -z "$key" ]; then key=gchat-$(od -An -N16 -tx1 /dev/urandom | tr -d ' \n'); fi
 # Print before sending: even a lost HTTP response leaves a key for a safe retry.

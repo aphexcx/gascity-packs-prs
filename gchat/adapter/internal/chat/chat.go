@@ -792,8 +792,7 @@ func ResourceDenied(err error) bool {
 	if !errors.As(err, &apiErr) || apiErr.Code != http.StatusForbidden {
 		return false
 	}
-	message := strings.ToLower(apiErr.Message)
-	return strings.Contains(message, "permission denied to perform the requested action on the specified resource, or the resource doesn't exist")
+	return strings.Contains(strings.ToLower(apiErr.Message), resourceDenial)
 }
 
 func classifyAt(err error, now time.Time) (kind string, retryAfter time.Duration) {
@@ -823,6 +822,25 @@ func classifyAt(err error, now time.Time) (kind string, retryAfter time.Duration
 			return "permanent", retryAfter
 		default:
 			return "transient", retryAfter
+		}
+	}
+	var memErr *MembershipError
+	if errors.As(err, &memErr) {
+		switch {
+		case memErr.HTTP == 429:
+			return "rate_limited", 0
+		case memErr.HTTP == 403 && memErr.notMember:
+			return "not_found", 0
+		case memErr.HTTP == 401 || memErr.HTTP == 403:
+			return "auth", 0
+		case memErr.HTTP == 404:
+			return "not_found", 0
+		case memErr.HTTP == 408 || memErr.HTTP == 409:
+			return "transient", 0
+		case memErr.HTTP >= 400 && memErr.HTTP < 500:
+			return "permanent", 0
+		default:
+			return "transient", 0
 		}
 	}
 	var local localError

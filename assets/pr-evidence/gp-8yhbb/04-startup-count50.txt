@@ -1,0 +1,202 @@
+=== RUN   TestAckedDeliveryStartupRemovesTempFilesAKilledSaveLeft
+2026/12/20 01:34:41 acked-delivery: removed <tmp>/TestAckedDeliveryStartupRemovesTempFilesAKilledSaveLeft897213449/001/.gc/slack/acked-delivery/.acked-1492655768, a temp file a killed save left
+2026/12/20 01:34:41 acked-delivery: removed <tmp>/TestAckedDeliveryStartupRemovesTempFilesAKilledSaveLeft897213449/001/.gc/slack/.acked-937266969, a temp file a killed save left
+--- PASS: TestAckedDeliveryStartupRemovesTempFilesAKilledSaveLeft (0.24s)
+=== RUN   TestAckedDeliveryStartupRemovesTempFilesAKilledSaveLeft
+2026/12/20 01:34:42 acked-delivery: removed <tmp>/TestAckedDeliveryStartupRemovesTempFilesAKilledSaveLeft1758730122/001/.gc/slack/acked-delivery/.acked-1492655768, a temp file a killed save left
+2026/12/20 01:34:42 acked-delivery: removed <tmp>/TestAckedDeliveryStartupRemovesTempFilesAKilledSaveLeft1758730122/001/.gc/slack/.acked-937266969, a temp file a killed save left
+--- PASS: TestAckedDeliveryStartupRemovesTempFilesAKilledSaveLeft (0.16s)
+=== RUN   TestAckedDeliveryStartupRemovesTempFilesAKilledSaveLeft
+2026/12/20 01:34:42 acked-delivery: removed <tmp>/TestAckedDeliveryStartupRemovesTempFilesAKilledSaveLeft2844858265/001/.gc/slack/acked-delivery/.acked-1492655768, a temp file a killed save left
+2026/12/20 01:34:42 acked-delivery: removed <tmp>/TestAckedDeliveryStartupRemovesTempFilesAKilledSaveLeft2844858265/001/.gc/slack/.acked-937266969, a temp file a killed save left
+--- PASS: TestAckedDeliveryStartupRemovesTempFilesAKilledSaveLeft (0.19s)
+=== RUN   TestAckedDeliveryStartupRemovesTempFilesAKilledSaveLeft
+2026/12/20 01:34:42 acked-delivery: removed <tmp>/TestAckedDeliveryStartupRemovesTempFilesAKilledSaveLeft2918542622/001/.gc/slack/acked-delivery/.acked-1492655768, a temp file a killed save left
+2026/12/20 01:34:42 acked-delivery: removed <tmp>/TestAckedDeliveryStartupRemovesTempFilesAKilledSaveLeft2918542622/001/.gc/slack/.acked-937266969, a temp file a killed save left
+--- PASS: TestAckedDeliveryStartupRemovesTempFilesAKilledSaveLeft (0.30s)
+=== RUN   TestAckedDeliveryStartupRemovesTempFilesAKilledSaveLeft
+2026/12/20 01:34:42 acked-delivery: removed <tmp>/TestAckedDeliveryStartupRemovesTempFilesAKilledSaveLeft893913881/001/.gc/slack/acked-delivery/.acked-1492655768, a temp file a killed save left
+2026/12/20 01:34:42 acked-delivery: removed <tmp>/TestAckedDeliveryStartupRemovesTempFilesAKilledSaveLeft893913881/001/.gc/slack/.acked-937266969, a temp file a killed save left
+--- PASS: TestAckedDeliveryStartupRemovesTempFilesAKilledSaveLeft (0.29s)
+=== RUN   TestAckedDeliveryStartupRemovesTempFilesAKilledSaveLeft
+2026/12/20 01:34:43 acked-delivery: removed <tmp>/TestAckedDeliveryStartupRemovesTempFilesAKilledSaveLeft536240729/001/.gc/slack/acked-delivery/.acked-1492655768, a temp file a killed save left
+2026/12/20 01:34:43 acked-delivery: removed <tmp>/TestAckedDeliveryStartupRemovesTempFilesAKilledSaveLeft536240729/001/.gc/slack/.acked-937266969, a temp file a killed save left
+--- PASS: TestAckedDeliveryStartupRemovesTempFilesAKilledSaveLeft (0.22s)
+=== RUN   TestAckedDeliveryStartupRemovesTempFilesAKilledSaveLeft
+2026/12/20 01:34:43 acked-delivery: removed <tmp>/TestAckedDeliveryStartupRemovesTempFilesAKilledSaveLeft3468521297/001/.gc/slack/acked-delivery/.acked-1492655768, a temp file a killed save left
+2026/12/20 01:34:43 acked-delivery: removed <tmp>/TestAckedDeliveryStartupRemovesTempFilesAKilledSaveLeft3468521297/001/.gc/slack/.acked-937266969, a temp file a killed save left
+--- PASS: TestAckedDeliveryStartupRemovesTempFilesAKilledSaveLeft (0.22s)
+=== RUN   TestAckedDeliveryStartupRemovesTempFilesAKilledSaveLeft
+2026/12/20 01:34:43 acked-delivery: removed <tmp>/TestAckedDeliveryStartupRemovesTempFilesAKilledSaveLeft4030272578/001/.gc/slack/acked-delivery/.acked-1492655768, a temp file a killed save left
+2026/12/20 01:34:43 acked-delivery: removed <tmp>/TestAckedDeliveryStartupRemovesTempFilesAKilledSaveLeft4030272578/001/.gc/slack/.acked-937266969, a temp file a killed save left
+--- PASS: TestAckedDeliveryStartupRemovesTempFilesAKilledSaveLeft (0.30s)
+=== RUN   TestAckedDeliveryStartupRemovesTempFilesAKilledSaveLeft
+2026/12/20 01:34:43 acked-delivery: removed <tmp>/TestAckedDeliveryStartupRemovesTempFilesAKilledSaveLeft2464997914/001/.gc/slack/acked-delivery/.acked-1492655768, a temp file a killed save left
+2026/12/20 01:34:43 acked-delivery: removed <tmp>/TestAckedDeliveryStartupRemovesTempFilesAKilledSaveLeft2464997914/001/.gc/slack/.acked-937266969, a temp file a killed save left
+--- PASS: TestAckedDeliveryStartupRemovesTempFilesAKilledSaveLeft (0.34s)
+=== RUN   TestAckedDeliveryStartupRemovesTempFilesAKilledSaveLeft
+2026/12/20 01:34:44 acked-delivery: removed <tmp>/TestAckedDeliveryStartupRemovesTempFilesAKilledSaveLeft2504394306/001/.gc/slack/acked-delivery/.acked-1492655768, a temp file a killed save left
+2026/12/20 01:34:44 acked-delivery: removed <tmp>/TestAckedDeliveryStartupRemovesTempFilesAKilledSaveLeft2504394306/001/.gc/slack/.acked-937266969, a temp file a killed save left
+--- PASS: TestAckedDeliveryStartupRemovesTempFilesAKilledSaveLeft (0.29s)
+=== RUN   TestAckedDeliveryStartupRemovesTempFilesAKilledSaveLeft
+2026/12/20 01:34:44 acked-delivery: removed <tmp>/TestAckedDeliveryStartupRemovesTempFilesAKilledSaveLeft784212991/001/.gc/slack/acked-delivery/.acked-1492655768, a temp file a killed save left
+2026/12/20 01:34:44 acked-delivery: removed <tmp>/TestAckedDeliveryStartupRemovesTempFilesAKilledSaveLeft784212991/001/.gc/slack/.acked-937266969, a temp file a killed save left
+--- PASS: TestAckedDeliveryStartupRemovesTempFilesAKilledSaveLeft (0.18s)
+=== RUN   TestAckedDeliveryStartupRemovesTempFilesAKilledSaveLeft
+2026/12/20 01:34:44 acked-delivery: removed <tmp>/TestAckedDeliveryStartupRemovesTempFilesAKilledSaveLeft3092227469/001/.gc/slack/acked-delivery/.acked-1492655768, a temp file a killed save left
+2026/12/20 01:34:44 acked-delivery: removed <tmp>/TestAckedDeliveryStartupRemovesTempFilesAKilledSaveLeft3092227469/001/.gc/slack/.acked-937266969, a temp file a killed save left
+--- PASS: TestAckedDeliveryStartupRemovesTempFilesAKilledSaveLeft (0.29s)
+=== RUN   TestAckedDeliveryStartupRemovesTempFilesAKilledSaveLeft
+2026/12/20 01:34:45 acked-delivery: removed <tmp>/TestAckedDeliveryStartupRemovesTempFilesAKilledSaveLeft3544986433/001/.gc/slack/acked-delivery/.acked-1492655768, a temp file a killed save left
+2026/12/20 01:34:45 acked-delivery: removed <tmp>/TestAckedDeliveryStartupRemovesTempFilesAKilledSaveLeft3544986433/001/.gc/slack/.acked-937266969, a temp file a killed save left
+--- PASS: TestAckedDeliveryStartupRemovesTempFilesAKilledSaveLeft (0.36s)
+=== RUN   TestAckedDeliveryStartupRemovesTempFilesAKilledSaveLeft
+2026/12/20 01:34:45 acked-delivery: removed <tmp>/TestAckedDeliveryStartupRemovesTempFilesAKilledSaveLeft3348096258/001/.gc/slack/acked-delivery/.acked-1492655768, a temp file a killed save left
+2026/12/20 01:34:45 acked-delivery: removed <tmp>/TestAckedDeliveryStartupRemovesTempFilesAKilledSaveLeft3348096258/001/.gc/slack/.acked-937266969, a temp file a killed save left
+--- PASS: TestAckedDeliveryStartupRemovesTempFilesAKilledSaveLeft (0.29s)
+=== RUN   TestAckedDeliveryStartupRemovesTempFilesAKilledSaveLeft
+2026/12/20 01:34:45 acked-delivery: removed <tmp>/TestAckedDeliveryStartupRemovesTempFilesAKilledSaveLeft2282721118/001/.gc/slack/acked-delivery/.acked-1492655768, a temp file a killed save left
+2026/12/20 01:34:45 acked-delivery: removed <tmp>/TestAckedDeliveryStartupRemovesTempFilesAKilledSaveLeft2282721118/001/.gc/slack/.acked-937266969, a temp file a killed save left
+--- PASS: TestAckedDeliveryStartupRemovesTempFilesAKilledSaveLeft (0.23s)
+=== RUN   TestAckedDeliveryStartupRemovesTempFilesAKilledSaveLeft
+2026/12/20 01:34:45 acked-delivery: removed <tmp>/TestAckedDeliveryStartupRemovesTempFilesAKilledSaveLeft987980928/001/.gc/slack/acked-delivery/.acked-1492655768, a temp file a killed save left
+2026/12/20 01:34:45 acked-delivery: removed <tmp>/TestAckedDeliveryStartupRemovesTempFilesAKilledSaveLeft987980928/001/.gc/slack/.acked-937266969, a temp file a killed save left
+--- PASS: TestAckedDeliveryStartupRemovesTempFilesAKilledSaveLeft (0.27s)
+=== RUN   TestAckedDeliveryStartupRemovesTempFilesAKilledSaveLeft
+2026/12/20 01:34:46 acked-delivery: removed <tmp>/TestAckedDeliveryStartupRemovesTempFilesAKilledSaveLeft2567501422/001/.gc/slack/acked-delivery/.acked-1492655768, a temp file a killed save left
+2026/12/20 01:34:46 acked-delivery: removed <tmp>/TestAckedDeliveryStartupRemovesTempFilesAKilledSaveLeft2567501422/001/.gc/slack/.acked-937266969, a temp file a killed save left
+--- PASS: TestAckedDeliveryStartupRemovesTempFilesAKilledSaveLeft (0.32s)
+=== RUN   TestAckedDeliveryStartupRemovesTempFilesAKilledSaveLeft
+2026/12/20 01:34:46 acked-delivery: removed <tmp>/TestAckedDeliveryStartupRemovesTempFilesAKilledSaveLeft2971644733/001/.gc/slack/acked-delivery/.acked-1492655768, a temp file a killed save left
+2026/12/20 01:34:46 acked-delivery: removed <tmp>/TestAckedDeliveryStartupRemovesTempFilesAKilledSaveLeft2971644733/001/.gc/slack/.acked-937266969, a temp file a killed save left
+--- PASS: TestAckedDeliveryStartupRemovesTempFilesAKilledSaveLeft (0.20s)
+=== RUN   TestAckedDeliveryStartupRemovesTempFilesAKilledSaveLeft
+2026/12/20 01:34:46 acked-delivery: removed <tmp>/TestAckedDeliveryStartupRemovesTempFilesAKilledSaveLeft1677150667/001/.gc/slack/acked-delivery/.acked-1492655768, a temp file a killed save left
+2026/12/20 01:34:46 acked-delivery: removed <tmp>/TestAckedDeliveryStartupRemovesTempFilesAKilledSaveLeft1677150667/001/.gc/slack/.acked-937266969, a temp file a killed save left
+--- PASS: TestAckedDeliveryStartupRemovesTempFilesAKilledSaveLeft (0.27s)
+=== RUN   TestAckedDeliveryStartupRemovesTempFilesAKilledSaveLeft
+2026/12/20 01:34:46 acked-delivery: removed <tmp>/TestAckedDeliveryStartupRemovesTempFilesAKilledSaveLeft58817134/001/.gc/slack/acked-delivery/.acked-1492655768, a temp file a killed save left
+2026/12/20 01:34:46 acked-delivery: removed <tmp>/TestAckedDeliveryStartupRemovesTempFilesAKilledSaveLeft58817134/001/.gc/slack/.acked-937266969, a temp file a killed save left
+--- PASS: TestAckedDeliveryStartupRemovesTempFilesAKilledSaveLeft (0.29s)
+=== RUN   TestAckedDeliveryStartupRemovesTempFilesAKilledSaveLeft
+2026/12/20 01:34:47 acked-delivery: removed <tmp>/TestAckedDeliveryStartupRemovesTempFilesAKilledSaveLeft2339331805/001/.gc/slack/acked-delivery/.acked-1492655768, a temp file a killed save left
+2026/12/20 01:34:47 acked-delivery: removed <tmp>/TestAckedDeliveryStartupRemovesTempFilesAKilledSaveLeft2339331805/001/.gc/slack/.acked-937266969, a temp file a killed save left
+--- PASS: TestAckedDeliveryStartupRemovesTempFilesAKilledSaveLeft (0.38s)
+=== RUN   TestAckedDeliveryStartupRemovesTempFilesAKilledSaveLeft
+2026/12/20 01:34:47 acked-delivery: removed <tmp>/TestAckedDeliveryStartupRemovesTempFilesAKilledSaveLeft1511219458/001/.gc/slack/acked-delivery/.acked-1492655768, a temp file a killed save left
+2026/12/20 01:34:47 acked-delivery: removed <tmp>/TestAckedDeliveryStartupRemovesTempFilesAKilledSaveLeft1511219458/001/.gc/slack/.acked-937266969, a temp file a killed save left
+--- PASS: TestAckedDeliveryStartupRemovesTempFilesAKilledSaveLeft (0.37s)
+=== RUN   TestAckedDeliveryStartupRemovesTempFilesAKilledSaveLeft
+2026/12/20 01:34:48 acked-delivery: removed <tmp>/TestAckedDeliveryStartupRemovesTempFilesAKilledSaveLeft421954724/001/.gc/slack/acked-delivery/.acked-1492655768, a temp file a killed save left
+2026/12/20 01:34:48 acked-delivery: removed <tmp>/TestAckedDeliveryStartupRemovesTempFilesAKilledSaveLeft421954724/001/.gc/slack/.acked-937266969, a temp file a killed save left
+--- PASS: TestAckedDeliveryStartupRemovesTempFilesAKilledSaveLeft (0.35s)
+=== RUN   TestAckedDeliveryStartupRemovesTempFilesAKilledSaveLeft
+2026/12/20 01:34:48 acked-delivery: removed <tmp>/TestAckedDeliveryStartupRemovesTempFilesAKilledSaveLeft3659795451/001/.gc/slack/acked-delivery/.acked-1492655768, a temp file a killed save left
+2026/12/20 01:34:48 acked-delivery: removed <tmp>/TestAckedDeliveryStartupRemovesTempFilesAKilledSaveLeft3659795451/001/.gc/slack/.acked-937266969, a temp file a killed save left
+--- PASS: TestAckedDeliveryStartupRemovesTempFilesAKilledSaveLeft (0.29s)
+=== RUN   TestAckedDeliveryStartupRemovesTempFilesAKilledSaveLeft
+2026/12/20 01:34:48 acked-delivery: removed <tmp>/TestAckedDeliveryStartupRemovesTempFilesAKilledSaveLeft1453425724/001/.gc/slack/acked-delivery/.acked-1492655768, a temp file a killed save left
+2026/12/20 01:34:48 acked-delivery: removed <tmp>/TestAckedDeliveryStartupRemovesTempFilesAKilledSaveLeft1453425724/001/.gc/slack/.acked-937266969, a temp file a killed save left
+--- PASS: TestAckedDeliveryStartupRemovesTempFilesAKilledSaveLeft (0.28s)
+=== RUN   TestAckedDeliveryStartupRemovesTempFilesAKilledSaveLeft
+2026/12/20 01:34:48 acked-delivery: removed <tmp>/TestAckedDeliveryStartupRemovesTempFilesAKilledSaveLeft4205719309/001/.gc/slack/acked-delivery/.acked-1492655768, a temp file a killed save left
+2026/12/20 01:34:48 acked-delivery: removed <tmp>/TestAckedDeliveryStartupRemovesTempFilesAKilledSaveLeft4205719309/001/.gc/slack/.acked-937266969, a temp file a killed save left
+--- PASS: TestAckedDeliveryStartupRemovesTempFilesAKilledSaveLeft (0.32s)
+=== RUN   TestAckedDeliveryStartupRemovesTempFilesAKilledSaveLeft
+2026/12/20 01:34:49 acked-delivery: removed <tmp>/TestAckedDeliveryStartupRemovesTempFilesAKilledSaveLeft86574820/001/.gc/slack/acked-delivery/.acked-1492655768, a temp file a killed save left
+2026/12/20 01:34:49 acked-delivery: removed <tmp>/TestAckedDeliveryStartupRemovesTempFilesAKilledSaveLeft86574820/001/.gc/slack/.acked-937266969, a temp file a killed save left
+--- PASS: TestAckedDeliveryStartupRemovesTempFilesAKilledSaveLeft (0.35s)
+=== RUN   TestAckedDeliveryStartupRemovesTempFilesAKilledSaveLeft
+2026/12/20 01:34:49 acked-delivery: removed <tmp>/TestAckedDeliveryStartupRemovesTempFilesAKilledSaveLeft767255892/001/.gc/slack/acked-delivery/.acked-1492655768, a temp file a killed save left
+2026/12/20 01:34:49 acked-delivery: removed <tmp>/TestAckedDeliveryStartupRemovesTempFilesAKilledSaveLeft767255892/001/.gc/slack/.acked-937266969, a temp file a killed save left
+--- PASS: TestAckedDeliveryStartupRemovesTempFilesAKilledSaveLeft (0.27s)
+=== RUN   TestAckedDeliveryStartupRemovesTempFilesAKilledSaveLeft
+2026/12/20 01:34:49 acked-delivery: removed <tmp>/TestAckedDeliveryStartupRemovesTempFilesAKilledSaveLeft3133866665/001/.gc/slack/acked-delivery/.acked-1492655768, a temp file a killed save left
+2026/12/20 01:34:49 acked-delivery: removed <tmp>/TestAckedDeliveryStartupRemovesTempFilesAKilledSaveLeft3133866665/001/.gc/slack/.acked-937266969, a temp file a killed save left
+--- PASS: TestAckedDeliveryStartupRemovesTempFilesAKilledSaveLeft (0.34s)
+=== RUN   TestAckedDeliveryStartupRemovesTempFilesAKilledSaveLeft
+2026/12/20 01:34:50 acked-delivery: removed <tmp>/TestAckedDeliveryStartupRemovesTempFilesAKilledSaveLeft3055861502/001/.gc/slack/acked-delivery/.acked-1492655768, a temp file a killed save left
+2026/12/20 01:34:50 acked-delivery: removed <tmp>/TestAckedDeliveryStartupRemovesTempFilesAKilledSaveLeft3055861502/001/.gc/slack/.acked-937266969, a temp file a killed save left
+--- PASS: TestAckedDeliveryStartupRemovesTempFilesAKilledSaveLeft (0.24s)
+=== RUN   TestAckedDeliveryStartupRemovesTempFilesAKilledSaveLeft
+2026/12/20 01:34:50 acked-delivery: removed <tmp>/TestAckedDeliveryStartupRemovesTempFilesAKilledSaveLeft2545643047/001/.gc/slack/acked-delivery/.acked-1492655768, a temp file a killed save left
+2026/12/20 01:34:50 acked-delivery: removed <tmp>/TestAckedDeliveryStartupRemovesTempFilesAKilledSaveLeft2545643047/001/.gc/slack/.acked-937266969, a temp file a killed save left
+--- PASS: TestAckedDeliveryStartupRemovesTempFilesAKilledSaveLeft (0.31s)
+=== RUN   TestAckedDeliveryStartupRemovesTempFilesAKilledSaveLeft
+2026/12/20 01:34:50 acked-delivery: removed <tmp>/TestAckedDeliveryStartupRemovesTempFilesAKilledSaveLeft4122216413/001/.gc/slack/acked-delivery/.acked-1492655768, a temp file a killed save left
+2026/12/20 01:34:50 acked-delivery: removed <tmp>/TestAckedDeliveryStartupRemovesTempFilesAKilledSaveLeft4122216413/001/.gc/slack/.acked-937266969, a temp file a killed save left
+--- PASS: TestAckedDeliveryStartupRemovesTempFilesAKilledSaveLeft (0.39s)
+=== RUN   TestAckedDeliveryStartupRemovesTempFilesAKilledSaveLeft
+2026/12/20 01:34:51 acked-delivery: removed <tmp>/TestAckedDeliveryStartupRemovesTempFilesAKilledSaveLeft2925126034/001/.gc/slack/acked-delivery/.acked-1492655768, a temp file a killed save left
+2026/12/20 01:34:51 acked-delivery: removed <tmp>/TestAckedDeliveryStartupRemovesTempFilesAKilledSaveLeft2925126034/001/.gc/slack/.acked-937266969, a temp file a killed save left
+--- PASS: TestAckedDeliveryStartupRemovesTempFilesAKilledSaveLeft (0.23s)
+=== RUN   TestAckedDeliveryStartupRemovesTempFilesAKilledSaveLeft
+2026/12/20 01:34:51 acked-delivery: removed <tmp>/TestAckedDeliveryStartupRemovesTempFilesAKilledSaveLeft1956033880/001/.gc/slack/acked-delivery/.acked-1492655768, a temp file a killed save left
+2026/12/20 01:34:51 acked-delivery: removed <tmp>/TestAckedDeliveryStartupRemovesTempFilesAKilledSaveLeft1956033880/001/.gc/slack/.acked-937266969, a temp file a killed save left
+--- PASS: TestAckedDeliveryStartupRemovesTempFilesAKilledSaveLeft (0.34s)
+=== RUN   TestAckedDeliveryStartupRemovesTempFilesAKilledSaveLeft
+2026/12/20 01:34:51 acked-delivery: removed <tmp>/TestAckedDeliveryStartupRemovesTempFilesAKilledSaveLeft330629793/001/.gc/slack/acked-delivery/.acked-1492655768, a temp file a killed save left
+2026/12/20 01:34:51 acked-delivery: removed <tmp>/TestAckedDeliveryStartupRemovesTempFilesAKilledSaveLeft330629793/001/.gc/slack/.acked-937266969, a temp file a killed save left
+--- PASS: TestAckedDeliveryStartupRemovesTempFilesAKilledSaveLeft (0.29s)
+=== RUN   TestAckedDeliveryStartupRemovesTempFilesAKilledSaveLeft
+2026/12/20 01:34:52 acked-delivery: removed <tmp>/TestAckedDeliveryStartupRemovesTempFilesAKilledSaveLeft3406602762/001/.gc/slack/acked-delivery/.acked-1492655768, a temp file a killed save left
+2026/12/20 01:34:52 acked-delivery: removed <tmp>/TestAckedDeliveryStartupRemovesTempFilesAKilledSaveLeft3406602762/001/.gc/slack/.acked-937266969, a temp file a killed save left
+--- PASS: TestAckedDeliveryStartupRemovesTempFilesAKilledSaveLeft (0.28s)
+=== RUN   TestAckedDeliveryStartupRemovesTempFilesAKilledSaveLeft
+2026/12/20 01:34:52 acked-delivery: removed <tmp>/TestAckedDeliveryStartupRemovesTempFilesAKilledSaveLeft3768018194/001/.gc/slack/acked-delivery/.acked-1492655768, a temp file a killed save left
+2026/12/20 01:34:52 acked-delivery: removed <tmp>/TestAckedDeliveryStartupRemovesTempFilesAKilledSaveLeft3768018194/001/.gc/slack/.acked-937266969, a temp file a killed save left
+--- PASS: TestAckedDeliveryStartupRemovesTempFilesAKilledSaveLeft (0.30s)
+=== RUN   TestAckedDeliveryStartupRemovesTempFilesAKilledSaveLeft
+2026/12/20 01:34:52 acked-delivery: removed <tmp>/TestAckedDeliveryStartupRemovesTempFilesAKilledSaveLeft2278934711/001/.gc/slack/acked-delivery/.acked-1492655768, a temp file a killed save left
+2026/12/20 01:34:52 acked-delivery: removed <tmp>/TestAckedDeliveryStartupRemovesTempFilesAKilledSaveLeft2278934711/001/.gc/slack/.acked-937266969, a temp file a killed save left
+--- PASS: TestAckedDeliveryStartupRemovesTempFilesAKilledSaveLeft (0.32s)
+=== RUN   TestAckedDeliveryStartupRemovesTempFilesAKilledSaveLeft
+2026/12/20 01:34:52 acked-delivery: removed <tmp>/TestAckedDeliveryStartupRemovesTempFilesAKilledSaveLeft1771579132/001/.gc/slack/acked-delivery/.acked-1492655768, a temp file a killed save left
+2026/12/20 01:34:52 acked-delivery: removed <tmp>/TestAckedDeliveryStartupRemovesTempFilesAKilledSaveLeft1771579132/001/.gc/slack/.acked-937266969, a temp file a killed save left
+--- PASS: TestAckedDeliveryStartupRemovesTempFilesAKilledSaveLeft (0.30s)
+=== RUN   TestAckedDeliveryStartupRemovesTempFilesAKilledSaveLeft
+2026/12/20 01:34:53 acked-delivery: removed <tmp>/TestAckedDeliveryStartupRemovesTempFilesAKilledSaveLeft4160837108/001/.gc/slack/acked-delivery/.acked-1492655768, a temp file a killed save left
+2026/12/20 01:34:53 acked-delivery: removed <tmp>/TestAckedDeliveryStartupRemovesTempFilesAKilledSaveLeft4160837108/001/.gc/slack/.acked-937266969, a temp file a killed save left
+--- PASS: TestAckedDeliveryStartupRemovesTempFilesAKilledSaveLeft (0.28s)
+=== RUN   TestAckedDeliveryStartupRemovesTempFilesAKilledSaveLeft
+2026/12/20 01:34:53 acked-delivery: removed <tmp>/TestAckedDeliveryStartupRemovesTempFilesAKilledSaveLeft3312085916/001/.gc/slack/acked-delivery/.acked-1492655768, a temp file a killed save left
+2026/12/20 01:34:53 acked-delivery: removed <tmp>/TestAckedDeliveryStartupRemovesTempFilesAKilledSaveLeft3312085916/001/.gc/slack/.acked-937266969, a temp file a killed save left
+--- PASS: TestAckedDeliveryStartupRemovesTempFilesAKilledSaveLeft (0.26s)
+=== RUN   TestAckedDeliveryStartupRemovesTempFilesAKilledSaveLeft
+2026/12/20 01:34:53 acked-delivery: removed <tmp>/TestAckedDeliveryStartupRemovesTempFilesAKilledSaveLeft2989581636/001/.gc/slack/acked-delivery/.acked-1492655768, a temp file a killed save left
+2026/12/20 01:34:53 acked-delivery: removed <tmp>/TestAckedDeliveryStartupRemovesTempFilesAKilledSaveLeft2989581636/001/.gc/slack/.acked-937266969, a temp file a killed save left
+--- PASS: TestAckedDeliveryStartupRemovesTempFilesAKilledSaveLeft (0.40s)
+=== RUN   TestAckedDeliveryStartupRemovesTempFilesAKilledSaveLeft
+2026/12/20 01:34:54 acked-delivery: removed <tmp>/TestAckedDeliveryStartupRemovesTempFilesAKilledSaveLeft1072069010/001/.gc/slack/acked-delivery/.acked-1492655768, a temp file a killed save left
+2026/12/20 01:34:54 acked-delivery: removed <tmp>/TestAckedDeliveryStartupRemovesTempFilesAKilledSaveLeft1072069010/001/.gc/slack/.acked-937266969, a temp file a killed save left
+--- PASS: TestAckedDeliveryStartupRemovesTempFilesAKilledSaveLeft (0.26s)
+=== RUN   TestAckedDeliveryStartupRemovesTempFilesAKilledSaveLeft
+2026/12/20 01:34:54 acked-delivery: removed <tmp>/TestAckedDeliveryStartupRemovesTempFilesAKilledSaveLeft674666270/001/.gc/slack/acked-delivery/.acked-1492655768, a temp file a killed save left
+2026/12/20 01:34:54 acked-delivery: removed <tmp>/TestAckedDeliveryStartupRemovesTempFilesAKilledSaveLeft674666270/001/.gc/slack/.acked-937266969, a temp file a killed save left
+--- PASS: TestAckedDeliveryStartupRemovesTempFilesAKilledSaveLeft (0.51s)
+=== RUN   TestAckedDeliveryStartupRemovesTempFilesAKilledSaveLeft
+2026/12/20 01:34:54 acked-delivery: removed <tmp>/TestAckedDeliveryStartupRemovesTempFilesAKilledSaveLeft3293343559/001/.gc/slack/acked-delivery/.acked-1492655768, a temp file a killed save left
+2026/12/20 01:34:54 acked-delivery: removed <tmp>/TestAckedDeliveryStartupRemovesTempFilesAKilledSaveLeft3293343559/001/.gc/slack/.acked-937266969, a temp file a killed save left
+--- PASS: TestAckedDeliveryStartupRemovesTempFilesAKilledSaveLeft (0.41s)
+=== RUN   TestAckedDeliveryStartupRemovesTempFilesAKilledSaveLeft
+2026/12/20 01:34:55 acked-delivery: removed <tmp>/TestAckedDeliveryStartupRemovesTempFilesAKilledSaveLeft696556660/001/.gc/slack/acked-delivery/.acked-1492655768, a temp file a killed save left
+2026/12/20 01:34:55 acked-delivery: removed <tmp>/TestAckedDeliveryStartupRemovesTempFilesAKilledSaveLeft696556660/001/.gc/slack/.acked-937266969, a temp file a killed save left
+--- PASS: TestAckedDeliveryStartupRemovesTempFilesAKilledSaveLeft (0.41s)
+=== RUN   TestAckedDeliveryStartupRemovesTempFilesAKilledSaveLeft
+2026/12/20 01:34:55 acked-delivery: removed <tmp>/TestAckedDeliveryStartupRemovesTempFilesAKilledSaveLeft3627442430/001/.gc/slack/acked-delivery/.acked-1492655768, a temp file a killed save left
+2026/12/20 01:34:55 acked-delivery: removed <tmp>/TestAckedDeliveryStartupRemovesTempFilesAKilledSaveLeft3627442430/001/.gc/slack/.acked-937266969, a temp file a killed save left
+--- PASS: TestAckedDeliveryStartupRemovesTempFilesAKilledSaveLeft (0.36s)
+=== RUN   TestAckedDeliveryStartupRemovesTempFilesAKilledSaveLeft
+2026/12/20 01:34:56 acked-delivery: removed <tmp>/TestAckedDeliveryStartupRemovesTempFilesAKilledSaveLeft3034371515/001/.gc/slack/acked-delivery/.acked-1492655768, a temp file a killed save left
+2026/12/20 01:34:56 acked-delivery: removed <tmp>/TestAckedDeliveryStartupRemovesTempFilesAKilledSaveLeft3034371515/001/.gc/slack/.acked-937266969, a temp file a killed save left
+--- PASS: TestAckedDeliveryStartupRemovesTempFilesAKilledSaveLeft (0.34s)
+=== RUN   TestAckedDeliveryStartupRemovesTempFilesAKilledSaveLeft
+2026/12/20 01:34:56 acked-delivery: removed <tmp>/TestAckedDeliveryStartupRemovesTempFilesAKilledSaveLeft1972567414/001/.gc/slack/acked-delivery/.acked-1492655768, a temp file a killed save left
+2026/12/20 01:34:56 acked-delivery: removed <tmp>/TestAckedDeliveryStartupRemovesTempFilesAKilledSaveLeft1972567414/001/.gc/slack/.acked-937266969, a temp file a killed save left
+--- PASS: TestAckedDeliveryStartupRemovesTempFilesAKilledSaveLeft (0.33s)
+=== RUN   TestAckedDeliveryStartupRemovesTempFilesAKilledSaveLeft
+2026/12/20 01:34:56 acked-delivery: removed <tmp>/TestAckedDeliveryStartupRemovesTempFilesAKilledSaveLeft3336111444/001/.gc/slack/acked-delivery/.acked-1492655768, a temp file a killed save left
+2026/12/20 01:34:56 acked-delivery: removed <tmp>/TestAckedDeliveryStartupRemovesTempFilesAKilledSaveLeft3336111444/001/.gc/slack/.acked-937266969, a temp file a killed save left
+--- PASS: TestAckedDeliveryStartupRemovesTempFilesAKilledSaveLeft (0.33s)
+PASS
+ok  	github.com/sjarmak/gc-slack-adapter	15.337s

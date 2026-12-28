@@ -4,6 +4,7 @@ package fakekeyholder
 
 import (
 	"encoding/json"
+	"io"
 	"net"
 	"net/http"
 	"os"
@@ -26,12 +27,17 @@ type Answer struct {
 type Keyholder struct {
 	Socket string
 
-	mu       sync.Mutex
-	answer   Answer
-	info     map[string]any
-	lifetime time.Duration
-	now      func() time.Time
-	scopes   [][]string
+	mu         sync.Mutex
+	answer     Answer
+	refused    map[string]Answer // by scope, for a permission the box lacks
+	bodies     []string
+	info       map[string]any
+	infoStatus int
+	mintAs     string
+	accounts   map[string]string
+	lifetime   time.Duration
+	now        func() time.Time
+	scopes     [][]string
 
 	mints atomic.Int32
 	seq   atomic.Int32
@@ -48,6 +54,7 @@ func Start(t testing.TB) *Keyholder {
 	}
 	t.Cleanup(func() { _ = os.RemoveAll(dir) })
 	k := &Keyholder{Socket: filepath.Join(dir, "kh.sock"), lifetime: time.Hour, now: time.Now,
+		mintAs: "example-user-id", accounts: make(map[string]string),
 		info: map[string]any{"signed_in": true, "subject": map[string]any{"id": "example-user-id", "user_principal_name": "agent@example.com"}, "lapsed": nil}}
 	ln, err := net.Listen("unix", k.Socket)
 	if err != nil {
@@ -55,10 +62,18 @@ func Start(t testing.TB) *Keyholder {
 	}
 	mux := http.NewServeMux()
 	mux.HandleFunc("POST /v1/token", k.token)
-	mux.HandleFunc("GET /v1/info", func(w http.ResponseWriter, _ *http.Request) {
+	mux.HandleFunc("GET /v1/info", func(w http.ResponseWriter, r *http.Request) {
 		k.mu.Lock()
-		info := k.info
+		info, status := k.info, k.infoStatus
 		k.mu.Unlock()
+		if status < 0 {
+			<-r.Context().Done()
+			return
+		}
+		if status != 0 {
+			w.WriteHeader(status)
+			return
+		}
 		w.Header().Set("Content-Type", "application/json")
 		_ = json.NewEncoder(w).Encode(info)
 	})
@@ -72,11 +87,18 @@ func (k *Keyholder) token(w http.ResponseWriter, r *http.Request) {
 	var req struct {
 		Scopes []string `json:"scopes"`
 	}
-	_ = json.NewDecoder(r.Body).Decode(&req)
+	raw, _ := io.ReadAll(r.Body)
+	_ = json.Unmarshal(raw, &req)
 	k.mints.Add(1)
 	k.mu.Lock()
-	answer, lifetime, now := k.answer, k.lifetime, k.now
+	answer, lifetime, now, account := k.answer, k.lifetime, k.now, k.mintAs
+	for _, scope := range req.Scopes {
+		if a, ok := k.refused[scope]; ok {
+			answer = a
+		}
+	}
 	k.scopes = append(k.scopes, req.Scopes)
+	k.bodies = append(k.bodies, string(raw))
 	k.mu.Unlock()
 	w.Header().Set("Content-Type", "application/json")
 	if answer.Body != "" {
@@ -96,8 +118,12 @@ func (k *Keyholder) token(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	n := k.seq.Add(1)
+	tok := "fake-access-" + strings.Repeat("x", int(n))
+	k.mu.Lock()
+	k.accounts[tok] = account
+	k.mu.Unlock()
 	_ = json.NewEncoder(w).Encode(map[string]any{
-		"access_token": "fake-access-" + strings.Repeat("x", int(n)),
+		"access_token": tok,
 		"expires_at":   now().Add(lifetime).UnixMilli(),
 	})
 }
@@ -109,8 +135,41 @@ func (k *Keyholder) Answer(a Answer) {
 	k.mu.Unlock()
 }
 
+// Refuse scripts the reply to every request that names scope, and leaves the
+// others as they are: a box that lacks one permission.
+func (k *Keyholder) Refuse(scope string, a Answer) {
+	k.mu.Lock()
+	if k.refused == nil {
+		k.refused = make(map[string]Answer)
+	}
+	k.refused[scope] = a
+	k.mu.Unlock()
+}
+
+// Bodies returns the raw token requests, in order.
+func (k *Keyholder) Bodies() []string {
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	return append([]string(nil), k.bodies...)
+}
+
 // Mint restores the default: every request mints a token.
 func (k *Keyholder) Mint() { k.Answer(Answer{}) }
+
+// MintAs switches future tokens independently of the account reported by
+// /v1/info. A negative status stalls info until the caller times out.
+func (k *Keyholder) MintAs(id string, infoStatus int) {
+	k.mu.Lock()
+	k.mintAs, k.infoStatus = id, infoStatus
+	k.mu.Unlock()
+}
+
+// Account returns the account at mint time, even after a later switch.
+func (k *Keyholder) Account(tok string) string {
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	return k.accounts[tok]
+}
 
 // SetInfo replaces the GET /v1/info reply.
 func (k *Keyholder) SetInfo(info map[string]any) {

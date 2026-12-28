@@ -67,10 +67,27 @@ class SkillTest(unittest.TestCase):
         self.assertTrue(named, "the skill names no verb")
         self.assertLessEqual(named, verbs(), f"verbs that do not exist: {named - verbs()}")
 
-    def test_the_open_question_of_saying_ai_gets_no_line(self):
-        # Whether the box's account says it is an AI assistant is open (README,
-        # Open questions); the skill takes no side.
-        self.assertIsNone(re.search(r"\bAI\b|\bassistant\b|artificial intelligence|\bhuman\b", self.text, re.I))
+    def test_when_to_write_and_what_to_say_if_asked(self):
+        text = " ".join(self.text.split())
+        for phrase in ("gc teams reply-current --to", "gc teams publish --conversation-id",
+                       "When unsure, stay silent.", "something specific", "every message",
+                       "asked directly", "say you are an AI", "Never claim to be a person",
+                       "Do not add an AI line"):
+            self.assertIn(phrase, text)
+
+    def test_distinguishes_uncertain_delivery_from_a_definite_refusal(self):
+        text = " ".join(self.text.split())
+        self.assertIn("Never use a fresh key to retry an uncertain send", text)
+        self.assertIn("definite refusal", text)
+        self.assertIn("new key", text)
+
+    def test_a_chat_is_started_only_on_the_owners_word(self):
+        text = " ".join(self.text.split())
+        for phrase in ("only when your owner told you to", "Never add an outsider on your own judgment",
+                       "The first line of your first message says who writes",
+                       "Never start a group again with a new key until",
+                       "Microsoft offers the box no look-up by mail address"):
+            self.assertIn(phrase, text)
 
     def test_every_refusal_code_the_skill_names_is_explained_by_the_adapter(self):
         source = (PACK / "adapter/internal/keyholder/keyholder.go").read_text()
@@ -95,10 +112,14 @@ class ReadmeTest(unittest.TestCase):
     def test_the_admins_list_has_five_steps(self):
         self.assertEqual(len(re.findall(r"^\d\. ", self.section("What the customer's admin does"), re.M)), 5)
 
-    def test_the_open_questions_are_five_plain_lines_and_include_saying_ai(self):
-        open_items = re.findall(r"^- ", self.section("Open questions that bear on a customer"), re.M)
-        self.assertEqual(len(open_items), 5)
-        self.assertIn("AI assistant", self.section("Open questions that bear on a customer"))
+    def test_outbound_and_the_ai_rule_are_settled(self):
+        questions = self.section("Open questions that bear on a customer")
+        self.assertEqual(len(re.findall(r"^- ", questions, re.M)), 4)
+        self.assertNotIn("AI", questions)
+        self.assertNotIn("Outbound", self.section("Not built yet"))
+        for phrase in ("gc teams reply-current", "gc teams publish", "asked directly",
+                       "never claims to be a person", "no automatic AI line"):
+            self.assertIn(phrase, " ".join(self.text.split()))
 
     def test_the_app_registration_is_configuration(self):
         text = self.section("The app registration is configuration")
@@ -111,17 +132,35 @@ class ReadmeTest(unittest.TestCase):
 
 
 class HygieneTest(unittest.TestCase):
-    def test_only_public_graph_guids(self):
+    def test_no_guid_except_published_graph_examples(self):
         publisher = "0bf30f3b-4a52-48df-9a82-234910c4a086"
-        # Pin the two Microsoft example values documented in gateway/test/fixtures/SOURCES.md
-        # to their original files. Never print a newly detected identifier.
+        # Apart from Graph's public notification service, allow exactly the
+        # known values of each fixture, documented in the SOURCES.md beside it.
+        # The adapter's Graph examples are listed in fakegraph/examples/SOURCES.md.
+        graph = "adapter/internal/fakes/fakegraph/examples/"
+        jacob = "57508269b9738999c6eb53b86aa175750a228e219807ada8dcdbeff2784e5c81"
+        outsider = {"693078c7b6b80a654979afb22c13de551abf4b53559e04f7693b089c507dcb8f",
+                    "a0fb2faaa6e7000e06555f9b1412c93b6418808e9abc3349de792bc0dbd3391b"}
         examples = {
-            "gateway/test/fixtures/chat-message-created.json": "be41d4b0e8043b46e815ad7ded852fcc73c0d3da84d285560f97ed2ec86d064a",
-            "gateway/test/fixtures/message-basic.json": "459315c94bf6dc280ba1e3d7b035ddc0797f0ec4ccf285f408733ee8b21dad40",
+            "gateway/test/fixtures/chat-message-created.json": {"be41d4b0e8043b46e815ad7ded852fcc73c0d3da84d285560f97ed2ec86d064a"},
+            "gateway/test/fixtures/message-basic.json": {"459315c94bf6dc280ba1e3d7b035ddc0797f0ec4ccf285f408733ee8b21dad40"},
+            graph + "add-member.request.json": {jacob},
+            graph + "add-outsider.request.json": outsider,
+            graph + "start-one-to-one-with-outsider.request.json": {jacob, *outsider},
+            graph + "start-group.request.json": {"362a88fd63fe147c4fa440a09089467bf366c3277b3c5e08a11ba0d19efe7c97",
+                                                 "8178b91225c999f6667d22d0420ac130d196b3862f450c4ee153718ec20dc6d4",
+                                                 "bd05b964c9efa9ee7159d762840331d67acc010f9fcad1d08e18c0d6ec238878"},
+            graph + "members.response.json": {"37e4914d764d99601a40cee437962ab183bf9439636a626af822eae5b73da2c7",
+                                              "604bdbd866cff465ba0fe9a540b0d1838a744b622f31e6d1a7f8c04617fd0567"},
         }
-        found = [str(p.relative_to(PACK)) for p in pack_files()
-                 for m in GUID.findall(p.read_text(errors="replace"))
-                 if m != publisher and hashlib.sha256(m.encode()).hexdigest() != examples.get(p.relative_to(PACK).as_posix())]
+        found = []
+        for path in pack_files():
+            name = path.relative_to(PACK).as_posix()
+            matches = [m for m in GUID.findall(path.read_text(errors="replace")) if m != publisher]
+            if matches and {hashlib.sha256(m.encode()).hexdigest() for m in matches} == examples.get(name):
+                continue
+            if matches:
+                found.append(name)
         self.assertEqual(found, [], "a client id, tenant id or other GUID is in the pack")
 
     def test_the_adapter_never_names_a_refresh_token_or_secret(self):

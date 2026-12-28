@@ -1,0 +1,1100 @@
+diff --git a/Package.resolved b/Package.resolved
+index 8b97f66..aebb840 100644
+--- a/Package.resolved
++++ b/Package.resolved
+@@ -1,40 +1,12 @@
+ {
+-  "originHash" : "7322d5d3f015217fdf7da6d6ddeeb7a400653e3e1ce5e80c86a47403208d7edb",
++  "originHash" : "2e10be9befc1583bb0af99c60623156c67c3b233602f2b51705f2520ce69015d",
+   "pins" : [
+-    {
+-      "identity" : "commander",
+-      "kind" : "remoteSourceControl",
+-      "location" : "https://github.com/steipete/Commander.git",
+-      "state" : {
+-        "revision" : "e8572b84fae01c250d2d54396825a1adf052cb51",
+-        "version" : "0.3.1"
+-      }
+-    },
+-    {
+-      "identity" : "csqlite",
+-      "kind" : "remoteSourceControl",
+-      "location" : "https://github.com/jberkel/CSQLite",
+-      "state" : {
+-        "revision" : "f76209818f69b30eb85bb2fb9833f5374dd6f2cb",
+-        "version" : "3.54.0"
+-      }
+-    },
+-    {
+-      "identity" : "phonenumberkit",
+-      "kind" : "remoteSourceControl",
+-      "location" : "https://github.com/PhoneNumberKit/PhoneNumberKit.git",
+-      "state" : {
+-        "revision" : "485c9e190406e61f5a34124ba21975e1b4386107",
+-        "version" : "5.1.1"
+-      }
+-    },
+     {
+       "identity" : "sqlite.swift",
+       "kind" : "remoteSourceControl",
+       "location" : "https://github.com/stephencelis/SQLite.swift.git",
+       "state" : {
+-        "revision" : "d89a552d616700b566a6d237a41f2895b80eed5a",
+-        "version" : "0.18.0"
++        "revision" : "d89a552d616700b566a6d237a41f2895b80eed5a"
+       }
+     }
+   ],
+diff --git a/Package.swift b/Package.swift
+index 0903b8d..4b70832 100644
+--- a/Package.swift
++++ b/Package.swift
+@@ -1,110 +1,35 @@
+ // swift-tools-version: 6.1
+ import PackageDescription
+ 
++// Only these files of imsg are compiled. The chat list, statistics, search, contacts, watcher,
++// bridge, launcher, typing and read receipts are not among them.
+ let package = Package(
+   name: "imsg",
+   platforms: [.macOS(.v14)],
+-  products: [
+-    .library(name: "IMsgCore", targets: ["IMsgCore"]),
+-    .library(name: "IMsgRPC", targets: ["IMsgRPC"]),
+-    .executable(name: "imsg", targets: ["imsg"]),
+-  ],
++  products: [.executable(name: "imsg-line", targets: ["imsg-line"])],
+   dependencies: [
+-    .package(url: "https://github.com/steipete/Commander.git", from: "0.3.0"),
+-    .package(url: "https://github.com/stephencelis/SQLite.swift.git", from: "0.18.0"),
+-    .package(url: "https://github.com/jberkel/CSQLite", from: "3.54.0"),
+-    .package(url: "https://github.com/PhoneNumberKit/PhoneNumberKit.git", from: "5.0.13"),
++    .package(
++      url: "https://github.com/stephencelis/SQLite.swift.git",
++      revision: "d89a552d616700b566a6d237a41f2895b80eed5a")
+   ],
+-  targets: {
+-    var targets: [Target] = [
+-      .target(
+-        name: "IMsgCore",
+-        dependencies: [
+-          .product(name: "SQLite", package: "SQLite.swift"),
+-          .product(
+-            name: "SQLiteSwiftCSQLite", package: "CSQLite", condition: .when(platforms: [.linux])),
+-          .product(name: "PhoneNumberKit", package: "PhoneNumberKit"),
+-        ],
+-        linkerSettings: [
+-          .linkedFramework("ScriptingBridge", .when(platforms: [.macOS])),
+-          .linkedFramework("Contacts", .when(platforms: [.macOS])),
+-        ]
+-      ),
+-      .target(
+-        name: "IMsgRPC",
+-        dependencies: [
+-          "IMsgCore"
+-        ],
+-        linkerSettings: [
+-          .linkedFramework("ImageIO", .when(platforms: [.macOS])),
+-          .linkedFramework("LinkPresentation", .when(platforms: [.macOS])),
+-          .linkedFramework("UniformTypeIdentifiers", .when(platforms: [.macOS])),
+-        ]
+-      ),
+-      .executableTarget(
+-        name: "imsg",
+-        dependencies: [
+-          "IMsgCore",
+-          "IMsgRPC",
+-          .product(name: "Commander", package: "Commander"),
+-        ],
+-        exclude: [
+-          "Resources/Info.plist"
+-        ],
+-        linkerSettings: [
+-          .linkedFramework("ImageIO", .when(platforms: [.macOS])),
+-          .linkedFramework("LinkPresentation", .when(platforms: [.macOS])),
+-          .linkedFramework("UniformTypeIdentifiers", .when(platforms: [.macOS])),
+-          .unsafeFlags(
+-            [
+-              "-Xlinker", "-sectcreate",
+-              "-Xlinker", "__TEXT",
+-              "-Xlinker", "__info_plist",
+-              "-Xlinker", "Sources/imsg/Resources/Info.plist",
+-            ],
+-            .when(platforms: [.macOS])
+-          ),
+-        ]
+-      ),
+-    ]
+-
+-    targets.append(.testTarget(name: "IMsgRPCTests", dependencies: ["IMsgRPC"]))
+-
+-    #if os(macOS)
+-      targets.append(contentsOf: [
+-        .testTarget(
+-          name: "IMsgCoreTests",
+-          dependencies: [
+-            "IMsgCore"
+-          ],
+-          resources: [.copy("Fixtures")]
+-        ),
+-        .testTarget(
+-          name: "imsgTests",
+-          dependencies: [
+-            "imsg",
+-            "IMsgCore",
+-            "IMsgRPC",
+-          ],
+-          exclude: [
+-            "README-live.md"
+-          ]
+-        ),
+-      ])
+-    #else
+-      targets.append(
+-        .testTarget(
+-          name: "IMsgLinuxTests",
+-          dependencies: [
+-            "imsg",
+-            "IMsgCore",
+-            "IMsgRPC",
+-            .product(name: "SQLite", package: "SQLite.swift"),
+-          ],
+-          path: "TestsLinux"
+-        ))
+-    #endif
+-
+-    return targets
+-  }()
++  targets: [
++    .target(
++      name: "IMsgCore",
++      dependencies: [.product(name: "SQLite", package: "SQLite.swift")],
++      sources: [
++        "AppleScriptSendTransport.swift", "DatabaseIDs.swift", "Errors.swift", "ISO8601.swift",
++        "LineProgram.swift", "LineRows.swift", "LineSender.swift", "Message+GroupTitle.swift",
++        "Message+Initializers.swift", "Message+URLPreview.swift", "MessageFilter.swift",
++        "MessagePollDecoder.swift", "MessagePolls.swift", "MessageSendStatus.swift",
++        "MessageStore+Attachments.swift", "MessageStore+Helpers.swift",
++        "MessageStore+MessageConstruction.swift", "MessageStore+MessageRows.swift",
++        "MessageStore+Messages.swift", "MessageStore+Mutations.swift", "MessageStore+Polls.swift",
++        "MessageStore+Queries.swift", "MessageStore+Reactions.swift", "MessageStore+ReplyContext.swift",
++        "MessageStore+SQLRow.swift", "MessageStore+URLPreviews.swift", "MessageStore.swift",
++        "MessageStoreSchema.swift", "MessagesAfterPage.swift", "Models.swift", "PollFacts.swift",
++        "PollKeyedArchiveResolver.swift", "PollPayloadScan.swift", "ProcessTimeout.swift",
++        "Reaction.swift", "StoreFloor.swift", "TypedStreamParser.swift",
++      ]),
++    .executableTarget(name: "imsg-line", dependencies: ["IMsgCore"], path: "Sources/line"),
++  ]
+ )
+diff --git a/Sources/IMsgCore/AppleScriptSendTransport.swift b/Sources/IMsgCore/AppleScriptSendTransport.swift
+index 81ac88f..d2fd10d 100644
+--- a/Sources/IMsgCore/AppleScriptSendTransport.swift
++++ b/Sources/IMsgCore/AppleScriptSendTransport.swift
+@@ -3,12 +3,14 @@ import Foundation
+ enum AppleScriptSendTransport {
+   /// Messages can legitimately take longer than the short helper default, but
+   /// the child is always bounded.
+-  static let timeout: TimeInterval = IMsgBridgeProtocol.defaultSendResponseTimeout
++  static let timeout: TimeInterval = 15
++  static let name = "system"
+ 
+-  static func run(source: String, arguments: [String]) throws -> AppleScriptDeliveryRoute {
++  /// `arguments[0]` goes in on standard input: a message must not show in the process list.
++  static func run(source: String, arguments: [String]) throws -> String {
+     let process = Process()
+     process.executableURL = URL(fileURLWithPath: "/usr/bin/osascript")
+-    process.arguments = ["-l", "AppleScript", "-"] + arguments
++    process.arguments = ["-l", "JavaScript", "-e", source]
+     let stdinPipe = Pipe()
+     let captureDirectory = FileManager.default.temporaryDirectory.appendingPathComponent(
+       "imsg-osascript-\(UUID().uuidString)", isDirectory: true)
+@@ -30,14 +32,14 @@ enum AppleScriptSendTransport {
+       try FileManager.default.setAttributes(
+         [.posixPermissions: 0o600], ofItemAtPath: stderrURL.path)
+     } catch {
+-      throw failure(.notStarted, "Unable to prepare bounded osascript output capture.")
++      throw LineRefusal(reason: "script not started")
+     }
+     defer { try? FileManager.default.removeItem(at: captureDirectory) }
+     guard
+       let stdoutHandle = FileHandle(forWritingAtPath: stdoutURL.path),
+       let stderrHandle = FileHandle(forWritingAtPath: stderrURL.path)
+     else {
+-      throw failure(.notStarted, "Unable to prepare bounded osascript output capture.")
++      throw LineRefusal(reason: "script not started")
+     }
+     defer {
+       try? stdoutHandle.close()
+@@ -49,92 +51,25 @@ enum AppleScriptSendTransport {
+     do {
+       try process.run()
+     } catch {
+-      throw failure(.notStarted, "osascript could not be launched.")
++      throw LineRefusal(reason: "script not started")
+     }
+     do {
+-      if let data = source.data(using: .utf8) {
++      if let data = arguments.first?.data(using: .utf8) {
+         try stdinPipe.fileHandleForWriting.write(contentsOf: data)
+       }
+       try stdinPipe.fileHandleForWriting.close()
+     } catch {
+       ProcessTimeout.terminate(process)
+       process.waitUntilExit()
+-      throw failure(
+-        .mayHaveCompleted,
+-        "The osascript input channel failed after process launch."
+-      )
++      throw LineRefusal(reason: "script")
+     }
+     if ProcessTimeout.waitUntilExit(process, timeout: timeout) {
+-      throw failure(.mayHaveCompleted, "osascript timed out after \(Int(timeout)) seconds.")
++      throw LineRefusal(reason: "script")
+     }
+     try? stdoutHandle.synchronize()
+     if process.terminationReason == .uncaughtSignal || process.terminationStatus != 0 {
+-      throw failure(
+-        .mayHaveCompleted,
+-        "osascript exited without an authoritative delivery phase."
+-      )
++      throw LineRefusal(reason: "script")
+     }
+-    let output = (try? String(contentsOf: stdoutURL, encoding: .utf8)) ?? ""
+-    switch interpret(output) {
+-    case .success:
+-      return .completed
+-    case .recovered(let accountID):
+-      return .recovered(accountID: accountID)
+-    case .failure(let disposition, let detail):
+-      throw failure(disposition, detail)
+-    }
+-  }
+-
+-  static func interpret(_ output: String) -> AppleScriptTransportResult {
+-    let fields = output.trimmingCharacters(in: .whitespacesAndNewlines)
+-      .split(separator: "\t", omittingEmptySubsequences: false)
+-      .map(String.init)
+-    guard fields.count == 4, fields[0] == "IMSG_RESULT" else {
+-      return .failure(
+-        .mayHaveCompleted,
+-        "osascript exited without the structured delivery result."
+-      )
+-    }
+-    if fields[1] == "ok", fields[2] == "completed" { return .success }
+-    if fields[1] == "ok", fields[2] == "recovered" {
+-      guard !fields[3].isEmpty, fields[3] != "0",
+-        !fields[3].unicodeScalars.contains(where: CharacterSet.controlCharacters.contains)
+-      else {
+-        return .failure(.mayHaveCompleted, "osascript omitted the recovered account identity.")
+-      }
+-      return .recovered(fields[3])
+-    }
+-    let detail = "Messages automation failed with AppleScript error \(fields[3])."
+-    switch fields[2] {
+-    case DeliveryDisposition.notStarted.rawValue:
+-      return .failure(.notStarted, detail)
+-    case DeliveryDisposition.mayHaveCompleted.rawValue:
+-      return .failure(.mayHaveCompleted, detail)
+-    default:
+-      return .failure(.mayHaveCompleted, "osascript returned an unknown delivery phase.")
+-    }
+-  }
+-
+-  private static func failure(
+-    _ disposition: DeliveryDisposition,
+-    _ detail: String
+-  ) -> DeliveryFailure {
+-    DeliveryFailure(
+-      disposition: disposition,
+-      transport: .appleScript,
+-      operation: "send",
+-      detail: detail
+-    )
++    return try String(contentsOf: stdoutURL, encoding: .utf8)
+   }
+ }
+-
+-enum AppleScriptTransportResult: Equatable {
+-  case success
+-  case recovered(String)
+-  case failure(DeliveryDisposition, String)
+-}
+-
+-enum AppleScriptDeliveryRoute: Equatable {
+-  case completed
+-  case recovered(accountID: String)
+-}
+diff --git a/Sources/IMsgCore/Errors.swift b/Sources/IMsgCore/Errors.swift
+index 7162884..90e7008 100644
+--- a/Sources/IMsgCore/Errors.swift
++++ b/Sources/IMsgCore/Errors.swift
+@@ -13,11 +13,6 @@ public enum IMsgError: LocalizedError, CustomStringConvertible, Sendable {
+   case chatNotFound(chatID: Int64)
+ 
+   package static func copiedDatabaseAdvice(path: String) -> String? {
+-    #if os(macOS)
+-      if URL(fileURLWithPath: path).standardizedFileURL.path == MessageStore.defaultPath {
+-        return nil
+-      }
+-    #endif
+     return """
+       Check the --db path and file permissions. If this is a standalone WAL-mode backup, \
+       prepare a portable snapshot using https://imsg.sh/linux.html#copy-a-database-from-macos
+diff --git a/Sources/IMsgCore/LineProgram.swift b/Sources/IMsgCore/LineProgram.swift
+new file mode 100644
+index 0000000..1b191ef
+--- /dev/null
++++ b/Sources/IMsgCore/LineProgram.swift
+@@ -0,0 +1,171 @@
++import Foundation
++
++/// One request in, one answer out. The six operations below are all this program can do.
++public struct LineProgram {
++  private let sender: LineSender
++
++  public init() { self.init(sender: LineSender()) }
++
++  init(sender: LineSender) { self.sender = sender }
++
++  enum Operation: String, Decodable { case inspect, watch, rows, early, target, send }
++
++  struct Request: Decodable {
++    struct Floor: Decodable {
++      let row, chat: Int64
++      let date: String
++      let refused: [Int64]
++      let rises: Bool?
++    }
++    struct Message: Decodable {
++      let epoch, guid: String
++      let members: [String]
++      let style, newest: Int64
++      let text, file: String?
++    }
++    let op: Operation
++    let store, generation: String?
++    let floor: Floor?
++    let account: LineAccount?
++    let after, chat: Int64?
++    let message: Message?
++  }
++
++  struct Answer: Encodable {
++    var refused, runner, epoch, accountID, generation: String?
++    var running, scripting, store, submitted: Bool?
++    var newest, newestChat, early, first: Int64?
++    var rows: [LineRow]?
++    var target: LineTarget?
++  }
++
++  /// A refusal is one word of ours. It never holds a path, a handle, a name or a text.
++  public func answer(_ input: Data) -> Data {
++    var answer: Answer
++    do {
++      answer = try handle(try JSONDecoder().decode(Request.self, from: input))
++    } catch let refusal as LineRefusal {
++      answer = Answer(refused: refusal.reason)
++    } catch is DecodingError {
++      answer = Answer(refused: "request")
++    } catch {
++      answer = Answer(refused: "failed")
++    }
++    return (try? JSONEncoder().encode(answer)) ?? Data(#"{"refused":"failed"}"#.utf8)
++  }
++
++  private func handle(_ request: Request) throws -> Answer {
++    guard let path = request.store, path.hasPrefix("/") else {
++      throw LineRefusal(reason: "store path")
++    }
++    switch request.op {
++    case .inspect:
++      return try inspect(path)
++    case .early:
++      return try reading(path, request) { store in
++        let early = try store.early()
++        return Answer(early: early.count, first: early.first)
++      }
++    case .watch:
++      let account = try required(request.account, "account")
++      let after = try required(request.after, "cursor")
++      return try reading(path, request) { store in
++        // One row dated too early holds the whole batch, before any body is read.
++        let early = try store.early()
++        guard early.count == 0 else {
++          return Answer(early: early.count, first: early.first, rows: [])
++        }
++        return Answer(
++          early: 0, rows: try store.watched(after: after, account: account, now: Date()))
++      }
++    case .rows:
++      let account = try required(request.account, "account")
++      let chat = try required(request.chat, "chat")
++      return try reading(path, request) { store in
++        Answer(rows: try store.lineRows("cmj.chat_id = ?", [chat], account))
++      }
++    case .target:
++      let account = try required(request.account, "account")
++      let chat = try required(request.chat, "chat")
++      return try reading(path, request) { store in
++        Answer(target: try store.target(chat: chat, account: account))
++      }
++    case .send:
++      return try send(path, request)
++    }
++  }
++
++  /// Reads no message and names no floor: the live account, two sequence numbers and the schema.
++  private func inspect(_ path: String) throws -> Answer {
++    let live = try sender.inspect()
++    var answer = Answer(
++      runner: sender.runnerName, epoch: live.epoch, accountID: live.accountID,
++      running: live.running, scripting: live.scripting, store: false)
++    do {
++      let generation = try generation(of: path)
++      let store = try MessageStore(path: path, floor: .closed)
++      // Nothing is above a closed floor. The empty answer proves that every column is there.
++      let nobody = LineAccount(id: "", login: "", line: "")
++      guard try store.lineRows("1", [], nobody).isEmpty else { return answer }
++      answer.newest = try store.sequence("message")
++      answer.newestChat = try store.sequence("chat")
++      answer.generation = generation
++      answer.store = true
++    } catch {}
++    return answer
++  }
++
++  /// The store is checked again in this same call, then the script checks the live side and sends.
++  private func send(_ path: String, _ request: Request) throws -> Answer {
++    let account = try required(request.account, "account")
++    let message = try required(request.message, "message")
++    guard (message.text == nil) != (message.file == nil), !message.members.isEmpty else {
++      throw LineRefusal(reason: "message")
++    }
++    try reading(path, request) { store in
++      let chat = try store.target(chat: required(request.chat, "chat"), account: account)
++      guard chat.guid == message.guid, chat.style == message.style,
++        chat.members == message.members.map(Optional.some)
++      else { throw LineRefusal(reason: "binding") }
++      guard try store.sequence("message") == message.newest else {
++        throw LineRefusal(reason: "newer row")
++      }
++    }
++    try sender.send(message, accountID: account.id)
++    return Answer(submitted: true)
++  }
++
++  func reading<T>(
++    _ path: String, _ request: Request, _ body: (MessageStore) throws -> T
++  ) throws -> T {
++    let floor = try required(request.floor, "floor")
++    guard let date = Int64(floor.date), floor.row >= 0, floor.chat >= 0 else {
++      throw LineRefusal(reason: "floor")
++    }
++    let before = try generation(of: path)
++    guard request.generation == before else { throw LineRefusal(reason: "generation") }
++    let result = try body(
++      MessageStore(
++        path: path,
++        floor: StoreFloor(
++          row: floor.row, chat: floor.chat, date: date, refused: floor.refused,
++          rises: floor.rises ?? false)))
++    guard try generation(of: path) == before else { throw LineRefusal(reason: "generation") }
++    return result
++  }
++
++  private func required<T>(_ value: T?, _ reason: String) throws -> T {
++    guard let value else { throw LineRefusal(reason: reason) }
++    return value
++  }
++
++  /// A replaced store file is another store, even under the same path.
++  private func generation(of path: String) throws -> String {
++    var info = stat()
++    guard lstat(path, &info) == 0, info.st_mode & S_IFMT == S_IFREG else {
++      throw LineRefusal(reason: "store")
++    }
++    let born = info.st_birthtimespec
++    return "\(info.st_dev)-\(info.st_ino)-\(born.tv_sec).\(born.tv_nsec)"
++  }
++}
+diff --git a/Sources/IMsgCore/LineRows.swift b/Sources/IMsgCore/LineRows.swift
+new file mode 100644
+index 0000000..fd38e70
+--- /dev/null
++++ b/Sources/IMsgCore/LineRows.swift
+@@ -0,0 +1,181 @@
++import Foundation
++import SQLite
++
++struct LineRefusal: Error { let reason: String }
++
++/// The account the line is pinned to: the native id, the login and the line's own handle.
++struct LineAccount: Decodable { let id, login, line: String }
++
++/// One message in the words of the adapter's reader.
++struct LineRow: Encodable {
++  struct File: Encodable { let name, type: String; let size: Int64 }
++  let id: Int64
++  let nanos: String
++  /// A row in an old chat or on another account: its number and date, and nothing else.
++  var withheld = false
++  var mutation = false
++  var guid, text, event, revision, target, service, sender, chat, name: String?
++  var style, error: Int64?
++  var mine, sent, delivered: Bool?
++  var members: [String?]?
++  var files: [File]?
++}
++
++struct LineTarget: Encodable {
++  let guid: String
++  let style: Int64
++  let members: [String?]
++}
++
++extension MessageStore {
++  func sequence(_ table: String) throws -> Int64 {
++    try withConnection { db in
++      let value = try db.scalar("SELECT seq FROM sqlite_sequence WHERE name = ?", table) as? Int64
++      guard let value, value >= 0 else { throw LineRefusal(reason: "store sequence") }
++      return value
++    }
++  }
++
++  func early() throws -> (count: Int64, first: Int64?) {
++    try withConnection { db in
++      for row in try db.prepare("SELECT COUNT(*), MIN(ROWID) FROM withheld WHERE early") {
++        return (row[0] as? Int64 ?? 0, row[1] as? Int64)
++      }
++      return (0, nil)
++    }
++  }
++
++  /// New rows in order, then the rows up to `after` that were edited, unsent or failed since.
++  func watched(after: Int64, account: LineAccount, now: Date) throws -> [LineRow] {
++    var rows = try lineRows("m.ROWID > ?", [after], account)
++    var waiting: Int64?
++    try withConnection { db in
++      let hidden = "SELECT ROWID, date, joined FROM withheld WHERE NOT early AND ROWID > ?"
++      for row in try db.prepare(hidden, after) {
++        guard let id = row[0] as? Int64, let nanos = row[1] as? Int64 else { continue }
++        rows.append(LineRow(id: id, nanos: String(nanos), withheld: true))
++        // Messages can add a row before it joins the row to its chat. Like imsg's own watcher,
++        // give it a moment: stop before it now and read it on a later call.
++        let young = abs(appleDate(from: nanos).timeIntervalSince(now)) < 60
++        if row[2] as? Int64 == 0, young { waiting = min(waiting ?? id, id) }
++      }
++    }
++    rows.sort { $0.id < $1.id }
++    if let waiting { rows.removeAll { $0.id >= waiting } }
++    let changed = """
++      m.ROWID <= ? AND (m.date_edited > 0 OR m.date_retracted > 0
++        OR (m.is_from_me = 1 AND (m.error <> 0 OR m.service <> 'iMessage')))
++      """
++    for var row in try lineRows(changed, [after], account) {
++      row.mutation = true
++      rows.append(row)
++    }
++    return rows
++  }
++
++  /// imsg's own selection and decoder, with the columns that name the account beside them.
++  func lineRows(_ condition: String, _ bindings: [Binding?], _ account: LineAccount) throws
++    -> [LineRow]
++  {
++    let selection = MessageRowSelection(store: self, chatIDColumn: "cmj.chat_id")
++    let sql = """
++      SELECT \(selection.selectList), CAST(m.date AS TEXT) AS nanos,
++             CAST(m.date_edited AS TEXT) AS edited, CAST(m.date_retracted AS TEXT) AS retracted,
++             m.error AS error, m.is_sent AS is_sent, m.is_delivered AS is_delivered,
++             c.style AS style, c.display_name AS chat_name,
++             (m.service = 'iMessage' AND c.service_name = 'iMessage') AS blue,
++             (c.account_id = ? AND c.account_login = ? AND m.account = ?
++               AND c.last_addressed_handle = ? AND m.destination_caller_id = ?) AS bound
++      FROM message m \(MessageRowSelection.scopedChatJoin) JOIN chat c ON c.ROWID = cmj.chat_id
++      LEFT JOIN handle h ON h.ROWID = m.handle_id
++      WHERE \(condition) ORDER BY m.ROWID
++      """
++    let pinned: [Binding?] = [
++      account.id, account.login, account.login, account.line, account.line,
++    ]
++    return try withConnection { db in
++      var found: [LineRow] = []
++      let rows = try db.prepareRowIterator(sql, bindings: pinned + bindings)
++      while let row = try rows.failableNext() {
++        let id = try int64Value(row, selection.columns.rowID) ?? 0
++        let nanos = try stringValue(row, "nanos")
++        guard try boolValue(row, "bound") else {
++          found.append(LineRow(id: id, nanos: nanos, withheld: true))
++          continue
++        }
++        found.append(try lineRow(row, selection.columns, LineRow(id: id, nanos: nanos)))
++      }
++      return found
++    }
++  }
++
++  private func lineRow(_ row: Row, _ columns: MessageRowColumns, _ start: LineRow) throws
++    -> LineRow
++  {
++    let decoded = try decodeMessageRow(row, columns: columns, fallbackChatID: nil)
++    let reaction = decodeReaction(
++      associatedType: decoded.associatedType, associatedGUID: decoded.associatedGUID,
++      text: decoded.text, associatedEmoji: decoded.associatedEmoji)
++    var line = start
++    line.guid = decoded.guid
++    line.event =
++      decoded.unsentAt != nil
++      ? "unsend" : decoded.editedAt != nil ? "edit" : reaction.isReaction ? "reaction" : "message"
++    line.text = decoded.text
++    if line.event == "reaction" {
++      let type = reaction.reactionType
++      let word = type.map { $0.isCustom ? $0.emoji : $0.name } ?? "unknown"
++      line.text = (reaction.isReactionAdd == false ? "removed " : "") + word
++    }
++    line.revision = try stringValue(row, "edited") + "/" + stringValue(row, "retracted")
++    // Only the parent's identifier, which the row itself carries. The parent is not looked up.
++    line.target = reaction.reactedToGUID ?? routedReplyToGUID(decoded)
++    line.service = decoded.service
++    line.sender = try stringValue(row, columns.sender).nilIfEmpty
++    line.chat = String(decoded.chatID)
++    line.name = try stringValue(row, "chat_name").nilIfEmpty
++    line.style = try int64Value(row, "style")
++    line.error = try int64Value(row, "error")
++    line.mine = decoded.isFromMe
++    line.sent = try boolValue(row, "is_sent")
++    line.delivered = try boolValue(row, "is_delivered")
++    // Without members the core closes the chat.
++    let blue = try boolValue(row, "blue")
++    line.members = blue ? try members(chat: decoded.chatID) : []
++    line.files =
++      blue
++      ? try attachments(for: decoded.rowID).map {
++        LineRow.File(name: $0.filename, type: $0.mimeType, size: $0.totalBytes)
++      } : []
++    return line
++  }
++
++  func members(chat: Int64) throws -> [String?] {
++    try withConnection { db in
++      try db.prepare(
++        """
++        SELECT h.id FROM chat_handle_join j LEFT JOIN handle h ON h.ROWID = j.handle_id
++        WHERE j.chat_id = ? ORDER BY h.id
++        """, chat
++      ).map { $0[0] as? String }
++    }
++  }
++
++  /// The one chat with this row number, above the floor, unique by its identifier, an iMessage
++  /// chat, and on the pinned account. Anything absent, doubled or different refuses.
++  func target(chat: Int64, account: LineAccount) throws -> LineTarget {
++    try withConnection { db in
++      let sql = """
++        SELECT c.guid, c.style FROM chat c
++        WHERE c.ROWID = ? AND c.service_name = 'iMessage' AND c.account_id = ?
++          AND c.account_login = ? AND c.last_addressed_handle = ? AND c.style IN (43, 45)
++          AND (SELECT COUNT(*) FROM chat o WHERE o.guid = c.guid) = 1
++        """
++      for row in try db.prepare(sql, chat, account.id, account.login, account.line) {
++        guard let guid = row[0] as? String, !guid.isEmpty, let style = row[1] as? Int64 else { break }
++        return LineTarget(guid: guid, style: style, members: try members(chat: chat))
++      }
++      throw LineRefusal(reason: "target")
++    }
++  }
++}
+diff --git a/Sources/IMsgCore/LineSender.swift b/Sources/IMsgCore/LineSender.swift
+new file mode 100644
+index 0000000..5ba976a
+--- /dev/null
++++ b/Sources/IMsgCore/LineSender.swift
+@@ -0,0 +1,80 @@
++import Foundation
++
++/// Sends into one existing chat, once, or not at all. There is no send to a person without a chat,
++/// no recovery through another account, no other service and no second attempt.
++struct LineSender {
++  struct Live: Decodable {
++    let running, scripting, submitted: Bool?
++    let epoch, accountID: String?
++  }
++
++  private let runner: (String, [String]) throws -> String
++  let runnerName: String
++
++  init() {
++    self.runner = AppleScriptSendTransport.run
++    self.runnerName = AppleScriptSendTransport.name
++  }
++
++  /// The seam for tests: the script and its input go to this closure and to nothing else.
++  init(runner: @escaping (String, [String]) throws -> String) {
++    self.runner = runner
++    self.runnerName = "closure"
++  }
++
++  func inspect() throws -> Live {
++    try call(["op": "inspect"])
++  }
++
++  func send(_ message: LineProgram.Request.Message, accountID: String) throws {
++    var input: [String: Any] = [
++      "op": "send", "epoch": message.epoch, "accountID": accountID, "guid": message.guid,
++      "members": message.members,
++    ]
++    input["text"] = message.text
++    input["filePath"] = message.file
++    guard try call(input).submitted == true else { throw LineRefusal(reason: "not submitted") }
++  }
++
++  private func call(_ input: [String: Any]) throws -> Live {
++    let request = String(
++      decoding: try JSONSerialization.data(withJSONObject: input), as: UTF8.self)
++    return try JSONDecoder().decode(Live.self, from: Data(runner(Self.script, [request]).utf8))
++  }
++
++  /// Finds the running process by its number. It never looks the app up by name, so it cannot
++  /// start it, and it never asks for a permission. Every check and the one send are one script.
++  static let script = #"""
++    ObjC.import('AppKit');
++    ObjC.import('ApplicationServices');
++    ObjC.bindFunction('AEDeterminePermissionToAutomateTarget', ['int', ['void *', 'uint32', 'uint32', 'bool']]);
++    function run() {
++      const input = $.NSFileHandle.fileHandleWithStandardInput.readDataToEndOfFile;
++      const args = JSON.parse(ObjC.unwrap($.NSString.alloc.initWithDataEncoding(input, $.NSUTF8StringEncoding)));
++      const running = $.NSRunningApplication.runningApplicationsWithBundleIdentifier('com.apple.MobileSMS');
++      if (running.count !== 1) return JSON.stringify({running:false, scripting:false});
++      const process = running.objectAtIndex(0);
++      const pid = process.processIdentifier;
++      const epoch = String(pid) + '-' + String(process.launchDate.timeIntervalSince1970);
++      const address = $.NSAppleEventDescriptor.descriptorWithProcessIdentifier(pid);
++      const allowed = $.AEDeterminePermissionToAutomateTarget(address.aeDesc, 0x2a2a2a2a, 0x2a2a2a2a, false);
++      if (allowed !== 0) return JSON.stringify({running:true, scripting:false});
++      const app = Application(pid);
++      const active = app.accounts().filter(a => a.enabled() && a.serviceType() === 'iMessage'
++        && a.connectionStatus() === 'connected');
++      if (active.length !== 1) return JSON.stringify({running:true, scripting:true, accountID:null});
++      const accountID = active[0].id();
++      if (args.op === 'inspect') return JSON.stringify({running:true, scripting:true, epoch, accountID});
++      if (args.op !== 'send' || epoch !== args.epoch || !accountID || accountID !== args.accountID)
++        throw Error('identity');
++      const chat = app.chats.byId(args.guid);
++      if (!chat.exists() || chat.id() !== args.guid || chat.account().id() !== accountID
++          || chat.account().serviceType() !== 'iMessage') throw Error('chat');
++      const handles = chat.participants().map(person => person.handle()).sort();
++      if (JSON.stringify(handles) !== JSON.stringify(args.members) || process.terminated)
++        throw Error('membership');
++      app.send(args.filePath ? Path(args.filePath) : args.text, {to: chat});
++      return JSON.stringify({submitted:true});
++    }
++    """#
++}
+diff --git a/Sources/IMsgCore/MessageStore+Attachments.swift b/Sources/IMsgCore/MessageStore+Attachments.swift
+index 85d59dd..54bf60c 100644
+--- a/Sources/IMsgCore/MessageStore+Attachments.swift
++++ b/Sources/IMsgCore/MessageStore+Attachments.swift
+@@ -34,10 +34,7 @@ private struct AudioTranscriptionQuery {
+ }
+ 
+ extension MessageStore {
+-  public func attachments(
+-    for messageID: Int64,
+-    options: AttachmentQueryOptions = .default
+-  ) throws -> [AttachmentMeta] {
++  public func attachments(for messageID: Int64) throws -> [AttachmentMeta] {
+     let query = AttachmentQuery(messageID: MessageID(rawValue: messageID))
+     return try withConnection { db in
+       var metas: [AttachmentMeta] = []
+@@ -50,14 +47,15 @@ extension MessageStore {
+         let totalBytes = try int64Value(row, "total_bytes") ?? 0
+         let isSticker = try boolValue(row, "is_sticker")
+         metas.append(
+-          AttachmentResolver.metadata(
++          AttachmentMeta(
+             filename: filename,
+             transferName: transferName,
+             uti: uti,
+             mimeType: mimeType,
+             totalBytes: totalBytes,
+             isSticker: isSticker,
+-            options: options
++            originalPath: filename,
++            missing: false
+           ))
+       }
+       return metas
+diff --git a/Sources/IMsgCore/MessageStore+Messages.swift b/Sources/IMsgCore/MessageStore+Messages.swift
+index 4a7ed77..0fd2623 100644
+--- a/Sources/IMsgCore/MessageStore+Messages.swift
++++ b/Sources/IMsgCore/MessageStore+Messages.swift
+@@ -206,79 +206,6 @@ extension MessageStore {
+     }
+   }
+ 
+-  public func latestSentMessage(matchingText text: String, chatID: Int64?, since date: Date)
+-    throws -> Message?
+-  {
+-    try latestSentMessage(matchingText: text, chatID: chatID, since: date, service: .auto)
+-  }
+-
+-  package func latestSentMessage(
+-    matchingText text: String, chatID: Int64?, since date: Date, service: MessageService
+-  ) throws -> Message? {
+-    guard !text.isEmpty else { return nil }
+-
+-    let query = try LatestSentMessageQuery(
+-      store: self,
+-      chatID: chatID.map { ChatID(rawValue: $0) },
+-      since: date
+-    )
+-
+-    return try withConnection { db in
+-      let rows = try db.prepareRowIterator(query.sql, bindings: query.bindings)
+-      var pollOptionCache = PollOptionTextCache()
+-      while let row = try rows.failableNext() {
+-        let decoded = try decodeMessageRow(
+-          row,
+-          columns: query.selection.columns,
+-          fallbackChatID: query.fallbackChatID
+-        )
+-        guard decoded.text == text, service.matchesReceiptService(decoded.service) else { continue }
+-        let poll = try enrichedPollEvent(
+-          decoded.poll,
+-          db: db,
+-          cache: &pollOptionCache
+-        )
+-
+-        let replyToGUID = routedReplyToGUID(decoded)
+-        let threadOriginatorGUID =
+-          decoded.threadOriginatorGUID.isEmpty ? nil : decoded.threadOriginatorGUID
+-        let threadOriginatorPart =
+-          decoded.threadOriginatorPart.isEmpty ? nil : decoded.threadOriginatorPart
+-        var parentCache: ReplyParentCache = [:]
+-        let parent = enrichedReplyContext(
+-          db,
+-          replyToGUID: replyToGUID,
+-          threadOriginatorGUID: threadOriginatorGUID,
+-          cache: &parentCache
+-        )
+-        return Message(
+-          rowID: decoded.rowID,
+-          chatID: decoded.chatID,
+-          sender: decoded.sender,
+-          text: decoded.text,
+-          date: decoded.date,
+-          isFromMe: decoded.isFromMe,
+-          service: decoded.service,
+-          handleID: decoded.handleID,
+-          attachmentsCount: decoded.attachments,
+-          guid: decoded.guid,
+-          routing: Message.RoutingMetadata(
+-            replyToGUID: replyToGUID,
+-            threadOriginatorGUID: threadOriginatorGUID,
+-            threadOriginatorPart: threadOriginatorPart,
+-            destinationCallerID: decoded.destinationCallerID.isEmpty
+-              ? nil : decoded.destinationCallerID,
+-            replyToText: parent?.text,
+-            replyToSender: parent?.sender
+-          ),
+-          balloonBundleID: decoded.balloonBundleID.isEmpty ? nil : decoded.balloonBundleID,
+-          poll: poll
+-        )
+-      }
+-      return nil
+-    }
+-  }
+-
+   public func messageSendStatus(guid: String) throws -> MessageSendStatus? {
+     let trimmed = guid.trimmingCharacters(in: .whitespacesAndNewlines)
+     guard !trimmed.isEmpty else { return nil }
+@@ -357,23 +284,8 @@ extension MessageStore {
+     let resolvedSender = Self.resolvedSender(
+       handle: sender, destinationCallerID: destinationCallerID, isFromMe: isFromMe)
+ 
+-    let poll: MessagePollEvent?
+-    if MessagePollDecoder.isPollCandidate(
+-      balloonBundleID: balloonBundleID,
+-      associatedMessageType: associatedType
+-    ) {
+-      poll = MessagePollDecoder.decode(
+-        balloonBundleID: balloonBundleID,
+-        payloadData: try dataValue(row, columns.payloadData),
+-        messageSummaryInfo: try dataValue(row, columns.messageSummaryInfo),
+-        associatedMessageType: associatedType,
+-        associatedMessageGUID: associatedGUID,
+-        messageGUID: guid,
+-        sender: resolvedSender
+-      )
+-    } else {
+-      poll = nil
+-    }
++    // The line has no use for polls, so a stranger's payload is not parsed.
++    let poll: MessagePollEvent? = nil
+ 
+     var isRead: Bool?
+     var dateRead: Date?
+diff --git a/Sources/IMsgCore/MessageStore.swift b/Sources/IMsgCore/MessageStore.swift
+index e22ee06..c789bd2 100644
+--- a/Sources/IMsgCore/MessageStore.swift
++++ b/Sources/IMsgCore/MessageStore.swift
+@@ -4,11 +4,6 @@ import SQLite
+ public final class MessageStore: @unchecked Sendable {
+   public static let appleEpochOffset: TimeInterval = 978_307_200
+ 
+-  public static var defaultPath: String {
+-    let home = FileManager.default.homeDirectoryForCurrentUser.path
+-    return NSString(string: home).appendingPathComponent("Library/Messages/chat.db")
+-  }
+-
+   public let path: String
+ 
+   private let connection: Connection
+@@ -16,64 +11,18 @@ public final class MessageStore: @unchecked Sendable {
+   private let queueKey = DispatchSpecificKey<Void>()
+   let schema: MessageStoreSchema
+ 
+-  public init(path: String = MessageStore.defaultPath) throws {
+-    let normalized = NSString(string: path).expandingTildeInPath
+-    self.path = normalized
+-    self.queue = DispatchQueue(label: "imsg.db", qos: .userInitiated)
+-    self.queue.setSpecific(key: queueKey, value: ())
+-    do {
+-      let uri = URL(fileURLWithPath: normalized).absoluteString
+-      let location = Connection.Location.uri(uri, parameters: [.mode(.readOnly)])
+-      self.connection = try Connection(location, readonly: true)
+-      self.connection.busyTimeout = 5
+-      try registerMessageSearch(in: self.connection)
+-      self.schema = try MessageStoreSchema(connection: self.connection)
+-    } catch {
+-      throw MessageStore.enhance(error: error, path: normalized)
+-    }
+-  }
+-
+-  init(
+-    connection: Connection,
+-    path: String,
+-    hasAttributedBody: Bool? = nil,
+-    hasReactionColumns: Bool? = nil,
+-    hasThreadOriginatorGUIDColumn: Bool? = nil,
+-    hasThreadOriginatorPartColumn: Bool? = nil,
+-    hasDestinationCallerID: Bool? = nil,
+-    hasAudioMessageColumn: Bool? = nil,
+-    hasAttachmentUserInfo: Bool? = nil,
+-    hasBalloonBundleIDColumn: Bool? = nil,
+-    hasChatMessageJoinMessageDateColumn: Bool? = nil,
+-    hasChatAccountIDColumn: Bool? = nil,
+-    hasChatAccountLoginColumn: Bool? = nil,
+-    hasChatLastAddressedHandleColumn: Bool? = nil,
+-    hasIsReadColumn: Bool? = nil,
+-    hasDateReadColumn: Bool? = nil
+-  ) throws {
++  /// The only way to open a store: an explicit absolute path and a floor.
++  public init(path: String, floor: StoreFloor) throws {
++    guard path.hasPrefix("/") else { throw LineRefusal(reason: "store path") }
+     self.path = path
+-    self.queue = DispatchQueue(label: "imsg.db.test", qos: .userInitiated)
++    self.queue = DispatchQueue(label: "imsg.db", qos: .userInitiated)
+     self.queue.setSpecific(key: queueKey, value: ())
+-    self.connection = connection
++    let uri = URL(fileURLWithPath: path).absoluteString
++    let location = Connection.Location.uri(uri, parameters: [.mode(.readOnly)])
++    self.connection = try Connection(location, readonly: true)
+     self.connection.busyTimeout = 5
+-    try registerMessageSearch(in: self.connection)
+-    self.schema = MessageStoreSchema(
+-      base: try MessageStoreSchema(connection: connection),
+-      hasAttributedBody: hasAttributedBody,
+-      hasReactionColumns: hasReactionColumns,
+-      hasThreadOriginatorGUIDColumn: hasThreadOriginatorGUIDColumn,
+-      hasThreadOriginatorPartColumn: hasThreadOriginatorPartColumn,
+-      hasDestinationCallerID: hasDestinationCallerID,
+-      hasAudioMessageColumn: hasAudioMessageColumn,
+-      hasAttachmentUserInfo: hasAttachmentUserInfo,
+-      hasBalloonBundleIDColumn: hasBalloonBundleIDColumn,
+-      hasChatMessageJoinMessageDateColumn: hasChatMessageJoinMessageDateColumn,
+-      hasChatAccountIDColumn: hasChatAccountIDColumn,
+-      hasChatAccountLoginColumn: hasChatAccountLoginColumn,
+-      hasChatLastAddressedHandleColumn: hasChatLastAddressedHandleColumn,
+-      hasIsReadColumn: hasIsReadColumn,
+-      hasDateReadColumn: hasDateReadColumn
+-    )
++    try floor.install(on: self.connection)
++    self.schema = try MessageStoreSchema(connection: self.connection)
+   }
+ 
+   func withConnection<T>(_ block: (Connection) throws -> T) throws -> T {
+diff --git a/Sources/IMsgCore/StoreFloor.swift b/Sources/IMsgCore/StoreFloor.swift
+new file mode 100644
+index 0000000..a733549
+--- /dev/null
++++ b/Sources/IMsgCore/StoreFloor.swift
+@@ -0,0 +1,57 @@
++import SQLite
++
++/// What this program may see of a store. A message is visible only above all three floors.
++///
++/// imsg's queries name their tables without a schema, and SQLite looks such a name up among the
++/// temporary views first. The views made here therefore stand in front of the tables for every
++/// query in the program: new rows, edits, reply parents, reactions, files, receipts and chats.
++/// This is the only file that reads a message or chat table directly (`main.`).
++public struct StoreFloor: Sendable {
++  /// Message row number and chat row number, both exclusive.
++  let row: Int64
++  let chat: Int64
++  /// Nanoseconds since 2001, inclusive.
++  let date: Int64
++  /// Rows a person reviewed and passed. They are never shown again.
++  let refused: [Int64]
++  /// Before the line has its first message, that message's own date becomes the date floor.
++  let rises: Bool
++
++  /// Nothing is above this one. It serves the inspection, which reads no message.
++  static let closed = StoreFloor(row: .max, chat: .max, date: .max, refused: [], rises: false)
++
++  func install(on db: Connection) throws {
++    let passed = refused.map(String.init).joined(separator: ",")
++    let above = "m.ROWID > \(row) AND m.ROWID NOT IN (\(passed))"
++    var date = date
++    if rises {
++      let first = "SELECT m.date FROM main.message m WHERE \(above) AND m.date >= \(date)"
++      date = try db.scalar(first + " ORDER BY m.ROWID LIMIT 1") as? Int64 ?? date
++    }
++    let joins = "SELECT 1 FROM main.chat_message_join j WHERE j.message_id = m.ROWID"
++    try db.execute(
++      """
++      CREATE TEMP VIEW message AS SELECT m.ROWID AS ROWID, m.* FROM main.message m
++        WHERE \(above) AND m.date >= \(date) AND EXISTS (\(joins))
++          AND NOT EXISTS (\(joins) AND (j.chat_id IS NULL OR j.chat_id <= \(chat)));
++      CREATE TEMP VIEW chat AS SELECT c.ROWID AS ROWID, c.* FROM main.chat c
++        WHERE c.ROWID > \(chat);
++      CREATE TEMP VIEW chat_message_join AS SELECT * FROM main.chat_message_join
++        WHERE chat_id > \(chat);
++      CREATE TEMP VIEW chat_handle_join AS SELECT * FROM main.chat_handle_join
++        WHERE chat_id > \(chat);
++      CREATE TEMP VIEW message_attachment_join AS SELECT a.* FROM main.message_attachment_join a
++        WHERE EXISTS (SELECT 1 FROM temp.message m WHERE m.ROWID = a.message_id);
++      CREATE TEMP VIEW attachment AS SELECT a.ROWID AS ROWID, a.* FROM main.attachment a
++        WHERE EXISTS (SELECT 1 FROM temp.message_attachment_join j WHERE j.attachment_id = a.ROWID);
++      -- Rows above the row floor that stay hidden: a number, a date and why. Never a body.
++      CREATE TEMP VIEW withheld AS SELECT m.ROWID AS ROWID, m.date AS date,
++          (m.date IS NULL OR m.date < \(date)) AS early, EXISTS (\(joins)) AS joined
++        FROM main.message m
++        WHERE \(above) AND NOT EXISTS (SELECT 1 FROM temp.message v WHERE v.ROWID = m.ROWID);
++      PRAGMA query_only=ON;
++      PRAGMA trusted_schema=OFF;
++      BEGIN;
++      """)
++  }
++}
+diff --git a/Sources/line/main.swift b/Sources/line/main.swift
+new file mode 100644
+index 0000000..4dd313e
+--- /dev/null
++++ b/Sources/line/main.swift
+@@ -0,0 +1,5 @@
++import Foundation
++import IMsgCore
++
++let input = FileHandle.standardInput.readDataToEndOfFile()
++FileHandle.standardOutput.write(LineProgram().answer(input))

@@ -1,5 +1,4 @@
-// Package server answers gc on the service socket: /healthz and /status.
-// This version registers no inbound or outbound route.
+// Package server answers gc on the private Teams service socket.
 package server
 
 import (
@@ -14,8 +13,15 @@ import (
 	"time"
 
 	"teams-adapter/internal/inbound"
+	"teams-adapter/internal/outbound"
 	"teams-adapter/internal/token"
 )
+
+// NotHearing is what /status says in place of "ready" while Microsoft has not
+// confirmed the subscription. Health, the registration with gc and the sends
+// go by the sign-in alone: such a box can still answer, and a restart would
+// not help it.
+const NotHearing token.State = "not-hearing"
 
 // Health is the /healthz body.
 type Health struct {
@@ -24,12 +30,18 @@ type Health struct {
 }
 
 // New returns the service's handler, reading the state through status.
-func New(status func() token.Status) http.Handler {
-	return WithInbound(status, func() inbound.Status { return inbound.Status{} })
+func New(status func() token.Status, city string, sender *outbound.Sender) http.Handler {
+	return WithInbound(status, func() inbound.Status { return inbound.Status{} }, city, sender, nil)
 }
 
-func WithInbound(status func() token.Status, reader func() inbound.Status) http.Handler {
+func WithInbound(status func() token.Status, reader func() inbound.Status, city string, sender *outbound.Sender, chats *outbound.Chats) http.Handler {
 	mux := http.NewServeMux()
+	if sender != nil {
+		routes(mux, city, sender)
+	}
+	if chats != nil {
+		chatRoutes(mux, chats)
+	}
 	// /healthz always answers 200, so gc keeps the service up while the
 	// sign-in is missing: a restart would not sign anyone in.
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, _ *http.Request) {
@@ -42,10 +54,22 @@ func WithInbound(status func() token.Status, reader func() inbound.Status) http.
 		respond(w, Health{State: st.State, Reason: st.Reason})
 	})
 	mux.HandleFunc("GET /status", func(w http.ResponseWriter, _ *http.Request) {
+		var st outbound.Status
+		if sender != nil {
+			st = sender.Status()
+		}
+		signIn, in := status(), reader()
+		if signIn.State == token.Ready && in.NotHearing != "" {
+			signIn.State, signIn.Reason = NotHearing, in.NotHearing
+			if !in.Since.IsZero() {
+				signIn.Since = in.Since
+			}
+		}
 		respond(w, struct {
 			token.Status
-			Inbound inbound.Status `json:"inbound"`
-		}{status(), reader()})
+			Inbound  inbound.Status  `json:"inbound"`
+			Outbound outbound.Status `json:"outbound"`
+		}{signIn, in, st})
 	})
 	return mux
 }

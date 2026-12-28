@@ -26,7 +26,8 @@ import (
 //     replayed in, and on start the own-thread registry's threads of the last
 //     livenessRememberedThreadTTL — with a cursor: every reply at or below it
 //     was delivered, seen live, or is not for gc. Kept on its channel in the
-//     state file, capped at livenessMaxRememberedThreads across the adapter.
+//     state file, capped at livenessMaxRememberedThreads across the adapter;
+//     a thread that is owed a read outlasts the cap until it is read.
 //   - Owed: a probe that covers a gap — a watchdog probe in a confirmed stall,
 //     a socket reconnect, the startup probe — and live delivery's return after
 //     a stall mark every remembered thread owed one read. A quiet watchdog
@@ -223,8 +224,10 @@ func (l *inboundLiveness) seedRememberedThreads(reg *ownThreadRegistry) {
 
 // capRememberedLocked forgets the least recently active remembered threads
 // past livenessMaxRememberedThreads (the thread just joined is the most
-// recently active, so it stays); one owed a read is named in the next probe's
-// notice and goes to the dead letter. Caller holds l.mu.
+// recently active, so it stays). One owed a read waits for it, and the settle
+// of that read calls here again: only a read knows whether the thread holds an
+// unread reply (gp-57rt3). Past livenessHardMaxRememberedThreads it goes unread,
+// named in the next probe's notice and the dead letter. Caller holds l.mu.
 func (l *inboundLiveness) capRememberedLocked() {
 	total := 0
 	for _, ch := range l.channels {
@@ -252,7 +255,7 @@ func (l *inboundLiveness) capRememberedLocked() {
 				vc, vi, v = id, i, e
 			}
 		}
-		if vi < 0 {
+		if vi < 0 || v.Owed && total <= livenessHardMaxRememberedThreads {
 			return
 		}
 		ch := l.channels[vc]
@@ -261,11 +264,11 @@ func (l *inboundLiveness) capRememberedLocked() {
 		if !v.Owed {
 			continue
 		}
-		log.Printf("inbound liveness: channel=%s thread %s forgotten by the %d-thread cap while owed a read — its replies after %s are unread", vc, v.ParentTS, livenessMaxRememberedThreads, v.Cursor)
-		l.pendingNotices = append(l.pendingNotices, fmt.Sprintf("<#%s> thread %s: forgotten by the %d-thread cap while owed a read; its replies after %s are unread",
-			vc, v.ParentTS, livenessMaxRememberedThreads, slackTSClock(v.Cursor)))
+		log.Printf("inbound liveness: channel=%s thread %s forgotten by the limit of %d threads while owed a read — nobody read it after %s", vc, v.ParentTS, livenessHardMaxRememberedThreads, v.Cursor)
+		l.pendingNotices = append(l.pendingNotices, fmt.Sprintf("<#%s> thread %s: forgotten by the limit of %d threads while owed a read; nobody looked whether it has replies after %s",
+			vc, v.ParentTS, livenessHardMaxRememberedThreads, slackTSClock(v.Cursor)))
 		l.pendingLosses = append(l.pendingLosses, livenessRetiredHold{channel: vc, threadTS: v.ParentTS, cursor: v.Cursor,
-			reason: fmt.Sprintf("inbound liveness: a remembered thread was forgotten by the %d-thread cap while owed a read — its replies after %s were never read: read the thread from Slack and re-post them by hand", livenessMaxRememberedThreads, v.Cursor)})
+			reason: fmt.Sprintf("inbound liveness: a remembered thread was forgotten by the limit of %d threads while owed a read — nobody looked whether it has replies after %s: read the thread from Slack and re-post what is new by hand", livenessHardMaxRememberedThreads, v.Cursor)})
 	}
 }
 
@@ -472,6 +475,7 @@ func (l *inboundLiveness) settleRemembered(reads []threadRead, missed []missedMe
 			e.Cursor = to
 		}
 	}
+	l.capRememberedLocked()
 }
 
 // handOverPendingThreadLocked gives a pending thread whose parent left the

@@ -61,9 +61,9 @@ func TestSubteamAliasMapEmptyAndAbsent(t *testing.T) {
 func TestSubteamAliasMapLoadAndGet(t *testing.T) {
 	dir := t.TempDir()
 	path := writeSubteamAliasFile(t, dir, map[string]string{
-		"S0B4MUNDZCH": "mayor",
-		"S0123ABCD":   "cos",
-		"S0456EFGH":   "gc-pl",
+		"S0EXAMPLE1": "mayor",
+		"S0123ABCD":  "cos",
+		"S0456EFGH":  "gc-pl",
 	})
 	m, err := newSubteamAliasMap(path)
 	if err != nil {
@@ -76,7 +76,7 @@ func TestSubteamAliasMapLoadAndGet(t *testing.T) {
 		id, want string
 		wantOK   bool
 	}{
-		{"S0B4MUNDZCH", "mayor", true},
+		{"S0EXAMPLE1", "mayor", true},
 		{"S0123ABCD", "cos", true},
 		{"S0456EFGH", "gc-pl", true},
 		{"S_NOPE", "", false},

@@ -57,12 +57,19 @@ func (e *registrationHTTPError) Error() string {
 }
 
 func registrationNeedsCompatibility(err error) bool {
+	return registrationRejectsField(err, "reply_instructions")
+}
+
+// registrationRejectsField reports whether gc refused the registration
+// because it does not know field: an older gc answers 400 naming it, a
+// current Huma validator 422 with "unexpected property" at body.<field>.
+func registrationRejectsField(err error, field string) bool {
 	var e *registrationHTTPError
 	if !errors.As(err, &e) {
 		return false
 	}
 	if e.status == http.StatusBadRequest {
-		return strings.Contains(e.body, "reply_instructions")
+		return strings.Contains(e.body, field)
 	}
 	// Current Huma validation reports an unknown property as 422. Do not
 	// mistake an invalid field value or another missing field for old gc.
@@ -74,8 +81,8 @@ func registrationNeedsCompatibility(err error) bool {
 			} `json:"errors"`
 		}
 		if json.Unmarshal([]byte(e.body), &problem) == nil {
-			for _, field := range problem.Errors {
-				if field.Location == "body.reply_instructions" && field.Message == "unexpected property" {
+			for _, problemField := range problem.Errors {
+				if problemField.Location == "body."+field && problemField.Message == "unexpected property" {
 					return true
 				}
 			}
@@ -116,18 +123,32 @@ type registrationRetryPolicy struct {
 	timeout     time.Duration
 }
 
+// negotiatedEnvelope is the envelope_format the startup registration last
+// succeeded with ("" when a compatibility retry dropped it), so a later
+// re-registration (channelReplyGuard) asks for the same.
+var negotiatedEnvelope atomic.Value
+
+func registeredEnvelopeFormat() string {
+	if v, ok := negotiatedEnvelope.Load().(string); ok {
+		return v
+	}
+	return extmsgEnvelopeFormatShort
+}
+
 var bootRegistrationPolicy = registrationRetryPolicy{time.Second, 30 * time.Second, 10 * time.Minute}
 
 // registerAdapterOnStart keeps compatibility negotiation separate from boot
 // readiness. Once an old gc rejects the template, all subsequent attempts omit
-// it. The deadline bounds both HTTP requests and waits, retaining the last
+// it, and envelope_format with it (a gc that predates the template predates
+// the envelope too); a gc that rejects only envelope_format keeps the
+// template and prints its long envelope. The deadline bounds both HTTP requests and waits, retaining the last
 // response when waiting exhausts the budget.
 func registerAdapterOnStart(ctx context.Context, cfg config, state *startupGate, policy registrationRetryPolicy) error {
 	ctx, cancel := context.WithTimeout(ctx, policy.timeout)
 	defer cancel()
 	deadline, _ := ctx.Deadline()
 	wait := policy.initialWait
-	withoutTemplate := false
+	withoutTemplate, withoutEnvelope := false, false
 	var lastErr error
 	for attempt := int64(1); ; attempt++ {
 		if err := ctx.Err(); err != nil {
@@ -135,12 +156,18 @@ func registerAdapterOnStart(ctx context.Context, cfg config, state *startupGate,
 		}
 		state.attempt.Store(attempt)
 		template := registrationReplyInstructions(cfg)
+		envelope := extmsgEnvelopeFormatShort
 		if withoutTemplate {
 			template = ""
 		}
-		err := registerAdapterRequestContext(ctx, cfg, template)
+		if withoutTemplate || withoutEnvelope {
+			envelope = ""
+		}
+		err := registerAdapterRequestContext(ctx, cfg, template, envelope)
 		if err == nil {
 			log.Printf("register adapter: attempt %d succeeded; next wait=0s", attempt)
+			negotiatedEnvelope.Store(envelope)
+			cfg.channelReplyGuard.registered(template)
 			return nil
 		}
 		if ctx.Err() != nil {
@@ -151,6 +178,11 @@ func registerAdapterOnStart(ctx context.Context, cfg config, state *startupGate,
 			return registrationStopped(ctx.Err(), lastErr)
 		}
 		lastErr = err
+		if !withoutEnvelope && !withoutTemplate && registrationRejectsField(err, "envelope_format") && !registrationNeedsCompatibility(err) {
+			withoutEnvelope = true
+			log.Printf("register adapter: attempt %d failed (%v); next wait=0s (retrying without envelope_format)", attempt, err)
+			continue
+		}
 		if !withoutTemplate && registrationNeedsCompatibility(err) {
 			withoutTemplate = true
 			log.Printf("register adapter: attempt %d failed (%v); next wait=0s (retrying without reply_instructions)", attempt, err)

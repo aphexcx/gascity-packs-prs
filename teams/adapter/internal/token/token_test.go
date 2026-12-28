@@ -307,6 +307,41 @@ func TestStatusCarriesTheKeyHoldersAccountAndNeverTheToken(t *testing.T) {
 	}
 }
 
+func TestRenewalMustReestablishKnownAccount(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		status int
+	}{{"unavailable", 500}, {"missing subject", 0}} {
+		t.Run(tc.name, func(t *testing.T) {
+			kh := fakekeyholder.Start(t)
+			c := &clock{now: time.Now()}
+			kh.SetLifetime(time.Hour, c.Now)
+			s := New(client(t, kh.Socket), Options{Scopes: keyholder.GraphScopes, Now: c.Now, Log: quiet})
+			ctx := context.Background()
+			if _, err := s.Token(ctx); err != nil || s.Status().SubjectID != "example-user-id" {
+				t.Fatalf("initial sign-in: %v", err)
+			}
+			first := s.SignIn()
+			c.Advance(56 * time.Minute) // old token still usable for four minutes
+			kh.MintAs("next-account", tc.status)
+			kh.SetInfo(map[string]any{"signed_in": true})
+			for range 2 {
+				tok, err := s.Token(ctx)
+				st := s.Status()
+				if tok != "" || err == nil || st.State == Ready || first.Err() == nil || !strings.Contains(st.Reason, "account") {
+					t.Fatalf("unverified renewal served=%t, state=%s, reason=%q, canceled=%t", tok != "", st.State, st.Reason, first.Err() != nil)
+				}
+			}
+			kh.MintAs("next-account", 0)
+			kh.SetInfo(map[string]any{"signed_in": true, "subject": map[string]any{"id": "next-account"}})
+			tok, err := s.Token(ctx)
+			if err != nil || kh.Account(tok) != "next-account" || s.Status().SubjectID != "next-account" || s.Status().State != Ready || s.SignIn().Err() != nil || first.Err() == nil {
+				t.Fatalf("verified renewal did not start a new sign-in: %v", err)
+			}
+		})
+	}
+}
+
 func TestATransientFailureWhileTheTokenStillWorksStaysReady(t *testing.T) {
 	kh := fakekeyholder.Start(t)
 	c := &clock{now: time.Date(2030, 1, 2, 3, 4, 5, 0, time.UTC)}
