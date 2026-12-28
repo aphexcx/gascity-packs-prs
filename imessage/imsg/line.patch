@@ -1048,10 +1048,10 @@ index e22ee06..c789bd2 100644
    func withConnection<T>(_ block: (Connection) throws -> T) throws -> T {
 diff --git a/Sources/IMsgCore/StoreFloor.swift b/Sources/IMsgCore/StoreFloor.swift
 new file mode 100644
-index 0000000..b36e6eb
+index 0000000..e9b0679
 --- /dev/null
 +++ b/Sources/IMsgCore/StoreFloor.swift
-@@ -0,0 +1,64 @@
+@@ -0,0 +1,65 @@
 +import SQLite
 +
 +/// What this program may see of a store. A message is visible only above all three floors.
@@ -1104,12 +1104,13 @@ index 0000000..b36e6eb
 +        FROM main.message m
 +        WHERE \(above) AND NOT EXISTS (SELECT 1 FROM temp.message v WHERE v.ROWID = m.ROWID);
 +      -- SQLite notes a table's newest number at its first insert. Before that the number is 0, but
-+      -- only for a table that is empty. Rows without a number are a broken store and get none.
-+      CREATE TEMP VIEW newest AS SELECT name, seq FROM main.sqlite_sequence
++      -- only for a table that is empty. Rows without a number, or under a noted 0, are a broken
++      -- store and get none.
++      CREATE TEMP VIEW newest AS SELECT name, seq FROM main.sqlite_sequence WHERE seq IS NOT 0
 +        UNION ALL SELECT name, 0 FROM (
 +          SELECT 'message' AS name WHERE NOT EXISTS (SELECT 1 FROM main.message)
 +          UNION ALL SELECT 'chat' WHERE NOT EXISTS (SELECT 1 FROM main.chat))
-+        WHERE name NOT IN (SELECT name FROM main.sqlite_sequence);
++        WHERE name NOT IN (SELECT name FROM main.sqlite_sequence WHERE seq IS NOT 0);
 +      PRAGMA query_only=ON;
 +      PRAGMA trusted_schema=OFF;
 +      BEGIN;
