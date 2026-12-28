@@ -1,0 +1,14 @@
+# gmail-watch: the assistant hears of mail that people write to its own address.
+#
+# Every few minutes it asks Gmail, with the access the box has already, what is
+# new in the inbox of the assistant's own address, and wakes the city's mayor
+# when a person wrote. It is off until the box's owner says yes.
+#
+# The pack holds no service, no key and nothing to install: three commands, one
+# order and one skill, on the box's own Node.js and gws. README.md says what it
+# asks, what it leaves alone, and how it goes on and off.
+
+[pack]
+name = "gmail-watch"
+version = "0.0.1"
+schema = 2
