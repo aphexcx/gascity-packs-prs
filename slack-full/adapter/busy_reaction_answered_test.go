@@ -411,3 +411,53 @@ func TestBusyOverdue_NoCallForAnHourglassThatMovedOn(t *testing.T) {
 	room.send(bob, "C2", "200.1", "", "just talking")
 	room.expect("remove C1/100.3")
 }
+
+// A restart forgets the marks. The answer names the message it answers.
+
+func TestBusyUnmarked_AnswerAfterARestartClears(t *testing.T) {
+	room := newBusyRoom(t)
+	room.say(alice, "100.1", "", toBot)
+	room.say(alice, "100.2", "", toBot)
+	room.restart()
+	room.answer("100.2")
+	room.expect("remove C1/100.2")
+	// The next answers in that thread cost no call.
+	room.answer("100.2")
+	room.expect()
+}
+
+// The answer can name a message inside a thread by that message's own ts.
+func TestBusyUnmarked_AnswerToAThreadMessageAfterARestart(t *testing.T) {
+	room := newBusyRoom(t)
+	room.say(alice, "100.2", "99.1", toBot)
+	room.restart()
+	room.answer("100.2")
+	room.expect("remove C1/100.2")
+}
+
+func TestBusyUnmarked_NoCall(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		replyTo string
+		set     func(*busyRoom)
+	}{
+		{"an answer at the top of the channel names no message", "", func(*busyRoom) {}},
+		{"BUSY_REACTION is empty", "100.1", func(b *busyRoom) { b.cfg.busyReaction = "" }},
+		{"the adapter uses that emoji for another purpose", "100.1", func(b *busyRoom) {
+			b.cfg.busyReaction, b.cfg.companyVisibleAcks = ackEmojiEyes, true
+		}},
+		{"the session put that emoji there itself", "100.1", func(b *busyRoom) {
+			b.cfg.inboundJournal = &inboundJournal{dir: b.t.TempDir()}
+			body := `{"conversation":{"conversation_id":"C1"},"message_id":"100.1","emoji":":hourglass:","session_id":"gc-1"}`
+			handleReact(b.cfg)(httptest.NewRecorder(), httptest.NewRequest(http.MethodPost, "/react", strings.NewReader(body)))
+			b.expect("add C1/100.1")
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			room := newBusyRoom(t)
+			tc.set(room)
+			room.answer(tc.replyTo)
+			room.expect()
+		})
+	}
+}

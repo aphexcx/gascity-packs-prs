@@ -99,6 +99,23 @@ func (j *inboundJournal) cacheSessionActLocked(act ingestionSessionAct) {
 	j.sessionActs[key] = act
 }
 
+// sessionReacted reports that a session put emoji on the message itself. It
+// knows what the act cache holds: up to seven days, across restarts, and
+// nothing while SLACK_INGESTION_OBSERVER_DISABLED is set.
+func (j *inboundJournal) sessionReacted(channel, messageTS, emoji string) bool {
+	if j == nil {
+		return false
+	}
+	j.mu.Lock()
+	defer j.mu.Unlock()
+	for _, act := range j.sessionActs {
+		if act.Kind == "reaction" && act.Channel == channel && act.MessageTS == messageTS && act.Emoji == emoji {
+			return true
+		}
+	}
+	return false
+}
+
 func sessionActEvidence(act ingestionSessionAct, r inboundJournalRecord) *ingestionEvidence {
 	start := r.StartedAt
 	if start.IsZero() {

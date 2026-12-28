@@ -35,7 +35,9 @@ import (
 // reply never arrives is overdue after busyReactionTTL, and the next
 // message or answer that passes through takes its reaction off
 // (nextOverdue; there is no timer). An adapter restart forgets pending
-// marks. Nothing here may block or fail the dispatch or publish paths.
+// marks; an answer in a thread the registry does not know then takes the
+// reaction off the message it names (firstAnswer). Nothing here may block
+// or fail the dispatch or publish paths.
 
 // busyReactionDefault is the emoji added when BUSY_REACTION is unset.
 const busyReactionDefault = "hourglass"
@@ -774,6 +776,28 @@ func (r *busyReactionRegistry) takeOlder(channel string, asked busyAsked, topTS 
 		}
 	}
 	return taken
+}
+
+// firstAnswer reports whether an answer in the thread threadKey is the first
+// the registry hears of: no mark there and no recent answer, as after a
+// restart. It notes the answer, so that a session that posts many times in one
+// thread asks Slack once in busyTombstoneTTL and not once a post.
+func (r *busyReactionRegistry) firstAnswer(channel, threadKey string) bool {
+	if r == nil || channel == "" || threadKey == "" {
+		return false
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	key := busyReactionKey{channel: channel, threadKey: threadKey}
+	now := r.clock()
+	if t, known := r.tombstones[key]; known && now.Sub(t.at) <= busyTombstoneTTL {
+		return false
+	}
+	if _, marked := r.entries[key]; marked {
+		return false
+	}
+	r.tombstoneLocked(key, now)
+	return true
 }
 
 // keysOfLocked lists the registry keys in channel whose entry marks

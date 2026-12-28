@@ -3866,7 +3866,31 @@ func clearBusyReactionBefore(cfg config, conversationID, threadKey, cutoffTS str
 	for _, tk := range taken {
 		go removeBusyReaction(cfg, conversationID, tk)
 	}
+	// A restart forgot the marks, but not the emoji on the message. The answer
+	// names that message, and removing a reaction that is not there is harmless.
+	// The session posts and reacts as the same bot, so one it placed itself
+	// must be told apart, off the caller's path: the journal can be busy.
+	if cfg.slackBotToken != "" && !busyNameShared(cfg) && cfg.busyMarks.firstAnswer(conversationID, threadKey) {
+		go func() {
+			if !cfg.inboundJournal.sessionReacted(conversationID, threadKey, cfg.busyReaction) {
+				removeBusyReaction(cfg, conversationID, busyTaken{messageTS: threadKey})
+			}
+		}()
+	}
 	clearOverdueBusyReactions(cfg)
+}
+
+// busyNameShared reports that the adapter also uses the busy emoji's name for
+// something else: then only a mark proves that the one on a message is the
+// busy reaction. ACK_REACTION cannot share it (configureArrival).
+func busyNameShared(cfg config) bool {
+	switch cfg.busyReaction {
+	case ackEmojiWarning:
+		return true
+	case ackEmojiEyes, ackEmojiCheck:
+		return cfg.companyVisibleAcks
+	}
+	return false
 }
 
 // clearOverdueBusyReactions takes the busy emoji off every message, in any

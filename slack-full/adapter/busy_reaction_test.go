@@ -305,17 +305,19 @@ func TestBusyReaction_PublishToSameThreadRemovesBusy(t *testing.T) {
 
 // (c) A /publish that matches no pending mark — unrelated
 // conversation (threaded or root), or unrelated thread in the same
-// conversation — fires no reactions.remove and leaves existing marks
-// untouched.
+// conversation — leaves existing marks and their messages untouched.
+// A threaded one costs one reactions.remove, for the message it answers
+// itself, whose mark a restart may have lost (gp-i9lia).
 func TestBusyReaction_UnrelatedPublishDoesNotRemove(t *testing.T) {
 	for _, tc := range []struct {
 		name         string
 		conversation string
 		replyTo      string
+		calls        int // for the answered message itself
 	}{
-		{name: "different conversation, threaded", conversation: "C_OTHER", replyTo: "100.000010"},
+		{name: "different conversation, threaded", conversation: "C_OTHER", replyTo: "100.000010", calls: 1},
 		{name: "different conversation, channel root", conversation: "C_OTHER", replyTo: ""},
-		{name: "different thread", conversation: "C1", replyTo: "555.000001"},
+		{name: "different thread", conversation: "C1", replyTo: "555.000001", calls: 1},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			slackStub, reactions := newReactionRecordingSlackStub(t)
@@ -332,6 +334,11 @@ func TestBusyReaction_UnrelatedPublishDoesNotRemove(t *testing.T) {
 				t.Fatalf("publish status = %d, want 200 (body=%s)", rec.Code, rec.Body.String())
 			}
 
+			for i := 0; i < tc.calls; i++ {
+				if got := reactions.await(t, 2*time.Second); got.op != "remove" || got.channel != tc.conversation || got.timestamp != tc.replyTo {
+					t.Errorf("reaction = (%s on %s/%s), want only a remove on %s/%s", got.op, got.channel, got.timestamp, tc.conversation, tc.replyTo)
+				}
+			}
 			reactions.assertNoCall(t, 300*time.Millisecond)
 			if _, ok := marks.pending("C1", "100.000010"); !ok {
 				t.Error("unrelated publish consumed the pending mark; want untouched")

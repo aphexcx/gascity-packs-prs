@@ -79,6 +79,10 @@ off again. Set `BUSY_REACTION=` (empty) to have no such reaction.
   person or for another assistant, and on one inside another thread.
 - Without an answer it goes after 30 minutes, when the next message or answer
   passes through the adapter.
+- A restart of the adapter forgets which messages wear it. An answer in a thread
+  then takes it off the message that the answer names, the first one of the
+  thread as a rule. On the other messages from before the restart it stays. One
+  that a session put on that message itself stays too.
 - A handle and a mention of the bot count as two assistants, also when the same
   session answers both.
 
