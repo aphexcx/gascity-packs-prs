@@ -7,7 +7,7 @@
   both held one WhatsApp session and wrote one journal. The adapter now takes a
   lock on `adapter.lock` in its state folder before it opens the journal. A
   second adapter waits for it, shows as `degraded: waiting for the adapter
-  before me` in `gc service list`, holds the sends that reach it, and goes on
+  before me` in `gc service list`, holds the new sends that reach it, and goes on
   within about a second of the first one's end.
 - Without `flock` (Linux) or `lockf` (macOS) the adapter starts as before, with
   one line in its log.

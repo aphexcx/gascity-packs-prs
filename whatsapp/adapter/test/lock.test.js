@@ -117,6 +117,7 @@ test('a child of the first adapter that outlives it does not hold the lock', { t
 
   await first.kill();
   process.kill(child, 0); // throws when the child is gone
+  fs.rmSync(command); // the second takes up the same note, and starts no such child
   const second = r.another();
   await waitFor(second.runs, { what: 'the second adapter' });
   process.kill(child, 0);
