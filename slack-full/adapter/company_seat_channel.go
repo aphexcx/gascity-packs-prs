@@ -169,6 +169,21 @@ func (g *companyGateway) takeOverSeatCopy(env slackEventEnvelope, ev slackMessag
 	return first, err
 }
 
+// observeOverlayArrival starts the arrival of a line whose wake only the live
+// member list showed. A seat's copy leaves it to the switchboard's. That one may
+// have come while the list was asked for, and found no list yet: the receipt says
+// so. One that comes later finds the list.
+func (g *companyGateway) observeOverlayArrival(r *IngressReceipt, body json.RawMessage) {
+	if g.seatOfRoomCopy(r) != "" {
+		fresh, err := g.store().Get(r.Origin)
+		if err != nil || fresh == nil || g.seatOfRoomCopy(fresh) != "" {
+			return
+		}
+		r = fresh
+	}
+	g.observeAdmittedArrival(r, body)
+}
+
 // hydrateRoomLine fetches a room line's context with the switchboard's token, as
 // ever. Where that app cannot read the room and a seat's own app brought the
 // line, the seat's token reads it, and the bundle says so.

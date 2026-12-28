@@ -40,7 +40,7 @@ type seatEar struct {
 }
 
 type seatEarRoom struct {
-	name string
+	name, team string
 	// newest is the Slack ts of the newest line heard here. Slack's ts is the time
 	// of the line, whichever app is told of it, so an older line is not due.
 	newest string
@@ -104,7 +104,7 @@ func (e *seatEars) expect(appID string, in *CompanyRoom, ts string) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	_, room := e.at(appID, in.ChannelID)
-	room.name = in.Name
+	room.name, room.team = in.Name, in.TeamID
 	line := seatEarLine{ts: ts, at: e.clock()}
 	if !line.heardBy(room.newest) && len(room.due) < seatEarKeep {
 		room.due = append(room.due, line)
@@ -125,10 +125,14 @@ func (g *companyGateway) expectSeatCopies(env slackEventEnvelope, ev slackMessag
 	}
 }
 
-// missed counts the lines that are missing for good, in all rooms, and names the
-// rooms where the row is long enough to say that the app is deaf there.
-func (ear *seatEar) missed(now time.Time) (n int, since time.Time, deafIn []string) {
-	for _, room := range ear.rooms {
+// missed counts the lines that are missing for good, in all rooms that list the
+// agent today, and names the rooms where they are enough to say that the app is
+// deaf there.
+func (ear *seatEar) missed(dir *CompanyDirectory, agent string, now time.Time) (n int, since time.Time, deafIn []string) {
+	for channel, room := range ear.rooms {
+		if row, ok := dir.RoomByChannel(room.team, channel); !ok || !dir.IsMember(row, agent) {
+			continue
+		}
 		here := 0
 		for _, l := range room.due {
 			if now.Sub(l.at) < seatEarGrace {
@@ -152,7 +156,8 @@ func (ear *seatEar) missed(now time.Time) (n int, since time.Time, deafIn []stri
 // heard a channel or should have. onDisk is the newest line of each app by the
 // receipts, for what a restart forgot.
 func (g *companyGateway) seatEarsHealthz(apps *AgentApps, onDisk map[string]time.Time) string {
-	agents := slices.Clone(g.dirStore.Snapshot().Agents()) // the directory's own
+	dir := g.dirStore.Snapshot()
+	agents := slices.Clone(dir.Agents()) // the directory's own
 	slices.SortFunc(agents, func(a, b CompanyAgent) int { return cmp.Compare(a.Name, b.Name) })
 	e := &g.ears
 	e.mu.Lock()
@@ -168,7 +173,7 @@ func (g *companyGateway) seatEarsHealthz(apps *AgentApps, onDisk map[string]time
 			if ear.heardAt.After(last) {
 				last = ear.heardAt
 			}
-			missed, since, deafIn = ear.missed(now)
+			missed, since, deafIn = ear.missed(dir, agent.Name, now)
 		}
 		if last.IsZero() && missed == 0 {
 			continue

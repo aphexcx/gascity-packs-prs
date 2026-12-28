@@ -1005,7 +1005,12 @@ func (g *companyGateway) deliverReceipt(origin ReceiptOrigin) deliverOutcome {
 			// terminalize below intact — never persists to the directory, never
 			// broadens ambient, and never admits a non-directory identity.
 			overlay := g.admitRosterDriftWakes(dir, room, decision, msg)
-			if admitted := len(overlay); admitted > 0 {
+			if len(overlay) > 0 {
+				// The arrival task never probes; on a cold member cache it
+				// could not see this wake. Start it now (it waits on nothing);
+				// a second observation is absorbed by the attempt marker and
+				// the stopwatch's first-only line.
+				g.observeOverlayArrival(r, body)
 				// A seat whose own app heard this line is not woken twice.
 				if overlay, overlayHolds = g.holdOverlaySeats(origin, overlay); len(overlay) == 0 {
 					decision.Reason = wakeReasonSeatHeardItself
@@ -1014,22 +1019,6 @@ func (g *companyGateway) deliverReceipt(origin ReceiptOrigin) deliverOutcome {
 			if len(overlay) > 0 {
 				decision.Wakes = overlay
 				decision.Reason = ""
-				// The arrival task never probes; on a cold member cache it
-				// could not see this wake. Start it now (it waits on nothing);
-				// a second observation is absorbed by the attempt marker and
-				// the stopwatch's first-only line.
-				// A seat's copy leaves it to the switchboard's. That one may have
-				// come during the probe above and looked at the cold cache too:
-				// the receipt says so. One that comes later finds the cache warm.
-				cur := r
-				if g.seatOfRoomCopy(r) != "" {
-					if fresh, err := store.Get(origin); err == nil && fresh != nil {
-						cur = fresh
-					}
-				}
-				if g.seatOfRoomCopy(cur) == "" {
-					g.observeAdmittedArrival(cur, body)
-				}
 			} else {
 				// Admitted but nobody woken (bot author, empty ambient set,
 				// mentioned-but-ineligible with no live-member drift, …): terminal

@@ -26,8 +26,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   room whose row lists the seat, its app's copy of a line and the switchboard's
   share the room's one receipt: the row says who wakes, the line is delivered
   once with both apps there, and it is delivered with the seat's app alone. The
-  context and the visible marks come from the seat's app where the switchboard
-  cannot read the room. For an app that takes direct messages only, add the
+  seat's app reads the context where the switchboard cannot, and places the
+  visible marks where the switchboard's copy has not come. For an app that takes direct messages only, add the
   channel events and scopes first (`manifest/README.md`).
 - **`/healthz` says when a seat's app has gone deaf** (gp-0c48l):
   `seat_app_ears=ok|deaf|never_heard agent=… last_room_line=… missed=N`, and the

@@ -367,19 +367,45 @@ func TestSeatRoomSwitchboardCopyStaysANewArrival(t *testing.T) {
 	}
 }
 
+// setRow writes the room's row again and loads it, as an import does.
+func (s *seatRoom) setRow(edit func(*CompanyRoom)) {
+	s.t.Helper()
+	df := baseDirectoryFile()
+	edit(&df.Rooms[0])
+	if err := os.WriteFile(s.dirPath, marshalDirectory(s.t, df), 0o600); err != nil {
+		s.t.Fatal(err)
+	}
+	if err := s.dirStore.Load(s.dirPath); err != nil {
+		s.t.Fatal(err)
+	}
+}
+
+// The tagged seat is not in the room's row, and its own app has brought it the
+// line already. The switchboard's copy wakes nobody then, and still asks for its
+// quick reaction, once the answer who sits in the channel is there.
+func TestSeatRoomQuickReactionWhenTheSeatHeardItself(t *testing.T) {
+	s := newSeatRoom(t, map[string][]string{testChannelID: {plantedSwitchboard, plantedOllie}})
+	s.gw.dmBindStore = loadDMBindingsStore(t, s.companyHarness, dmBindingsFile{SchemaVersion: 1, DMBindings: []DMBinding{{Agent: "riley", Session: "riley"}}})
+	s.setRow(func(r *CompanyRoom) { r.Members, r.MentionWake = []string{"ollie"}, []string{"ollie"} })
+	inputs := captureArrivalInputs(t, &s.gw.cfg)
+	line := roomLine(testChannelID, slackTimestamp(time.Now()), "", driftMention(botRiley))
+	s.gw.channelMembersProbe = func(string) (map[string]bool, bool) {
+		time.Sleep(200 * time.Millisecond) // the arrival looks at the empty cache
+		return map[string]bool{botRiley: true}, true
+	}
+	s.seat(rileyAppID, "riley-secret", "U0AAAAAA2", line)
+	s.wait()
+	s.switchboard(line)
+	s.wantOnly("riley", 1)
+	requireArrivalInput(t, inputs, true)
+}
+
 // The switchboard's copy arrives while the seat's is still asking who sits in the
 // channel: the tagged seat is woken by that answer, and the quick reaction the
 // switchboard's copy asks for is not lost between the two.
 func TestSeatRoomQuickReactionSurvivesALateCopy(t *testing.T) {
 	s := newSeatRoom(t, map[string][]string{testChannelID: {plantedSwitchboard, plantedOllie}})
-	df := baseDirectoryFile()
-	df.Rooms[0].MentionWake = []string{"ollie"}
-	if err := os.WriteFile(s.dirPath, marshalDirectory(t, df), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if err := s.dirStore.Load(s.dirPath); err != nil {
-		t.Fatal(err)
-	}
+	s.setRow(func(r *CompanyRoom) { r.MentionWake = []string{"ollie"} })
 	inputs := captureArrivalInputs(t, &s.gw.cfg)
 	line := roomLine(testChannelID, slackTimestamp(time.Now()), "", driftMention(botRiley))
 	s.gw.channelMembersProbe = func(string) (map[string]bool, bool) {

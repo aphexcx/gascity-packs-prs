@@ -445,8 +445,9 @@ func (g *companyGateway) dmOwnerAgentName(r *IngressReceipt) string {
 
 // ackActorToken returns the Slack token that should act as the visible-ack
 // actor for r (spec §Acks): the switchboard token for a room receipt (a seat's
-// own where only its app reads the room, roomAckAgent), the owner agent's bot
-// token for a dm-family receipt. For an mpim the owner is the
+// own as long as only its copy has come and the switchboard has not read the
+// room, roomAckAgent), the owner agent's bot token for a dm-family receipt. For
+// an mpim the owner is the
 // admission winner (the ack actor, never a wake-target input), joined from
 // OwnerAppID exactly as a DM. A dm-family receipt whose owner token is missing
 // (or whose owner no longer joins a directory agent) reports ok=false, so acks

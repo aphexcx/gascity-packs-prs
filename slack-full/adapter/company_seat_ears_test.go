@@ -68,6 +68,10 @@ func TestSeatAppEarsLine(t *testing.T) {
 	s.ollie(roomLine("C0SEATOPEN", "1700000050.000100", "", "elsewhere"))
 	s.wait()
 	want("hearing another channel", strings.Replace(deaf, "03:10:00Z missed", "05:00:00Z missed", 1))
+	// The row is corrected: the seat does not belong in this room.
+	s.setRow(func(r *CompanyRoom) { r.Members, r.AmbientWake, r.MentionWake = []string{"riley"}, nil, nil })
+	want("out of the row", "seat_app_ears=ok agent=ollie last_room_line=2026-01-02T05:00:00Z missed=0")
+	s.setRow(func(*CompanyRoom) {})
 	next("seat")
 	want("it hears again", "seat_app_ears=ok agent=ollie last_room_line=2026-01-02T05:05:00Z missed=0")
 }
