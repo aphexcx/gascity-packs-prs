@@ -926,6 +926,7 @@ func TestOwnThreadRegistry_FedByPublish(t *testing.T) {
 	slackStub, _ := newReactionRecordingSlackStub(t) // chat.postMessage → ts 999.000001
 	withSlackAPIStub(t, slackStub)
 	cfg := busyTestConfig("http://127.0.0.1:1")
+	cfg.busyReaction = "" // its removals run on after the answer, past this test's end
 	own, err := newOwnThreadRegistry(filepath.Join(t.TempDir(), "own_threads.json"))
 	if err != nil {
 		t.Fatalf("new: %v", err)
