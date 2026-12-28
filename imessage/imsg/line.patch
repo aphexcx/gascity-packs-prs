@@ -342,10 +342,10 @@ index 7162884..90e7008 100644
        prepare a portable snapshot using https://imsg.sh/linux.html#copy-a-database-from-macos
 diff --git a/Sources/IMsgCore/LineProgram.swift b/Sources/IMsgCore/LineProgram.swift
 new file mode 100644
-index 0000000..1b191ef
+index 0000000..7ca1c0d
 --- /dev/null
 +++ b/Sources/IMsgCore/LineProgram.swift
-@@ -0,0 +1,171 @@
+@@ -0,0 +1,185 @@
 +import Foundation
 +
 +/// One request in, one answer out. The six operations below are all this program can do.
@@ -452,9 +452,23 @@ index 0000000..1b191ef
 +    do {
 +      let generation = try generation(of: path)
 +      let store = try MessageStore(path: path, floor: .closed)
-+      // Nothing is above a closed floor. The empty answer proves that every column is there.
++      // Nothing is above a closed floor, so each question of the line has an empty answer. SQLite
++      // refuses a question that names a column which is not there.
 +      let nobody = LineAccount(id: "", login: "", line: "")
-+      guard try store.lineRows("1", [], nobody).isEmpty else { return answer }
++      guard try store.lineRows("1", [], nobody).isEmpty, try store.members(chat: 0).isEmpty,
++        try store.attachments(for: 0).isEmpty
++      else { return answer }
++      do {
++        _ = try store.target(chat: 0, account: nobody)
++        return answer
++      } catch is LineRefusal {}
++      // imsg leaves these out of its questions when they are not there. A row would then come
++      // without its identifier, its edited text, its unsent part, the message it replies to or the
++      // words of a voice message.
++      let has = store.schema
++      guard has.hasReactionColumns, has.hasAttributedBody, has.hasMessageSummaryInfoColumn,
++        has.hasThreadOriginatorGUIDColumn, has.hasAudioMessageColumn, has.hasAttachmentUserInfo
++      else { return answer }
 +      answer.newest = try store.sequence("message")
 +      answer.newestChat = try store.sequence("chat")
 +      answer.generation = generation
@@ -519,12 +533,13 @@ index 0000000..1b191ef
 +}
 diff --git a/Sources/IMsgCore/LineRows.swift b/Sources/IMsgCore/LineRows.swift
 new file mode 100644
-index 0000000..6db58d4
+index 0000000..30bb388
 --- /dev/null
 +++ b/Sources/IMsgCore/LineRows.swift
-@@ -0,0 +1,181 @@
+@@ -0,0 +1,189 @@
 +import Foundation
 +import SQLite
++import SQLite3
 +
 +struct LineRefusal: Error { let reason: String }
 +
@@ -553,10 +568,17 @@ index 0000000..6db58d4
 +}
 +
 +extension MessageStore {
++  /// The newest number of a table that keeps its own numbering. Of another table SQLite notes no
++  /// number, and it can give the same one out twice.
 +  func sequence(_ table: String) throws -> Int64 {
 +    try withConnection { db in
++      var numbered: Int32 = 0
++      sqlite3_table_column_metadata(
++        db.handle, "main", table, "ROWID", nil, nil, nil, nil, &numbered)
 +      let value = try db.scalar("SELECT seq FROM newest WHERE name = ?", table) as? Int64
-+      guard let value, value >= 0 else { throw LineRefusal(reason: "store sequence") }
++      guard numbered == 1, let value, value >= 0 else {
++        throw LineRefusal(reason: "store sequence")
++      }
 +      return value
 +    }
 +  }
