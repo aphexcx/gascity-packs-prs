@@ -718,7 +718,7 @@ class WhoseEyes(Case):
 
 class ThePack(unittest.TestCase):
     def test_every_command_is_there_and_says_its_own_name(self):
-        verbs = {"setup", "state", "look", "do", "go-on", "stop", "end"}
+        verbs = {"setup", "state", "look", "count", "do", "go-on", "stop", "end"}
         self.assertEqual({p.name for p in (HERE.parent / "commands").iterdir()}, verbs)
         for verb in verbs:
             folder = HERE.parent / "commands" / verb

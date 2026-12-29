@@ -6,7 +6,7 @@ import tempfile
 from pathlib import Path
 
 PACK = Path(__file__).resolve().parents[1]
-TESTS = {"careful.py": "test_careful", "tool.py": "test_tool", "sheet.py": "test_road", "road.py": "test_road", "strip.py": "test_strip", "wire.py": "test_tool"}
+TESTS = {"careful.py": "test_careful", "tool.py": "test_tool", "count.py": "test_count", "careful.py: count": "test_count", "tool.py: count": "test_count", "sheet.py": "test_road", "road.py": "test_road", "strip.py": "test_strip", "wire.py": "test_tool"}
 
 
 def copy_to(folder):
@@ -103,7 +103,7 @@ M = [
  ("a look keeps the PC (the fifth reader's)", '            seen = self._look()\n            self._who_has_it()\n', '            seen = self._look()\n'),
  ("a call that breaks off keeps the PC (the fifth reader's)", '                with contextlib.suppress(Exception):\n                    self.call("ControlStatus", {"release": True})\n                raise', '                raise'),
  ("the giving back hides the first error", '                with contextlib.suppress(Exception):\n                    self.call("ControlStatus", {"release": True})\n                raise', '                self.call("ControlStatus", {"release": True})\n                raise'),
- ("the program's own reason is not said (the fifth reader's)", 'if why else "The PC', 'if False else "The PC'),
+ ("the program's own reason is not said (the fifth reader's)", 'if why and self.names else "The PC', 'if False else "The PC'),
  ("a program set not to watch is not named", 'if state == "disabled":', 'if False:'),
  ("a memory stop outlives go on (the third reader's)", '            self.stopped = None\n            self._remember', '            self._remember'),
  ("a refused look blames the screen (the third reader's)", '        self._stop_if_no_control(is_error, text, half)\n        seen', '        seen'),
@@ -186,6 +186,47 @@ M = [("careful.py", *m) for m in M] + [("tool.py", *m) for m in [
  ("the end keeps the pictures", '        os.remove(os.path.join(pictures, name))', '        pass'),
  ("the program's words go round the eyes", '        eyes.words("Step %d of %d FAILED', '        print("Step %d of %d FAILED'),
  ("the stop's words go round the eyes", '    eyes.words("stopped%s: %s"', '    print("stopped%s: %s"'),
+]] + [("careful.py: count", *m) for m in [
+ ("a count's stop says the title of the window that covers all", '" (%s)" % title if self.names else ""', '" (%s)" % title'),
+ ("a count's stop says the program's own reason", 'if why and self.names else "The PC', 'if why else "The PC'),
+]] + [("tool.py: count", *m) for m in [
+ ("a count asks for a picture", '{"use_vision": False}', '{"use_vision": True}'),
+ ("a count does not go through careful.py", '            c.look()\n            if not careful', '            eye("Snapshot", {})\n            if not careful'),
+ ("a count's stop may say a title", '            c.names = False\n', ''),
+ ("a count reads the stop from before out", 'print("STOPPED, nothing was counted. gc windows-hands state says why.")', 'print(stop_note(folder)[1])'),
+ ("a count does not see the stop from before", '        if stop_note(folder):\n            print("STOPPED, nothing was counted. gc', '        if False:\n            print("STOPPED, nothing was counted. gc'),
+ ("a count of any window", 'if not careful.front_window(eye.text).name.startswith(tuple(s["windows"])):', 'if False:'),
+ ("a count says the words of a broken line", '        except BROKEN:\n            print("THE LINE BROKE, nothing', '        except BROKEN as e:\n            print(e, "THE LINE BROKE, nothing'),
+ ("a count beside a do", '    with alone(folder):\n        if stop_note', '    with contextlib.nullcontext():\n        if stop_note'),
+ ("a wrong command line of a count is repeated", 'if words[:1] == ["count"] else contextlib.nullcontext()', 'if False else contextlib.nullcontext()'),
+ ("a count of an empty word", 'if any(not w or CONTROL.search(w) for w in words) or', 'if any(CONTROL.search(w) for w in words) or'),
+ ("a count of a word with a line break", 'if any(not w or CONTROL.search(w) for w in words) or', 'if any(not w for w in words) or'),
+ ("a count of the same word twice", ' or len(set(words)) < len(words):', ':'),
+]] + [("count.py", *m) for m in [
+ ("a kind of the program's own is said", 'kind if kind in KINDS else OTHER', 'kind'),
+ ("a look that was cut off is whole", 'any(note.startswith("... [truncated: ") for note in notes.split("\\n"))', 'False'),
+ ("a window that did not answer is an empty one", '    if front.name not in titles:', '    if False:'),
+ ("two windows of one title", '    if titles.count(front.name) > 1:', '    if False:'),
+ ("a title behind does not count", 'head.partition("Opened Windows:")[2], re.M)', '"", re.M)'),
+ ("a line that nobody understands is an element", '        raise NotCounted("the program on the PC answers', '        return Element(OTHER, "", None, False)\n        raise NotCounted("the program on the PC answers'),
+ ("a value ends at a line break of another kind", 'tree.split("\\n")', 'tree.splitlines()'),
+ ("the elements of the other windows are counted", '        elif ours:', '        else:'),
+ ("a mark in a value is a mark", 'bool(marks and marks.group(1))', '"[focused]" in line'),
+ ("a quote ends a value", '\\[value:"(.*?)"\\]', '\\[value:"([^"]*)"\\]'),
+ ("a quote ends a name", '\\) ([^"]+) "(.*?)"  ', '\\) ([^"]+) "([^"]*)"  '),
+ ("a part of a name is the name", 'if e.name == w]), how_many', 'if w in e.name]), how_many'),
+ ("a part of a value is the value", 'how_many([e for e in elements if e.value == w])', 'how_many([e for e in elements if w in (e.value or "")])'),
+ ("a name of two elements occurs once", 'n == 1 for name', 'n >= 1 for name'),
+ ("every kind is a field of the empty form", 'sum(e.kind == "edit" and bool(e.value) for', 'sum(bool(e.value) for'),
+ ("every kind is an edit field", 'if e.kind == "edit" and e.value]', 'if e.value]'),
+ ("the field with the cursor is every field", ' and any(not e.cursor for found in stands for e in found):', ':'),
+ ("one word is every word", '    if all(stands) and any(not', '    if any(stands) and any(not'),
+ ("a cut look says none", '    if cut or any(', '    if any('),
+ ("a kind that nobody knows is no field", '    if cut or any(e.kind == OTHER and e.value in words for e in elements):', '    if cut:'),
+ ("other fields show a value, and still the cursor's only", ' and all(e.cursor for e in shown) else', ' else'),
+ ("a value that is none of the words is the cursor's", 'if any(stands) and all(e.cursor', 'if all(e.cursor'),
+ ("no word found is no value", '    if not shown:', '    if not any(stands):'),
+ ("nobody asked, and it answers", '    if not words:', '    if False:'),
 ]] + [("wire.py", *m) for m in [
  ("an answer of another shape is a crash", 'except (AttributeError, KeyError, TypeError) as e:', 'except ZeroDivisionError as e:'),
 ]] + [("strip.py", *m) for m in [
@@ -217,14 +258,15 @@ with tempfile.TemporaryDirectory() as whole:  # one copy for the whole run: a ch
     if any(run(file, whole) for file in sorted({m[0] for m in M})):
         sys.exit("NOT GREEN WITHOUT A FAULT: this run would prove nothing")
     for file, name, a, b in M:
-        src = (PACK / file).read_text(encoding="utf-8")
+        path = file.partition(":")[0]
+        src = (PACK / path).read_text(encoding="utf-8")
         if src.count(a) != 1:
             print("NOT PLANTED (%d places): %s: %s" % (src.count(a), file, name), flush=True)
             left += 1
             continue
         with tempfile.TemporaryDirectory() as d:
             copy_to(d)
-            Path(d, file).write_text(src.replace(a, b), encoding="utf-8")
+            Path(d, path).write_text(src.replace(a, b), encoding="utf-8")
             try:
                 red = run(file, d) != 0
             except subprocess.TimeoutExpired:

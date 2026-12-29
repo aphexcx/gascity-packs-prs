@@ -35,6 +35,10 @@ You work on that PC as a person would: you look at a picture, you do a few steps
 - Before you save, compare every field with the request. Save once. Then look whether it says so.
 - Say at the end what you did, what you noticed and mended, and what you could not check.
 
+## Numbers only
+
+`gc windows-hands count` says how much of the window in front Windows gives as text, and never a word of it (`count --help`). Run it when a person asks for it. A word behind `--field` is one that a person typed into a made-up record and told you. Never the name of a real person, not even to see whether it stands there.
+
 ## When it stops
 
 It says STOPPED and why: a person is at the PC, the PC is locked, the text or the mark of the made-up data is not there. Tell the person in one line and wait. Do not try again, do not look for another way to the PC, do not touch the files in the pack's folder.

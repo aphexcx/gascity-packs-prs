@@ -1,0 +1,95 @@
+"""gc windows-hands count: what Windows hands over as text of the window in front, in numbers only.
+Names, values and titles are compared and counted in here and never handed on: what comes out is numbers and the fixed words of this file. A kind counts
+as a word of the screen too, because a program can call its fields what it likes, so only the kinds listed here are said.
+The lines it reads are those of Windows-MCP 0.9.1 (its tree/views.py)."""
+import re
+from collections import Counter, namedtuple
+
+import careful
+
+KINDS = frozenset(("button", "calendar", "check box", "combo box", "custom", "data grid", "data item", "dialog", "document", "edit", "group", "header", "header item",
+                   "image", "link", "list", "list item", "menu", "menu bar", "menu item", "option", "pane", "progress bar", "radio button", "region", "scroll bar",
+                   "separator", "slider", "spinner", "split button", "status bar", "tab", "tab item", "table", "text", "thumb", "title bar", "toggle switch",
+                   "tool bar", "tool tip", "tree", "tree item", "window", "word"))
+OTHER = "other"
+BRANCH = re.compile(r"(?:│   |    )+[├└]── (.*)", re.S)
+PLACED = re.compile(r'(?:\[#\d+\] )?\((?:-?\d+,-?\d+|\?)\) ([^"]+) "(.*?)"  \[action: [a-z]+\](.*)', re.S)
+BARE = re.compile(r'([^"]+) "(.*)"', re.S)  # what only holds others: no place, no marks
+MARKS = re.compile(r'(  \[focused\])?(?:  \[password\])?(?:  \[value:"(.*?)"\])?(?:  \[range:[^\]]*\])?(?:  \[selected:(?:all|".*")\])?(?:  \[selected\])?'
+                   r"(?:  \[toggle:[a-z]+\])?(?:  \[state:[a-z ]+\])?(?:  \[shortcut:.*\])?(?:  \[v:[^\]]*\])?(?:  \[h:[^\]]*\])?", re.S)
+
+Element = namedtuple("Element", "kind name value cursor")
+
+
+class NotCounted(Exception):
+    """There is a look, but no number of it would be true. The words are fixed ones."""
+
+
+def element(line):
+    m = BRANCH.fullmatch(line)
+    placed = m and PLACED.fullmatch(m.group(1))
+    bare = m and not placed and BARE.fullmatch(m.group(1))
+    marks = placed and MARKS.fullmatch(placed.group(3))
+    if not (marks or bare):
+        raise NotCounted("the program on the PC answers in a form that this command does not know.")
+    kind = (placed or bare).group(1).lower()
+    return Element(kind if kind in KINDS else OTHER, (placed or bare).group(2), marks.group(2) if marks else None, bool(marks and marks.group(1)))
+
+
+def in_front(text):
+    """(the elements of the window in front, whether the program stopped before it had seen all)"""
+    front = careful.front_window(text)
+    head, _, rest = text.partition("\nUI Tree:\ndesktop\n")
+    tree, _, notes = rest.partition("\n\n")
+    titles = [t.strip() for t in re.findall(r"^(.*?) +\d+ +[A-Za-z]+ +\d+ +\d+ +\d+ *$", head.partition("Opened Windows:")[2], re.M)]
+    own, ours = [], False
+    for line in tree.split("\n"):  # and not splitlines(): a value can hold other line breaks, and they stay in it
+        if line[:1] in ("├", "└"):  # a window of its own
+            m = re.fullmatch(r'[├└]── window "(.*)"', line, re.S)
+            titles.append(m.group(1).strip() if m else None)
+            ours = titles[-1] == front.name
+        elif ours:
+            own.append(line)
+    if front.name not in titles:
+        raise NotCounted("the window in front did not answer the program on the PC. That is no empty window: try again.")
+    if titles.count(front.name) > 1:
+        raise NotCounted("two windows have the same title, and nobody can say which one the elements belong to. Close one of them.")
+    return [element(line) for line in own], any(note.startswith("... [truncated: ") for note in notes.split("\n"))
+
+
+def by_kind(elements):
+    return ", ".join("%s %d" % (k, n) for k, n in sorted(Counter(e.kind for e in elements).items()))
+
+
+def answer(elements, cut, words):
+    """What the words say about the fields of the kind edit. "unclear" is all that none of the other three is true of."""
+    if not words:
+        return "not-asked"
+    shown = [e for e in elements if e.kind == "edit" and e.value]
+    stands = [[e for e in shown if e.value == w] for w in words]
+    if all(stands) and any(not e.cursor for found in stands for e in found):
+        return "every-field"
+    if cut or any(e.kind == OTHER and e.value in words for e in elements):
+        return "unclear"  # the field may be one that was not looked at, or one whose kind has another name here
+    if not shown:
+        return "none"
+    return "cursor-only" if any(stands) and all(e.cursor for e in shown) else "unclear"
+
+
+def line(text, words, form_empty):
+    """text: a whole look. words: what a person typed into fields, a whole name or value each, letter by letter."""
+    elements, cut = in_front(text)
+    names = Counter(e.name for e in elements)
+
+    def how_many(these):
+        return "%d (%s)" % (len(these), by_kind(these)) if these else "0"
+
+    parts = ["window in front: %d elements" % len(elements), "%d with a name" % sum(bool(e.name) for e in elements),
+             "%d with a value" % sum(bool(e.value) for e in elements), "kinds: " + (by_kind(elements) or "-"),
+             "%d names occur once" % sum(n == 1 for name, n in names.items() if name), "cursor: " + ("yes" if any(e.cursor for e in elements) else "no"),
+             "look: " + ("cut-off" if cut else "whole")]
+    for i, w in enumerate(words, 1):
+        parts.append("field %d: as a name %s, as a value %s" % (i, how_many([e for e in elements if e.name == w]), how_many([e for e in elements if e.value == w])))
+    if form_empty:
+        parts.append("edit fields that show a value in the empty form: %d" % sum(e.kind == "edit" and bool(e.value) for e in elements))
+    return "; ".join(parts + [answer(elements, cut, words)])
