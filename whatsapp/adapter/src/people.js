@@ -25,9 +25,14 @@ import { conversationOf, numberOf } from './render.js';
 export const KEPT_SECONDS = 90 * 24 * 60 * 60;
 
 // What wants an answer: the types that open the 24 hours at the gateway
-// (gateway/src/clients.ts isLine). A reaction, an edit, a deletion and what Meta
-// calls unsupported stand in the talk and make nobody wait.
+// (gateway/src/clients.ts isLine), and somebody's first message when Meta says
+// that it could not pass it on (NOT_PASSED_ON): it stands on the business's phone,
+// and here it is a line without words. Only their first: the same notice comes
+// when an old device of theirs receives a line of ours, and would answer each
+// answer. A reaction, an edit, a deletion and what else Meta calls unsupported
+// make nobody wait.
 const WANTS = new Set(['text', 'image', 'audio', 'video', 'document', 'sticker', 'location', 'contacts', 'interactive', 'button', 'order']);
+const NOT_PASSED_ON = 131060;
 
 const SAYS = {
   text: (m) => m.body,
@@ -39,7 +44,7 @@ const SAYS = {
   edit: (m) => m.message?.text?.body ?? m.message?.[m.message?.type]?.caption,
 };
 
-const wants = (line) => line.by === 'them' && WANTS.has(line.type);
+export const wants = (line) => line.by === 'them' && (WANTS.has(line.type) || line.first === true);
 const refuse = (status, message) => Object.assign(new Error(message), { status });
 
 // One delivery as a line of a talk; null for a report that says nothing new.
@@ -55,7 +60,7 @@ function lineOf({ kind, message = {}, received_at: received }, now) {
   // An empty field is left out: JSON.stringify drops what is undefined.
   return {
     at, by: 'them', type, id: message.id, text: text || undefined, name: said.filename,
-    of: said.message_id ?? said.original_message_id ?? message.context?.id,
+    of: said.message_id ?? said.original_message_id ?? message.context?.id, code: message.errors?.[0]?.code,
   };
 }
 
@@ -212,7 +217,8 @@ export function openPeople({ dir, now }) {
         try {
           // Only a line makes somebody known: a report or a reaction about a talk
           // that is forgotten says nothing.
-          const first = those.find(({ line }) => wants(line))?.line;
+          const first = those.map(({ line }) => line).find((l) => wants(l) || (l.by === 'them' && l.code === NOT_PASSED_ON));
+          if (first?.code === NOT_PASSED_ON && !people.has(id)) first.first = true;
           if (people.has(id) || first) {
             const person = people.get(id) ?? { number: null, user_id: null, first: first.at, last: first.at, n: 0, in: 0, seen: 0, done: 0, since: null, unread: 0, told: null };
             const numbers = add(id, person, those.map(({ line }) => line));

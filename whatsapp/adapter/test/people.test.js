@@ -191,6 +191,27 @@ test('what each kind of message leaves in the talk, and which of them want an an
   assert.deepEqual(r.wakes(), []);
 });
 
+test('a first message that WhatsApp did not pass on is a line without words, and its writer waits; a later notice of that kind brings nothing', async (t) => {
+  const r = await clientsLine(t);
+  const notPassedOn = { type: 'unsupported', errors: [{ code: 131060, title: 'This message is unavailable' }] };
+  r.says(ANA, null, notPassedOn);
+  r.says(BEN, null, { type: 'unsupported', errors: [{ code: 131051, title: 'Message type unknown' }], unsupported: { type: 'album' } });
+  await r.runs(MINUTE);
+  const { state, unread, lines: [line] } = await r.talk('p-1234');
+  assert.deepEqual([state, unread, line.type, line.code, line.first, line.text], ['waits', 1, 'unsupported', 131060, true, undefined]);
+  assert.equal(r.line.people.all().length, 1, 'any other unsupported one makes nobody known');
+  assert.equal(r.gc.posts.length, 1);
+  // Meta sends the same notice when an old device of theirs receives our answer:
+  // were that a line of theirs, each answer would bring the next.
+  await r.read('p-1234');
+  r.line.people.wrote(ANA.id, { id: 'wamid.out.1', type: 'text', text: 'Please write that again' });
+  r.says(ANA, null, notPassedOn);
+  await r.runs(15 * MINUTE, MINUTE);
+  assert.deepEqual([(await r.talk('p-1234')).state, r.gc.posts.length], ['quiet', 1]);
+  r.says(ANA, 'I am asking for a price');
+  assert.equal((await r.talk('p-1234')).state, 'waits');
+});
+
 // --- who is who ------------------------------------------------------------------
 
 test('a person is called by four signs, by more where two end alike, and never guessed', async (t) => {

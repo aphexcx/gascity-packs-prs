@@ -290,6 +290,7 @@ export async function startFakeGateway({ clock } = {}) {
     }
     return send(res, 404, { error: `no route ${route}` });
   });
+  g.server = server;
   const { attachWakeServer } = await import('./wake-server.js');
   g.link = attachWakeServer(server, g, now);
   g.url = await listen(server);
@@ -586,6 +587,7 @@ export async function startFakeGc({ clock, city = CITY } = {}) {
     }
     return send(res, 404, { title: `no route ${req.method} ${p}` });
   });
+  f.server = server;
   f.url = await listen(server);
   const port = server.address().port;
   // gc down: the port refuses connections (a connect-phase failure), then up.
