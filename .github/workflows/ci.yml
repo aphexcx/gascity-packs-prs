@@ -74,13 +74,48 @@ jobs:
         working-directory: follow-through/test
         run: node --test
 
+      # Building gc from source takes about three minutes, so the built gc is kept
+      # between runs. The key names the release that @latest resolves to, so a
+      # new release is built once and then kept too. It also names the runner
+      # image and the Go installed on it, which the binary depends on as well.
+      - name: Find the gc release that @latest names
+        if: matrix.part == 'gc'
+        id: gc-release
+        run: |
+          version="$(go list -m -f '{{.Version}}' github.com/gastownhall/gascity@latest)"
+          go_version="$(go env GOVERSION)"
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "key=gc-$RUNNER_OS-$RUNNER_ARCH-$ImageOS-$go_version-$version" >> "$GITHUB_OUTPUT"
+
+      - name: Restore the built gc
+        if: matrix.part == 'gc'
+        id: gc-cache
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with:
+          path: ~/go/bin/gc
+          key: ${{ steps.gc-release.outputs.key }}
+
+      # Installed by the version found above, not by @latest a second time: a
+      # release in between would be kept under the older one's key. The last line
+      # prints the release the binary says it is, and fails if it is another.
+      - name: Install gc
+        if: matrix.part == 'gc'
+        env:
+          GC_VERSION: ${{ steps.gc-release.outputs.version }}
+          GC_RESTORED: ${{ steps.gc-cache.outputs.cache-hit }}
+        run: |
+          if [ "$GC_RESTORED" != true ]; then
+            go install "github.com/gastownhall/gascity/cmd/gc@$GC_VERSION"
+          fi
+          go version -m "$(go env GOPATH)/bin/gc" |
+            grep -E "^\s+mod\s+github.com/gastownhall/gascity\s+$GC_VERSION\s"
+
       - name: Lint and exercise shared role prompt composition
         if: matrix.part == 'gc'
         run: |
-          go install github.com/gastownhall/gascity/cmd/gc@latest
           GC_BIN="$(go env GOPATH)/bin/gc"
-          # oversight-rig is deliberately absent. Under the gc this step
-          # installs it reports four bd-unknown-flag findings for `gc bd list
+          # oversight-rig is deliberately absent. Under the gc installed
+          # above it reports four bd-unknown-flag findings for `gc bd list
           # --rig`, which is valid: `gc bd` strips --rig in extractBdScopeFlags
           # before forwarding, and the scanner validated against bare bd's
           # manifest alone. Same upstream defect as the `pre-5220` section of
@@ -166,14 +201,14 @@ jobs:
       # Runtime Provider Protocol (the runtime-provider-packs PoC branch
       # merges) — `gc runtime check` does not exist on gascity main yet, so
       # `@latest` cannot satisfy this today. Flip continue-on-error to false
-      # (and pin @<version>) once RPP lands on gascity main. The install is a
-      # tool install, not a Go import, so the pack keeps zero gascity deps.
+      # (and pin @<version>) once RPP lands on gascity main. The gc is the one
+      # the step "Install gc" put there: a tool install, not a Go import, so the
+      # pack keeps zero gascity deps.
       - name: Run runtime-cloudflare RPP conformance
         if: matrix.part == 'gc'
         working-directory: runtime-cloudflare
         continue-on-error: true
         run: |
-          go install github.com/gastownhall/gascity/cmd/gc@latest
           GC_BIN="$(go env GOPATH)/bin/gc" ./conformance.sh
 
   # One row for the four parts, under the name the single job had. `always()`
