@@ -4,7 +4,7 @@
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 
-import { ANA, clientsLine } from './clients-rig.js';
+import { ANA, DAY, clientsLine } from './clients-rig.js';
 
 // The gateway's own sentences (gateway/src/clients.ts).
 export const SAYS = {
@@ -24,8 +24,13 @@ export async function doorLine(t) {
   const r = await clientsLine(t);
   const { gw, refused } = r;
   gw.replayHeaders = { 'x-gc-replayed': 'true' };
+  // Who last wrote a day ago is not in the gateway's list any more; a send still
+  // gets the first rule that forbids it.
+  const late = (id) => gw.lastInbound.get(id) <= r.clock.now() - DAY;
+  const listed = gw.windowFor;
+  gw.windowFor = (id) => (late(id) ? null : listed(id));
   gw.verdict = (id, { read }) => {
-    const error = refused.get(id);
+    const error = refused.get(id) ?? (late(id) ? 'window_closed' : undefined);
     return error && !(read && !OUT_OF_THE_CHAT.includes(error)) ? { status: 422, error, words: SAYS[error] } : null;
   };
   return Object.assign(r, {

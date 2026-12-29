@@ -2,7 +2,9 @@
 line: what each asks the adapter, what it prints, its exit code. The lines
 themselves are the adapter's (adapter/test/door*.test.js)."""
 import os
+import socket
 import subprocess
+import threading
 
 import pytest
 
@@ -125,12 +127,44 @@ def test_a_wrong_word_on_the_line_asks_nothing(fake, city, tmp_path):
     assert gc.requests == []
 
 
-@pytest.mark.parametrize('script,args', [('people.sh', ()), ('read.sh', ('--chat', 'p-1234')), ('react.sh', ('m', 'like', '--chat', 'p-1234'))])
-def test_a_line_that_is_not_there_or_does_not_know_the_command_is_said(fake, city, script, args):
-    old = ask(fake({}), city, script, *args)
-    assert old.returncode == 1 and '(HTTP 404)' in old.stderr
-    gone = verb(script, *args, **city)
-    assert gone.returncode == 1 and 'is the whatsapp-clients service running?' in gone.stderr
+@pytest.fixture
+def sends(tmp_path):
+    reply = tmp_path / 'reply.txt'
+    reply.write_text('Ten euros.')
+    to = ('--chat', 'p-1234')
+    return [('send.sh', str(reply), *to), ('send-file.sh', '/media/a.pdf', *to), ('react.sh', 'm', 'like', *to)]
+
+
+def test_a_line_that_is_not_there_or_does_not_know_the_command_is_said(fake, city, sends):
+    for script, *args in [('people.sh',), ('read.sh', '--chat', 'p-1234'), *sends]:
+        code, nothing = (3, ' (nothing sent)') if (script, *args) in sends else (1, '')
+        old = ask(fake({}), city, script, *args)
+        assert (old.returncode, old.stdout) == (code, '') and old.stderr.endswith(f'(HTTP 404){nothing}\n'), old
+        gone = verb(script, *args, **city)
+        assert gone.returncode == code and f'is the whatsapp-clients service running? (gc service list){nothing}\n' in gone.stderr
+
+
+def test_a_send_whose_answer_never_came_is_told_as_not_known(fake, city, sends):
+    server = socket.create_server(('127.0.0.1', 0))
+
+    def cut():  # it takes the request, and the process ends
+        while True:
+            try:
+                taken, _ = server.accept()
+            except OSError:
+                return
+            taken.recv(65536)
+            taken.close()
+    threading.Thread(target=cut, daemon=True).start()
+    down = fake({f'POST {SVC}/verb/{name}': (502, {'title': 'Bad Gateway'}) for name in ('send', 'send-file', 'react')})
+    try:
+        for script, *args in sends:
+            for url, why in ((f'http://127.0.0.1:{server.getsockname()[1]}', 'curl exit'), (down.url, 'HTTP 502')):
+                result = verb(script, *args, **dict(city, GC_API_BASE_URL=url))
+                assert result.returncode == 5, result
+                assert result.stdout.startswith(f'UNSURE: the line gave no answer ({why}') and 'Run the same command again in a minute' in result.stdout
+    finally:
+        server.close()
 
 
 @pytest.mark.parametrize('script', ['people.sh', 'read.sh', 'send.sh', 'send-file.sh', 'react-chat.sh'])

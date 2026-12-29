@@ -210,6 +210,8 @@ export function createLine({ cfg, clock, log: say = log }) {
         json: {
           chat: person.chat, ...standing, since: person.since, unread: person.unread,
           lines, earlier: from, later: all.length - from - lines.length, upto: lines.at(-1)?.n ?? 0,
+          // What the office typed there never comes to the box: how much, and when.
+          office: { lines: word.get(person.id)?.office_lines ?? 0, last: word.get(person.id)?.office_last ?? null },
         },
       };
     },

@@ -87,14 +87,64 @@ test('"who is this" gets one line, of whatever kind, and then nothing until they
     assert.deepEqual([got.exit, got.out], [4, ['ERR they asked who this is, and one line of yours stands after that: nothing more until they write again (nothing sent); dest=p-1234']]);
   }
   assert.equal(r.gw.sends.length, 1);
+  // One that nobody knows the end of may stand on their phone: it counts too.
+  await r.ready('and is this a bot?');
+  r.gw.sendBehaviour = ['unknown', 'ok'];
+  assert.equal((await r.send('Yes, an assistant.')).exit, 5);
+  assert.match((await r.send('Another one.')).text, /they asked who this is/);
   await r.ready('ok thanks, how much is it?');
   for (const text of ['Ten euros.', 'And two for delivery.']) assert.equal((await r.send(text)).exit, 0);
+});
+
+test('an answer belongs to the line it was written for, however late it is known', async (t) => {
+  // They asked who this is, the answer was cut off, and they wrote again before anybody knew that it went.
+  const a = await doorLine(t);
+  await a.ready('Who is this?');
+  a.gw.sendBehaviour = ['taken', 'ok'];
+  assert.equal((await a.send('The assistant of the shop.')).exit, 5);
+  a.says(ANA, 'ok, how much is it?');
+  await a.line.take();
+  await a.read();
+  assert.equal(await a.state(), 'read');
+  assert.equal((await a.send('Ten euros.')).exit, 0);
+
+  // They ask it while an answer to something else is on its way.
+  const b = await doorLine(t);
+  await b.ready();
+  const real = b.line.gateway.send;
+  b.line.gateway.send = async (body) => {
+    const answer = await real(body);
+    b.says(ANA, 'Is this a bot?');
+    await b.line.take();
+    return answer;
+  };
+  assert.equal((await b.send('Ten euros.')).exit, 0);
+  b.line.gateway.send = real;
+  assert.equal(await b.state(), 'waits');
+  await b.read();
+  assert.equal(await b.state(), 'read');
+  assert.equal((await b.send('Yes, the assistant of the shop.')).exit, 0);
+  assert.match((await b.send('Another one.')).text, /they asked who this is/);
+});
+
+test('a send whose end is known only after their next line was read answers nothing of that line', async (t) => {
+  const r = await doorLine(t);
+  await r.ready();
+  const real = r.line.gateway.send;
+  r.line.gateway.send = async () => { throw Object.assign(new Error('no answer'), { noAnswer: true }); };
+  await r.send('Ten euros.');
+  r.says(ANA, 'And in blue?');
+  await r.read();
+  r.line.gateway.send = real;
+  await real({ to: ANA.id, idempotency_key: Object.keys(r.kept().sends)[0], type: 'text', text: 'Ten euros.' });
+  await r.read();
+  assert.equal(await r.state(), 'read');
 });
 
 test('send: what the text may be', async (t) => {
   const r = await doorLine(t);
   await r.ready();
-  const turned = ['*Ten* euros', 'only (_today_)!', 'was ~12~, now 10', 'the code `x1`', '**Hours**', 'see:\n```\na\nb\n```'];
+  const turned = ['*Ten* euros', 'only (_today_)!', 'was ~12~, now 10', 'the code `x1`', '**Hours**', '*See www.example.com*', '_open: example.com/a_.', 'see:\n```\na\nb\n```'];
   for (const [text, says] of [['', /empty text/], [' \n', /empty text/], [undefined, /empty text/], ['x'.repeat(4097), /4097 characters.*4096/], ...turned.map((x) => [x, /bold, italic/])]) {
     const got = await r.send(text);
     assert.equal(got.exit, 2, String(text).slice(0, 20));
@@ -102,7 +152,7 @@ test('send: what the text may be', async (t) => {
   }
   assert.equal(r.calls('POST /v1/send').length, 0);
   // What a phone shows as it was written goes out.
-  for (const text of ['Write to our_shop@example.com, or see https://example.com/_a_/b\n- open from nine', 'in ~ 20 minutes, ~30 at most', 'price_list_2026.pdf', '2 * 3 * 4 = 24, 2*3*4 too', '5* hotel, 4* food', 'one *\ntwo*']) {
+  for (const text of ['Write to our_shop@example.com, or see https://example.com/_a_/b\n- open from nine', 'https://example.com/a_', 'in ~ 20 minutes, ~30 at most', 'price_list_2026.pdf', '2 * 3 * 4 = 24, 2*3*4 too', '5* hotel, 4* food', 'one *\ntwo*']) {
     r.says(ANA, 'and?');
     await r.read();
     assert.equal((await r.send(text)).exit, 0, text);
@@ -123,6 +173,14 @@ test('send: the same text within ten minutes is refused, and --again sends it on
   r.says(BEN, 'and for me?');
   await r.read('p-5678');
   assert.equal((await r.run('send', { chat: 'p-5678', text: 'Ten euros.' })).exit, 0, 'to somebody else it is another line');
+});
+
+test('the same words with a quote and without are the same text', async (t) => {
+  const r = await doorLine(t);
+  await r.ready();
+  await r.send('Ten euros.');
+  assert.equal((await r.send('Ten euros.', { reply_to: 'wamid.in.1' })).exit, 2);
+  assert.equal(r.gw.sends.length, 1);
 });
 
 test('two commands at the same moment send one message', async (t) => {
@@ -163,6 +221,27 @@ test('a send that never reached the gateway is no send: after a restart the same
   assert.equal(r.gw.sends[0].idempotency_key, key, 'under the key it was written down with');
 });
 
+test('the same command goes through at once where they asked who this is: what never went out is no line', async (t) => {
+  const r = await doorLine(t);
+  await r.ready('Who is this?');
+  r.gw.sendBehaviour = ['lost', 'ok'];
+  await r.send('The assistant of the shop.');
+  r.clock.advance(20 * 1000);
+  assert.equal((await r.send('The assistant of the shop.')).exit, 0);
+});
+
+test('other words after one that was cut off wait until its end is known, so that nobody gets both', async (t) => {
+  const r = await doorLine(t);
+  await r.ready();
+  r.gw.sendBehaviour = ['lost', 'ok'];
+  await r.send('Ten euros.');
+  const got = await r.send('It is ten euros.');
+  assert.deepEqual([got.exit, got.out], [4, ['ERR what you sent them at 15:00Z was cut off, and nobody can say yet whether it went out: run this again in a minute (nothing sent); dest=p-1234']]);
+  r.clock.advance(MINUTE);
+  assert.equal((await r.send('It is ten euros.')).exit, 0);
+  assert.deepEqual(r.gw.sends.map((s) => s.text), ['It is ten euros.']);
+});
+
 test('a send that went out and was cut off is known after a restart, and does not go twice', async (t) => {
   for (const next of ['read', 'the same', 'another']) {
     const r = await doorLine(t);
@@ -179,8 +258,13 @@ test('a send that went out and was cut off is known after a restart, and does no
       const got = await r.send('Ten euros.');
       assert.deepEqual([got.exit, got.text], [0, 'sent 15:00:00Z dest=p-1234 (it had gone out before: nothing went twice)']);
     } else {
+      for (let i = 0; i < 2; i += 1) {
+        const got = await r.send('It is ten euros.');
+        assert.deepEqual([got.exit, got.out], [4, ['ERR what you sent them at 15:00Z and was cut off did go out: run gc whatsapp read --chat p-1234 first (nothing sent); dest=p-1234']]);
+        r.restart();
+      }
+      assert.deepEqual(r.rows(await r.read()).map((l) => l.text), ['How much is it?', 'Ten euros.']);
       assert.equal((await r.send('And two for delivery.')).exit, 0);
-      assert.deepEqual(r.rows(await r.read()).map((l) => l.text), ['How much is it?', 'Ten euros.', 'And two for delivery.']);
     }
     assert.equal(r.gw.sends.filter((s) => s.text === 'Ten euros.').length, 1, next);
     assert.equal(await r.state(), 'quiet');
@@ -252,7 +336,7 @@ test('a second try that does not reach the gateway says nothing about the first'
   assert.equal(again.exit, 5);
   assert.ok(!/nothing sent/.test(again.text), again.text);
   const other = await r.send('Another one.');
-  assert.deepEqual([other.exit, /nothing sent/.test(other.text)], [3, true], other.text);
+  assert.deepEqual([other.exit, /cut off, and nobody can say yet .*nothing sent/.test(other.text)], [4, true], other.text);
   r.line.gateway.send = real;
   assert.match((await r.send('Ten euros.')).text, /it had gone out before/);
   assert.equal(r.gw.sends.length, 1);

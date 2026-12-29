@@ -252,11 +252,12 @@ export function openPeople({ dir, now }) {
     // A read has shown the talk as far as line n.
     seen: (id, n) => change(id, (p) => Object.assign(p, { seen: Math.max(p.seen, Math.min(n, p.n)), told: null })),
 
-    // A line of ours that the gateway took. It answers what a read had shown; a
-    // line that came in since then waits on.
+    // A line of ours that the gateway took. It answers what a read had shown, or
+    // their lines up to `after` when it says so (door.js); a line that came in
+    // since then waits on.
     wrote: (id, line) => change(id, (p) => {
       add(id, p, [{ at: now(), by: 'us', ...line }]);
-      p.done = Math.max(p.done, p.seen);
+      p.done = Math.max(p.done, line.after ?? p.seen);
     }),
 
     // Nobody waits there any more: the chat was handed over.

@@ -73,6 +73,23 @@ test('send-file: a line that comes in while the file goes up holds it back, and 
   assert.equal((await r.run('send-file', { chat: 'p-1234', file })).exit, 0);
 });
 
+test('react: one that was cut off is known before the next is decided, and one that nobody knows of says what holds for it', async (t) => {
+  const r = await doorLine(t);
+  await r.ready();
+  const react = (emoji) => r.run('react', { chat: 'p-1234', id: 'wamid.in.1', emoji });
+  r.gw.sendBehaviour = ['taken', 'ok'];
+  assert.equal((await react('like')).exit, 5);
+  assert.match((await react('off')).text, /was cut off did go out: run gc whatsapp read .* first \(nothing sent\)/);
+  assert.match((await react('like')).text, /^already reacted/);
+  await r.read();
+  assert.match((await react('off')).text, /^reaction removed/);
+  r.gw.sendBehaviour = ['unknown', 'ok'];
+  const got = await react('love');
+  assert.equal(got.exit, 5);
+  assert.match(got.text, /^UNSURE: WhatsApp did not say whether it took the reaction/);
+  assert.doesNotMatch(got.text, /--again/);
+});
+
 test('react: a name or the sign itself on a line of theirs, once, and off again', async (t) => {
   const r = await doorLine(t);
   await r.ready();

@@ -302,7 +302,7 @@ export async function startFakeGateway({ clock } = {}) {
     }
     if (route === 'GET /v1/window') {
       g.windowCalls += 1;
-      return send(res, 200, { windows: [...g.bound].map((waId) => g.windowFor(waId)) });
+      return send(res, 200, { windows: [...g.bound].map((waId) => g.windowFor(waId)).filter(Boolean) });
     }
     const media = url.pathname.match(/^\/v1\/media\/(.+)$/);
     if (req.method === 'GET' && media) {

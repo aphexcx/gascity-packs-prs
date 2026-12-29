@@ -11,6 +11,7 @@ WA_VERB=send
 wa_require curl
 wa_require jq
 wa_line clients
+WA_SENDS=yes
 
 usage="usage: gc whatsapp send FILE --chat p-KEY [--reply-to ID] [--again] (nothing sent)"
 file=""
@@ -34,6 +35,7 @@ if [ -z "$file" ] || [ -z "$chat" ]; then wa_usage_error "$usage"; fi
 # 4096 characters, WhatsApp's most, are never more bytes than this.
 [ "$(wc -c < "$file")" -le 16384 ] || wa_usage_error "the text is longer than WhatsApp takes (4096 characters): make it shorter (nothing sent)"
 
+WA_EXIT=3
 wa_verb POST /verb/send "$(jq -n --arg chat "$chat" --arg text "$(cat "$file")" --arg reply_to "$reply_to" --argjson again "$again" \
   '{chat: $chat, text: $text, again: $again} + (if $reply_to != "" then {reply_to: $reply_to} else {} end)')"
 exit "$WA_DONE"

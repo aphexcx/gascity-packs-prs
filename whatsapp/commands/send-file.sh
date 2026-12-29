@@ -11,6 +11,7 @@ WA_VERB=send-file
 wa_require curl
 wa_require jq
 wa_line clients
+WA_SENDS=yes
 
 usage="usage: gc whatsapp send-file PATH --chat p-KEY [--caption-file FILE] [--again] (nothing sent)"
 file=""
@@ -36,6 +37,7 @@ case "$caption_file" in ""|/*) ;; *) caption_file="$(pwd -P)/$caption_file" ;; e
 
 # The file goes up to WhatsApp first, which can take its time.
 WA_MAX_TIME=240
+WA_EXIT=3
 wa_verb POST /verb/send-file "$(jq -n --arg chat "$chat" --arg file "$file" --arg caption_file "$caption_file" --argjson again "$again" \
   '{chat: $chat, file: $file, again: $again} + (if $caption_file != "" then {caption_file: $caption_file} else {} end)')"
 exit "$WA_DONE"

@@ -11,6 +11,7 @@ WA_VERB=react
 wa_require curl
 wa_require jq
 wa_line clients
+WA_SENDS=yes
 
 usage="usage: gc whatsapp react ID EMOJI --chat p-KEY (nothing sent)"
 chat=""
@@ -29,5 +30,6 @@ while [ "$#" -gt 0 ]; do
 done
 if [ -z "$chat" ] || [ -z "$id" ] || [ -z "$emoji" ]; then wa_usage_error "$usage"; fi
 
+WA_EXIT=3
 wa_verb POST /verb/react "$(jq -n --arg chat "$chat" --arg id "$id" --arg emoji "$emoji" '{chat: $chat, id: $id, emoji: $emoji}')"
 exit "$WA_DONE"

@@ -19,10 +19,10 @@ What it asks before anything goes out:
   24 hours. **A refusal is final. "The office answered here" ends the matter without a
   word to the client.**
 
-The text: 4096 characters at most, plain, without `*`, `~` and backticks, and `_` only in
-a web address, for the phone makes bold and italics of them. `--reply-to ID` quotes the
-message with that id, as `read` printed it. The same text to the same person within ten
-minutes needs `--again`.
+The text: 4096 characters at most, plain. Words between two `*`, `_`, `~` or backticks are
+refused, for the phone makes bold and the like of them. `--reply-to ID` quotes the message
+with that id, as `read` printed it. The same text to the same person within ten minutes
+needs `--again`.
 
 | Exit | The last line |
 | --- | --- |
@@ -31,4 +31,6 @@ minutes needs `--again`.
 | 5 | `UNSURE`: the answer of the gateway or of WhatsApp did not come. Do what the line says. The same command once more never sends twice |
 
 Each send is written down before it goes out. After a restart in the middle the next
-command asks the gateway what became of it.
+command asks the gateway what became of it. Until that is known no other words go to that
+person, and when the first ones did go out after all, `send` says so and asks you to read
+first: so nobody gets the same answer in two wordings.

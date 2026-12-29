@@ -614,9 +614,7 @@ What it does with a message (`adapter/src/people.js`, `wake.js`):
 
 How a person is read and answered (`adapter/src/door.js`): `gc whatsapp people`,
 `read [N] --chat p-1234`, `send FILE --chat p-1234`, `send-file PATH --chat p-1234`,
-`react ID EMOJI --chat p-1234`. The names, the lines they print and the exit codes are
-those of the linked road (Houmanoids/whatsapp-web-kit, `wwk/README.md`, "People who
-write first").
+`react ID EMOJI --chat p-1234`. Each has a `help.md` with its lines and exit codes.
 
 - **Who may be answered is the gateway's to say.** A refusal is printed in its own
   words and is final; no command tries again. Two rules stand on the box, because only
@@ -631,15 +629,13 @@ write first").
   own; the gateway sends once for a key. After a restart in the middle, or an answer that
   never came, the next command asks the gateway what became of it, with a message that
   cannot go out, and says what is true: it went out, it never did, or nobody knows,
-  because Meta itself gave no answer. The same command again never sends twice.
+  because Meta itself gave no answer. The same command again never sends twice, and until
+  the end is known no other words go to that person.
 - `sent.json` holds hashes and times. The line's own text stands in it only while its end
   is not known. An entry goes after a day, and with the person on `forget`.
 - `send-file` takes files only from the city's folder `.wa-media`.
-
-Where it differs from the linked road: no pause between two lines and no limit of people
-a day; an `@` and a line that begins with a dash or a number may be sent, for nothing is
-typed into a page; `*`, `_`, `~` and backticks are refused only where a pair of them
-stands round words; there is no `--dry-run`.
+- What the office types in a chat stays out of the box. A read says how many lines that
+  were, and not what they say.
 
 Set-up:
 
