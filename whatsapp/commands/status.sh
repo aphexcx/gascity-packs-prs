@@ -20,15 +20,17 @@ case "${1:-}" in
   -h|--help) printf '%s\n' 'Usage: gc whatsapp status [--line clients] [--json]'; exit 0 ;;
   --json) json=true; shift ;;
   '') ;;
-  *) wa_die 'Usage: gc whatsapp status [--json]' ;;
+  *) wa_die 'Usage: gc whatsapp status [--line clients] [--json]' ;;
 esac
-[ "$#" -eq 0 ] || wa_die 'Usage: gc whatsapp status [--json]'
+[ "$#" -eq 0 ] || wa_die 'Usage: gc whatsapp status [--line clients] [--json]'
 
 wa_call GET /status
 [ "$WA_STATUS" = 200 ] || wa_die "adapter answered HTTP $WA_STATUS to /status"
 if [ "$WA_SERVICE" = whatsapp-clients ]; then
   if [ "$json" = true ]; then printf '%s' "$WA_BODY" | jq .; exit; fi
-  printf '%s' "$WA_BODY" | jq -r '"Line:          \(.line)", "Enrolled:      \(.health.gateway_auth)",
+  printf '%s' "$WA_BODY" | jq -r '
+    {"ok": "yes", "not tried": "yes (its gateway was not asked yet)", "not enrolled": "no"} as $said |
+    "Line:          \(.line)", "Enrolled:      \(.health.gateway_auth | $said[.] // .)",
     "Messages:      \(if .taking then "taken from the gateway" else "stay at the gateway (this version takes none)" end)"'
   exit
 fi

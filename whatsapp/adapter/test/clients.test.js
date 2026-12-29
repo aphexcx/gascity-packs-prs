@@ -142,7 +142,7 @@ test('a box with one line gets no file and no folder of a clients\' line', async
   const owners = city.start('whatsapp');
   await owners.up();
   await waitFor(() => city.gc.registrations.length, { what: 'the registration' });
-  assert.deepEqual(Object.keys(filesUnder(city.dir)).filter((f) => f.includes('clients')), []);
+  assert.deepEqual(fs.readdirSync(city.dir, { recursive: true }).filter((f) => f.includes('clients')), []);
 });
 
 test('no owners\' keeper and no never-silent on a clients\' line, whatever its settings and files say', async (t) => {
@@ -225,6 +225,7 @@ test('a clients\' line without its settings file names that file and the command
   assert.equal((await clients.gone()).code, 1);
   assert.ok(clients.log().includes(file), clients.log());
   assert.ok(clients.log().includes('gc whatsapp enroll --line clients'), clients.log());
+  assert.ok(!clients.log().includes('dynasty'), clients.log());
 });
 
 test('a route of the clients\' line gets the request\'s JSON and answers its own; what it cannot read or do is an error, not a stop', async (t) => {
