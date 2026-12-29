@@ -1,7 +1,10 @@
 from pathlib import Path
+import os
 import shlex
+import subprocess
 from collections import defaultdict
 
+import pytest
 import yaml
 
 
@@ -22,6 +25,9 @@ STEPS_OF_PART = {
         "Run Python pack tests",
     ],
     "gc": [
+        "Find the gc release that @latest names",
+        "Restore the built gc",
+        "Install gc",
         "Lint and exercise shared role prompt composition",
         "Stand each maintained pack up against gc",
         "Check gastown lint findings against the pinned set",
@@ -125,3 +131,59 @@ def test_order_scope_regression_runs_with_installed_gc() -> None:
         "the order-scope regression is short-circuited, so a failure cannot "
         f"fail the job: {running}"
     )
+
+
+GC_MODULE = "github.com/gastownhall/gascity"
+
+
+@pytest.mark.parametrize("go_mod_line, gowork_set", [
+    pytest.param(f"exclude {GC_MODULE} v1.1.0", False, id="go.mod excludes the newest gc"),
+    pytest.param(f"exclude {GC_MODULE} v1.1.0", True, id="and GOWORK names the checkout"),
+    pytest.param("toolchain go1.999.0", False, id="go.mod names another go"),
+])
+def test_the_checkout_does_not_choose_the_gc_release(
+    tmp_path: Path, go_mod_line: str, gowork_set: bool
+) -> None:
+    """The step that finds the gc release runs as it stands, in a checkout that would steer go."""
+    workflow = yaml.safe_load((REPO_ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8"))
+    step = next(s for s in workflow["jobs"]["check"]["steps"] if s.get("id") == "gc-release")
+
+    checkout, outside, runner_temp = (tmp_path / name for name in ("checkout", "outside", "_temp"))
+    for directory in (checkout, outside, runner_temp):
+        directory.mkdir()
+    (checkout / "go.mod").write_text(f"module example.com/packs\n\ngo 1.22\n\n{go_mod_line}\n")
+
+    # A module proxy on disk: two made-up releases of gc, and nothing else.
+    releases = tmp_path / "proxy" / GC_MODULE / "@v"
+    releases.mkdir(parents=True)
+    (releases / "list").write_text("v1.0.0\nv1.1.0\n")
+    for version in ("v1.0.0", "v1.1.0"):
+        (releases / f"{version}.info").write_text(f'{{"Version": "{version}"}}')
+        (releases / f"{version}.mod").write_text(f"module {GC_MODULE}\n")
+    env = {
+        "PATH": os.environ["PATH"], "HOME": str(tmp_path / "home"), "GOENV": "off",
+        "GOPROXY": (tmp_path / "proxy").as_uri(), "GOSUMDB": "off", "GOTOOLCHAIN": "auto",
+    }
+
+    def go_outside(*args: str) -> str:
+        return subprocess.run(["go", *args], cwd=outside, env=env, check=True,
+                              capture_output=True, text=True).stdout.strip()
+
+    newest = go_outside("list", "-m", "-f", "{{.Version}}", f"{GC_MODULE}@latest")
+    assert newest == "v1.1.0"
+
+    output = tmp_path / "output"
+    step_env = env | {
+        "RUNNER_OS": "Linux", "RUNNER_ARCH": "X64", "ImageOS": "ubuntu24",
+        "RUNNER_TEMP": str(runner_temp), "GITHUB_OUTPUT": str(output),
+    }
+    if gowork_set:
+        (checkout / "go.work").write_text("go 1.22\n\nuse .\n")
+        step_env["GOWORK"] = str(checkout / "go.work")
+    ran = subprocess.run(["bash", "-e", "-c", step["run"]], cwd=checkout, env=step_env,
+                         capture_output=True, text=True)
+    assert ran.returncode == 0, ran.stderr
+    assert output.read_text().splitlines() == [
+        f"version={newest}",
+        f"key=gc-Linux-X64-ubuntu24-{go_outside('env', 'GOVERSION')}-{newest}",
+    ]
