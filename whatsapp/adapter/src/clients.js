@@ -14,6 +14,9 @@
 // what was written it reads by the commands, through the routes below. No
 // client's word goes to gc, in either direction.
 //
+// Only one process at a time has the files: a new one waits for the lock (lock.js)
+// before it reads them.
+//
 // A piece of its own file adds its routes in createLine, with one line:
 // Object.assign(routes, itsRoutes(line)).
 //
@@ -30,6 +33,7 @@
 import fs from 'node:fs';
 import http from 'node:http';
 import path from 'node:path';
+import { setTimeout as sleep } from 'node:timers/promises';
 import { pathToFileURL } from 'node:url';
 
 import { statusRoutes } from './clients-status.js';
@@ -37,6 +41,7 @@ import { createClock } from './clock.js';
 import { createGatewayClient, readWholeInbox } from './gateway.js';
 import { createGcClient } from './gc.js';
 import { ladderDelay } from './http.js';
+import { waitForLock } from './lock.js';
 import { notPassedOn, openPeople } from './people.js';
 import { ACCOUNT, createWake } from './wake.js';
 
@@ -44,6 +49,8 @@ const MAX_BODY_BYTES = 1024 * 1024;
 const DYNASTY_GATEWAY = 'whatsapp.dynasty.computer';
 const ACK_IDS = 500; // the gateway's most in one call
 const REFUSED_POLL_MS = 5 * 60 * 1000;
+const WAITING = 'waiting for the adapter before me';
+const HOLD_MS = 15000;
 const MINUTE = 60; // the times of the files and of the gateway are seconds
 const DAY = 24 * 60 * MINUTE;
 // Refusals that say the assistant has no part in the chat, not only that no
@@ -91,6 +98,25 @@ export function createListener(routes) {
       answer = { status: err.status ?? 500, json: { error: err.message } };
     }
     res.writeHead(answer.status, { 'Content-Type': 'application/json' }).end(JSON.stringify(answer.json));
+  };
+}
+
+// What answers while the process before this one still runs. The health check gets
+// a 2xx with gc's advisory header, so gc sees no failed start and sends the commands
+// here. A command is kept until this process has the files; after holdMs it gets the
+// 503 that gc itself gives for a service that is not ready, and nothing was done.
+// Nor is it done late for a caller who has gone: what a closed request sent cannot
+// be read.
+export function createWaitingListener({ running, holdMs, city }) {
+  return async (req, res) => {
+    if (req.method === 'GET' && req.url === '/healthz') {
+      res.writeHead(200, { 'Content-Type': 'application/json', 'X-GC-Health': 'degraded', 'X-GC-Health-Reason': WAITING })
+        .end(JSON.stringify({ ok: true, line: 'clients', city, waiting: WAITING }));
+      return;
+    }
+    const listener = await Promise.race([running, sleep(holdMs, undefined, { ref: false })]);
+    if (listener) await listener(req, res);
+    else res.writeHead(503, { 'Content-Type': 'application/json' }).end(JSON.stringify({ error: `service unavailable: ${WAITING}` }));
   };
 }
 
@@ -275,14 +301,32 @@ export function createLine({ cfg, clock, log: say = log }) {
   };
 }
 
-export function main() {
+export async function main() {
   const cfg = loadConfig();
-  const line = createLine({ cfg, clock: createClock() });
-  const server = http.createServer(createListener(line.routes));
+  let listener;
+  const server = http.createServer((req, res) => listener(req, res));
   server.headersTimeout = 10000;
   server.requestTimeout = 60000;
-  fs.rmSync(cfg.socket, { force: true });
-  server.listen(cfg.socket, () => log(`clients' line: listening on ${cfg.socket}`));
+  const listen = () => {
+    fs.rmSync(cfg.socket, { force: true });
+    server.listen(cfg.socket, () => log(`clients' line: listening on ${cfg.socket}`));
+  };
+  // Before the files are read, so that they are as the process before this one left
+  // them. That one lets go of the lock only by its end, after its last write.
+  let run;
+  const running = new Promise((resolve) => { run = resolve; });
+  await waitForLock({
+    stateDir: cfg.dir,
+    log,
+    onWait: () => {
+      listener = createWaitingListener({ running, holdMs: HOLD_MS, city: cfg.city });
+      listen();
+    },
+  });
+  const line = createLine({ cfg, clock: createClock() });
+  listener = createListener(line.routes);
+  run(listener);
+  if (!server.listening) listen();
 
   let timer;
   let failed = 0;
@@ -322,8 +366,8 @@ export function main() {
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(fs.realpathSync(process.argv[1])).href) {
-  try { main(); } catch (err) {
+  main().catch((err) => {
     log(`fatal: ${err.message}`);
     process.exit(1);
-  }
+  });
 }

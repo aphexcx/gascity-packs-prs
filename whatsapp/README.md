@@ -575,7 +575,7 @@ itself, are not here yet: do not open a number to it before they are.
 | service, and the address of its commands | `whatsapp` | `whatsapp-clients` |
 | account in gc | `dynasty` | `clients` |
 | settings | `.gc/services/whatsapp/secrets/env` | `.gc/services/whatsapp-clients/secrets/env` |
-| state | `.gc/whatsapp`, `.gc/whatsapp-media` | `.gc/services/whatsapp-clients/data`: `people.json` (who wrote, with their number and Meta's id, and how far each talk is read and answered), `talk/` (what each of them and the business wrote, word for word), `wake.json` (when the last wake went) |
+| state | `.gc/whatsapp`, `.gc/whatsapp-media` | `.gc/services/whatsapp-clients/data`: `people.json` (who wrote, with their number and Meta's id, and how far each talk is read and answered), `talk/` (what each of them and the business wrote, word for word), `wake.json` (when the last wake went), `adapter.lock` (empty) |
 | process | `adapter/src/index.js` | `adapter/src/clients.js` |
 
 - **The service's name makes it a clients' line**, and gc sets that name. No
@@ -630,9 +630,12 @@ What it does with a message (`adapter/src/people.js`, `wake.js`):
   began to wait, never two within five minutes, and only when more people wait. Those
   it told of and whom no read has shown are told of again after ten minutes, then at
   growing pauses up to an hour.
-- Two processes at once on one folder would write over each other's list. gc runs two
-  for up to twelve seconds when the pack moves to another commit; the lock for that is
-  not here yet.
+- Two processes at once on one folder would write over each other's list, and gc runs
+  two for up to twelve seconds when the pack moves to another commit. So the line takes
+  a lock on `data/adapter.lock` before it reads its files, as the other adapter does
+  ("One adapter at a time"); the two lines never wait for each other. While the process
+  before it runs, a new one asks the gateway for nothing. A command that reaches it is
+  kept until its turn, and refused with HTTP 503 after 15 seconds; then nothing was done.
 
 Is it in order? The pack `whatsapp-clients` brings seven rows to `gc doctor`, and
 `gc whatsapp status --line clients` prints the same words (one judge for both,

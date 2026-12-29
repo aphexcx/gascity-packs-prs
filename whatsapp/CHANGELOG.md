@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased (gp-rwlrj)
+
+- The clients' line takes the adapter's lock, on `adapter.lock` in its own folder,
+  before it reads its list of people. gc runs two processes for some seconds when the
+  pack moves to another commit, and each wrote its own list: a client who wrote in
+  those seconds could be lost, and one whom the owner had forgotten could come back.
+
 ## Unreleased (gp-pgynx)
 
 - `gc doctor` has seven rows for a clients' line, in the pack `whatsapp-clients`:

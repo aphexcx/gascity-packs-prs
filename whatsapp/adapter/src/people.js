@@ -101,7 +101,7 @@ export function openPeople({ dir, now }) {
   const talks = path.join(dir, 'talk');
   fs.mkdirSync(talks, { recursive: true, mode: 0o700 });
   const people = new Map(Object.entries(loadJSON(file, { people: {} }).people));
-  const unkept = new Set(); // of whom the gateway's word is not in the file yet
+  let unkept = false; // a word of the gateway's that is not in the file yet
 
   const save = () => saveJSON(file, { form: 1, people: Object.fromEntries(people) });
   const talkFile = (id) => path.join(talks, `${crypto.createHash('sha256').update(id).digest('hex').slice(0, 32)}.jsonl`);
@@ -299,17 +299,14 @@ export function openPeople({ dir, now }) {
         const person = people.get(id);
         if (!person || person.word === refused) continue;
         person.word = refused;
-        unkept.add(id);
+        unkept = true;
       }
     },
-    // Only these words go in, beside what the file holds now: while the pack moves to
-    // another commit a second process can have written somebody down, or forgotten them.
+    // The whole list, as every write here: no other process has the file meanwhile
+    // (the lock, clients.js).
     keep() {
-      if (!unkept.size) return;
-      const { people: kept } = loadJSON(file, { people: {} });
-      for (const id of unkept) if (people.has(id) && Object.hasOwn(kept, id)) kept[id].word = people.get(id).word;
-      saveJSON(file, { form: 1, people: kept });
-      unkept.clear();
+      if (unkept) save();
+      unkept = false;
     },
 
     forget,
