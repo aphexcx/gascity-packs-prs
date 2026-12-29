@@ -854,6 +854,65 @@ describe("whose chat it is", () => {
     expect((await g.send(box, text(next.user))).status).toBe(200);
   });
 
+  it("made under a number, stays with who wrote from it when somebody else writes from that number and no notice came", async () => {
+    const { g, box } = await openLine();
+    const who = person();
+    await chat(g, box, { to: who.wa, whose: "office" });
+    await g.sayAs(who, "hello");
+    g.clock.now += 1;
+    await g.sayAs({ wa: who.wa, user: bsuid() }, "I have this number now");
+    expect((await g.send(box, text(who.user))).body.error).toBe("office_chat");
+  });
+
+  it("goes along at a second change of number too, the first line under the third id before its notice", async () => {
+    const { g, box, who } = await talking();
+    const [second, third] = [person(), person()];
+    await moves(g, who, second);
+    await chat(g, box, { to: who.user, whose: "office" });
+    g.clock.now += 1;
+    await g.sayAs(third, "me again");
+    await moves(g, second, third, g.clock.now - 1);
+    expect((await g.send(box, text(third.user))).body.error).toBe("office_chat");
+  });
+
+  it("made under the number of somebody who wrote only while the door was shut, goes along with a notice that names no number", async () => {
+    const { g, box } = await newLine();
+    const [who, next] = [person(), person()];
+    await g.sayAs(who, "hello");
+    await door(g, box, { state: "open" });
+    g.clock.now += 1;
+    await chat(g, box, { to: who.wa, whose: "office" });
+    await g.webhook(changeAs("user_changed_user_id", { previousUser: who.user, newUser: next.user }, { wamid: `wamid.IN${uniq()}`, ts: g.clock.now }));
+    g.clock.now += 1;
+    await g.sayAs({ wa: null, user: next.user }, "me again");
+    expect((await g.send(box, text(next.user))).body.error).toBe("office_chat");
+  });
+
+  it("a late notice does not give the chat back by a mark meant for the number's next holder", async () => {
+    const { g, box } = await newLine();
+    const [who, next] = [person(), person()];
+    const changed = g.clock.now;
+    g.clock.now += 1;
+    await g.sayAs({ wa: who.wa, user: bsuid() }, "I have this number now");
+    await door(g, box, { state: "open" });
+    g.clock.now += 1;
+    await chat(g, box, { to: who.user, whose: "office" });
+    g.clock.now += 1;
+    await chat(g, box, { to: who.wa, whose: "assistant" });
+    await moves(g, who, next, changed);
+    await g.sayAs(next, "hello");
+    expect((await g.send(box, text(next.user))).body.error).toBe("office_chat");
+  });
+
+  it.each([["5531987654321", "553187654321"], ["553187654321", "5531987654321"]])("the office's stands at the same second, marked as %s, and the assistant's as %s", async (office, assistant) => {
+    const { g, box } = await openLine();
+    const who = { wa: "5531987654321", user: bsuid() };
+    await chat(g, box, { to: office, whose: "office" });
+    expect((await chat(g, box, { to: assistant, whose: "assistant" })).body.whose).toBe("office");
+    await g.sayAs(who, "hello");
+    expect((await g.send(box, text(who.user))).body.error).toBe("office_chat");
+  });
+
   it("answers the mark that stands, for an old id and for a number's other spelling too", async () => {
     const { g, box } = await openLine();
     const [who, next] = [person(), person()];
