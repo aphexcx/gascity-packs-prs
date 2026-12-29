@@ -57,10 +57,12 @@ CLOUDFLARE = "https://api.cloudflare.com/client/v4"
 VAULT = "https://app.infisical.com"
 META = "https://graph.facebook.com/v26.0"   # the version the gateway itself speaks
 NEEDS = ("whatsapp_business_messaging", "whatsapp_business_management")
+A_NEW_ONE_TOO = ("business_management",)   # it is the caller when an old one is ended
 IN_A_FILE, IN_THE_VAULT = r"META_ACCESS_TOKEN(_[A-Za-z0-9_]+)?", r"GATEWAY_TOKEN_\d{8}_\d{6}"
 SETTINGS = {"cloudflare_account": r"[0-9a-f]{32}", "vault_project": r"\S+", "vault_environment": r"\S+", "vault_folder": r"/\S*",
             "meta_app_id": r"\d+", "phone_number_id": r"\d+", "dynasty_number": r"\+[\d ()-]{8,24}"}
 WORD = "it answered"
+DEPLOY = "deploy the commit that should run, with `wrangler deploy` and not with `wrangler rollback`"
 PAUSE = 5   # seconds between two looks
 SETTLED = 60   # for so many seconds after a change the version before may still answer
 ME = shlex.quote(os.path.abspath(sys.argv[0]))   # so that a command on the screen can be copied
@@ -258,9 +260,12 @@ class Vault:
             if held == value:
                 return name
         name = datetime.now(timezone.utc).strftime("GATEWAY_TOKEN_%Y%m%d_%H%M%S")
-        self.ask("POST", name, {"secretValue": value, "type": "shared"})
-        if self.all().get(name) != value:
-            raise Stop("the vault did not keep the copy")
+        try:
+            self.ask("POST", name, {"secretValue": value, "type": "shared"})
+            if self.all().get(name) != value:
+                raise Stop("the vault said yes, and does not show the copy")
+        except (Stop, KeyboardInterrupt) as broken:
+            raise Stop(f"{str(broken) or 'broken off'}. The gateway has the token it had. A copy of the new token may lie in the vault as {name}") from None
         return name
 
 
@@ -292,10 +297,13 @@ class Meta:
                 raise Stop("Meta says that this token is dead")
             if str(about.get("app_id")) != self.app:
                 raise Stop("this token is not of our app")
-            if new and about.get("expires_at"):
-                raise Stop(f"this token ends on {a_day(about['expires_at'])}, and the gateway renews none: choose Never at Meta")
+            ends = about.get("expires_at")   # 0 is Meta's word for never
+            if new and type(ends) is not int:
+                raise Stop("Meta does not say that this token never ends, and the gateway renews none")
+            if new and ends:
+                raise Stop(f"this token ends on {a_day(ends)}, and the gateway renews none: choose Never at Meta")
             granted = about.get("scopes")
-            lacks = [need for need in NEEDS if not isinstance(granted, list) or need not in granted]
+            lacks = [need for need in NEEDS + (A_NEW_ONE_TOO if new else ()) if not isinstance(granted, list) or need not in granted]
             if lacks:
                 raise Stop(f"this token has no permission {' and '.join(lacks)}")
             shown = self.ask(f"/{self.number}", token, fields="display_phone_number").get("display_phone_number")
@@ -362,9 +370,9 @@ def read_settings():
     settings = private_json(FOLDER / "settings.json")
     if settings is None:
         raise Stop(f"{FOLDER / 'settings.json'} is missing: wa-token.md says what goes into it")
-    wrong = [name for name, form in SETTINGS.items() if not re.fullmatch(form, str(settings.get(name, "")))]
+    wrong = [name for name, form in SETTINGS.items() if not isinstance(settings.get(name), str) or not re.fullmatch(form, settings[name])]
     if wrong:
-        raise Stop(f"settings.json: {', '.join(wrong)} is missing or wrong")
+        raise Stop(f"settings.json: {', '.join(wrong)} is missing or wrong (a number too stands in quotes)")
     return settings
 
 
@@ -444,7 +452,7 @@ def set_one(args, settings):
     except NotTheNewest as refused:
         raise Stop(f"{refused}. That is so after a rollback: an older version of the gateway answers than the newest, and so long Cloudflare "
                    f"changes no secret. The gateway has the token of the version that answers; when that one is dead, {meta.phone} is silent now",
-                   "First deploy the commit that should run, with `wrangler deploy` and not with `wrangler rollback`",
+                   f"First {DEPLOY}",
                    f"Then: {ME} set --held {name}") from None
     except (Stop, KeyboardInterrupt) as broken:
         raise Stop(f"{str(broken) or 'broken off'}. It is not sure which token the gateway has now, and until it is, none can be ended",
@@ -481,6 +489,18 @@ def a_new_one(args, settings, meta):
     return name, value
 
 
+def still_as_set(cloudflare, state, old):
+    """The gateway runs the version that `set` made, so it has the token that `set` gave it. Else nothing is ended."""
+    try:
+        now = cloudflare.newest()
+    except Stop as stop:
+        raise Stop(f"nothing was ended. {stop}") from None
+    if now != state["version"]:
+        raise Stop(f"nothing was ended. The gateway got another version since {state['name']} was set. A rollback brings back the token of its time, "
+                   f"so {old} may be the one it runs on", f"After a rollback, or when nobody knows: first {DEPLOY}",
+                   f"Then, and after it the test message again: {ME} set --held {state['name']}")
+
+
 def end_one(args, settings):
     state = read_state()
     if state is None:
@@ -494,9 +514,7 @@ def end_one(args, settings):
         raise Stop(f"{name} no longer holds the token that was set")
     if old == live:
         raise Stop(f"{args.name} is the token that the gateway runs on. It is not ended")
-    if cloudflare.newest() != state["version"]:
-        raise Stop(f"the gateway got another version since {name} was set. A rollback brings back the token of its time, so {args.name} may be "
-                   "the one it runs on", f"First, and then the test message again: {ME} set --held {name}")
+    still_as_set(cloudflare, state, args.name)
     try:
         runs_on, about = well(meta, name, live), meta.look(old)
     except Stop as stop:
@@ -519,6 +537,7 @@ def end_one(args, settings):
             raise Stop("that was not the word. Nothing was ended")
     except (EOFError, UnicodeError):
         raise Stop("that was not the word. Nothing was ended") from None
+    still_as_set(cloudflare, state, args.name)   # once more: the word may have taken an hour
     try:
         after_the_call(args.name, old, name, live, meta)
     except KeyboardInterrupt:
@@ -538,7 +557,12 @@ def after_the_call(name, old, live_name, live, meta):
         raise Stop(str(stop), *stop.ways, f"Whether {name} is dead now: {ME} end {name}") from None
 
     def dead():
-        if meta.look(old)["is_valid"]:
+        try:
+            about = meta.look(old)
+        except Stop as stop:
+            raise Stop(f"Meta was asked to end {name}, and {f'gave no clear yes ({fault})' if fault else 'said yes'}. Then the look at it failed: {stop}. "
+                       f"It is not known here whether {name} is dead now. {live_name} lives and reaches {meta.phone}", f"This says it: {ME} end {name}") from None
+        if about["is_valid"]:
             raise Stop(f"{name} still lives" + (f": {fault}" if fault else ", although Meta said yes"))
     until(dead)
     say(f"ENDED: {name} is dead, and {live_name} lives and reaches {meta.phone}. What {name} holds is of no use any more.")

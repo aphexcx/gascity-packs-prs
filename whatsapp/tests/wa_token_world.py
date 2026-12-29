@@ -109,7 +109,7 @@ class World:
 
     def run(self, *args, typed=(), vault=KEYS["vault"], terminal=True, timeout=60):
         """The real program in a process of its own, at a terminal of its own. `typed` is what a person types, each after the
-        words it waits for. `screen` is all that this terminal has shown, an echo of what was typed included."""
+        words it waits for; a function is called at that moment and gives the words. `screen` is all that this terminal has shown, an echo of what was typed included."""
         opened = self.home / "opened.txt"
         opened.write_text("")
         env = {"PATH": os.environ["PATH"], "HOME": str(self.home), "TMPDIR": str(self.home), "PYTHONDONTWRITEBYTECODE": "1", "TERM": "dumb"}
@@ -138,7 +138,8 @@ class World:
                     break
                 if waits and waits[0][0].encode() in shown[seen:]:
                     seen = len(shown)
-                    os.write(ours, waits.pop(0)[1].encode())
+                    words = waits.pop(0)[1]
+                    os.write(ours, (words() if callable(words) else words).encode())
                 elif not waits and shown[seen:].endswith((HIDDEN[0].encode(), WORD[0].encode())):
                     raise AssertionError(f"it asks for something that nobody types here: {shown.decode()}")
             code = running.wait(max(0.1, end - time.monotonic()))

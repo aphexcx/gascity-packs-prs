@@ -61,29 +61,45 @@ goes wrong at step 4, a new token is one minute away.
 1. **At Meta**: Business settings, System users, the system user of the gateway,
    Generate token. Our app; expiration **Never**; `whatsapp_business_messaging`,
    `whatsapp_business_management`, `business_management`. A token that ends is
-   refused, because the gateway renews none.
+   refused, because the gateway renews none, and so is one that lacks any of the
+   three: with the third one missing, the end of the old one could fail later.
 2. **`wa-token.py set --way-back NAME`**. NAME is the old token: the name of its key
    file, or of its copy in the vault. The program looks at Meta whether it lives and
    reaches the number, and only then asks for the new one at a hidden prompt. If
    nobody holds an old one that lives, there is no way back: `set --no-way-back`
-   says so first.
+   says so first. Either way it keeps a copy of the new one in the vault and shows
+   its name, `GATEWAY_TOKEN_` with the day and the time.
 3. **The test.** Wait one minute, then write to the Dynasty number from a phone that
    is connected to it. The answer is the only proof: nobody can read a token back out
    of the gateway, and for some seconds the version before may still answer.
-   No answer in five minutes: `wa-token.py set --held NAME`, which for a key file
-   does not need the vault.
-4. **`wa-token.py end NAME`**, once the answer came. It shows which token it is about
-   to end and which one the gateway runs on, and wants the words typed. It cannot be
-   taken back. Then it looks at Meta whether the new one lives and the old one is
-   dead. A second old token is ended by a second `end`.
+   No answer in five minutes:
+   - with a way back, `wa-token.py set --held NAME`, NAME being the old token again.
+     For a key file it does not need the vault. Then the test once more. From here on
+     the old token is the live one, and the new one is the one to end;
+   - without one, make another token at Meta and run `set --no-way-back` again.
+4. **`wa-token.py end NAME`**, once the answer came. Which one it is depends on the
+   way that led here:
+
+   | The way | The gateway runs on | `end` takes |
+   |---|---|---|
+   | `set --way-back OLD`, and an answer | the new token, `GATEWAY_TOKEN_...` | OLD |
+   | the same without an answer, then `set --held OLD`, and an answer | OLD | the `GATEWAY_TOKEN_...` of the new one that failed |
+   | `set --no-way-back`, and an answer | the new token, `GATEWAY_TOKEN_...` | nothing, or a `GATEWAY_TOKEN_...` that failed before it. The token from before is held by nobody, so this program cannot end it: it lives on |
+
+   It shows which token it is about to end and which one the gateway runs on, and
+   wants the words typed. It cannot be taken back. Then it looks at Meta whether the
+   live one is well and the other one is dead. A second one is ended by a second
+   `end`.
 
 | It stops with | What stands | What to do |
 |---|---|---|
-| any `STOP` of `set` before "The new token is good" | nothing was changed. A new token that was refused lives on at Meta | what the line says |
+| any `STOP` of `set` before "The new token is good", or of `set --held` before "lives and reaches" | the gateway has the token it had. A new token that was refused lives on at Meta | what the line says |
+| "A copy of the new token may lie in the vault as GATEWAY_TOKEN_..." | the gateway has the token it had. The vault took the copy, or it did not: its answer was lost | the same `set` again with the same token. A copy that is there is used, and no second one is made. When nobody has that token at hand any more, for Meta shows it once: `set --held` with the name in the line, which also says when no copy is there. When that token is not wanted any more, the copy is what ends it: `end` takes its name, once another token was set |
 | "It is not sure which token the gateway has now" | Cloudflare refused the call or gave no clear answer. Every token lives, and none can be ended | one of the commands under the line. Should "Once more" stop with "shows no new version" each time: `set --held` with the old token, then `set --held` with the new one |
 | "an older version of the gateway answers than the newest" | nothing was set. Somebody rolled the gateway back, or uploaded a version without deploying it | the paragraph "If it was rolled back all the same" |
-| "the gateway got another version" | something was deployed or rolled back since `set`, and a rollback brings an old token back | `set --held` with the token that belongs there, the test again, then `end` |
-| "NAME still lives" | the old one was not ended, the new one is well | `end NAME` again |
+| "The gateway got another version" | nothing was ended. Something was deployed or rolled back since `set`, perhaps while `end` waited for the word, and a rollback brings an old token back | after a rollback, or when nobody knows, first `wrangler deploy` of the commit that should run: before that Cloudflare refuses the next step. Then `set --held` with the token that belongs there, the test again, and `end` |
+| "NAME still lives" | that one was not ended, the live one is well | `end NAME` again. When Meta refuses it each time, the live token may lack `business_management`: `set` a new one, for which the program asks for it, and end both old ones after the test |
+| "It is not known here whether NAME is dead now" | Meta was asked to end it, and then could not be asked what became of it. When the line says so, the live one was looked at and is well | the command under the line |
 | "it is not known here whether that token lives" | Meta could not be reached. When nothing is said of "nothing was ended", the old one may be dead or not | write to the number; then the last command under the line says what became of the old one |
 | "MAY BE SILENT NOW" | the token the gateway runs on no longer answers as it should | write to the number at once; no answer: one of the commands under the line |
 
