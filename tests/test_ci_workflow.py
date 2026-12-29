@@ -7,6 +7,42 @@ import yaml
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 
+# The steps of the `check` job: the set-up, which runs in every part, and what
+# each part runs. A step that is added, taken out or moved changes this list too.
+SET_UP_STEPS = [
+    "Check out repository",
+    "Set up Python",
+    "Set up Go",
+    "Install Python test dependencies",
+    "Check that every step runs in its part",
+    "Install Gastown shell test dependencies",
+]
+STEPS_OF_PART = {
+    "python": [
+        "Run Python pack tests",
+    ],
+    "gc": [
+        "Lint and exercise shared role prompt composition",
+        "Stand each maintained pack up against gc",
+        "Check gastown lint findings against the pinned set",
+        "Run runtime-cloudflare RPP conformance",
+    ],
+    "slack-full-adapter": [
+        "Run Slack full adapter tests",
+    ],
+    "rest": [
+        "Validate registry",
+        "Run follow-through Node tests on Linux",
+        "Run Gastown shell tests",
+        "Run root module embed tests",
+        "Run Slack full CLI tests",
+        "Run Slack channel adapter tests",
+        "Run Slack mini adapter tests",
+        "Run Teams adapter tests",
+        "Run runtime-cloudflare module tests",
+    ],
+}
+
 
 def test_python_suite_directories_match_and_modules_have_unique_names() -> None:
     workflow = yaml.safe_load((REPO_ROOT / ".github/workflows/ci.yml").read_text())
@@ -28,6 +64,30 @@ def test_python_suite_directories_match_and_modules_have_unique_names() -> None:
     problems.extend(f"duplicate module {name}: {paths}" for name, paths in names.items()
                     if len(paths) > 1)
     assert not problems, "\n".join(problems)
+
+
+def test_every_step_of_check_runs_in_its_part() -> None:
+    """A step that is gone, or whose `if` names no part, runs nowhere, and CI would stay green."""
+    workflow = yaml.safe_load((REPO_ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8"))
+    check = workflow["jobs"]["check"]
+    assert check["strategy"]["matrix"] == {"part": list(STEPS_OF_PART)}
+    steps = defaultdict(list)
+    for step in check["steps"]:
+        steps[step.get("if")].append(step.get("name"))
+    expected = {f"matrix.part == '{part}'": names for part, names in STEPS_OF_PART.items()}
+    assert dict(steps) == {None: SET_UP_STEPS, **expected}
+
+
+def test_the_check_row_is_green_only_when_every_part_is() -> None:
+    workflow = yaml.safe_load((REPO_ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8"))
+    row = workflow["jobs"]["check-result"]
+    assert row == {
+        "name": "Check",
+        "needs": "check",
+        "if": "always()",
+        "runs-on": row["runs-on"],
+        "steps": [{"run": 'test "${{ needs.check.result }}" = success'}],
+    }
 
 
 def test_order_scope_regression_runs_with_installed_gc() -> None:

@@ -6,6 +6,12 @@ on:
   push:
     branches: [main]
 
+# A newer push to a pull request cancels the run of the commit it replaces.
+# Every other run is alone in its group, so none on main is ever cancelled.
+concurrency:
+  group: ci-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 permissions:
   contents: read
 
@@ -20,9 +26,18 @@ jobs:
           node-version: "20"
       - run: make test-reachable
 
+  # Four parts side by side. A step without an `if` is set-up and runs in every
+  # part; every other step names the one part it runs in, and
+  # tests/test_ci_workflow.py lists it there. gc is installed in the gc part, so
+  # a step that needs it belongs there. fail-fast is off so that a red part does
+  # not cancel the other three.
   check:
-    name: Check
+    name: Check (${{ matrix.part }})
     runs-on: ubuntu-latest  # TEMP fallback: Blacksmith runners wedged since 8/21 (jobs queued 8h+); put back blacksmith-32vcpu-ubuntu-2404 once the account-side wedge is fixed
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [python, gc, slack-full-adapter, rest]
     steps:
       - name: Check out repository
         uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
@@ -42,7 +57,15 @@ jobs:
             slack-full/cli/go.sum
 
       - name: Install Python test dependencies
-        run: python3 -m pip install PyYAML pytest jsonschema
+        run: python3 -m pip install PyYAML pytest pytest-xdist jsonschema
+
+      # No `if`: the Python pack tests run this test too, but a mistyped part
+      # name there would skip the suite and the test together. The command is a
+      # block because other tests take the first `run: python3 -m pytest` line of
+      # ci.yml as the list of Python suites.
+      - name: Check that every step runs in its part
+        run: |
+          python3 -m pytest tests/test_ci_workflow.py::test_every_step_of_check_runs_in_its_part -q
 
       - name: Install Gastown shell test dependencies
         run: |
@@ -51,19 +74,28 @@ jobs:
           rg --version
 
       - name: Validate registry
+        if: matrix.part == 'rest'
         # --require-git: without git, no commit or content-hash verification runs at
         # all, so a missing worktree must fail rather than silently downgrade this to
         # a format-only check. (checkout above uses fetch-depth: 0, as it must.)
         run: python3 validate_registry.py --require-git
 
       - name: Run Python pack tests
+        if: matrix.part == 'python'
+        # Four workers, one for each CPU of the runner. They are asked for here
+        # and not on the command, which tests/test_verify_skill.py holds equal to
+        # the one in the verify skill, where pytest-xdist may be missing.
+        env:
+          PYTEST_ADDOPTS: -n 4
         run: python3 -m pytest tests contributing-to-gascity/tests gascity/tests discord/tests github/tests oversight-rig/tests slack-full/tests slack-channel/tests pr-pipeline/tests profiler/tests whatsapp/tests gchat/tests imessage/tests scripts/tests follow-through/tests marketplace/tests goals/tests gmail-watch/tests teams/tests -q
 
       - name: Run follow-through Node tests on Linux
+        if: matrix.part == 'rest'
         working-directory: follow-through/test
         run: node --test
 
       - name: Lint and exercise shared role prompt composition
+        if: matrix.part == 'gc'
         run: |
           go install github.com/gastownhall/gascity/cmd/gc@latest
           GC_BIN="$(go env GOPATH)/bin/gc"
@@ -82,7 +114,7 @@ jobs:
             "$GC_BIN" lint "$pack"
           done
           GC_TEST_BIN="$GC_BIN" python3 -m pytest oversight-rig/tests/test_order_scopes.py -q
-          GC_TEST_BIN="$GC_BIN" python3 -m pytest tests/test_gc_role_prompt_integration.py tests/test_pack_composition_warnings.py -q
+          GC_TEST_BIN="$GC_BIN" python3 -m pytest tests/test_gc_role_prompt_integration.py tests/test_pack_composition_warnings.py -q -n 4
 
       # Installed, not parsed. `gc lint` above reads each pack on its own and
       # the per-pack suites read their own TOML; neither can say what gc does
@@ -90,6 +122,7 @@ jobs:
       # linted clean for months while putting a deprecation warning into every
       # importing city's `gc doctor`.
       - name: Stand each maintained pack up against gc
+        if: matrix.part == 'gc'
         run: |
           GC_TEST_BIN="$(go env GOPATH)/bin/gc" \
             python3 -m pytest tests/test_maintained_packs_live_gc.py -q
@@ -99,42 +132,51 @@ jobs:
       # tests/gastown_lint_upstream_defects.txt. This pins the finding set
       # instead, so a new one fails and a fixed one has to be un-waived.
       - name: Check gastown lint findings against the pinned set
+        if: matrix.part == 'gc'
         run: |
           GC_TEST_BIN="$(go env GOPATH)/bin/gc" \
             python3 -m pytest tests/test_gastown_lint_findings.py -q
 
       - name: Run Gastown shell tests
+        if: matrix.part == 'rest'
         run: |
           for test_script in gastown/tests/test_*.sh; do
             bash "$test_script"
           done
 
       - name: Run root module embed tests
+        if: matrix.part == 'rest'
         run: go test .
 
       - name: Run Slack full adapter tests
+        if: matrix.part == 'slack-full-adapter'
         working-directory: slack-full/adapter
         run: go test ./...
 
       - name: Run Slack full CLI tests
+        if: matrix.part == 'rest'
         working-directory: slack-full/cli
         run: go test ./...
 
       - name: Run Slack channel adapter tests
+        if: matrix.part == 'rest'
         working-directory: slack-channel/adapter
         run: go test ./...
 
       - name: Run Slack mini adapter tests
+        if: matrix.part == 'rest'
         working-directory: slack-mini/adapter
         run: go test ./...
 
       - name: Run Teams adapter tests
+        if: matrix.part == 'rest'
         working-directory: teams/adapter
         run: |
           go vet ./...
           go test ./...
 
       - name: Run runtime-cloudflare module tests
+        if: matrix.part == 'rest'
         working-directory: runtime-cloudflare/runtime
         run: |
           go vet ./...
@@ -147,8 +189,19 @@ jobs:
       # (and pin @<version>) once RPP lands on gascity main. The install is a
       # tool install, not a Go import, so the pack keeps zero gascity deps.
       - name: Run runtime-cloudflare RPP conformance
+        if: matrix.part == 'gc'
         working-directory: runtime-cloudflare
         continue-on-error: true
         run: |
           go install github.com/gastownhall/gascity/cmd/gc@latest
           GC_BIN="$(go env GOPATH)/bin/gc" ./conformance.sh
+
+  # One row for the four parts, under the name the single job had. `always()`
+  # because a skipped job counts as passed: a red part must turn this row red.
+  check-result:
+    name: Check
+    needs: check
+    if: always()
+    runs-on: ubuntu-latest
+    steps:
+      - run: test "${{ needs.check.result }}" = success
