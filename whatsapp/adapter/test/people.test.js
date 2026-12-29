@@ -67,13 +67,13 @@ test('a message that cannot be written down stays at the gateway and holds up no
   r.says(ANA);
   await r.line.pass();
   const file = path.join(r.dir, 'talk', r.talks()[0]);
-  fs.writeFileSync(file, `not a line of ours, but ${WORDS}\n`);
+  fs.writeFileSync(file, `${WORDS}, and no line of ours\n`);
   const [stays, goes] = [r.says(ANA, 'more'), r.says(BEN)];
   await r.line.pass();
   assert.deepEqual([r.gw.held(stays), r.gw.held(goes)], [true, false]);
   assert.match(r.logs.join('\n'), /stay at the gateway/);
   assert.ok(!r.logs.join('\n').includes('zebra'));
-  assert.match(fs.readFileSync(file, 'utf8'), /^not a line of ours/);
+  assert.match(fs.readFileSync(file, 'utf8'), /^zebrawords .*, and no line of ours/);
 });
 
 test('more than a page and more than one confirmation takes are taken in one pass', async (t) => {
