@@ -723,7 +723,7 @@ func (l *inboundLiveness) noteInboundEnvelope(env slackEventEnvelope, transport 
 	// (gp-y1sa): live delivery reached this reply, so a thread owed nothing
 	// moves its cursor up to it.
 	if ev.Type == "message" || ev.Type == "app_mention" {
-		human := ev.User != "" && ev.BotID == "" && (ev.Subtype == "" || ev.Subtype == "file_share")
+		human := ev.User != "" && ev.BotID == "" && personSubtype(ev.Subtype)
 		if human && ev.ThreadTS != "" && ev.ThreadTS != ev.TS {
 			l.rememberThreadLocked(ev.Channel, ev.ThreadTS, ev.TS, ev.TS, true, now)
 		}
@@ -2298,13 +2298,13 @@ func (l *inboundLiveness) probeChannel(ctx context.Context, channel string, ch l
 }
 
 // historyMessageDispatchable mirrors processSlackEvent's admission
-// filter: a human-authored plain message (or file_share) with text or
+// filter: a human-authored message (personSubtype) with text or
 // files. Anything the live path would have dropped is not "missed".
 func historyMessageDispatchable(m slackHistoryMessage) bool {
 	if m.Type != "" && m.Type != "message" {
 		return false
 	}
-	if m.BotID != "" || (m.Subtype != "" && m.Subtype != "file_share") || m.User == "" {
+	if m.BotID != "" || !personSubtype(m.Subtype) || m.User == "" {
 		return false
 	}
 	return strings.TrimSpace(m.Text) != "" || len(m.Files) > 0

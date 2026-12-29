@@ -58,6 +58,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   The line went to the first of the two alone. A target of another city now stands on
   the receipt under that city, and its `Idempotency-Key` names it.
 
+- **A handle that `gc slack bind-room` gave in one room reaches its session from
+  every other room** (gp-gjlfz), by the rule of the entry above. When rooms gave the
+  same handle to different sessions, the room of the line decides; in a room that did
+  not give it, all of them get the line. New for a city that updates: bind-room makes a
+  handle from the session's name when none is given, so `@planner` in any channel wakes
+  a `planner` that is bound to some room. The adapter reads the handles from gc every
+  minute and keeps them in `.gc/slack/room_handles.json`.
+
 ### Changed
 
 - **Names, pictures and handles survive a reboot** (gp-s7ava). With
@@ -108,6 +116,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   seat tagged in a delegation as a second delegate.
 
 ### Fixed
+
+- **A thread reply that is also sent to the channel is no longer lost** (gp-gjlfz).
+  Outside company rooms the adapter took a person's reply with "Also send to channel"
+  for a system message: neither the room's session nor a seat that it names got it, and
+  no notice said so. Now it goes the way of every other thread reply, and the backfill
+  recovers one that was missed. In a company room it always arrived.
 
 - **The hourglass goes from every message that was answered** (gp-i9lia). An answer
   in a thread took it off that thread only: four messages at the top of a channel

@@ -96,6 +96,12 @@ func AdmissibleSubtype(subtype string) bool {
 	}
 }
 
+// personSubtype reports whether a line that a person wrote can have subtype. Slack gives
+// "thread_broadcast" to a thread reply that is also sent to the channel.
+func personSubtype(subtype string) bool {
+	return subtype != "bot_message" && AdmissibleSubtype(subtype)
+}
+
 // CompanyMessage is the minimal decoded inner Slack event the router needs.
 // Blocks is the raw `blocks` array so the mention extractor can walk
 // rich_text without the router committing to Slack's full block schema.

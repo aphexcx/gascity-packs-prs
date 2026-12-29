@@ -1586,7 +1586,7 @@ names a seat in one of three ways:
 | --- | --- |
 | The mention of the seat's own Slack app | anywhere in the line, whichever app brings it |
 | The display name the seat posts under (`gc slack identity`) | anywhere, with or without `@`. Of `Robin, Front Desk Lead` the name `Robin` alone counts too |
-| Its handle: a `gc slack handle-alias`, the handle of a mention-only binding, or the agent's name in the company directory | anywhere, only with `@`. Handles are ordinary words such as `ops` |
+| Its handle: a `gc slack handle-alias`, a handle that `gc slack bind-room` gave in any room, or the agent's name in the company directory | anywhere, only with `@`. Handles are ordinary words such as `ops` |
 
 - A name is a word of its own: `Robinson`, `Robin's` and `desk@robin.example` name
   nobody. After an `@` the case of the letters does not matter; without one the name
@@ -1599,6 +1599,15 @@ names a seat in one of three ways:
   all of them get the line, except one that only posts through another seat's app (a
   posts-only row). A worker that posts under a seat's name leaves the line to the seat,
   and its name and its handle end with its session.
+- `gc slack bind-room` gives each session a handle in the room: the one of `--handle`,
+  or one made from the session's name. When rooms gave the same handle to different
+  seats, the room of the line decides. In a room that did not give it, all of them get
+  the line. Handles of rooms bound without `--mentions-only` are gc's: the adapter asks
+  for them every minute, so a new one counts elsewhere a minute later at most, and one
+  taken away in gc stops counting as fast. As long as gc cannot read all of its stores
+  and says so, none stops counting. The list is kept in `.gc/slack/room_handles.json`
+  for the next start.
+- A thread reply that is also sent to the channel counts like any other reply.
 - The seat gets one copy, in the form of a mention-only delivery (below), with the
   whole line and the note `Targeted: this message names you.` Everybody else gets the
   line as before. A seat that has the line anyway gets no second copy. Where that is

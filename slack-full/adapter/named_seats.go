@@ -3,6 +3,7 @@ package main
 import (
 	"cmp"
 	"log"
+	"reflect"
 	"regexp"
 	"slices"
 	"strings"
@@ -21,9 +22,10 @@ import (
 //   - by the display name the seat posts under (gc slack identity), with or
 //     without "@". Of "Name, Title" the name alone counts too. Slack makes no
 //     mention of such a name when the seat posts by the shared app;
-//   - by its handle, only with "@": a handle alias, the handle of a mention-only
-//     binding, or the agent's name in the company directory. Handles are ordinary
-//     words such as "ops".
+//   - by its handle, only with "@": a handle alias, a handle that "gc slack
+//     bind-room" gave in any room, or the agent's name in the company directory.
+//     Handles are ordinary words such as "ops". The room of the line goes first: when
+//     it gave the handle itself, the same handle of another room does not count.
 //
 // The seat gets a copy of its own on the mention-only lane, in every channel the
 // adapter reads. Everybody else gets the line as before. A seat that has the line
@@ -55,6 +57,8 @@ type seatRef struct {
 	live    bool     // gc said whose the name is: session, durable and others are its words
 	bare    bool     // typed without "@"
 	word    int      // the refs of one name in the line share it
+	given   bool     // the name is a handle: somebody gave it to the seat
+	room    string   // the room that "gc slack bind-room" gave the handle in
 	// beside holds the other refs of the same name, while gc has not answered about
 	// this one: who of them goes first is settled when it has (goesFirst).
 	beside []seatRef
@@ -235,10 +239,17 @@ func namesOfSeats(cfg config, g *companyGateway, room *CompanyRoom) (names []sea
 	for handle, session := range cfg.handleAliases.all() {
 		add(handle, true, knownSeat(cfg, seatRef{claim: session, session: session}))
 	}
-	for _, bindings := range cfg.mentionOnly.All() {
+	for room, bindings := range cfg.mentionOnly.All() {
 		for _, b := range bindings {
-			add(b.Handle, true, knownSeat(cfg, registeredSeat(b)))
+			ref := knownSeat(cfg, registeredSeat(b))
+			ref.room = room
+			add(b.Handle, true, ref)
 		}
+	}
+	for _, r := range cfg.roomHandles.all() {
+		ref := knownSeat(cfg, registeredSeat(mentionOnlyBinding{SessionID: r.SessionID, SessionName: r.SessionName}))
+		ref.room = r.Room
+		add(r.Handle, true, ref)
 	}
 	if g != nil {
 		for _, a := range g.dirStore.Snapshot().Agents() {
@@ -393,13 +404,22 @@ func seatsNamed(cfg config, g *companyGateway, room *CompanyRoom, ev slackMessag
 				longest, best, here = end, exact, nil
 			}
 			ref := n.ref
-			ref.word, ref.bare = i, !words[i].at
+			ref.word, ref.bare, ref.given = i, !words[i].at, n.atOnly
 			here = append(here, ref)
+		}
+		if slices.ContainsFunc(here, func(r seatRef) bool { return r.room == ev.Channel }) {
+			here = slices.DeleteFunc(here, func(r seatRef) bool { return r.room != "" && r.room != ev.Channel })
 		}
 		// The names come out of maps. Slack's two copies of a line must find the
 		// seats in the same order (claim).
 		slices.SortFunc(here, func(a, b seatRef) int {
 			return cmp.Or(cmp.Compare(a.claim, b.claim), cmp.Compare(a.agent, b.agent))
+		})
+		// A session has the same handle in many rooms. Two records of one seat that
+		// differ in more than the room both stay: one can have a name that the other lacks.
+		here = slices.CompactFunc(here, func(a, b seatRef) bool {
+			a.room = b.room
+			return reflect.DeepEqual(a, b)
 		})
 		refs = append(refs, here...)
 		for i++; i < len(words) && words[i].start < longest; i++ {
@@ -465,10 +485,11 @@ func liveSeats(cfg config, g *companyGateway, refs []seatRef) (seats []seatRef) 
 
 // goesFirst says to whom a line is that has a name of two seats ("Robin" of two
 // titles). A worker that posts under a seat's name leaves the line to the seat, and a
-// seat that only posts by another one's app leaves it to the others.
+// seat that only posts by another one's app leaves it to the others. A handle is no
+// such loan: every seat that has it gets the line.
 func (g *companyGateway) goesFirst(o, r seatRef) bool {
 	postsOnly := func(r seatRef) bool { return !r.member && g.onlyPosts(append(r.names(), r.durable)) }
-	return (r.worker && !o.worker) || (r.worker == o.worker && postsOnly(r) && !postsOnly(o))
+	return !r.given && ((r.worker && !o.worker) || (r.worker == o.worker && postsOnly(r) && !postsOnly(o)))
 }
 
 // sameSeat reports that two refs name one session, as far as gc or the records say so.

@@ -116,6 +116,18 @@ func TestEmptyMessageStillDropped(t *testing.T) {
 	}
 }
 
+// A reply that a person also sends to the channel arrives once, with a subtype of
+// its own. It is a reply like any other (gp-gjlfz).
+func TestThreadBroadcastForwardsAsAReply(t *testing.T) {
+	got := processAndSnapshot(t, slackMessageEvent{
+		Type: "message", Subtype: "thread_broadcast", Channel: "C1", User: "U1",
+		TS: "2.0", ThreadTS: "1.0", Text: "also for the channel",
+	})
+	if len(got) != 1 || !strings.HasSuffix(got[0].Text, "also for the channel") || got[0].ReplyToMessageID != "1.0" {
+		t.Fatalf("forwarded %+v, want one reply to 1.0", got)
+	}
+}
+
 // Non-file_share subtypes stay filtered as system noise.
 func TestOtherSubtypesStillDropped(t *testing.T) {
 	for _, subtype := range []string{"message_changed", "message_deleted", "channel_join", "bot_message"} {
@@ -132,12 +144,14 @@ func TestOtherSubtypesStillDropped(t *testing.T) {
 // A bot-authored file_share stays dropped — the bot gate outranks the
 // file_share allowance (echo-loop protection).
 func TestBotFileShareStillDropped(t *testing.T) {
-	got := processAndSnapshot(t, slackMessageEvent{
-		Type: "message", Subtype: "file_share", Channel: "C1", User: "U1",
-		BotID: "B1", TS: "1.0", Text: "bot upload", Files: []slackFile{testSlackFile()},
-	})
-	if len(got) != 0 {
-		t.Fatalf("captured %d inbound messages, want 0 (bot file_share must stay dropped)", len(got))
+	for _, subtype := range []string{"file_share", "thread_broadcast"} {
+		got := processAndSnapshot(t, slackMessageEvent{
+			Type: "message", Subtype: subtype, Channel: "C1", User: "U1",
+			BotID: "B1", TS: "1.0", Text: "bot upload", Files: []slackFile{testSlackFile()},
+		})
+		if len(got) != 0 {
+			t.Fatalf("captured %d inbound messages, want 0 (bot %s must stay dropped)", len(got), subtype)
+		}
 	}
 }
 

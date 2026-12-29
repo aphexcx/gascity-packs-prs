@@ -208,7 +208,7 @@ func (r *guaranteedDeliveryRegistry) Classify(userID, channel, subtype, convKind
 	if r == nil || userID == "" {
 		return "", false
 	}
-	if excludedGuaranteedSubtypes[subtype] || (subtype != "" && subtype != "file_share") {
+	if excludedGuaranteedSubtypes[subtype] || !personSubtype(subtype) {
 		return "", false
 	}
 	snap := r.snapshot()

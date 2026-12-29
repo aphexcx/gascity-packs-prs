@@ -495,6 +495,7 @@ type namedSeats struct {
 	bindings []mentionOnlyBinding // the listeners, and the seats that may get a copy
 	room     []seatRef            // the seats that read, or may read, the room's own copy
 	alone    bool                 // gc gives the room to the one seat of room alone
+	handles  []string             // those of gc's group for the room
 }
 
 func seatsOfLine(cfg config, msg slackMessageEvent, listeners []mentionOnlyBinding) (out namedSeats) {
@@ -513,7 +514,7 @@ func seatsOfLine(cfg config, msg slackMessageEvent, listeners []mentionOnlyBindi
 	if group != noGroup {
 		refs = slices.DeleteFunc(refs, func(r seatRef) bool { return r.bare })
 	}
-	out.bindings = slices.Clone(listeners)
+	out.bindings, out.handles = slices.Clone(listeners), cfg.roomHandles.in(msg.Channel)
 	for _, s := range liveSeats(cfg, cfg.companyGateway, refs) {
 		o := &seatSettle{ref: s, group: group == groupUnread}
 		if slices.ContainsFunc(listeners, func(l mentionOnlyBinding) bool { return listensAs(cfg, l, s) }) {
@@ -559,7 +560,7 @@ func (n namedSeats) forRoom(whole, text, target string, isHandle bool) (string, 
 		return text, target
 	}
 	var called []string
-	opens, isTarget := false, isHandle
+	opens, isTarget := false, isHandle || slices.ContainsFunc(n.handles, func(h string) bool { return strings.EqualFold(h, target) })
 	for _, s := range n.room {
 		called = append(called, "@"+cmp.Or(s.handle(), s.name))
 		opens = opens || (s.word == 0 && !s.bare)

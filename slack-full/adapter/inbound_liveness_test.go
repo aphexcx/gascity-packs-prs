@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -588,11 +589,60 @@ func TestHistoryMessageDispatchable(t *testing.T) {
 		{"no user", slackHistoryMessage{Type: "message", Text: "hi"}, false},
 		{"join", slackHistoryMessage{Type: "message", Subtype: "channel_join", User: "U1", Text: "hi"}, false},
 		{"empty", slackHistoryMessage{Type: "message", User: "U1", Text: "   "}, false},
-		{"thread_broadcast", slackHistoryMessage{Type: "message", Subtype: "thread_broadcast", User: "U1", Text: "hi"}, false},
+		{"thread_broadcast", slackHistoryMessage{Type: "message", Subtype: "thread_broadcast", User: "U1", Text: "hi"}, true},
+		{"a bot's thread_broadcast", slackHistoryMessage{Type: "message", Subtype: "thread_broadcast", BotID: "B1", User: "U1", Text: "hi"}, false},
+		{"bot_message without a bot's id", slackHistoryMessage{Type: "message", Subtype: "bot_message", User: "U1", Text: "hi"}, false},
 	} {
 		if got := historyMessageDispatchable(tc.m); got != tc.want {
 			t.Errorf("%s: dispatchable=%v, want %v", tc.name, got, tc.want)
 		}
+	}
+}
+
+// Slack lists a reply that a person also sent to the channel twice: in the
+// channel's history and in its thread. A probe replays it once.
+func TestLivenessBackfillsAThreadBroadcastOnce(t *testing.T) {
+	base := time.Now()
+	clock := &fakeClock{t: base}
+	hist := newFakeHistory()
+	l := newTestLiveness(t, livenessTestConfig(t), hist, clock)
+	rec := &deliveryRecorder{}
+	l.deliver = rec.deliver
+	rootTS, lostTS := tsAt(base, time.Minute), tsAt(base, 2*time.Minute)
+	root := histMsg(rootTS, "U1", "the root")
+	root.ReplyCount, root.LatestReply = 1, lostTS
+	lost := histMsg(lostTS, "U1", "also for the channel")
+	lost.Subtype, lost.ThreadTS = "thread_broadcast", rootTS
+	lost.Raw, _ = json.Marshal(map[string]any{"type": "message", "subtype": lost.Subtype, "ts": lostTS, "thread_ts": rootTS, "user": "U1", "text": lost.Text})
+	hist.byChan["C1"] = []slackHistoryMessage{root, lost}
+	hist.threads["C1|"+rootTS] = []slackHistoryMessage{lost}
+	clock.advance(12 * time.Minute)
+	l.tick(context.Background())
+	var got []string
+	for _, env := range rec.all() {
+		var ev slackMessageEvent
+		if err := json.Unmarshal(env.Event, &ev); err != nil {
+			t.Fatal(err)
+		}
+		got = append(got, ev.TS+" "+ev.Subtype+" "+ev.ThreadTS)
+	}
+	if want := []string{rootTS + "  ", lostTS + " thread_broadcast " + rootTS}; !slices.Equal(got, want) {
+		t.Fatalf("replayed %q, want %q", got, want)
+	}
+}
+
+// A live one is a reply like any other: its thread is remembered up to it.
+func TestLivenessRemembersTheThreadOfABroadcast(t *testing.T) {
+	base := time.Now()
+	l := newTestLiveness(t, livenessTestConfig(t), newFakeHistory(), &fakeClock{t: base})
+	rootTS, ts := tsAt(base, -time.Minute), tsAt(base, 0)
+	env := liveMessageEnvelope(t, "Ev1", "C1", ts, "U1", "also for the channel")
+	env.Event, _ = json.Marshal(slackMessageEvent{Type: "message", Subtype: "thread_broadcast", Channel: "C1", User: "U1", TS: ts, ThreadTS: rootTS, Text: "also for the channel"})
+	l.noteInboundEnvelope(env, "")
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if !slices.ContainsFunc(l.channels["C1"].Remembered, func(e livenessRememberedThread) bool { return e.ParentTS == rootTS && e.Cursor == ts }) {
+		t.Fatalf("remembered = %+v, want the thread %s up to %s", l.channels["C1"].Remembered, rootTS, ts)
 	}
 }
 
