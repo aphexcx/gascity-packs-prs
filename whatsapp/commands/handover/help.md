@@ -1,9 +1,9 @@
 # gc whatsapp handover
 
 ```
-gc whatsapp handover p-1234 --lang pt --matter - [--no-answer] [--urgent] <<'END'
+gc whatsapp handover p-1234 --lang pt --matter - [--no-answer] [--urgent] <<'END_OF_WORDS'
 quer remarcar a consulta de quinta
-END
+END_OF_WORDS
 gc whatsapp handover team --linked /path/to/wa.py [--line NAME] --group KEY
 gc whatsapp handover team off
 gc whatsapp handover hours "Mon-Fri 08:00-18:00" | all-day
@@ -57,7 +57,8 @@ At the set-up, once, and never by the session `clients`, which is refused here:
 - **`team`** names the group: the whole path of the linked road's `wa.py` (never in a
   folder into which a session writes, or a temporary one), and the name
   under which your owner allowed the group there (`wa.py allow-group`). `--line` names
-  one of two linked numbers, where the box has two.
+  one of two linked numbers, where the box has two. The command sets all of it anew:
+  without `--line` the line that stood there is gone. `gc whatsapp day` says what stands.
 - **`hours`** are the owner's hours for one more line into the same place: "3 people have
   waited more than 15 minutes for an answer". It goes out without you, for the case that
   nobody answers, at most once an hour, and only over your own number. All day until your

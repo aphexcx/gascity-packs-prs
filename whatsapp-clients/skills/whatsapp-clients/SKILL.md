@@ -21,19 +21,19 @@ read would count as read, and the client would wait for an answer that nobody gi
 Your words go in between two lines, in the same command. Write no file: none is taken.
 
 ```
-gc whatsapp send - --chat p-1234 <<'END'
+gc whatsapp send - --chat p-1234 <<'END_OF_WORDS'
 Bom dia! Abrimos de segunda a sexta, das 9h às 18h.
-END
+END_OF_WORDS
 ```
 
 ```
-gc whatsapp handover p-1234 --lang pt --matter - <<'END'
+gc whatsapp handover p-1234 --lang pt --matter - <<'END_OF_WORDS'
 quer remarcar a revisão de sexta, 14/3, às 10h
-END
+END_OF_WORDS
 ```
 
-Keep the quotes around the first END, or the shell changes the words. One command at a time,
-by itself: nothing before it, nothing behind it.
+Keep the quotes around the first END_OF_WORDS, or the shell changes the words. One command
+at a time, by itself: nothing before it, nothing behind it.
 
 Each command says in its last line what happened. Exit 0 is done. Exit 2, 3 or 4: no words
 of yours went out, and the line says why. (After a hand-over, 3 can mean that the client has

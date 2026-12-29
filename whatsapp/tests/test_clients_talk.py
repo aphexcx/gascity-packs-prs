@@ -2,6 +2,7 @@
 line: what each asks the adapter, what it prints, its exit code. The lines
 themselves are the adapter's (adapter/test/door*.test.js)."""
 import os
+import pty
 import socket
 import subprocess
 import threading
@@ -94,16 +95,33 @@ WORDS = [(('send.sh', '-', '--chat', 'p-1234'), 'send', 'text', 16384, '4096 cha
 @pytest.mark.parametrize('command,route,field,most,limit', WORDS, ids=['send', 'handover'])
 def test_the_words_come_on_standard_input_as_they_are_and_within_the_limit(fake, city, command, route, field, most, limit):
     gc = fake({f'POST {SVC}/verb/{route}': answer('done')})
-    for words in ('$HOME `id` $(id) "a" \'b\' \\n %s', 'Olá, às 9h \U0001F44D\n\n- um', 'x' * most, '\u00e9' * (most // 2), '-'):
+    for words in ('$HOME `id` $(id) "a" \'b\' \\n %s', 'Olá, às 9h \U0001F44D\n\n- um', 'x' * most, '\u00e9' * (most // 2), '-', 'Your code is\nEND', 'A' + '\n' * (most - 2) + 'B', 'x'):
         result = ask(gc, city, *command, stdin=words + '\n')
         assert (result.returncode, gc.requests[-1][2][field]) == (0, words), result.stderr
     n = len(gc.requests)
-    for words, says in (('', 'no words'), ('\n\n', 'no words'), ('x' * (most + 1), 'too long'), ('\u00e9' * (most // 2 + 1), 'too long'), ('x' * 3_000_000, 'too long')):
+    for words, says in (('', 'no words'), ('\n\n', 'no words'), ('x' * (most + 1), 'too long'), ('\u00e9' * (most // 2 + 1), 'too long'), ('x' * 3_000_000, 'too long'),
+                        # The shell takes the last newlines off what it was given: words behind them are never lost in silence.
+                        ('\U0001F44D' * (most // 4) + '\nX', 'too long'), ('A' + '\n' * most + 'B', 'too long'), ('A' + '\n' * (most + 1) + 'B', 'too long'), ('A' + '\0' * most + 'B', 'too long')):
         # Bytes are counted, also where a sign of two bytes is one character.
         result = ask(gc, city, *command, stdin=words, LC_ALL='en_US.UTF-8')
         assert (result.returncode, result.stdout) == (2, '') and says in result.stderr and '(nothing ' in result.stderr, result
         assert says != 'too long' or limit in result.stderr, 'the limit is the one that counts'
     assert len(gc.requests) == n
+
+
+@pytest.mark.parametrize('command', [w[0] for w in WORDS], ids=['send', 'handover'])
+def test_without_words_it_says_the_form_at_once_and_waits_for_no_keyboard(fake, city, command):
+    gc = fake({})
+    env = clean_env(**dict(city, GC_API_BASE_URL=gc.url))
+    keyboard, terminal = pty.openpty()
+    try:
+        for stdin, how in ((terminal, ''), (subprocess.DEVNULL, ''), (None, '<&-')):
+            result = subprocess.run(['sh', '-c', f'"$0" "$@" {how}', str(PACK / 'commands' / command[0]), *command[1:]], env=env, stdin=stdin, text=True, capture_output=True, timeout=10)
+            assert (result.returncode, result.stdout) == (2, '') and 'no words' in result.stderr and "<<'END_OF_WORDS'" in result.stderr and len(result.stderr.splitlines()) == 1, result
+    finally:
+        os.close(keyboard)
+        os.close(terminal)
+    assert gc.requests == []
 
 
 @pytest.mark.parametrize('command', [w[0] for w in WORDS], ids=['send', 'handover'])
@@ -116,7 +134,7 @@ def test_no_file_is_taken_in_place_of_the_words(fake, city, tmp_path, command):
     (own / 'link.txt').symlink_to(tmp_path / 'notes.txt')
     for name in (own / 'answer.txt', own / 'link.txt', tmp_path / 'notes.txt', tmp_path / 'none.txt', '/dev/stdin'):
         result = ask(gc, city, *[str(name) if word == '-' else word for word in command], stdin='Ten euros.')
-        assert (result.returncode, result.stdout) == (2, '') and "<<'END'" in result.stderr and len(result.stderr.splitlines()) == 1, result
+        assert (result.returncode, result.stdout) == (2, '') and "<<'END_OF_WORDS'" in result.stderr and len(result.stderr.splitlines()) == 1, result
     assert gc.requests == []
 
 

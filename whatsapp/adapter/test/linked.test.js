@@ -91,3 +91,14 @@ test('nor is it asked for the owner\'s lines: the door says why, and nothing ope
   assert.match(json.say[0], /the linked road's tool is not run: this one lies in a folder/);
   assert.deepEqual([r.runs(), r.door.state], [[], 'closed']);
 });
+
+test('nor to ask the owner anew after a close: no question is left standing that never went out', async (t) => {
+  const r = await handoverLine(t);
+  r.owned();
+  Object.assign(r.door, { state: 'closed', changed_at: r.sec() - 60 });
+  r.line = r.open({ noTools: [path.dirname(r.tool)] });
+  const { json } = await r.ask('POST /door/open', {});
+  assert.equal(json.code, 3);
+  assert.match(json.say[0], /^ERR the question was not sent, so none stands: the linked road's tool is not run/);
+  assert.deepEqual([r.runs(), r.door.state, JSON.parse(r.file('door.json')).ask], [[], 'closed', null]);
+});

@@ -33,6 +33,8 @@ What stands in it, all of it counted by the tool:
   what it reads, so that your owner says whether it is still the same account
 
 One that did not go out is tried again for twelve hours, and this command says why.
+Its last line but one says in which group the team hears of a hand-over, and over which
+linked line, or that no group is named (`gc whatsapp handover team`).
 
 - **`tz`** is the owner's time zone, for this hour and for `gc whatsapp handover hours`.
   Until it is said, this box's own zone counts, which can be another one.

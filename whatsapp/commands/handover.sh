@@ -57,7 +57,7 @@ case "${1:-}" in
       esac
     done
     if [ -z "$lang" ] || [ -z "$matter" ]; then usage; fi
-    form="gc whatsapp handover p-KEY --lang en|pt|es --matter - <<'END', then one line on what they want, then a line with END (nothing handed over)"
+    form="gc whatsapp handover p-KEY --lang en|pt|es --matter - <<'END_OF_WORDS', then one line on what they want, then a line with END_OF_WORDS (nothing handed over)"
     [ "$matter" = - ] || wa_usage_error "that line comes on standard input, and no file is taken: $form"
     # One line of 160 characters is never more bytes than this.
     wa_words 4096 "one line of 160 characters" "$form"

@@ -1,9 +1,9 @@
 # gc whatsapp send
 
 ```
-gc whatsapp send - --chat p-1234 [--reply-to ID] [--again] <<'END'
+gc whatsapp send - --chat p-1234 [--reply-to ID] [--again] <<'END_OF_WORDS'
 Your words.
-END
+END_OF_WORDS
 ```
 
 For the clients' line (the pack `whatsapp-clients`): one message to a person who
@@ -13,7 +13,7 @@ writes to a person: one short text.
 The words come on standard input and in no other way: `-` stands for them, and a file's
 name is refused, so that a text cannot be any file of this box. (`send-file` sends files,
 from the media folder alone.) Keep
-the quotes around the first `END`: without them the shell changes the words.
+the quotes around the first `END_OF_WORDS`: without them the shell changes the words.
 
 What it asks before anything goes out:
 

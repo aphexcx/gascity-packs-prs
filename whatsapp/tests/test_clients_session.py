@@ -86,7 +86,7 @@ class Everything(dict):
 def test_each_command_is_named_in_a_form_that_its_script_takes(text, fake, tmp_path, monkeypatch):
     monkeypatch.chdir(tmp_path) # no file is there to be named
     gc = fake(Everything())
-    for words in {' '.join(w).removesuffix(" <<'END'") for w in named(text.read_text())}:
+    for words in {' '.join(w).removesuffix(" <<'END_OF_WORDS'") for w in named(text.read_text())}:
         command, *args = shlex.split(words)
         done = verb(f'{command}.sh', *args, stdin='words', GC_API_BASE_URL=gc.url, GC_CITY_NAME='fixture-city', HOME=str(tmp_path))
         assert (done.returncode, done.stderr) == (0, ''), words
@@ -139,12 +139,12 @@ def test_the_examples_with_words_run_as_they_stand_and_name_no_file(fake, tmp_pa
     env = clean_env(GC_API_BASE_URL=gc.url, GC_CITY_NAME='fixture-city', HOME=str(tmp_path))
     for example in examples:
         first, *words, last = example.splitlines()
-        assert first.endswith(" <<'END'") and last == 'END', example # the quotes keep the shell out of the words
-        shell = f'gc() {{ local verb=$2; shift 2; "{PACK}/commands/$verb.sh" "$@"; }}\n' + example.replace(words[0], words[0] + ' $HOME `id`')
+        assert first.endswith(" <<'END_OF_WORDS'") and last == 'END_OF_WORDS', example # the quotes keep the shell out of the words
+        shell = f'gc() {{ local verb=$2; shift 2; "{PACK}/commands/$verb.sh" "$@"; }}\n' + example.replace(words[0], words[0] + ' $HOME `id`\nEND')
         done = subprocess.run(['bash', '-c', shell], env=env, cwd=tmp_path, capture_output=True, text=True, timeout=20)
         assert (done.returncode, done.stderr) == (0, ''), example
         body = next(body for _, path, body in reversed(gc.requests) if path.endswith(first.split()[2]))
-        assert body.get('text', body.get('matter')) == '\n'.join([words[0] + ' $HOME `id`', *words[1:]])
+        assert body.get('text', body.get('matter')) == '\n'.join([words[0] + ' $HOME `id`', 'END', *words[1:]]) # a line END is a client's too
     assert list(tmp_path.iterdir()) == []
     for text in (FRAGMENT, SESSION_SKILL):
         assert not re.findall(r'\b(?:answer|matter)\.txt', text.read_text())
@@ -226,6 +226,27 @@ def test_the_owners_skill_asks_who_hears_that_people_wait_before_it_first_opens(
     team = opening.index('`gc whatsapp handover team --linked')
     assert team < opening.index('`gc whatsapp door open` opens at once')
     assert 'Dynasty number' in opening[:team + 400] # there nobody on the box hears of it
+
+
+def test_the_words_end_with_a_line_that_no_answer_has_wherever_the_form_is_written():
+    places = [*TEXTS, *(PACK / 'commands').rglob('*'), PACK / 'adapter' / 'src' / 'wake.js', PACK / 'README.md', LINE_PACK / 'README.md']
+    ends = {p: found for p in places if p.is_file() and (found := re.findall(r"gc whatsapp (?:send|handover) [^\n]*?<<(\S+)", p.read_text()))}
+    assert len(ends) == 6, ends # the skill, two commands and their pages, the wake
+    for p, found in ends.items():
+        assert all(re.match(r"\\?'END_OF_WORDS\\?'", end) for end in found), (p, found)
+
+
+def test_the_owners_skill_first_looks_whether_a_group_is_named_and_never_drops_its_line():
+    opening, = [r for r in re.split(r'\n(?=\d\. )', OWNER_SKILL.read_text()) if 'Open only on the owner' in r]
+    opening = ' '.join(opening.split())
+    look, names = opening.index('`gc whatsapp day`'), opening.index('`gc whatsapp handover team --linked')
+    assert look < names < opening.index('`gc whatsapp door open` opens at once')
+    assert 'leave it as it stands' in opening[look:names] # the same command without --line takes the line away
+    assert '--group KEY`' in opening[names:] and '`--line NAME`' in opening[names:names + 400]
+    # What it is to look for are the words that the command prints.
+    source = (PACK / 'adapter' / 'src' / 'handover.js').read_text()
+    for words in ('The team hears of a hand-over in the group', 'No group of the team is named'):
+        assert words in source and f'"{words}' in opening, words
 
 
 def test_the_answers_folder_has_one_name_in_all_three_texts():

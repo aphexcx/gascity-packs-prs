@@ -38,10 +38,20 @@ wa_line() {
 # it at most; LIMIT says it in characters, as the adapter counts. The words of a client's
 # session come this way and never by a file's name, so that a text cannot be any file of
 # this box. (send-file takes files, from the one media folder.)
+# The shell takes every newline off the end of what it reads, and drops NUL bytes. So one
+# sign stands behind the words until they are counted, and a NUL is a space: what is cut
+# off at the most would else look like a text that is short enough. One newline, the
+# here-document's own, does not count.
 wa_words() {
-  WA_WORDS=$(head -c "$(($1 + 1))")
-  [ -n "$WA_WORDS" ] || wa_usage_error "there are no words on standard input: $3"
+  # A keyboard, or an input that is closed: neither ends by itself.
+  if [ -t 0 ] || ! (: 3<&0) 2>/dev/null; then wa_usage_error "there are no words on standard input: $3"; fi
+  WA_WORDS=$(head -c "$(($1 + 2))" | LC_ALL=C tr '\000' ' '; printf x)
+  WA_WORDS=${WA_WORDS%x}
+  WA_WORDS=${WA_WORDS%"
+"}
   [ "$(printf '%s' "$WA_WORDS" | wc -c)" -le "$1" ] || wa_usage_error "the words are too long: $2 at most, make it shorter (nothing went out)"
+  WA_WORDS=$(printf '%s' "$WA_WORDS")
+  [ -n "$WA_WORDS" ] || wa_usage_error "there are no words on standard input: $3"
 }
 
 # For what is the owner's word or the set-up of the clients' line: the session that

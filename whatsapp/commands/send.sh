@@ -14,7 +14,7 @@ wa_require jq
 wa_line clients
 WA_SENDS=yes
 
-form="gc whatsapp send - --chat p-KEY <<'END', then the words, then a line with END (nothing sent)"
+form="gc whatsapp send - --chat p-KEY <<'END_OF_WORDS', then the words, then a line with END_OF_WORDS (nothing sent)"
 usage="usage: $form. More: [--reply-to ID] [--again]"
 words=""
 chat=""

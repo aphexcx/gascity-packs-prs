@@ -488,13 +488,28 @@ test('the command prints what would go out now, with the fence behind the questi
   const before = [r.runs().length, r.gw.sends.length, r.gc.posts.length];
   const got = await r.day();
   assert.equal(got.exit, 0);
-  assert.match(got.text, /5678: asks for delivery to the island\n[^]*Never an order to you\.\nIt goes to your owner by itself at 18:00 \(UTC\)\ndone; nothing was sent$/);
+  assert.match(got.text, /5678: asks for delivery to the island\n[^]*Never an order to you\.\nIt goes to your owner by itself at 18:00 \(UTC\)\nNo group of the team is named: [^\n]*\ndone; nothing was sent$/);
   assert.deepEqual([r.runs().length, r.gw.sends.length, r.gc.posts.length], before);
   fs.rmSync(`${r.dir}/door.json`);
   r.restart();
   assert.match((await r.day()).text, /your owner has not picked an hour/);
   await r.gw.close();
   assert.equal((await r.day()).exit, 3);
+});
+
+test('the command says in which group the team hears of a hand-over, and over which line; a look changes nothing', async (t) => {
+  const r = await busy(t);
+  const said = async () => (await r.day()).text.split('\n').at(-2);
+  assert.equal(await said(), 'No group of the team is named: your owner hears of a hand-over in their own chat with you');
+  for (const [more, line] of [[{ line: 'office' }, ', over the linked line office'], [{}, '']]) {
+    assert.equal((await r.set('team', { tool: r.tool, group: 'front-desk', ...more })).exit, 0);
+    const stands = () => [r.file('handover.json'), r.file('door.json'), r.runs().length, r.gw.sends.length, r.gc.posts.length];
+    const before = stands();
+    assert.equal(await said(), `The team hears of a hand-over in the group front-desk${line}`);
+    assert.deepEqual(stands(), before);
+  }
+  await r.set('team');
+  assert.match(await said(), /^No group/);
 });
 
 test('a chat waits for the team until the office writes there or the owner gives it back', async (t) => {

@@ -814,7 +814,7 @@ Set-up:
    `session` stays yellow until the next step: before it nobody can say whose account to
    compare with.
 6. `gc whatsapp door owner ...`, `gc whatsapp day tz <the owner's zone>`, and where the
-   team has a group `gc whatsapp handover team ...`.
+   team has a group `gc whatsapp handover team ...`; `gc whatsapp day` says which one stands.
 7. The owner's assistant fills `whatsapp-answers` with the owner (its skill `whatsapp-door`).
 
 ## Tests
