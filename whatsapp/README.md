@@ -799,7 +799,9 @@ Set-up:
    its agent: the same patch once more with `name = "clients"`, now that the pack is there.
 4. `gc whatsapp enroll --line clients --gateway <this line's gateway> --code
    <code> --name "<city name>"`. It writes the whole settings file, 0600.
-5. `gc service restart whatsapp-clients`; `gc whatsapp status --line clients`.
+5. `gc service restart whatsapp-clients`; `gc whatsapp status --line clients`. The row
+   `session` stays yellow until the next step: before it nobody can say whose account to
+   compare with.
 6. `gc whatsapp door owner ...`, `gc whatsapp day tz <the owner's zone>`, and where the
    team has a group `gc whatsapp handover team ...`.
 7. The owner's assistant fills `whatsapp-answers` with the owner (its skill `whatsapp-door`).
