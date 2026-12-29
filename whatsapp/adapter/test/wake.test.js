@@ -21,6 +21,7 @@ test('a minute after the first, one wake for all who wait, into the line\'s one 
   assert.match(message.text, /do not run the reply command that stands below it\.$/); // gc adds one, and here it leads nowhere
   assert.match(message.text, /^2 people wait for an answer on the business's own number, the longest for 1 minute\. Who: gc whatsapp people\./);
   assert.deepEqual(r.gc.requests.map((q) => q.route), ['POST /extmsg/bind', 'POST /extmsg/inbound']);
+  assert.deepEqual(r.told(), ['s-clients'], 'never the owner\'s session');
 });
 
 test('never two wakes in five minutes, and more lines of somebody who was told of bring none', async (t) => {
@@ -48,6 +49,7 @@ test('who was told of and not read is told of again, at growing pauses; a read e
   await r.runs(3 * HOUR, 5 * MINUTE);
   assert.deepEqual(r.wakes().map(([at]) => at), [1, 11, 35, 75, 135, 195]);
   assert.match(r.gc.posts.at(-1).text, /the longest for 3 hours/);
+  assert.deepEqual(r.told(), Array(6).fill('s-clients'));
   await r.read('p-1234');
   await r.runs(3 * HOUR, 10 * MINUTE);
   assert.equal(r.wakes().length, 6);
@@ -97,17 +99,21 @@ test('about somebody whom the gateway refuses it is asked once a minute, and not
 });
 
 test('gc gives the line\'s conversation to nobody else: without the session clients, or when another has it, nothing is posted', async (t) => {
-  for (const status of [400, 409]) {
+  for (const [none, some] of [
+    [(gc) => { gc.bindStatus = 400; }, (gc) => { gc.bindStatus = 200; }],
+    [(gc) => gc.bindings.set('people-wait', 'mayor'), (gc) => gc.bindings.clear()],
+  ]) {
     const r = await clientsLine(t);
-    r.gc.bindStatus = status;
+    none(r.gc);
     r.says(ANA);
     await r.runs(11 * MINUTE);
     assert.equal(r.gc.posts.length, 0);
     assert.equal(r.gc.binds.length, 3, 'asked again every five minutes');
     assert.match(r.logs.at(-1), /the reason gc gives/);
-    r.gc.bindStatus = 200;
+    some(r.gc);
     await r.runs(5 * MINUTE);
     assert.equal(r.gc.posts.length, 1);
+    assert.deepEqual(r.told(), ['s-clients']);
   }
 });
 

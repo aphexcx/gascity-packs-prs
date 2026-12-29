@@ -34,7 +34,7 @@ export const KEPT_SECONDS = 90 * 24 * 60 * 60;
 // make nobody wait.
 const WANTS = new Set(['text', 'image', 'audio', 'video', 'document', 'sticker', 'location', 'contacts', 'interactive', 'button', 'order']);
 const NOT_PASSED_ON = 131060;
-export const notPassedOn = ({ message }) => message?.errors?.[0]?.code === NOT_PASSED_ON;
+export const notPassedOn = ({ kind, message }) => kind === 'message' && message?.errors?.[0]?.code === NOT_PASSED_ON;
 
 const SAYS = {
   text: (m) => m.body,
@@ -101,6 +101,7 @@ export function openPeople({ dir, now }) {
   const talks = path.join(dir, 'talk');
   fs.mkdirSync(talks, { recursive: true, mode: 0o700 });
   const people = new Map(Object.entries(loadJSON(file, { people: {} }).people));
+  let unkept = false; // a word of the gateway's that is not in the file yet
 
   const save = () => saveJSON(file, { form: 1, people: Object.fromEntries(people) });
   const talkFile = (id) => path.join(talks, `${crypto.createHash('sha256').update(id).digest('hex').slice(0, 32)}.jsonl`);
@@ -117,15 +118,18 @@ export function openPeople({ dir, now }) {
     try { return lines.map((line) => JSON.parse(line)); } catch { throw new Error('a talk cannot be read; it is left as it is'); }
   }
 
-  // Puts lines behind the talk, each id once, in one write; the number of each.
+  // Puts lines behind the talk, each message once, in one write; the number of
+  // each. The full message can follow the notice that it was not passed on under
+  // the same id, and is no copy of it.
   function add(id, person, lines) {
-    const had = new Map(talk(id).map((l) => [l.id, l.n]));
+    const key = (l) => (l.code === NOT_PASSED_ON ? `${l.id}:notice` : l.id);
+    const had = new Map(talk(id).map((l) => [key(l), l.n]));
     let last = Math.max(person.n, ...had.values());
     let text = '';
     const numbers = lines.map((line) => {
-      if (line.id && had.has(line.id)) return had.get(line.id);
+      if (line.id && had.has(key(line))) return had.get(key(line));
       last += 1;
-      had.set(line.id, last);
+      had.set(key(line), last);
       text += `${JSON.stringify({ n: last, ...line })}\n`;
       return last;
     });
@@ -203,10 +207,10 @@ export function openPeople({ dir, now }) {
     // What the gateway delivered, each into its person's own file. The ids of
     // those that are safe there when this returns: only they may be confirmed.
     // What cannot be written stays at the gateway and holds up nobody else.
-    // counted(id, at): whether the gateway took what came at that second for a line
-    // of theirs. Somebody who was forgotten is unknown here and known there, and a
-    // notice about them is no first message.
-    take(deliveries, { counted = () => false, onFault = () => {} } = {}) {
+    // counted(delivery): whether the gateway took it for a line of theirs. Somebody
+    // who was forgotten is unknown here and known there, and a notice about them is
+    // no first message.
+    take(deliveries, { counted = () => false, onFault = () => {}, onNotice = () => {} } = {}) {
       const safe = [];
       const came = new Map();
       for (const delivery of deliveries) {
@@ -222,21 +226,23 @@ export function openPeople({ dir, now }) {
         try {
           // Only a line makes somebody known: a report or a reaction about a talk
           // that is forgotten says nothing.
-          const first = those.map(({ line }) => line).find((l) => wants(l) || (l.by === 'them' && l.code === NOT_PASSED_ON && counted(id, l.at)));
+          const first = those.find(({ delivery, line }) => wants(line) || (notPassedOn(delivery) && counted(delivery)))?.line;
           if (first?.code === NOT_PASSED_ON && !people.has(id)) first.first = true;
           if (people.has(id) || first) {
             const person = people.get(id) ?? { number: null, user_id: null, first: first.at, last: first.at, n: 0, in: 0, seen: 0, done: 0, since: null, unread: 0, told: null };
+            // First, so that somebody whose newest line cannot be written down does not
+            // count as one who has been gone for 90 days.
+            for (const { line } of those) if (line.by === 'them') person.last = Math.max(person.last, line.at);
             const numbers = add(id, person, those.map(({ line }) => line));
             those.forEach(({ delivery, line }, i) => {
               if (line.by !== 'them') return;
               person.number = numberOf(delivery) || person.number;
               person.user_id = delivery.user_id ?? person.user_id;
-              person.last = Math.max(person.last, line.at);
               if (wants(line)) person.in = Math.max(person.in, numbers[i]);
             });
             count(id, person);
             people.set(id, person);
-          }
+          } else if (those.some(({ delivery }) => notPassedOn(delivery))) onNotice();
           safe.push(...those.map(({ delivery }) => delivery.id));
         } catch (err) { onFault(err); }
       }
@@ -267,10 +273,11 @@ export function openPeople({ dir, now }) {
     // Nobody waits there any more: the chat was handed over.
     settled: (id) => change(id, (p) => Object.assign(p, { seen: p.n, done: p.n, told: null })),
 
-    // Their last line waits again, to be looked at: the chat was given back.
+    // Their last line waits again, to be looked at: the chat was given back, and
+    // what the gateway had said of it before holds no more.
     owed: (id) => change(id, (p) => {
       const before = Math.max(p.in - 1, 0);
-      Object.assign(p, { seen: Math.min(p.seen, before), done: Math.min(p.done, before), told: null });
+      Object.assign(p, { seen: Math.min(p.seen, before), done: Math.min(p.done, before), told: null, word: null });
     }),
 
     // A wake told of these people, as all() gave them when it went. Whoever was
@@ -285,16 +292,19 @@ export function openPeople({ dir, now }) {
 
     // The gateway's word on whoever wrote in the last 24 hours (GET /v1/window): the
     // code a send would be refused with, or null. After that it says nothing more of
-    // them, and the last word still tells whose chat it was.
+    // them, and the last word still tells whose chat it was. It is only remembered
+    // here, for a command that asks must write nothing; the loop calls keep().
     heard(windows) {
-      let news = false;
       for (const { conversation_id: id, refused = null } of windows) {
         const person = people.get(id);
         if (!person || person.word === refused) continue;
         person.word = refused;
-        news = true;
+        unkept = true;
       }
-      if (news) save();
+    },
+    keep() {
+      if (unkept) save();
+      unkept = false;
     },
 
     forget,

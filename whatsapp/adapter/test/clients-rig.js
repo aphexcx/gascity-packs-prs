@@ -54,6 +54,8 @@ export async function clientsLine(t) {
       const line = !['reaction', 'edit', 'revoke', 'unsupported'].includes(message.type) || (before === undefined && message.errors?.[0].code === 131060);
       if (!line && before) gw.lastInbound.set(who.id, before);
       else if (!line) { gw.lastInbound.delete(who.id); gw.bound.delete(who.id); }
+      // Never ahead of the gateway's own clock.
+      else gw.lastInbound.set(who.id, Math.max(before ?? 0, Math.min(gw.lastInbound.get(who.id), clock.now())));
       return id;
     },
     // A pass at every step, as long as is said.
@@ -73,6 +75,8 @@ export async function clientsLine(t) {
     read: async (chat) => r.ask('POST /seen', { chat, upto: (await r.talk(chat)).upto }),
     // [minutes since the start, how many people] of each wake that was posted.
     wakes: () => gc.posts.map((p) => [Math.round((p.at - begun) / MINUTE * 10) / 10, p.text.match(/^(\d+) (?:person|people)/)[1]]),
+    // Whose session each wake went to.
+    told: () => gc.pastes.map((p) => p.session),
     file: (name) => fs.readFileSync(path.join(cfg.dir, name), 'utf8'),
     talks: () => fs.readdirSync(path.join(cfg.dir, 'talk')),
   };

@@ -28,6 +28,9 @@
   line takes no message yet and sends none. `gc whatsapp enroll` and `gc
   whatsapp status` take `--line clients`. A box that does not import the new
   pack is not changed.
+- `gc whatsapp enroll`, for either line, makes the new settings file ready before
+  it sends the code, which is good once. Settings that cannot be read are no
+  longer replaced by a file without them.
 
 ## Unreleased (gp-s2kf)
 
