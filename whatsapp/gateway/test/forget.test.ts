@@ -273,6 +273,20 @@ describe("with a row for each kind of mark, as the office's lines bring them (gp
     expect((await db.prepare("SELECT id, since FROM chats").all()).results).toEqual([{ id: who.user, since: newer }]);
   });
 
+  it("a keep that was given back goes with the next daily run, and then the number as anybody's", async () => {
+    const { g } = await openLine();
+    const who = person();
+    await pair(who.wa, who.user, g.clock.now);
+    await mark(who.wa, "kept", g.clock.now);
+    await mark(who.user, "assistant", g.clock.now + 1);
+    g.clock.now += DAY;
+    await g.gateway.maintain();
+    expect(await marks()).toEqual([{ id: who.user, whose: "assistant" }]);
+    g.clock.now += 8 * DAY;
+    await g.gateway.maintain();
+    expect(await numbers()).toEqual([]);
+  });
+
   it("a keep of the same second as the word that would end it stands", async () => {
     const { g } = await openLine();
     const who = bsuid();
