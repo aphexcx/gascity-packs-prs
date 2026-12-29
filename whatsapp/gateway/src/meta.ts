@@ -167,8 +167,8 @@ export async function verifySignature(raw: Uint8Array, header: string | null, se
 }
 
 type Obj = Record<string, unknown>;
-const isObj = (v: unknown): v is Obj => typeof v === "object" && v !== null && !Array.isArray(v);
-const arr = (v: unknown): unknown[] => (Array.isArray(v) ? v : []);
+export const isObj = (v: unknown): v is Obj => typeof v === "object" && v !== null && !Array.isArray(v);
+export const arr = (v: unknown): unknown[] => (Array.isArray(v) ? v : []);
 const str = (v: unknown): string | null => (typeof v === "string" && v.length > 0 ? v : null);
 
 const MEDIA_TYPES = ["image", "audio", "video", "document", "sticker"] as const;

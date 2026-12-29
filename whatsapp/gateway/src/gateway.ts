@@ -47,6 +47,7 @@ import { clientsMode, doorChange, isLine, isWithheld, type Refusal } from "./cli
 import { forgetPeople, NOT_OF_THE_KEPT } from "./forget.js";
 import { createSignup, NotSignedUp } from "./signup.js";
 import { stopChange } from "./stops.js";
+import { day, healthCheck, type SignedUp } from "./health.js";
 import { movesWindow, windowClosesAt, windowOpen } from "./window.js";
 import { isMediaKind, upload, validFilename } from "./uploads.js";
 
@@ -142,6 +143,8 @@ export interface GatewayConfig {
   metaAppId?: string;
   wrapKey?: string;
   publicUrl?: string;
+  /** The commit a clients' gateway runs, as its deployer names it: how one version is told from the next. */
+  lineCommit?: string;
   graphBase?: string;
 }
 
@@ -155,6 +158,8 @@ export interface Deps {
   wake?: import("./wake-client.js").Wake;
   /** The Worker's own: work that goes on when the caller has gone. */
   waitUntil?(work: Promise<unknown>): void;
+  /** For the tests of the check: a stand-in for the sign-up of a clients' line. */
+  line?: SignedUp;
 }
 
 class HttpError extends Error {
@@ -494,6 +499,7 @@ export function createGateway(deps: Deps) {
   const noSuchMode = !clients && cfg.lineMode !== undefined && cfg.lineMode !== "";
   /** On a customer's own number the key and the number come from its sign-up, never from the settings. */
   const signup = clients ? createSignup(deps) : null;
+  const health = signup && healthCheck(deps, deps.line ?? signup);
 
   async function graph(): Promise<GraphClient> {
     if (signup) return signup.graph();
@@ -1473,7 +1479,8 @@ export function createGateway(deps: Deps) {
       if (!(await line.setDoor(cityId, change, deps.now()))) throw new HttpError(409, "door_held");
       log({ event: "door_changed", state: change.state });
     }
-    return json({ ...(await line.door(deps.now())), joined_at: (await signup?.facts())?.joined_at ?? null });
+    const stands: Record<string, unknown> = await line.door(deps.now());
+    return json({ ...stands, joined_at: (await signup?.facts())?.joined_at ?? null, ...(await health?.forTheBox(stands.why)) });
   }
 
   async function chats(request: Request, line: Line): Promise<Response> {
@@ -1500,6 +1507,31 @@ export function createGateway(deps: Deps) {
   }
 
   // ---------------------------------------------------------------- Operator side
+
+  type Health = NonNullable<typeof health>;
+
+  const lineNow = async (line: Health) => json({ ...(await line.forUs()), commit: cfg.lineCommit || null });
+
+  async function adminLine(request: Request, line: Health): Promise<Response> {
+    await requireAdmin(request);
+    if (request.method === "POST") {
+      const { no_training, ...more } = await readJson(request);
+      const seen = day(no_training);
+      if (!seen || Object.keys(more).length) throw new HttpError(400, "bad_request");
+      await line.keepNoTraining(seen);
+      log({ event: "no_training_marked" });
+    }
+    return lineNow(line);
+  }
+
+  /** Our switch on a clients' line: 'held' closes the door for its box too, 'closed' lets go of it. */
+  async function adminDoor(request: Request, line: Health): Promise<Response> {
+    await requireAdmin(request);
+    const { state, ...more } = await readJson(request);
+    if ((state !== "held" && state !== "closed") || Object.keys(more).length) throw new HttpError(400, "bad_request");
+    await (state === "held" ? line.hold() : line.letGo());
+    return lineNow(line);
+  }
 
   async function mintEnrollCode(request: Request): Promise<Response> {
     await requireAdmin(request);
@@ -1599,6 +1631,10 @@ export function createGateway(deps: Deps) {
           "/v1/stops": { GET: (r: Request) => stops(r, clients), POST: (r: Request) => stops(r, clients) },
         }
       : { "/v1/invites": { POST: (r: Request) => invites(r) } }),
+    ...(health && {
+      "/v1/admin/line": { GET: (r: Request) => adminLine(r, health), POST: (r: Request) => adminLine(r, health) },
+      "/v1/admin/door": { POST: (r: Request) => adminDoor(r, health) },
+    }),
     "/v1/inbox": { GET: inbox },
     "/v1/wake": { GET: async (r) => {
       if (!deps.wake || deps.wake.enabled === false) return fail(404, "not_found");
@@ -1735,5 +1771,8 @@ export function createGateway(deps: Deps) {
     };
   }
 
-  return { handle, maintain, line: signup };
+  /** A clients' line's own check, for the timed job (health.ts); null on the Dynasty number. */
+  const check = async () => (health ? health.check() : null);
+
+  return { handle, maintain, check, line: signup };
 }

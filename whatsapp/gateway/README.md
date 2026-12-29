@@ -35,12 +35,14 @@ A city box never holds a Meta secret. It holds one gateway credential, minted at
 | `migrations/0007_clients.sql` | The clients' mode (gp-qet27): `door` (one row: its state and the owner's figures) and `chats` (whose chat it is), and two indexes on sends. Additive; the Dynasty number's gateway never reads the two tables. |
 | `migrations/0008_stops.sql` | Who said stop on a customer's number (gp-gmlvx): `stops`, and `marks.stop_key`. Additive; the Dynasty number's gateway never writes or reads them. |
 | `migrations/0009_signup.sql` | The sign-up of a customer's own number (gp-2drmu): `signup`, one row with the ticket's SHA-256, the sealed key and how far it has got. Additive; the Dynasty number's gateway never reads it. |
-| `src/index.ts` | The Worker entry: env to gateway, the cron to an unfinished sign-up and to `maintain()`. |
+| `migrations/0010_health.sql` | The check of a clients' line (gp-tbnkv): `health`, one row with what the last check found. Additive; the Dynasty number's gateway never reads it. |
+| `src/index.ts` | The Worker entry: env to gateway, the cron to `maintain()` and, on a clients' line, to an unfinished sign-up and to `check()`. |
 | `src/gateway.ts` | The routes, the webhook plan and its one D1 transaction, enrollment, the inbox and ack, send, read, window, media, the operator routes, the cron. |
 | `src/clients.ts` | The clients' mode ("The clients' mode"): the door, whose chat it is, and the one expression that holds back a send. |
 | `src/stops.ts` | Who said stop on a customer's number ("Who said stop"): the words, and the list that is one with the box's own. |
 | `src/signup.ts` | The clients' mode: the sign-up, the seal on the customer's key, and the way out. |
 | `src/forget.ts` | The clients' mode: a person is forgotten after 90 days. |
+| `src/health.ts` | The check of a clients' line every 15 minutes, and our own switch ("The check and the switch"). |
 | `src/meta.ts` | The Cloud API wire: the signature, the payload parse, the send bodies, the Graph calls. |
 | `src/window.ts` | The 24-hour window: its arithmetic and which inbound types move it. |
 | `src/wake.ts` | `CityWake`: one hibernating Durable Object per city, holding wake-only sockets without storage, timers or alarms. |
@@ -707,7 +709,7 @@ One row (`door`), with three states: `closed` (at birth, and by the owner's word
 
 | Route (the box's bearer) | What |
 |---|---|
-| `GET /v1/door` | `{state, opened_at, changed_at, why, dropped, answers_last_day, figures: {lines, day}, joined_at}`. `joined_at` is the second the sign-up was finished, null before it and after the way out. `why` is `never_opened` or `owner`, or what held it. `dropped` counts the lines not taken since the last close, by delivery: one that Meta sends twice counts twice, and it is no number of people. |
+| `GET /v1/door` | `{state, opened_at, changed_at, why, words, dropped, answers_last_day, figures: {lines, day}, joined_at, health, no_training}`. `joined_at` is the second the sign-up was finished, null before it and after the way out. `why` is `never_opened`, `owner` or `let_go`, or what held it; `words` says a hold, or its end, in a sentence for the owner, else null. `health` and `no_training`: "The check and the switch". `dropped` counts the lines not taken since the last close, by delivery: one that Meta sends twice counts twice, and it is no number of people. |
 | `POST /v1/door {state?, lines?, day?}` | `state` is `open` or `closed`; `lines` 1 to 99 (starts at 3); `day` 0 to 99999, or null for no limit (starts at 500). At least one. Answers as GET does. Opening an open door changes nothing. 409 `door_held` when it is held, 403 `other_box` for any box but the first that opened it. |
 
 Whoever holds the box's credential can open the door. The owner's yes is asked and proven on the box.
@@ -791,6 +793,58 @@ The lines of somebody on the list still reach the box while the door is open; wh
 send to them and `POST /v1/read`. A stop word in a message that Meta withholds (error 131060) is heard
 only when the full message follows.
 
+### The check and the switch
+
+`src/health.ts` (gp-tbnkv). The gateway of a customer's number runs its one timed job every 15 minutes:
+
+```toml
+[triggers]
+crons = ["2,17,32,47 * * * *"]
+```
+
+Every run checks the line; the run between 04:15 and 04:30 UTC also does the daily cleaning. Nothing is
+checked before the sign-up is done or after its key is wiped. The check asks Meta, with the customer's
+key, for the sign-up's own look (our app's subscription, the account's address, the number's) and for
+the number's `quality_rating`, `health_status`, `is_on_biz_app` and `platform_type`.
+
+A fault holds the door. Only an answer that says so is one, or two hours without any. Each sign counts by
+itself: a `RED` or a cut-off holds also when Meta leaves the rest of the answer out, and a `RED` holds at
+once beside an address that is being set again or a first cut-off. Only what a cut-off brings with it (the
+number called blocked, its address lost) waits with the cut-off for the next check.
+
+| `why` | When |
+|---|---|
+| `override_lost` | Meta does not send here: the number's address is not this gateway's, or our app is not subscribed. First the gateway tries to set it again, once in 24 hours and never on a door that is held for a fault or by us. The next check holds the door when that did not help; so does one that finds the address lost again within the 24 hours. The account's address is set again in the same way and is no fault: Meta asks for it only when the number has none. |
+| `key_refused` | Meta answers 401, or one of the codes 0, 3, 10, 33, 190, 200 to 299, 803, 131005, 133010. |
+| `cut_off` | `is_on_biz_app` is false, or `platform_type` is another than `CLOUD_API`: Meta took the number off the app or off the platform, while the key, the subscription and the addresses may all stand. An answer without these fields says nothing. The second check in a row that finds it holds the door: after a change of phone Meta mostly brings the number back by itself within minutes. |
+| `mark_low` | `quality_rating` is `RED`. `YELLOW` is no fault. A missing mark, or one that is none of `GREEN`, `YELLOW` and `RED`, changes nothing. |
+| `account_blocked` | Codes 368 and 131031, or `health_status` says `BLOCKED` on sending for the number, its account, its business or our app. An account that is blocked for want of a card alone (code 141006) is no fault: the box is told `card_missing`. |
+| `no_answer` | Two hours of checks that Meta left without a full answer (one whose `health_status` has no list, an empty one, or an entry without `AVAILABLE`, `LIMITED` or `BLOCKED` on sending is not full), or that the gateway could not ask, because the sealed key does not open. This holds an open door only, and ends by itself: at the first check that Meta answers in full and that finds nothing, the door is open as before. "Close the door" by its owner works meanwhile, and then it stays closed; opened before Meta answers, it is held again at the next check. |
+| `us` | Our own stop. It takes the place of any other reason, and the check never undoes it. It is also the first step of the way out (gp-2drmu), which asks for a held door. |
+
+The first reason stands until we let go; the check changes only `no_answer`. After that the door is
+`closed` with `why` = `let_go`, and its box may open it. Letting go of a door held for `mark_low` accepts
+that `RED`: the door is held for it again only after Meta has given `GREEN` or `YELLOW` in between. A line
+that is signed up again after the way out is still held by our stop: we let go, and its owner opens the door.
+
+| Route (the operator's bearer) | What |
+|---|---|
+| `GET /v1/admin/line` | `{door: {state, why, changed_at}, health, no_training, commit, key, waba_id, joined_at, overrides, subscribed}`. `commit` is the var `LINE_COMMIT`, the commit this gateway runs (null when it is not set): after a deploy the version before may still answer for some seconds. The last five are the sign-up's. |
+| `POST /v1/admin/line {no_training}` | Keeps the day (`YYYY-MM-DD`) on which we last saw that the AI account of the line's box does not train on what it reads. The box reads it in `GET /v1/door` and cannot set it. Answers as the GET does. |
+| `POST /v1/admin/door {state}` | `held` stops the line at once, from any state. `closed` lets go of a held door and changes nothing on another. Answers as the GET does. |
+
+`health` is `{checked_at, fault, mark, card_missing, last_notice_at}`: the last check that Meta answered in full, what the
+last check found (null: nothing; after one without an answer, what stood before it), the last mark
+Meta gave (`GREEN`, `YELLOW`, `RED`, null: none yet), whether a card is missing, and when a notice of Meta's last
+reached this gateway: a message, a report on one of our own sends, or a notice for another number of the
+same account. (Meta sends its notices about the account itself elsewhere.) A `checked_at` older than an
+hour on a signed-up line says that the check does not run, or gets no answer. Hours without a notice hold
+nothing: only the box knows what is usual on its line.
+
+There is no alarm to us. The box reads `GET /v1/door` and its assistant tells the owner. The log has
+`door_held` with the reason, `door_resumed`, `door_let_go`, `override_reset` (`stands`: what
+the sign-up read back), `no_training_marked`, `line_look_broke`, and `line_check` for each run.
+
 ### What holds back a send
 
 One SQL expression holds the rules, in this order. It is asked before the send and again inside the
@@ -866,6 +920,7 @@ until the sign-up is done.
 
 ### The way out (gp-2drmu)
 
+First our stop: `POST /v1/admin/door {"state": "held"}` ("The check and the switch"). Then
 `POST /v1/admin/leave {step}` with the admin key, one step at a time and in this order. It asks for a
 `held` door (409 `not_held`) and for the steps before it (409 `out_of_order`). Without `META_APP_ID` it
 answers 503 `not_configured` and does nothing: it could not tell whether our app is still there.
@@ -885,6 +940,9 @@ It answers `{step, result}`:
   is here; after that it repeats this answer.
 - 502 `meta_error`: no answer, a fault of Meta's or too many calls. Nothing is marked; say the step
   again. 409 `busy`: the gateway is asking Meta something right now, for two minutes at most.
+
+The stop stays after the leaving, and after a new sign-up on the same gateway too: let go of it with
+`{"state": "closed"}`, and then the owner opens the door.
 
 The store's own history can still hold the sealed key for some time after the wipe. Without
 `WRAP_KEY` it cannot be opened, so removing the gateway itself is part of a leaving.

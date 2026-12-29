@@ -870,6 +870,47 @@ describe("the way out", () => {
   });
 });
 
+it("the whole life of a line: joined, opened, stopped by us, left, joined again, let go, opened, and a client is answered", async () => {
+  const { g, meta } = line();
+  const box = await g.enrollCity();
+  const door = (state: string) => g.call("POST", "/v1/door", { token: box.token, body: { state } });
+  const ours = async (state: string) => (await g.admin("POST", "/v1/admin/door", { state })).body.door.state;
+  const client = { wa: phone(), user: bsuid() };
+  /** The client writes, and the assistant answers. */
+  const talk = async (key: string) => {
+    g.clock.now += 60;
+    const { res } = await g.sayAs(client, "Are you open today?", { pnid: NUMBER });
+    g.clock.now += 1;
+    const r = await g.send(box, { to: client.user, idempotency_key: key, type: "text", text: "Until six." });
+    return [res.status, r.status === 200 ? "sent" : r.body.error];
+  };
+
+  expect((await post(g, await ticketOf(g))).body).toEqual({ state: "done" });
+  expect((await door("open")).status).toBe(200);
+  expect(await talk("k1")).toEqual([200, "sent"]);
+  expect(await g.gateway.check()).toMatchObject({ signed_up: true });
+
+  expect((await leave(g, "overrides")).body.error).toBe("not_held");
+  expect(await ours("held")).toBe("held");
+  expect((await door("open")).body.error).toBe("door_held");
+  expect(await talk("k2")).toEqual([200, "door_closed"]);
+  for (const step of ["overrides", "subscription", "key"]) expect((await leave(g, step)).body).toEqual({ step, result: "gone" });
+  expect(standing(meta)).toEqual(NOTHING);
+  expect((await talk("k3"))[0]).toBe(503);
+  expect(await g.gateway.check()).toMatchObject({ signed_up: false });
+
+  meta.code = "code-1";
+  expect((await post(g, await ticketOf(g))).body).toEqual({ state: "done" });
+  // A new sign-up does not take our stop away: nobody is answered until we let go and the owner opens.
+  expect((await door("open")).body.error).toBe("door_held");
+  expect(await talk("k4")).toEqual([200, "door_closed"]);
+  expect(await ours("closed")).toBe("closed");
+  expect(await talk("k5")).toEqual([200, "door_closed"]);
+  expect((await door("open")).status).toBe(200);
+  expect(await talk("k6")).toEqual([200, "sent"]);
+  expect(meta.calls.at(-1)).toBe(`POST ${NUMBER}/messages +`);
+});
+
 describe("the Worker's entry", () => {
   it("hands the settings to the sign-up, and the timed job finishes one", async () => {
     const settings = { ...env, DB: db, LINE_MODE: "clients", META_APP_ID: LINE_CONFIG.metaAppId, WRAP_KEY: LINE_CONFIG.wrapKey } as unknown as Env;
@@ -893,7 +934,7 @@ describe("the Worker's entry", () => {
       META_VERIFY_TOKEN: SECRETS.verify, PUBLIC_URL: LINE_CONFIG.publicUrl } as unknown as Env;
     vi.stubGlobal("fetch", meta.fetch);
     try {
-      await worker.scheduled({} as ScheduledController, settings);
+      await worker.scheduled({ scheduledTime: T0 * 1000 } as ScheduledController, settings);
     } finally {
       vi.unstubAllGlobals();
     }
