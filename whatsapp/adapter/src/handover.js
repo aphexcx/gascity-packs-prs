@@ -13,7 +13,8 @@
 // their own chat with the assistant. One notice for all who wait, five minutes apart
 // at least. The hand-over stands without it: a notice that did not go out is tried
 // again, and after half an hour the owner's assistant is told. Somebody in danger
-// (--urgent) has a notice of their own, which waits for no other.
+// (--urgent) has a notice of their own, which waits for no other, and of that one the
+// assistant is told after five minutes.
 //
 // WHAT GOES THROUGH GC. The Dynasty number's sends stay in gc's record for good, and
 // no "forget" reaches them. So what a client's matter is stands only in what goes
@@ -103,8 +104,9 @@ export function createHandover(line, { routes, client, gc, city }) {
     // {id, at, lang, matter, question, urgent: when that was said, said, since: the mark's second, over, told, unsure}
     chats: [],
     notice: { tried: 0, why: null, letter: null }, urgent: { tried: 0, why: null, letter: null }, waited: { tried: 0, last: 0 },
-    // wake: the news on its way to the owner's assistant, {at, why, mark, untold, text, receipt}
-    door: { why: null, mark: 'GREEN', looked: 0, untold: false, wake: null },
+    // danger: of how many with --urgent nobody could be told. wake: the news on its way to
+    // the owner's assistant, {at, why, mark, untold, danger, text, receipt}
+    door: { why: null, mark: 'GREEN', looked: 0, untold: false, danger: 0, wake: null },
     // last: how far everything was counted for the last one (day.js). told: from when to when
     // the last one counted that went out
     day: { hour: null, tz: null, slot: 0, tried: 0, went: 0, why: null, letter: null, month: null, last: null, told: null },
@@ -368,10 +370,11 @@ export function createHandover(line, { routes, client, gc, city }) {
   }
 
   async function look() {
-    if (within(state.door.looked, PACE)) return;
-    state.door.looked = now();
     const was = state.door;
     const { wake } = was;
+    const danger = allUntold().filter((c) => c.urgent && !within(c.urgent, PACE)).length;
+    if (within(was.looked, danger > was.danger ? MINUTE : PACE)) return;
+    was.looked = now();
     const seen = wake ?? was; // how things stood at the last news, also when that is still on its way
     let fault;
     // Without its answer the door stands as it did, and what this box knows by itself is told.
@@ -379,26 +382,28 @@ export function createHandover(line, { routes, client, gc, city }) {
     const why = door.state === 'held' ? door.why : null;
     const mark = ['GREEN', 'YELLOW', 'RED'].includes(door.health?.mark) ? door.health.mark : seen.mark;
     const late = (at) => at <= now() - UNTOLD;
-    const old = allUntold().filter((c) => late(c.since)).length;
+    const old = allUntold().filter((c) => !c.urgent && late(c.since)).length;
     const stuck = state.chats.filter((c) => !c.since && late(c.at)).length;
-    const next = { why, mark, untold: old + stuck > 0 };
+    const next = { why, mark, untold: old + stuck > 0, danger };
     // What went last is known when it is in the session. Until then the next news wait
-    // for it, an hour at most.
+    // for it, an hour at most, and nobody in danger waits for it.
     const same = wake && Object.keys(next).every((k) => wake[k] === next[k]);
     const end = wake && await endOf(wake);
-    if (end === 'pending' && (same || within(wake.at, HOUR))) {
+    if (end === 'pending' && (same || (within(wake.at, HOUR) && danger <= wake.danger))) {
       if (fault) throw fault;
       return;
     }
-    if (wake && end !== 'gone') Object.assign(was, { why: wake.why, mark: wake.mark, untold: wake.untold, wake: null });
+    if (wake && end !== 'gone') Object.assign(was, { why: wake.why, mark: wake.mark, untold: wake.untold, danger: wake.danger, wake: null });
+    const untoldFor = (notice) => `nobody could be told: ${whereTo() ? notice.why ?? 'the notice did not go out' : 'this box knows neither the team\'s group nor your owner\'s chat (gc whatsapp handover team, gc whatsapp door owner)'}. gc whatsapp day says which.`;
     const news = [];
+    if (danger > was.danger) news.push(`${count(danger, '1 person who wrote to the business\'s own number is', '{n} people who wrote to the business\'s own number are')} in danger, and ${untoldFor(state.urgent)}`);
     if (why && why !== was.why) news.push(`The door of the business's own number is held, and nobody is answered there. ${door.words ?? why}`);
     if (!why && was.why) news.push(door.words ?? `The door of the business's own number is not held any more. It is ${door.state}.`);
     if (mark !== was.mark) news.push(`Meta's mark for the business's own number is ${mark} now. It was ${was.mark}.`);
     if (stuck && !was.untold) {
       news.push(`${count(stuck, '1 chat was', '{n} chats were')} to go to the office more than 30 minutes ago, and the gateway does not take it. Nobody answers there now.`);
     } else if (old && !was.untold) {
-      news.push(`${count(old, '1 chat was', '{n} chats were')} handed over to the office more than 30 minutes ago, and nobody could be told: ${whereTo() ? state.urgent.why ?? state.notice.why ?? 'the notice did not go out' : 'this box knows neither the team\'s group nor your owner\'s chat (gc whatsapp handover team, gc whatsapp door owner)'}. gc whatsapp day says which.`);
+      news.push(`${count(old, '1 chat was', '{n} chats were')} handed over to the office more than 30 minutes ago, and ${untoldFor(state.notice)}`);
     }
     if (news.length) {
       // The same news go again as they were, under the same id.

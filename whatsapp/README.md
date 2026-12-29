@@ -729,7 +729,7 @@ model's turn.
   under the same key, and it sends them once; over the linked road one of which nobody can
   say goes once more. After half an hour the owner's assistant is told. For somebody in
   danger (`--urgent`) one goes out at once and by itself, and none a second time within
-  five minutes.
+  five minutes; when it cannot go out, the owner's assistant is told after five minutes.
 - **What a client's matter is never goes over the Dynasty number**, whose lines stay in
   gc's record for good: there the notice has the digits alone, and the line of the day
   the number of open questions.

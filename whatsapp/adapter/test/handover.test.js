@@ -707,6 +707,40 @@ test('an urgent one that did not go out is tried again after a minute; over the 
   assert.ok(!JSON.stringify([r.asked, r.gc.posts]).includes('cabeça'));
 });
 
+test('an urgent one that nobody could be told of reaches the owner\'s assistant after five minutes, whatever else is on its way there', async (t) => {
+  const r = await handoverLine(t);
+  r.owned({ road: 'dynasty', lang: 'pt' });
+  r.publishing.push(...Array(200).fill('window_closed')); // an owner who has not written for a day
+  await r.turn(); // this look is a minute old when it begins
+  r.later(MINUTE);
+  r.gc.policy = () => ({ verdict: 'pending' });
+  await r.ready();
+  await danger(r);
+  const pass = async (minutes) => { for (let i = 0; i < minutes; i += 1) { r.later(MINUTE); await r.turn(); } return r.news().length; };
+  r.door.health.mark = 'YELLOW'; // its wake stays pending all the time
+  assert.equal(await pass(4), 1);
+  assert.doesNotMatch(r.news()[0], /danger/);
+  assert.equal(await pass(1), 2);
+  assert.match(r.news()[1], /^1 person who wrote to the business's own number is in danger, and nobody could be told: your owner has not written for 24 hours, .*gc whatsapp day says which\. Tell your owner/);
+  assert.doesNotMatch(r.news()[1], /1234|cabeça/);
+  await seen(r, MAX);
+  await r.hand('p-3001');
+  assert.equal(await pass(10), 2);
+  await seen(r, LEA);
+  await danger(r, 'p-3003');
+  assert.equal(await pass(5), 3);
+  assert.match(r.news()[2], /^2 people who wrote .* are in danger/);
+  r.gc.policy = () => ({});
+  r.gc.conclude([...r.gc.receipts.keys()].at(-1), { status: 'delivered', delivered_bytes: 10, expected_bytes: 10, members: [] });
+  assert.equal(await pass(13), 3, 'the first one is not told of again after half an hour');
+  assert.equal(await pass(7), 4);
+  assert.match(r.news()[3], /^1 chat was handed over to the office more than 30 minutes ago/);
+  r.publishing.length = 0;
+  await pass(6);
+  assert.equal(r.published.length, 2);
+  assert.equal(r.notes().door.danger, 0);
+});
+
 // --- who has waited too long -------------------------------------------------------------
 
 test('whoever waits longer than 15 minutes is counted, for the doctor and for one line an hour to the team', async (t) => {

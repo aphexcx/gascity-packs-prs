@@ -35,8 +35,8 @@ The team hears of it in its own WhatsApp group, through your own number: the las
 digits and your line. One notice for all who wait, five minutes apart at least. Without
 such a group your owner hears of it in their own chat with you; on the Dynasty number
 that notice has the digits alone. When a notice did not go out, the next hand-over says
-so, it is tried again, and after half an hour your owner's assistant is told. The
-hand-over stands without it.
+so, it is tried again, and after half an hour your owner's assistant is told, after five
+minutes for an urgent one. The hand-over stands without it.
 
 | Exit | |
 | --- | --- |
