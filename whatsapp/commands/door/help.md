@@ -51,6 +51,9 @@ not written yet is known by the whole number alone, with + and its country code:
   number: of the newest 200 lines of that chat, yours among them). The newest one
   about the matter wins, also when it says no. When there is none, the command prints
   the sentence that your owner can write.
+- When somebody changes their number, WhatsApp does not always say whose the new one is.
+  Then they are somebody new here: what the owner kept until then goes with them, and a
+  `keep` said later about the old chat does not reach them.
 - `stop` and `allow` hold on every number of this box, the linked road's too.
 - `set hour` is the hour of the owner's line of the day, 0 to 23.
 
