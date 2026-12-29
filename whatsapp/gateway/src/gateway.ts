@@ -947,8 +947,8 @@ export function createGateway(deps: Deps) {
           // newest id no other binding answers to. A link waiting for its old id's own notice is
           // reached when that one lands, by this same statement.
           push(db.prepare(REKEY).bind(previousUserId));
-          if (clients) push(clients.moveMark(previousUserId, userId, wa));
         }
+        if (clients && userId !== null) push(clients.moveMark(previousUserId, userId, wa, stamp));
         // The mark: the new number shows the new id from the notice's stamp, the old number shows
         // nobody, each unless Meta already paired it later (point 4).
         if (waId !== null && userId !== null) {

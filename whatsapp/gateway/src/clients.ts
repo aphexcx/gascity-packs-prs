@@ -116,7 +116,7 @@ export function clientsMode(db: D1Database, { holder, newestId, stranger }: Iden
    * number, or that id itself); for somebody not known yet, the newest of their ids, or the number.
    */
   const chatId = (id: string) =>
-    `COALESCE(${holder(id)}, (SELECT p.conversation_id FROM marks k JOIN phones p ON p.user_id = k.user_id WHERE k.number IN (${id}, ${twin(id)}) LIMIT 1), ${newestId(id)}, ${id})`;
+    `COALESCE(${holder(id)}, (SELECT p.conversation_id FROM marks k JOIN phones p ON p.user_id = k.user_id WHERE k.number IN (${id}, ${twin(id)}) ORDER BY k.number = ${id} DESC LIMIT 1), ${newestId(id)}, ${id})`;
 
   return {
     refusal,
@@ -170,26 +170,31 @@ export function clientsMode(db: D1Database, { holder, newestId, stranger }: Iden
         )
         .bind(user),
     /**
-     * With Meta's notice that the user id `was` is `now`, before the old number stops naming them:
-     * the mark that stands under the old ids goes to the new one, known or not, also where the
-     * notice links nothing because a first line under the new id came before it. The old number
-     * counts unless Meta pairs it with somebody else.
+     * With Meta's notice of `stamp` that the user id `was` is `now`, before the old number stops
+     * naming them: the mark that stands under the old ids goes to the new one, known or not, also
+     * where the notice links nothing because a first line under the new id came before it. A notice
+     * may leave out `was`: then it is the id Meta paired the old number with up to that second. The
+     * old number itself counts unless Meta pairs it with somebody else.
      */
-    moveMark: (was: string, now: string, number: string | null) =>
-      db
+    moveMark: (was: string | null, now: string, number: string | null, stamp: number) => {
+      const old = "(SELECT o.id FROM o)";
+      return db
         .prepare(
-          `INSERT INTO chats (id, whose, since) SELECT ${chatId("?2")}, c.whose, c.since FROM chats c
-           WHERE c.id IN (?1, ${holder("?1")}) OR c.id IN ${numbersOf("?1")}
-             OR (c.id IN (?3, ${twin("?3")}) AND NOT EXISTS (SELECT 1 FROM marks k WHERE k.number = ?3 AND k.user_id <> ?1))
+          `INSERT INTO chats (id, whose, since)
+           WITH o(id) AS (SELECT COALESCE(?1, (SELECT k.user_id FROM marks k WHERE k.number = ?3 AND k.stamp <= ?4)))
+           SELECT ${chatId("?2")}, c.whose, c.since FROM chats c
+           WHERE c.id IN (${old}, ${holder(old)}) OR c.id IN ${numbersOf(old)}
+             OR (c.id IN (?3, ${twin("?3")}) AND NOT EXISTS (SELECT 1 FROM marks k WHERE k.number = ?3 AND k.user_id IS NOT NULL AND k.user_id IS NOT ${old}))
            ${NEWEST_MARK} ${UNLESS_NEWER}`,
         )
-        .bind(was, now, number),
+        .bind(was, now, number, stamp);
+    },
     /** The mark that stands on the chat `id` names; null when there is none. */
     chatOf: (id: string) =>
       db
         .prepare(
           `SELECT c.whose, c.since FROM chats c LEFT JOIN phones p ON p.conversation_id = ${chatId("?1")}
-           WHERE c.id = ?1 OR ${markOf("p")} ${NEWEST_MARK}`,
+           WHERE c.id IN (?1, ${twin("?1")}, ${chatId("?1")}) OR ${markOf("p")} ${NEWEST_MARK}`,
         )
         .bind(id)
         .first<{ whose: Whose; since: number }>(),
