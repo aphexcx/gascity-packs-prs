@@ -4,12 +4,15 @@
 // adapter's own client; the line's other routes are stand-ins too.
 
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
 import http from 'node:http';
+import path from 'node:path';
 import { test } from 'node:test';
 
 import { statusRoutes } from '../src/clients-status.js';
 import { createGatewayClient } from '../src/gateway.js';
 import { ANA, BEN, DAY, HOUR, MINUTE, NIL, clientsLine } from './clients-rig.js';
+import { CITY } from './fakes.js';
 
 const DOOR = {
   state: 'held', opened_at: 100, changed_at: 200, why: 'mark_low', words: 'a sentence', dropped: 2, answers_last_day: 7,
@@ -106,6 +109,30 @@ test('a line without a key asks nobody', async (t) => {
   const { status, asked } = await lineAt(t, { credential: '' });
   assert.equal((await status()).json.door_error, 'not_enrolled');
   assert.deepEqual(asked, []);
+});
+
+test('whom gc gives the owner\'s own chat to: the agent of its binding, none, or that gc does not say', async (t) => {
+  const r = await clientsLine(t);
+  const owner = async () => (await r.ask('GET /status')).json.owner;
+  const at = (chat) => { fs.writeFileSync(path.join(r.dir, 'door.json'), JSON.stringify({ owner: chat })); r.restart(); };
+  assert.equal(await owner(), null, 'nobody has said where that chat is');
+  at({ road: 'linked', tool: '/x/wa.py' });
+  assert.deepEqual(await owner(), { road: 'linked' });
+  assert.deepEqual(r.gc.requests, [], 'that chat is not in gc');
+  at({ road: 'dynasty', conversation_id: 'US.1000000000000001' });
+  assert.deepEqual(await owner(), { road: 'dynasty' }, 'a gc that does not answer it, or an older one');
+  let items = [];
+  r.gc.more = (route) => (route === 'GET /extmsg/bindings' ? [200, { items, total: items.length }] : null);
+  assert.deepEqual(await owner(), { road: 'dynasty', agent: null }, 'then the city\'s routes decide');
+  assert.deepEqual(r.gc.requests.at(-1).query, { scope_id: CITY, provider: 'whatsapp', account_id: 'dynasty', conversation_id: 'US.1000000000000001', kind: 'dm' });
+  items = [{ AgentName: 'gastown.front', SessionID: '', Status: 'active' }];
+  assert.deepEqual(await owner(), { road: 'dynasty', agent: 'gastown.front' });
+  // A binding can be on one session: then its template is the agent.
+  items = [{ AgentName: '', SessionID: 's-mayor', Status: 'active' }];
+  assert.deepEqual(await owner(), { road: 'dynasty', agent: 'mayor' });
+  items = [{ AgentName: '', SessionID: 's-gone', Status: 'active' }];
+  assert.deepEqual(await owner(), { road: 'dynasty' });
+  assert.ok(!JSON.stringify(await r.ask('GET /status')).includes('US.1000000000000001'), 'and never who the owner is');
 });
 
 test('on the whole line: who waits is counted and never named, and the office\'s chat is not counted', async (t) => {

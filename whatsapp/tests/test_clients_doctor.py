@@ -20,6 +20,8 @@ LONG_AGO = 1793804700  # 2026-11-04 15:05Z
 STATUS = 'GET /v0/city/fixture-city/svc/whatsapp-clients/status'
 # What nobody may read in a row: a client's name, number and words.
 CLIENT = ['15550100002', 'Quillfeather', 'my order never came', 'p-0002']
+# Whom gc gives the owner's own chat to (clients-status.js).
+OWNER = {'road': 'dynasty', 'agent': 'mayor'}
 
 
 def ago(seconds):
@@ -38,10 +40,10 @@ def config(**changes):
         'Agents': [{'Name': 'mayor', 'Dir': ''}, {'Name': 'clients', 'Dir': ''}], **changes}}
 
 
-def status(waiting=None, health=None, auth='ok', door_error=None, **door):
+def status(waiting=None, health=None, auth='ok', door_error=None, owner=OWNER, **door):
     return {
         'line': 'clients', 'health': {'ok': True, 'gateway_auth': auth}, 'taking': True, 'people': 3, 'unread': 1,
-        'planted': CLIENT, 'door_error': door_error, 'waiting': waiting or {'count': 0, 'since': None},
+        'planted': CLIENT, 'owner': owner, 'door_error': door_error, 'waiting': waiting or {'count': 0, 'since': None},
         'door': None if door_error else {
             'state': 'open', 'opened_at': LONG_AGO, 'changed_at': LONG_AGO, 'why': 'owner', 'words': None, 'dropped': 0,
             'no_training': day(3), 'planted': CLIENT,

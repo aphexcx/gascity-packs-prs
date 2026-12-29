@@ -8,7 +8,7 @@ import tomllib
 
 import pytest
 
-from test_clients_doctor import WIDE, city, config  # noqa: F401 (city is a fixture)
+from test_clients_doctor import WIDE, city, config, status  # noqa: F401 (city is a fixture)
 from test_pack import PACK, fake, verb  # noqa: F401 (fake is a fixture)
 
 LINE_PACK = PACK.parent / 'whatsapp-clients'
@@ -94,6 +94,46 @@ def test_each_command_is_named_in_a_form_that_its_script_takes(text, fake, tmp_p
     assert gc.requests
 
 
+# What a flag that stands alone in the text puts into the request, and what the adapter
+# takes there (handover.js: a language of handover-words.json, and true).
+FLAGS = {'--lang': 'lang', '--no-answer': 'question'}
+
+
+@pytest.mark.parametrize('text', TEXTS, ids=lambda t: t.parent.name)
+def test_a_flag_that_stands_alone_in_a_text_is_one_that_the_hand_over_takes(text, fake, tmp_path):
+    words = text.read_text()
+    flags = set(re.findall(r'`(--[^` ]+)`', words))
+    assert flags == (set(FLAGS) if text == SESSION_SKILL else set())
+    if not flags:
+        return
+    languages = re.findall(r'`(\w+)`', re.search(r'`--lang` is ([^:]+):', words)[1])
+    assert set(languages) == set(json.loads((PACK / 'handover-words.json').read_text()))
+    named_ones = {w[w.index('--lang') + 1] for w in named(words) if '--lang' in w}
+    assert named_ones and named_ones <= set(languages)
+    matter = tmp_path / 'matter.txt'
+    matter.write_text('words')
+    gc = fake(Everything())
+    for flag in flags - {'--lang'}:
+        done = verb('handover.sh', 'p-1234', '--lang', languages[0], '--matter', str(matter), flag,
+                    GC_API_BASE_URL=gc.url, GC_CITY_NAME='fixture-city', HOME=str(tmp_path))
+        assert (done.returncode, done.stderr) == (0, ''), flag
+        body = next(body for _, path, body in reversed(gc.requests) if path.endswith('/verb/handover'))
+        assert body[FLAGS[flag]] is True, flag
+
+
+def test_the_session_knows_the_programs_own_words_by_which_it_is_to_act():
+    skill = ' '.join(SESSION_SKILL.read_text().split())
+    source = (PACK / 'adapter' / 'src' / 'door.js').read_text()
+    # The gateway's three sentences on a limit, as the adapter's tests hold them.
+    says = dict(re.findall(r"^  (\w+): '(.*)',$", (PACK / 'adapter' / 'test' / 'door-rig.js').read_text(), re.M))
+    for code, words in {'day_spent': 'answers of the last 24 hours', 'lines_spent': 'of your lines stand after their last one',
+                        'window_closed': 'more than 24 hours old'}.items():
+        assert words in says[code] and f'"{words}"' in skill, code
+    # The row of a read that says what the owner has settled.
+    for words in ("your owner\\'s word", 'they may be written to again', 'this chat is yours again', 'line(s) by the office'):
+        assert words in source and f'"{words}"'.replace('\\', '') in skill, words
+
+
 def test_the_door_skill_names_only_verbs_of_the_door_and_which_of_them_need_the_owners_line():
     page = help_of('door')
     usage = page.split('```')[1]
@@ -172,14 +212,49 @@ def test_the_doctor_says_when_gc_would_not_start_the_session_again(city, own, po
     assert got == code and ('sleep_after_idle' in said) == (code == 2), said
 
 
+def front(routes=(), sessions=()):
+    """A city whose assistant `front` runs on codex, beside a `mayor` and the session `clients` on claude."""
+    agents = [{'Name': 'mayor', 'Dir': ''}, {'Name': 'front', 'Dir': '', 'Provider': 'codex'}, {'Name': 'clients', 'Dir': ''}]
+    return config(Agents=agents, Workspace={'Provider': 'claude'},
+                  ExtMsg={'DefaultRoutes': [*routes, {'Provider': 'whatsapp', 'AccountID': 'clients', 'Agent': 'clients'}]},
+                  NamedSessions=[{'Name': '', 'Template': 'clients', 'Dir': ''}, *sessions])
+
+
+UNBOUND = {'road': 'dynasty', 'agent': None}
+OWN = {'Provider': 'WhatsApp', 'AccountID': 'dynasty', 'Agent': 'front'}
+
+
 @pytest.mark.parametrize('route,sessions', [
     ('front', []),
     ('gastown.front', []),
     ('reception', [{'Name': 'reception', 'Template': 'gastown.front', 'Dir': ''}]),
     ('gastown.reception', [{'Name': 'reception', 'Template': 'front', 'Dir': ''}])])
 def test_the_owners_assistant_is_whom_the_wide_route_names(city, route, sessions):
-    agents = [{'Name': 'mayor', 'Dir': ''}, {'Name': 'front', 'Dir': '', 'Provider': 'codex'}, {'Name': 'clients', 'Dir': ''}]
-    routes = [dict(WIDE, Agent=route), {'Provider': 'whatsapp', 'AccountID': 'clients', 'Agent': 'clients'}]
-    got, said = city.runs(config(Agents=agents, Workspace={'Provider': 'claude'}, ExtMsg={'DefaultRoutes': routes},
-                                 NamedSessions=[{'Name': '', 'Template': 'clients', 'Dir': ''}, *sessions])).doctor('session')
+    got, said = city.runs(front([dict(WIDE, Agent=route)], sessions), (200, status(owner=UNBOUND))).doctor('session')
     assert got == 2 and '(front)' in said, said
+
+
+@pytest.mark.parametrize('routes,owner,code,words', [
+    # The route of the owner's own number goes before the wide one, wherever it stands.
+    ([WIDE, OWN], UNBOUND, 2, '(front) on codex'),
+    ([OWN, WIDE], UNBOUND, 2, '(front) on codex'),
+    # Of two for every account gc takes the last.
+    ([WIDE, dict(WIDE, Agent='front')], UNBOUND, 2, '(front) on codex'),
+    # The binding of the chat itself goes before both.
+    ([WIDE], {'road': 'dynasty', 'agent': 'gastown.front'}, 2, '(front) on codex'),
+    ([OWN, WIDE], {'road': 'dynasty', 'agent': 'mayor'}, 0, 'is there'),
+    # On the assistant's own number gc has no chat of the owner's; there it is the mayor, as for the line's news.
+    ([OWN, WIDE], {'road': 'linked'}, 0, 'is there'),
+    # Nobody can tell: yellow, with what to do.
+    ([], UNBOUND, 1, 'gc gives the owner\'s own chat to nobody'),
+    ([WIDE], None, 1, 'gc whatsapp door owner'),
+    ([WIDE], {'road': 'dynasty'}, 1, 'gc does not say whom the owner\'s own chat goes to'),
+])
+def test_the_owners_assistant_is_whom_gc_gives_the_owners_own_chat_to(city, routes, owner, code, words):
+    got, said = city.runs(front(routes), (200, status(owner=owner))).doctor('session')
+    assert got == code and words in said and len(said.splitlines()) == 1, said
+
+
+def test_without_the_lines_process_nobody_can_say_whose_account_it_is(city):
+    got, said = city.runs(answer=(503, {'error': 'service unavailable'})).doctor('session')
+    assert got == 1 and 'the service whatsapp-clients does not answer' in said, said

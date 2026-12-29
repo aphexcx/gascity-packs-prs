@@ -767,7 +767,7 @@ cannot be known.
 | Row | Red | Yellow |
 | --- | --- | --- |
 | `route` | the account `clients` has no route of its own, or one to another session | |
-| `session` | there is no named session `clients`, or no agent behind it, or a suspended one; it runs on another account than the owner's assistant; it would sleep by `sleep_after_idle` | it runs on another model, or nobody can say on which account the assistant runs |
+| `session` | there is no named session `clients`, or no agent behind it, or a suspended one; it runs on another account than the owner's assistant; it would sleep by `sleep_after_idle` | it runs on another model, or nobody can say on which account the assistant runs. The assistant is whom gc gives the owner's own chat to: its binding, then the route of the account `dynasty`, then the one for all accounts; on the linked road it is `mayor` |
 | `gateway` | it does not answer, does not know this box, belongs to another box, or is no clients' gateway | |
 | `door` | held, with the gateway's reason in its own words | the stop is lifted, or the owner has not opened it yet |
 | `meta` | the gateway has not looked at Meta for an hour | a fault, a missing card, a mark that is not green, or a day without any notice from Meta |

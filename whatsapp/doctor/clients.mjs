@@ -7,8 +7,8 @@
 //
 // Red is a fault; yellow is what somebody has to do, or what cannot be known.
 // Reads only, and opens no file: it asks gc for the city's configuration and
-// the line's process for the rest. Of that answer it prints what a row below
-// names, and no row names a client, a number or a text.
+// the line's process for the rest; the row session needs both. Of that answer it
+// prints what a row below names, and no row names a client, a number or a text.
 
 import { spawnSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';
@@ -34,6 +34,21 @@ const GATEWAY = {
   no_answer: 'does not answer',
 };
 
+// The agent that the owner speaks with, by gc's own order (ExtMsgDefaultRouteAgent):
+// the binding of their chat, the route of the Dynasty number's account, the route of
+// every account. Or [why nobody can tell]. On the assistant's own number gc has no such
+// chat; there it is mayor, whom the line's news go to (adapter/src/handover.js).
+function whoseOwner(routes, said) {
+  if (!said) return ['the service whatsapp-clients does not answer'];
+  const { owner } = said;
+  if (!owner) return ["nobody has said where the owner's own chat is (gc whatsapp door owner)"];
+  if (owner.road === 'linked') return 'mayor';
+  if (owner.agent === undefined) return ["gc does not say whom the owner's own chat goes to"];
+  const ours = (routes ?? []).filter((r) => same(String(r.Provider).toLowerCase(), 'whatsapp'));
+  return owner.agent ?? ours.find((r) => same(r.AccountID, 'dynasty'))?.Agent ?? ours.findLast((r) => same(r.AccountID, ''))?.Agent
+    ?? ["gc gives the owner's own chat to nobody ([[extmsg.default_route]])"];
+}
+
 // What a row says, as [level, words]; null when the answer does not tell.
 const ofTheCity = {
   route({ ExtMsg }) {
@@ -44,7 +59,8 @@ const ofTheCity = {
   },
   // A route finds a named session, and never an agent alone. And the mark that an
   // AI account does not train on what it reads is that of the owner's assistant.
-  session({ NamedSessions, Agents, ExtMsg, Workspace, AgentDefaults, Providers, SessionSleep }) {
+  // said: the answer of the line's process, or null.
+  session({ NamedSessions, Agents, ExtMsg, Workspace, AgentDefaults, Providers, SessionSleep }, said) {
     const leaf = (name) => String(name).split('.').at(-1);
     const sessionOf = (name) => NamedSessions?.find((s) => same(leaf(s.Name || s.Template), leaf(name)) && !s.Dir);
     const agentOf = (template) => Agents?.find((a) => same(a.Name, leaf(template)) && !a.Dir);
@@ -56,9 +72,11 @@ const ofTheCity = {
     // gc takes a wake for a session that slept by this policy, and does not start it.
     const sleep = agent.SleepAfterIdle || SessionSleep?.InteractiveFresh;
     if (sleep && sleep !== 'off') return [2, `clients sleeps by sleep_after_idle (${plain(sleep)}), and gc does not start it again for the next client: set it to "off" for this agent`];
-    const wide = ExtMsg.DefaultRoutes?.find((r) => same(String(r.Provider).toLowerCase(), 'whatsapp') && same(r.AccountID, ''))?.Agent ?? 'mayor';
-    const owners = agentOf(sessionOf(wide)?.Template ?? wide);
-    if (!owners) return [1, `clients is there, and nobody can say whether it runs on the account of the owner's assistant: the city has no agent ${plain(wide)}`];
+    const unknown = (why) => [1, `clients is there, and nobody can say whether it runs on the account of the owner's assistant: ${why}`];
+    const theirs = whoseOwner(ExtMsg.DefaultRoutes, said);
+    if (Array.isArray(theirs)) return unknown(theirs[0]);
+    const owners = agentOf(sessionOf(theirs)?.Template ?? theirs);
+    if (!owners) return unknown(`the city has no agent ${plain(theirs)}`);
     const provider = (a) => a.Provider || AgentDefaults?.Provider || Workspace?.Provider || 'no provider';
     const upstream = (a) => a.Upstream || AgentDefaults?.Upstream;
     const account = (a) => plain(provider(a)) + (upstream(a) ? ` (${plain(upstream(a))})` : '');
@@ -144,9 +162,9 @@ function gc(...args) {
 const city = () => gc('config', 'show', '--json')?.config;
 const line = () => gc('whatsapp', 'status', '--line', 'clients', '--json');
 
-function judgeCity(row, config) {
+function judgeCity(row, config, said) {
   if (!config?.ExtMsg || config.Agents === undefined) return [1, 'not known: gc config show gave no answer that can be read'];
-  return ofTheCity[row](config);
+  return ofTheCity[row](config, said?.line === 'clients' ? said : null);
 }
 
 function judgeLine(row, said) {
@@ -163,9 +181,9 @@ if (row === 'status') {
   const auth = said?.health?.gateway_auth;
   const print = (label, words) => console.log(`${label}:`.padEnd(15) + words);
   print('Enrolled', ENROLLED[auth] ?? plain(auth ?? 'not known'));
-  for (const [name, label] of Object.entries(LABELS)) print(label, (name in ofTheCity ? judgeCity(name, config) : judgeLine(name, said))[1]);
+  for (const [name, label] of Object.entries(LABELS)) print(label, (name in ofTheCity ? judgeCity(name, config, said) : judgeLine(name, said))[1]);
 } else {
-  const [level, words] = row in ofTheCity ? judgeCity(row, city()) : row in ofTheLine ? judgeLine(row, line()) : [2, 'unknown doctor check'];
+  const [level, words] = row in ofTheCity ? judgeCity(row, city(), row === 'session' ? line() : null) : row in ofTheLine ? judgeLine(row, line()) : [2, 'unknown doctor check'];
   console.log(words);
   process.exitCode = level;
 }

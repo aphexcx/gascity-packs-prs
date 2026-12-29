@@ -23,7 +23,8 @@ your owner's own list, and when WhatsApp refuses your answer to them.
 
 What happens then: the chat is the office's, as after a line that somebody there typed.
 Nothing more is read or sent there until your owner gives it back, and their last message
-stays unread on the business's phone. Where the rules let no line go out (three lines of
+stays unread on the business's phone, unless you sent them something before: then the chat
+shows as read there, and the notice alone says that somebody waits. Where the rules let no line go out (three lines of
 yours stand after theirs, the day's figure is spent, their last line is a day old), the
 chat goes over without it, and the command says so.
 

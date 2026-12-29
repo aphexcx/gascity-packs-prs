@@ -551,6 +551,8 @@ test('a back or an allow whose answer got lost still makes their last line wait,
     r.people.settled(ANA.id);
     r.later(60);
     r.owner(word === 'back' ? 'give back 1234' : 'allow 1234');
+    const said = r.now();
+    r.later(60);
     const real = r.line.gateway[call];
     r.line.gateway[call] = async (change) => { const answer = await real(change); if (change) throw Object.assign(new Error('cut off'), { noAnswer: true }); return answer; };
     assert.equal((await r.run(word, { who: 'p-1234' })).code, 3);
@@ -558,9 +560,27 @@ test('a back or an allow whose answer got lost still makes their last line wait,
     r.restart();
     assert.equal((await r.run(word, { who: 'p-1234' })).code, 0);
     assert.equal(r.people.find('p-1234').unread, 1, word);
+    // From when on, for a read tells what stands before it from what is new.
+    assert.deepEqual(r.people.find('p-1234').given, { [word]: said }, word);
     r.people.settled(ANA.id);
     await r.run(word, { who: 'p-1234' });
     assert.equal(r.people.find('p-1234').unread, 0, word);
+  }
+});
+
+test('the hour of the owner\'s line stands with the person, and not that of the command', async (t) => {
+  const r = await doorRig(t);
+  await r.opened();
+  r.writes(ANA);
+  const said = {};
+  for (const [first, word, line] of [['stop', 'allow', 'allow 1234'], ['keep', 'back', 'give back 1234'], ['stop', 'allow', 'allow 1234']]) {
+    await r.run(first, { who: 'p-1234' });
+    r.later(60);
+    r.owner(line);
+    said[word] = r.now();
+    r.later(60);
+    assert.equal((await r.run(word, { who: 'p-1234' })).code, 0);
+    assert.deepEqual(r.people.find('p-1234').given, said, 'the newest of each');
   }
 });
 

@@ -468,8 +468,8 @@ export function openDoor(line, { gcAPIBase, city, stopFolder, random = crypto.ra
   }
   // What gives somebody back to the assistant: their last line waits again, once for
   // each time, also when the gateway did it and its answer got lost.
-  async function release(p, act) {
-    if (p.id) people.owing(p.id);
+  async function release(p, said, act) {
+    if (p.id) people.owing(p.id, said);
     const answer = await act();
     if (p.id) people.owed(p.id);
     return answer;
@@ -632,7 +632,7 @@ export function openDoor(line, { gcAPIBase, city, stopFolder, random = crypto.ra
       // Also the other spelling of their number, under which they may have been kept before they wrote.
       // Not when somebody else has that number too: it would give theirs back.
       const also = p.number && known.fits(p.number, true).length === 1 && spellings(p.number).length > 1 ? spellings(p.number) : [];
-      await release(p, async () => {
+      await release(p, { back: l.at }, async () => {
         for (const to of new Set([...chat, ...also])) {
           const mark = await ask(() => gateway.chats({ to, whose: 'assistant', since: l.at }));
           if (mark.whose === 'office') throw new No(4, `${name} stays the office's: after your owner's line of ${utc(l.at)} somebody of the office wrote there, or your owner kept it again`);
@@ -677,7 +677,7 @@ export function openDoor(line, { gcAPIBase, city, stopFolder, random = crypto.ra
       const freed = (row) => {
         if (row?.stopped) throw new No(4, `${stays}: they said stop at ${utc(row.since)} (${row.by === 'person' ? 'by their own word' : 'put there by the assistant'}), and your owner's line of ${utc(l.at)} is not newer. Never ask your owner to write it again`);
       };
-      const { since: said } = await release(p, async () => {
+      const { since: said } = await release(p, { allow: l.at }, async () => {
         const row = await ask(() => gateway.stops({ ...(p.stop && /^[0-9a-f]{32}$/.test(p.stop.key) ? { key: p.stop.key } : { to: p.stop?.key ?? p.to }), stop: false, since: l.at }));
         try { await shareNow(); } catch (err) {
           throw new No(3, `your owner's line of ${utc(l.at)} was taken on this number, but the list of this box's other numbers could not be written yet (${err.message}): ${name} is not off it there. It is tried again every minute; run this again then`);
@@ -750,6 +750,18 @@ export function openDoor(line, { gcAPIBase, city, stopFolder, random = crypto.ra
     get hour() { return state.hour; },
     get owner() { return state.owner; },
     get lang() { return state.lang; },
+    // Whom gc gives the owner's own chat to, for the doctor: {road, agent}; null when nobody
+    // has said where that chat is. agent is null when the chat has no binding, for then the
+    // city's routes decide; there is none on the linked road, nor when gc does not say.
+    async assistant() {
+      const { road, conversation_id: chat } = state.owner ?? {};
+      if (road !== 'dynasty') return road ? { road } : null;
+      try {
+        const [bound] = (await gc.bindings(chat)).items;
+        const agent = bound ? bound.AgentName || (await gc.session(bound.SessionID)).template : null;
+        return { road, agent };
+      } catch { return { road }; }
+    },
     // A line of the tool's own into the owner's chat on the Dynasty number (handover.js).
     publish: (text, key) => publish(text, key),
 

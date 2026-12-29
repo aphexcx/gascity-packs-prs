@@ -7,6 +7,7 @@ import fs from 'node:fs';
 import { test } from 'node:test';
 
 import { ANA, BEN, HOUR, MINUTE, NIL, WORDS } from './clients-rig.js';
+import { SAYS } from './door-rig.js';
 import { HANDOVER, handoverLine } from './handover-rig.js';
 
 const { client: PT } = HANDOVER.pt;
@@ -47,6 +48,31 @@ test('where the rules let no line go the chat goes over all the same, and the co
     assert.match(got.text, /The fixed line did not go out: (?!ERR)/);
     assert.deepEqual([gone(r), r.marks.get(ANA.id).whose], [[], 'office'], why);
   }
+});
+
+test('the day\'s answers are used up in the middle of a turn: who was read is handed over, and who was not is woken for once there is room', async (t) => {
+  const r = await handoverLine(t);
+  r.owned();
+  const goes = async (ms) => { for (let left = ms; left > 0; left -= MINUTE) { r.later(MINUTE); await r.line.pass(); } };
+  for (const who of [ANA, BEN, NIL]) r.says(who, 'When are you open?');
+  await goes(2 * MINUTE);
+  assert.deepEqual(r.wakes().map(([, n]) => n), ['3']);
+  await r.read();
+  assert.equal((await r.send('From nine to six.')).exit, 0);
+  for (const { id } of [ANA, BEN, NIL]) r.refused.set(id, 'day_spent');
+  await r.read('p-5678');
+  const no = await r.run('send', { chat: 'p-5678', text: 'From nine to six.' });
+  assert.deepEqual([no.exit, no.text], [4, SAYS.day_spent]);
+  assert.equal(await r.state('p-5678'), 'refused', 'nobody waits there any more, so no wake would ever come for them');
+  assert.equal((await r.hand('p-5678')).exit, 0);
+  assert.equal(r.marks.get(BEN.id).whose, 'office');
+  await goes(2 * HOUR);
+  assert.equal(r.wakes().length, 1, 'nobody is woken for whom no answer may go');
+  // Room again, and nobody has written since.
+  for (const { id } of [ANA, NIL]) r.refused.delete(id);
+  await goes(5 * MINUTE);
+  assert.deepEqual(r.wakes().map(([, n]) => n), ['3', '1']);
+  assert.deepEqual((await r.run('people')).out, ['p-aB9z: 1 unread, waits 2 hours', 'done 1 people wait; nothing was opened. Next: gc whatsapp read --chat p-aB9z']);
 });
 
 test('after the one line to "who is this" nothing more goes to them, and the chat goes over', async (t) => {
