@@ -38,6 +38,10 @@ class Stopped(Exception):
     """The caller has stopped. The words are for the assistant and the person it works for."""
 
 
+class StoppedBefore(Stopped):
+    """The stop was there already, or came from elsewhere: its words are not of this caller."""
+
+
 class Busy(Exception):
     """Another caller has not ended its turn. Nothing was called."""
 
@@ -123,7 +127,7 @@ class Careful:
         self.stopped = None  # the same stop in memory, for a disk that does not take it
         self.last_file = stop_file + ".last"  # what the next caller has to know of the last one, see _last
         self.last = None  # the same in memory, only while the disk does not take it
-        self.numbers_only = False  # True: the looks come without a picture, and a stop's words hold no window's title and nothing the program says of itself
+        self.numbers_only = False  # True: a look is all there is, without a picture; and a stop's words hold no window's title and nothing of the program's own
         for name in (".turn", ".note"):
             with open(self.stop_file + name, "a"):
                 pass  # a folder that is not there is refused here, not at the first stop
@@ -152,7 +156,7 @@ class Careful:
         except (OSError, ValueError, KeyError, TypeError):
             line = line or self._unreadable()
         if line:
-            raise Stopped(line)
+            raise StoppedBefore(line)
 
     @staticmethod
     def _unreadable():
@@ -315,16 +319,15 @@ class Careful:
 
     def look(self):
         """After a "go on" it waits for the person's hands, as act does. Else it asks before and behind the look only to keep the count: in the
-        program's setting "strict" a look takes the PC too. A person who was there is said before the next act."""
+        program's setting "strict" a look takes the PC too. A person who was there is said before the next act. For numbers only there is no next
+        act, and without a picture a look can succeed at a locked screen: there both answers are a stop."""
         with self._at_the_pc():
-            if self._last()["left"] is None:
+            if self.numbers_only or self._last()["left"] is None:
                 self._nobody_at_work(ours=0)
             else:
                 self._who_has_it(ours=0)
             seen = self._look()
-            state, _ = self._who_has_it()
-            if state == "unavailable" and self.numbers_only:  # with a picture the look itself would have failed
-                self._stop("The program on the PC cannot work now. The PC is probably locked, or Windows is asking something. Nothing was pressed or typed. " + LOOK_AT_IT)
+            (self._nobody_at_work if self.numbers_only else self._who_has_it)()
             return seen
 
     def act(self, tool, args):

@@ -343,6 +343,9 @@ def work(folder, words):
         return STOPPED
 
 
+STOPPED_BEFORE = "STOPPED, nothing was counted. gc windows-hands state says why."
+
+
 class Unseen:
     """What careful.py calls for a count: a look without a picture. Its text is kept here for the numbers and goes nowhere else."""
 
@@ -359,13 +362,13 @@ class Unseen:
 def count(folder, a):
     """One look, and one line of numbers. Nothing of the screen may stand in what this says or writes down, so it passes on no words but fixed ones:
     not those of a stop from before, nor those in which the program refuses. That is why its line does not leave through eyes.py."""
-    words = [w.strip() if isinstance(w, str) else "" for w in a.field]  # Python 3.9 makes an empty list of the word --
-    if any(not w or CONTROL.search(w) for w in words) or len(set(words)) < len(words):
-        raise SystemExit("REFUSED, nothing was done: one line of text behind each --field, not an empty one and none twice.")
+    words = [w if isinstance(w, str) else "" for w in a.field]  # Python 3.9 makes an empty list of the word --
+    if any(not w or w != w.strip() or CONTROL.search(w) for w in words) or len(set(words)) < len(words):
+        raise SystemExit("REFUSED, nothing was done: one line of text behind each --field, not an empty one, none twice, and no blank at its ends.")
     s = settings(folder)
     with alone(folder):
         if stop_note(folder):
-            print("STOPPED, nothing was counted. gc windows-hands state says why.")
+            print(STOPPED_BEFORE)
             return STOPPED
         try:
             line, _ = connect(folder, s)
@@ -378,6 +381,9 @@ def count(folder, a):
                 return WRONG_WINDOW
             print(numbers.line(eye.text, words, a.form_empty))
             return 0
+        except careful.StoppedBefore:
+            print(STOPPED_BEFORE)
+            return STOPPED
         except careful.Stopped as e:
             print("STOPPED, nothing was counted. %s" % e)
             return STOPPED

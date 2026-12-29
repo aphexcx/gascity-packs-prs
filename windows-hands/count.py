@@ -12,10 +12,11 @@ KINDS = frozenset(("button", "calendar", "check box", "combo box", "custom", "da
                    "separator", "slider", "spinner", "split button", "status bar", "tab", "tab item", "table", "text", "thumb", "title bar", "toggle switch",
                    "tool bar", "tool tip", "tree", "tree item", "window", "word"))
 OTHER = "other"
+SELECTION = 100  # so many letters of a selected text are shown
 BRANCH = re.compile(r"(?:│   |    )+[├└]── (.*)", re.S)
 PLACED = re.compile(r'(?:\[#\d+\] )?\((?:-?\d+,-?\d+|\?)\) ([^"]+) "(.*?)"  \[action: [a-z]+\](.*)', re.S)
 BARE = re.compile(r'([^"]+) "(.*)"', re.S)  # what only holds others: no place, no marks
-MARKS = re.compile(r'(  \[focused\])?(?:  \[password\])?(?:  \[value:"(.*?)"\])?(?:  \[range:[^\]]*\])?(?:  \[selected:(?:all|".*")\])?(?:  \[selected\])?'
+MARKS = re.compile(r'(  \[focused\])?(?:  \[password\])?(?:  \[value:"(.*?)"\])?(?:  \[range:[^\]]*\])?(?:  \[selected:(?:all|"(.*)")\])?(?:  \[selected\])?'
                    r"(?:  \[toggle:[a-z]+\])?(?:  \[state:[a-z ]+\])?(?:  \[shortcut:.*\])?(?:  \[v:[^\]]*\])?(?:  \[h:[^\]]*\])?", re.S)
 
 Element = namedtuple("Element", "kind name value cursor")
@@ -30,18 +31,25 @@ def element(line):
     placed = m and PLACED.fullmatch(m.group(1))
     bare = m and not placed and BARE.fullmatch(m.group(1))
     marks = placed and MARKS.fullmatch(placed.group(3))
-    if not (marks or bare):
+    if not (marks or bare) or placed and '"  [action: ' in placed.group(3):  # then nobody can say where the name ends
         raise NotCounted("the program on the PC answers in a form that this command does not know.")
+    value = marks.group(2) if marks else None
+    if value is not None:
+        end, chosen = marks.end(2), marks.group(3)
+        rest = placed.group(3)[marks.end(3) + 2 if chosen and chosen[:SELECTION] in value else end + 2:]
+        if '"]' in rest:  # a person can type what looks like a mark. Then the value may go on, and the longest one is taken: no word is found in it by mistake
+            value = placed.group(3)[marks.start(2):placed.group(3).rindex('"]')]
     kind = (placed or bare).group(1).lower()
-    return Element(kind if kind in KINDS else OTHER, (placed or bare).group(2), marks.group(2) if marks else None, bool(marks and marks.group(1)))
+    return Element(kind if kind in KINDS else OTHER, (placed or bare).group(2), value, bool(marks and marks.group(1)))
 
 
 def in_front(text):
-    """(the elements of the window in front, whether the program stopped before it had seen all)"""
+    """(the elements of the window in front, whether the program stopped before it had seen all, how many open windows lie on top)"""
     front = careful.front_window(text)
     head, _, rest = text.partition("\nUI Tree:\ndesktop\n")
     tree, _, notes = rest.partition("\n\n")
-    behind = [t.strip() for t in re.findall(r"^(.*?) +\d+ +[A-Za-z]+ +\d+ +\d+ +\d+ *$", head.partition("Opened Windows:")[2], re.M)]
+    others = re.findall(r"^(.*?) +(\d+) +[A-Za-z]+ +\d+ +\d+ +\d+ *$", head.partition("Opened Windows:")[2], re.M)
+    behind = [title.strip() for title, _ in others]
     branches, own, ours = [], [], False
     for line in tree.split("\n"):  # and not splitlines(): a value can hold other line breaks, and they stay in it
         if line[:1] in ("├", "└"):  # a window of its own
@@ -55,7 +63,8 @@ def in_front(text):
         raise NotCounted("the window in front did not answer the program on the PC. That is no empty window: try again.")
     if (branches + behind).count(front.name) > 1:
         raise NotCounted("two windows have the same title, and nobody can say which one the elements belong to. Close one of them.")
-    return [element(line) for line in own], any(note.startswith("... [truncated: ") for note in notes.split("\n"))
+    cut = any(note.startswith("... [truncated: ") for note in notes.split("\n"))
+    return [element(line) for line in own], cut, sum(int(depth) < front.depth for _, depth in others)
 
 
 def by_kind(elements):
@@ -72,7 +81,8 @@ def answer(elements, cut, words):
     if all(stands) and any(not e.cursor for found in stands for e in found):
         return "every-field"
     # A text without a field of its own comes in other pieces than a person sees: a whole line, or cut at each hyphen. So letters and digits are compared.
-    seen = {t for e in elements for s in (e.name, e.value or "") for t in [s] + re.findall(r"\w+", s)}
+    # A line break is written as a backslash and a letter.
+    seen = {t for e in elements for s in (e.name, e.value or "") for t in [s] + re.findall(r"\w+", s) + re.findall(r"\w+", re.sub(r"\\[rn]", " ", s))}
     elsewhere = any(not found and seen.issuperset(re.findall(r"\w+", w) or [w]) for w, found in zip(words, stands))
     if cut or elsewhere or any(e.kind == OTHER and e.value for e in elements):
         return "unclear"  # a field was not looked at, the word is there in another way, or a kind has another name here
@@ -83,7 +93,7 @@ def answer(elements, cut, words):
 
 def line(text, words, form_empty):
     """text: a whole look. words: what a person typed into fields, a whole name or value each, letter by letter."""
-    elements, cut = in_front(text)
+    elements, cut, on_top = in_front(text)
     names = Counter(e.name for e in elements)
 
     def how_many(these):
@@ -92,7 +102,7 @@ def line(text, words, form_empty):
     parts = ["window in front: %d elements" % len(elements), "%d with a name" % sum(bool(e.name) for e in elements),
              "%d with a value" % sum(bool(e.value) for e in elements), "kinds: " + (by_kind(elements) or "-"),
              "%d names occur once" % sum(n == 1 for name, n in names.items() if name), "cursor: " + ("yes" if any(e.cursor for e in elements) else "no"),
-             "look: " + ("cut-off" if cut else "whole")]
+             "look: " + ("cut-off" if cut else "whole"), "windows on top of it: %d" % on_top]
     for i, w in enumerate(words, 1):
         parts.append("field %d: as a name %s, as a value %s" % (i, how_many([e for e in elements if e.name == w]), how_many([e for e in elements if e.value == w])))
     if form_empty:

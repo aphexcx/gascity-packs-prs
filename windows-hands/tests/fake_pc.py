@@ -28,7 +28,7 @@ Desktop 1
     Opened Windows:
     Name    Depth  Status      Width    Height    Handle
 ------  -------  --------  -------  --------  --------
-%(behind)s        4  Minimized      900       600     70001
+%(behind)s        %(behind_depth)d  Minimized      900       600     70001
 
 
 UI Tree:
@@ -83,6 +83,20 @@ def rows(things):
     return out
 
 
+def within(these, limit):
+    """What the program has when it stops: it walks from the last to the first, and what only holds others does not count. And how many that are."""
+    kept, n = [], 0
+    for line, inside in reversed(these):
+        if n >= limit:
+            break
+        more = 1
+        if inside:
+            inside, more = within(inside, limit - n)
+        kept.append((line, inside))
+        n += more
+    return kept[::-1], n
+
+
 def draw(these, before="│   "):
     out = []
     for i, (line, inside) in enumerate(these):
@@ -96,6 +110,7 @@ class FakePC:
     def __init__(self):
         self.front, self.seen, self.scale = "Demo Clinic - Register", "DEMO DATA", "2.0"
         self.behind, self.can_be_seen, self.looks_at_the_line = "Notepad", True, 0
+        self.behind_depth = 4  # less than depth: it lies on top of the one in front, as a dialog does
         self.depth, self.form, self.limit, self.in_time = 1, None, 500, True  # form: what the window in front holds (has), in place of the words in seen
         self.recorded, self.reason = None, None  # an answer in place of every look; the program's own words for why it cannot work
         self.behind_a_look = lambda: None  # what happens right after the program has looked
@@ -161,8 +176,8 @@ class FakePC:
         if self.recorded:
             return self.say(self.recorded)
         these = rows(self.form) if self.form is not None else [('text "%s"' % self.seen, ())]
-        cut = self.in_time and len(these) >= self.limit
-        kept = these[-self.limit:]  # the program walks from the last to the first, and stops
+        kept, n = within(these, self.limit)
+        cut = self.in_time and n >= self.limit
         text = LOOK % {**vars(self), "branch": '├── window "%s"\n%s' % (self.front, "".join(draw(kept))) if self.in_time else ""}
         if cut:  # it comes to no other window then
             text = text.partition("├── window")[0] + '└── window "%s"\n%s' % (self.front, "".join(draw(kept, "    ")))

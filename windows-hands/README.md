@@ -81,10 +81,10 @@ It is slow. A typed field takes thirteen acts, about 25 seconds by our reckoning
 These hands work by picture. Whether they could work by text in a certain program, without a picture, depends on what that program gives to Windows. `count` answers that with one line of numbers:
 
 ```
-window in front: 9 elements; 9 with a name; 2 with a value; kinds: button 3, document 1, edit 2, region 1, text 2; 3 names occur once; cursor: yes; look: whole; field 1: as a name 0, as a value 1 (edit 1); every-field
+window in front: 9 elements; 9 with a name; 2 with a value; kinds: button 3, document 1, edit 2, region 1, text 2; 3 names occur once; cursor: yes; look: whole; windows on top of it: 0; field 1: as a name 0, as a value 1 (edit 1); every-field
 ```
 
-It asks for no picture, presses nothing, and stops where `look` stops: a person at the PC, a locked screen, Windows' question for more rights. No name, value or title is in what it prints or writes down, so its line does not pass through `eyes.py`. It does not ask for the words that mark the made-up data, because a program that gives no text cannot show them.
+It asks for no picture, presses nothing, and stops where `look` stops: a person at the PC, a locked screen, Windows' question for more rights. It also stops for a person who has been there since the last step, which `look` leaves to the next step. So each count needs a new request. No name, value or title is in what it prints or writes down, so its line does not pass through `eyes.py`. It does not ask for the words that mark the made-up data, because a program that gives no text cannot show them.
 
 What it cannot tell:
 
@@ -93,8 +93,8 @@ What it cannot tell:
 3. A field that is empty from one that could not be read. Both show no value. The password box of our test page showed none either, but the program on the PC does not hold one back.
 4. Whether typing works there, or what a program shows a moment later. It is one look.
 5. A value that the program writes its own way, like a date. Only a whole value counts, letter by letter. For an edit field the last word is then `unclear`, and the numbers say more. For a list to choose from or a text of several lines it can be `none` or `cursor-only`, although the value is there.
-6. A field of the form from any other edit field in that window. The cells of a list and the address bar of a browser are edit fields too. So `every-field` can come from a list that shows the record, and with an address bar in the window `--form-empty` is never 0, and `none` and `cursor-only` never come.
-7. What lies beyond the first 500 elements. There the program on the PC stops, and the line says `look: cut-off`. The numbers can then be too small. In a program's window mostly the top is missing, on a web page the end.
+6. A field of the form from any other edit field in that window. The cells of a list and the address bar of a browser are edit fields too. So `every-field` can come from a list that shows the record, and with an address bar in the window `--form-empty` is never 0, and `none` and `cursor-only` never come. A dialog comes together with the window that opened it, and its fields are counted as that window's. In many programs the form is such a dialog, so it is counted, and `windows on top of it` is then not 0. A window of another program can lie on top as well; its fields are not counted.
+7. What lies beyond the first 500 elements. There the program on the PC stops, and the line says `look: cut-off`. The numbers can then be too small, and of the last words only `every-field` can still be said. In a program's window mostly the top is missing, on a web page the end.
 8. The kinds of a Windows in another language. They count as `other`, and so does every kind that is not on the list in `count.py`. Edit fields are then not known as such: `--form-empty` says 0, and that means nothing.
 
 It has been tried on recorded answers of the real program, not on a PC yet. Of the stops, only the sign-in screen is recorded without a picture. That a count stops for a person, a locked screen or Windows' question for more rights rests on the program's code. It is asked whether it can work right before the look and right behind it.

@@ -54,7 +54,7 @@ For the person who looks after the PC. About an hour, with waiting. You need the
 
 Whatever the assistant looks at on this PC goes to the company that runs its model.
 
-It works only while one of these windows is in front, and only while these words can be read in it: %(windows)s; "%(demo)s".
+It works only while one of these windows is in front, and only while these words can be read in it: %(windows)s; "%(demo)s". Its count needs only the window: it takes no picture and says numbers, no word of the screen.
 
 ## 1. The PC
 

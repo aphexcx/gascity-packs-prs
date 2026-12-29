@@ -39,6 +39,8 @@ You work on that PC as a person would: you look at a picture, you do a few steps
 
 `gc windows-hands count` says how much of the window in front Windows gives as text, and never a word of it (`count --help`). Run it when a person asks for it. A word behind `--field` is one that a person typed into a made-up record and told you. Never the name of a real person, not even to see whether it stands there.
 
+Who asks for numbers gets no picture. When it says that another window is in front, tell the person which window has to be there and wait. Never `look` or `do front` for it: both end with a picture. Each count is a request of its own, passed on with `go-on`, because the person has been at the PC to fill in the form.
+
 ## When it stops
 
 It says STOPPED and why: a person is at the PC, the PC is locked, the text or the mark of the made-up data is not there. Tell the person in one line and wait. Do not try again, do not look for another way to the PC, do not touch the files in the pack's folder.
