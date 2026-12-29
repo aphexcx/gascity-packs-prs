@@ -212,6 +212,8 @@ def test_the_way_back_sets_the_old_one_and_the_new_one_can_then_be_ended(world):
     ran = world.run("set", "--held", OLD_NAME)
     assert ran.code == 0 and world.secrets[HAS] == OLD and world.state()["name"] == OLD_NAME, ran.screen
     assert HIDDEN[0] not in ran.screen and "TEST NOW: " in ran.screen
+    assert command(ran, "No answer in five minutes, and another token that we hold lives") == ["set", "--held", "NAME"]
+    assert command(ran, "An answer came, the end of the one that is not needed any more, for good") == ["end", "NAME"]
     assert world.copies() == {copy: NEW}, "the copy of the one that failed is needed for its end"
     ran = world.run("end", OLD_NAME, typed=[])
     assert ran.code == 1 and f"{OLD_NAME} is the token that the gateway runs on" in ran.screen and world.alive() == {"old", "new", "else"}
@@ -238,7 +240,8 @@ def test_an_old_token_that_ends_some_day_is_a_way_back_until_then(world):
     world.tokens[OLD]["expires"] = 1803744000
     ran = world.set_new()
     assert ran.code == 0 and f"{OLD_NAME}, made on 2026-11-10 for the system user 61550000000001, ends by itself on 2027-02-27, lives" in ran.screen
-    assert world.run("set", "--held", OLD_NAME).code == 0 and world.secrets[HAS] == OLD
+    ran = world.run("set", "--held", OLD_NAME)
+    assert ran.code == 0 and world.secrets[HAS] == OLD and "ends by itself on 2027-02-27" in ran.screen
 
 
 # -- a broken-off act ---------------------------------------------------------------------------------------
@@ -328,16 +331,33 @@ def test_a_message_from_before_the_new_version_does_not_count(world):
     assert shown == since
 
 
-@pytest.mark.parametrize("back_to", [OLD, NEW])
-def test_after_another_version_of_the_gateway_nothing_is_ended(world, back_to):
-    """A rollback brings back the token of its time; an ordinary deploy does not. From here the two look alike."""
+def test_after_another_version_of_the_gateway_nothing_is_ended(world):
     copy = done(world)
-    world.secrets[HAS] = back_to
-    world.deployments.insert(0, "another")
+    world.deploy(NEW)
     ran = world.run("end", OLD_NAME)
     assert ran.code == 1 and f"the gateway got another version since {copy} was set" in ran.screen and not world.called("revoke")
     assert world.run(*command(ran, "First, and then the test message again")).code == 0 and world.secrets[HAS] == NEW
     assert world.run("end", OLD_NAME, typed=[WORD]).code == 0 and world.alive() == {"new", "else"}
+
+
+@pytest.mark.parametrize("ended", [False, True])
+@pytest.mark.parametrize("code", [10214, 10215])
+def test_after_a_rollback_it_names_the_one_way_that_cloudflare_leaves(world, ended, code):
+    copy = done(world)
+    if ended:
+        assert world.run("end", OLD_NAME, typed=[WORD]).code == 0
+    world.rollback()
+    world.faults[PUT] = lambda query, body: (400, {"success": False, "errors": [{"code": code, "message": "no"}]}) if world.rolled_back else None
+    ran = world.run("end", ELSE_NAME if ended else OLD_NAME)
+    assert ran.code == 1 and "the gateway got another version" in ran.screen
+    ran = world.run(*command(ran, "First, and then the test message again"))
+    assert ran.code == 1 and "an older version of the gateway answers than the newest" in ran.screen and world.secrets[HAS] == OLD
+    assert "with `wrangler deploy` and not with `wrangler rollback`" in ran.screen and "Once more" not in ran.screen and "not sure" not in ran.screen
+    assert world.run("end", ELSE_NAME).code == 1 and "else" in world.alive()
+    world.deploy(OLD)   # the newest version answers again, and may still have the wrong token
+    assert command(ran, "Then") == ["set", "--held", copy]
+    assert world.run(*command(ran, "Then")).code == 0 and world.secrets[HAS] == NEW
+    assert world.run("end", OLD_NAME, typed=[] if ended else [WORD]).code == 0 and world.alive() == {"new", "else"}
 
 
 def test_the_token_that_was_set_is_never_ended(world):
@@ -372,7 +392,23 @@ def test_nothing_is_ended_while_the_new_one_is_not_well(world, change, why):
     done(world)
     world.tokens[NEW].update(change)
     ran = world.run("end", OLD_NAME)
-    assert ran.code == 1 and why in ran.screen and f"{PHONE} MAY BE SILENT NOW" in ran.screen and not world.called("revoke") and "old" in world.alive()
+    assert ran.code == 1 and why in ran.screen and f"{PHONE} MAY BE SILENT NOW" in ran.screen and "STOP: nothing was ended. " in ran.screen
+    assert not world.called("revoke") and "old" in world.alive()
+
+
+def test_a_line_that_is_down_is_no_alarm(world):
+    done(world)
+    world.faults[LOOK] = (0, "")
+    ran = world.run("end", OLD_NAME)
+    assert ran.code == 1 and "STOP: nothing was ended. " in ran.screen and "Meta did not answer. So it is not known here" in ran.screen
+    assert "SILENT" not in ran.screen and not world.called("revoke")
+
+
+def test_a_line_that_goes_down_after_the_end_is_told_as_that(world):
+    done(world)
+    world.faults[REVOKE] = lambda query, body: world.tokens[OLD].update(valid=False) or world.faults.update({LOOK: (0, "")})
+    ran = world.run("end", OLD_NAME, typed=[WORD])
+    assert ran.code == 1 and "So it is not known here whether that token lives" in ran.screen and "nothing was ended" not in ran.screen
 
 
 def test_nothing_is_ended_when_the_copy_is_not_what_was_set(world):
@@ -386,7 +422,7 @@ def test_a_token_of_another_app_or_a_dead_one_is_not_ended(world):
     done(world)
     world.tokens[ELSE] = token(app="100000000000009")
     ran = world.run("end", ELSE_NAME)
-    assert ran.code == 1 and "STOP: Meta refused debug_token" in ran.screen
+    assert ran.code == 1 and "STOP: nothing was ended. Meta refused debug_token" in ran.screen
     world.tokens[ELSE] = token(valid=False)
     ran = world.run("end", ELSE_NAME)
     assert ran.code == 0 and f"{ELSE_NAME} is dead already, and GATEWAY_TOKEN_" in ran.screen
@@ -443,7 +479,8 @@ def test_when_the_new_one_dies_with_the_old_one_it_says_so_loudly(world, broken_
     ran = world.run("end", OLD_NAME, typed=[WORD])
     if broken_off:   # then the next look has to say it
         ran = world.run("end", OLD_NAME)
-    assert ran.code == 1 and f"STOP: {copy}: Meta says that this token is dead. {PHONE} MAY BE SILENT NOW." in ran.screen
+    assert ran.code == 1 and f"{copy}: Meta says that this token is dead. {PHONE} MAY BE SILENT NOW." in ran.screen
+    assert ("nothing was ended" in ran.screen) is broken_off
     assert command(ran, "No answer, and an old token still lives") == ["set", "--held", "NAME"]
     assert "set --no-way-back" in ran.screen and "ENDED" not in ran.screen and "dead already" not in ran.screen
 

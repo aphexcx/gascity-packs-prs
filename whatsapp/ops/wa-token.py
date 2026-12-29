@@ -63,7 +63,7 @@ SETTINGS = {"cloudflare_account": r"[0-9a-f]{32}", "vault_project": r"\S+", "vau
 WORD = "it answered"
 PAUSE = 5   # seconds between two looks
 SETTLED = 60   # for so many seconds after a change the version before may still answer
-ME = shlex.quote(sys.argv[0])   # as it was called, so that a command on the screen can be copied
+ME = shlex.quote(os.path.abspath(sys.argv[0]))   # so that a command on the screen can be copied
 
 
 class Stop(Exception):
@@ -73,6 +73,14 @@ class Stop(Exception):
     def __init__(self, words, *ways):
         super().__init__(words)
         self.ways = ways
+
+
+class NoAnswer(Stop):
+    pass
+
+
+class NotTheNewest(Stop):
+    pass
 
 
 # -- keys, and what is said ---------------------------------------------------------------------------
@@ -164,7 +172,7 @@ def send(who, method, url, key=None, body=None):
         with answer:
             status, text = answer.status, answer.read(8_000_000).decode("utf-8", "replace")
     except (OSError, http.client.HTTPException, ValueError):
-        raise Stop(f"{who} did not answer") from None
+        raise NoAnswer(f"{who} did not answer") from None
     try:
         parsed = json.loads(text)
     except ValueError:
@@ -174,6 +182,9 @@ def send(who, method, url, key=None, body=None):
 
 class Cloudflare:
     """One gateway, and of it one secret."""
+
+    # wrangler 4.154 names these two: no secret is changed while another version answers than the newest, as after a rollback.
+    NOT_THE_NEWEST = (10214, 10215)
 
     def __init__(self, settings):
         self.root = f"{CLOUDFLARE}/accounts/{settings['cloudflare_account']}/workers/scripts/{GATEWAY}"
@@ -185,7 +196,7 @@ class Cloudflare:
             return answer.get("result")
         errors = answer.get("errors") if answer else None
         first = errors[0] if isinstance(errors, list) and errors and isinstance(errors[0], dict) else {}
-        raise Stop(f"Cloudflare refused {method} {path} (HTTP {status}, {foreign(first.get('code'))}) {foreign(first.get('message', ''))}".strip())
+        raise (NotTheNewest if first.get("code") in self.NOT_THE_NEWEST else Stop)(f"Cloudflare refused {method} {path} (HTTP {status}, {foreign(first.get('code'))}) {foreign(first.get('message', ''))}".strip())
 
     def is_the_one(self):
         """The gateway stands in this account and has such a secret already: this program changes one, it makes none."""
@@ -291,7 +302,7 @@ class Meta:
             if re.sub(r"\D", "", str(shown)) != re.sub(r"\D", "", self.phone):
                 raise Stop(f"this token does not reach {self.phone}")
         except Stop as stop:
-            raise Stop(f"{name}: {stop}") from None
+            raise type(stop)(f"{name}: {stop}") from None
         return about
 
     def end(self, token, caller):
@@ -407,6 +418,8 @@ def well(meta, name, token):
     """The token the gateway runs on, looked at once more. When it is not well, that comes before everything else."""
     try:
         return until(lambda: meta.fit(name, token))
+    except NoAnswer as stop:
+        raise Stop(f"{stop}. So it is not known here whether that token lives. Write to {meta.phone}: an answer says that it does") from None
     except Stop as stop:
         raise Stop(f"{stop}. {meta.phone} MAY BE SILENT NOW. Write to it at once",
                    f"No answer, and an old token still lives: {ME} set --held NAME",
@@ -421,13 +434,18 @@ def set_one(args, settings):
     cloudflare.is_the_one()
     if args.held is not None:   # the way back may be in a hurry: it asks no side that it does not need
         name, value = args.held, held(settings, args.held)
-        meta.fit(name, value)
+        say(f"{name}, {described(meta.fit(name, value))}, lives and reaches {meta.phone}.")
     else:
         name, value = a_new_one(args, settings, meta)
     total = summed(name, value)
     write_state(name, total, None)
     try:
         write_state(name, total, cloudflare.put(value))
+    except NotTheNewest as refused:
+        raise Stop(f"{refused}. That is so after a rollback: an older version of the gateway answers than the newest, and so long Cloudflare "
+                   "changes no secret. The gateway has the token of the version that answers",
+                   "First deploy the commit that should run, with `wrangler deploy` and not with `wrangler rollback`",
+                   f"Then: {ME} set --held {name}") from None
     except (Stop, KeyboardInterrupt) as broken:
         raise Stop(f"{str(broken) or 'broken off'}. It is not sure which token the gateway has now, and until it is, none can be ended",
                    f"Once more: {ME} set --held {name}", *([f"Back: {ME} set --held {args.way_back}"] if args.way_back else [])) from None
@@ -436,10 +454,12 @@ def set_one(args, settings):
     if args.way_back:
         say(f"No answer in five minutes, the way back: {ME} set --held {args.way_back}")
         say(f"An answer came, the end of the old one, for good: {ME} end {args.way_back}")
+    elif args.held is not None:
+        say(f"No answer in five minutes, and another token that we hold lives: {ME} set --held NAME")
+        say(f"No answer, and none lives: make a new token at Meta, then {ME} set --no-way-back")
+        say(f"An answer came, the end of the one that is not needed any more, for good: {ME} end NAME")
     else:
         say(f"No answer in five minutes: make another token at Meta, then {ME} set --no-way-back")
-        if args.held is not None:
-            say(f"An answer came: {ME} end NAME ends the token that is not needed any more, for good.")
 
 
 def a_new_one(args, settings, meta):
@@ -477,7 +497,10 @@ def end_one(args, settings):
     if cloudflare.newest() != state["version"]:
         raise Stop(f"the gateway got another version since {name} was set. A rollback brings back the token of its time, so {args.name} may be "
                    "the one it runs on", f"First, and then the test message again: {ME} set --held {name}")
-    runs_on, about = well(meta, name, live), meta.look(old)
+    try:
+        runs_on, about = well(meta, name, live), meta.look(old)
+    except Stop as stop:
+        raise Stop(f"nothing was ended. {stop}", *stop.ways) from None
     if not about["is_valid"]:
         say(f"{args.name} is dead already, and {name} lives and reaches {meta.phone}.")
         return

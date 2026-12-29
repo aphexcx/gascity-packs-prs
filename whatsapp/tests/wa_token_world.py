@@ -49,6 +49,7 @@ class World:
         self.tokens = {OLD: token(), NEW: token(issued=1798560000), ELSE: token(issued=1793750400)}
         self.secrets = {"META_ACCESS_TOKEN": OLD, "META_APP_SECRET": KEYS["app"], "ADMIN_TOKEN": "the-gateways-own-admin-key-0123"}
         self.deployments = ["first"]
+        self.rolled_back = False   # an older version answers than the newest
         self.vault = {"LINE_X_ADMIN": "a-key-that-is-none-of-this-programs"}
         self.calls = []      # (method, host, path)
         self.faults = {}     # "METHOD path-regexp" -> (status, body), or a function that gives such a pair or None
@@ -86,6 +87,16 @@ class World:
     def left_behind(self):
         """All that lies in this home outside the key folder, as one text."""
         return "\n".join(path.read_text(errors="replace") for path in self.home.rglob("*") if path.is_file() and self.keys not in path.parents)
+
+    def deploy(self, token):
+        """Another version of the gateway, the newest from now on; `token` is what it has."""
+        self.secrets["META_ACCESS_TOKEN"], self.rolled_back = token, False
+        self.deployments.insert(0, f"deployed-{len(self.deployments)}")
+
+    def rollback(self):
+        """`wrangler rollback` to the version from before the first act: its token comes back, and it is not the newest."""
+        self.deploy(OLD)
+        self.rolled_back = True
 
     def ctrl_c(self):
         """Ctrl-C while the program waits for an answer, which it then never gets."""
@@ -168,6 +179,8 @@ class World:
             return ok([{"name": name, "type": "secret_text"} for name in self.secrets])
         if (method, path) == ("GET", "/deployments"):
             return ok({"deployments": [{"id": number, "source": "api", "versions": []} for number in self.deployments]})
+        if (method, path) == ("PUT", "/secrets") and self.rolled_back:
+            return no(400, 10215, "Secret edit failed. The latest version of your Worker isn't currently deployed.")
         if (method, path) == ("PUT", "/secrets") and body["type"] == "secret_text":
             self.secrets[body["name"]] = body["text"]
             self.deployments.insert(0, f"deployment-{len(self.calls)}")
