@@ -79,10 +79,15 @@ jobs:
       # release is built again, and kept once this part has passed with it. The
       # key also names the runner's Ubuntu release and the installed Go. gc asks
       # for a newer Go than that one, and go install fetches it for the build.
+      # The release and the installed Go are looked up outside the checkout and
+      # without a Go workspace: with an `exclude` in the root go.mod, @latest
+      # would name an older release there.
       - name: Find the gc release that @latest names
         if: matrix.part == 'gc'
         id: gc-release
         run: |
+          cd "$RUNNER_TEMP"
+          export GOWORK=off
           version="$(go list -m -f '{{.Version}}' github.com/gastownhall/gascity@latest)"
           go_version="$(go env GOVERSION)"
           echo "version=$version" >> "$GITHUB_OUTPUT"
