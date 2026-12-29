@@ -27,5 +27,5 @@ first.
 `whatsapp-clients`) at its own gateway. It writes
 `$GC_CITY_PATH/.gc/services/whatsapp-clients/secrets/env` and no other file,
 whatever the variables above say: the gateway, the credential, `GC_CITY_NAME`
-and `GC_API_BASE_URL`. `--gateway` may be left out when that file names one. The
-Dynasty number's gateway is refused.
+and `GC_API_BASE_URL`; other lines of the file stay. `--gateway` may be left out
+when that file names one. The Dynasty number's gateway is refused.
