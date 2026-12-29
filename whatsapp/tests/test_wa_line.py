@@ -3,6 +3,7 @@ from datetime import datetime, timedelta, timezone
 import importlib.util
 import json
 import re
+import shlex
 import stat
 
 import pytest
@@ -114,8 +115,7 @@ def test_the_list_is_one_file_that_only_we_can_read(world):
     r"POST /client/v4/.*/d1/database", r"POST /wrangler", r"POST /api/v3/.*", r"PUT /client/v4/.*/secrets",
     r"GET /client/v4/.*/settings", r"GET /healthz", r"GET /meta/webhook", r"GET /v1/admin/line"])
 def test_a_making_that_stops_leaves_nothing_unlisted_and_can_be_finished_or_removed(world, fault):
-    # The settings are read before anything is made too; here they fail once there is a gateway.
-    world.faults[fault] = lambda method, path, body: (500, "no") if world.gateways or "/settings" not in path else None
+    world.faults[fault] = (500, "no")
     done = world.run("make", "--box", "boxzero000", "--contact", "c", "--name", "A Business", "--commit", world.commits[0])
     assert done.returncode == 1
     (line, row), = world.lines()["lines"].items()
@@ -160,6 +160,49 @@ def test_make_again_never_writes_over_the_key_that_seals_a_customers(world):
     row = world.lines()["lines"][line]
     assert row["state"] == "standing" and row["account"] == "200000000000002"   # the list is set right
     assert world.gateways[line]["config"]["vars"]["LINE_COMMIT"] == world.commits[0] == row["commit"]
+
+
+def without_key_names(world, line):
+    """Cloudflare answers what the gateway is made of, and leaves the keys out."""
+    config = world.gateways[line]["config"]
+    return lambda method, path, body: (200, {"success": True, "result": {"bindings": [
+        *({"type": "plain_text", "name": k, "text": v} for k, v in world.gateways[line]["config"]["vars"].items()),
+        {"type": "d1", "name": "DB", "id": config["d1_databases"][0]["database_id"]}]}}) if line in world.gateways else None
+
+
+def test_settings_that_name_no_key_do_not_prove_that_nobody_joined(world):
+    line = make(world)
+    an_old_list(world, line)
+    keys, vault = dict(world.gateways[line]["secrets"]), dict(world.vault)
+    world.faults[r"GET /client/v4/.*/settings"] = without_key_names(world, line)
+    done = world.run("make", "--again", line, "--commit", world.commits[0])
+    assert done.returncode == 1 and "a number has joined" in done.all, done.all
+    assert world.gateways[line]["secrets"] == keys and world.vault == vault
+    an_old_list(world, line)
+    done = world.run("remove", line, line)
+    assert done.returncode == 0 and world.lines()["left"][0]["at_meta"] == "taken back", done.all
+
+
+@pytest.mark.parametrize("then", ["make --again", "remove"])
+@pytest.mark.parametrize("stops_at", ["META_APP_SECRET", "META_VERIFY_TOKEN", "ADMIN_TOKEN", "WRAP_KEY", "the vault"])
+def test_a_making_broken_off_between_its_keys_ends_well(world, stops_at, then):
+    """The vault gets the admin key last. So a line whose admin key lies there has a gateway that can say whether somebody joined."""
+    if stops_at == "the vault":
+        world.faults[r"POST /api/v3/.*"] = (500, "no")
+    else:
+        world.faults[r"PUT /client/v4/.*/secrets"] = lambda method, path, body: (500, "no") if body["name"] == stops_at else None
+    assert world.run("make", "--box", "boxzero000", "--contact", "c", "--name", "A Business", "--commit", world.commits[0]).returncode == 1
+    line, = world.lines()["lines"]
+    assert world.vault == {} and line in world.gateways
+    world.faults.clear()
+    if then == "remove":
+        done = world.run("remove", line, line)
+        assert done.returncode == 0 and standing(world) == set(), done.all
+        assert world.lines()["left"][0]["at_meta"] == "never joined"
+    else:
+        done = world.run("make", "--again", line, "--commit", world.commits[0])
+        assert done.returncode == 0 and set(world.gateways[line]["secrets"]) == SECRETS, done.all
+        assert list(world.vault.values()) == [world.gateways[line]["secrets"]["ADMIN_TOKEN"]]
 
 
 def test_the_gateway_is_asked_again_after_the_deploy_and_before_a_key_is_written(world):
@@ -225,6 +268,21 @@ def test_status_counts_a_line_that_is_not_finished_as_wrong(world):
     world.edit(lambda data: data["lines"][line].update(state="leaving", done=["held"]))
     done = world.run("status")
     assert done.returncode == 1 and f"remove {line} {line}" in done.stdout
+
+
+def test_the_commands_that_are_printed_run_as_they_are_printed(world):
+    guide = (PROGRAM.parent / "INSTALL.md").read_text().split("## The proof that it stands")[1].split("## ")[0]
+    shown = [row.removeprefix("python3 -I wa-line.py ") for row in guide.splitlines() if row.startswith("python3 -I wa-line.py ")]
+    assert len(shown) == 3 and any(row.startswith("make --dry") for row in shown)
+    for row in shown:
+        done = world.run(*shlex.split(row.replace("<merged commit>", world.commits[0])), vault=None)
+        assert done.returncode == 0 and done.opened == set() and not world.calls, done.all
+    world.faults["GET /meta/webhook"] = (500, "no")
+    world.run("make", "--box", "boxzero000", "--contact", "c", "--name", "A Business", "--commit", world.commits[0])
+    line, = world.lines()["lines"]
+    world.faults.clear()
+    again = re.search(rf"make --again {line} --commit [0-9a-f]{{40}}", world.run("status").stdout)[0]
+    assert world.run(*again.split()).returncode == 0 and world.lines()["lines"][line]["state"] == "standing"
 
 
 def test_make_again_is_only_for_a_making_that_stopped(world):
@@ -526,6 +584,9 @@ def test_the_boxs_lasting_key_is_seen_nowhere(world, told):
     line = make(world)
     world.box_says(told)
     done = world.run("enroll", line)
+    assert done.returncode == (0 if told == "not tried" else 1), done.all
+    assert ("POST", f"{line}.lines.example", "/v1/enroll") in world.calls   # the box came, and was given the key
+    assert world.tables[world.stores[line]].execute("SELECT COUNT(*) FROM credentials WHERE revoked_at IS NULL").fetchone() == (1,)
     seen = world.run("status", line)
     for text in (done.all, seen.all, world.log.read_text(), (world.folder / "lines.json").read_text(), json.dumps(world.vault)):
         assert CREDENTIAL not in text and CREDENTIAL[4:20] not in text
@@ -828,6 +889,16 @@ def test_an_answer_of_yes_is_not_enough_each_step_is_read_back(world, what):
     assert done.returncode == 1 and world.lines()["lines"][line]["state"] == "leaving", done.all
 
 
+def test_a_store_that_cloudflare_does_not_deny_by_its_own_code_is_not_gone(world):
+    line = make(world)
+    world.join(line)
+    world.faults[r"GET /client/v4/.*/d1/database/wa-.*"] = lambda method, path, body: None if line in world.gateways else (404, {"success": False})
+    done = world.run("remove", line, line)
+    assert done.returncode == 1 and line in world.stores and world.lines()["lines"][line]["state"] == "leaving", done.all
+    world.faults.clear()
+    assert world.run("remove", line, line).returncode == 0 and standing(world) == set()
+
+
 @pytest.mark.parametrize("result", ["key_refused", "no_answer"])
 def test_a_key_that_meta_refuses_stops_the_leaving_once(world, result):
     line = make(world)
@@ -858,10 +929,15 @@ def test_a_list_without_the_gateway_is_no_proof_that_it_is_gone(world, answer):
     assert outward(world, calls)[0] == "POST /v1/admin/door"
 
 
-def test_a_cloudflare_that_does_not_say_no_to_the_name_keeps_everything(world):
+@pytest.mark.parametrize("answer", [
+    (500, {"success": False}), (404, {"success": False}), (404, "not here"),
+    (404, {"success": False, "errors": [{"code": 7003, "message": "No route for the URI"}]}),
+    (404, {"success": False, "errors": [{"code": 7404, "message": "The database could not be found"}]})])   # another thing's no
+def test_a_cloudflare_that_does_not_say_no_to_the_name_keeps_everything(world, answer):
     line = make(world)
     world.join(line)
-    world.faults[r"GET /client/v4/.*/settings"] = (500, {"success": False})
+    first = [1]
+    world.faults[r"GET /client/v4/.*/workers/services/.*"] = lambda method, path, body: answer if first and first.pop() else None
     calls = len(world.calls)
     done = world.run("remove", line, line)
     assert done.returncode == 1 and outward(world, calls) == [] and world.lines()["lines"][line]["state"] == "standing"

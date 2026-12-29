@@ -328,10 +328,15 @@ class World:
             for name in [n for n, uuid in self.stores.items() if uuid == path.rsplit("/", 1)[1]]:
                 del self.stores[name]
             return ok(None)
+        if path.startswith("/workers/services/") and method == "GET":   # as wrangler asks whether a gateway exists
+            name = path.rsplit("/", 1)[1]
+            if name not in self.gateways:
+                return 404, {"success": False, "errors": [{"code": 10007, "message": "This Worker does not exist"}], "result": None}
+            return ok({"id": name, "default_environment": {"environment": "production"}})
         found = re.fullmatch(r"/workers/scripts/([^/]+)(/secrets|/settings)?", path)
         gateway = self.gateways.get(found[1]) if found else None
         if gateway is None:
-            return 404, {"success": False, "errors": [{"code": 10007, "message": "This Worker does not exist"}], "result": None}
+            return 404, {"success": False, "errors": [{"code": 10405, "message": "no settings"}], "result": None}
         if method == "DELETE" and not found[2]:
             del self.gateways[found[1]]
             return 200, ""

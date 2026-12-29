@@ -82,9 +82,9 @@ class Joined(Stop):
 
 
 class Refused(Stop):
-    def __init__(self, words, code):
+    def __init__(self, words, code, own=None):
         super().__init__(words)
-        self.code = code
+        self.code, self.own = code, own
 
 
 # -- keys, and what is said ---------------------------------------------------------------------------
@@ -192,23 +192,25 @@ class Cloudflare:
             return answer or {}
         errors = answer.get("errors") if answer else None
         first = errors[0] if isinstance(errors, list) and errors and isinstance(errors[0], dict) else {}
-        raise Refused(f"Cloudflare refused {method} {path.split('?')[0]} (HTTP {status}) {foreign(first.get('message', ''))}".strip(), status)
+        raise Refused(f"Cloudflare refused {method} {path.split('?')[0]} (HTTP {status}) {foreign(first.get('message', ''))}".strip(), status, first.get("code"))
 
-    def own(self, path):
-        """One thing asked for by its own name. None only when Cloudflare says no to that name: a list without it is no proof."""
+    def own(self, path, *gone):
+        """One thing asked for by its own name. None only when Cloudflare says, by its own code for such a thing, that it is
+        not there: a list without it is no proof, and neither is any other 404. The addresses and the codes are those by which
+        wrangler 4.154 itself asks whether a gateway and a store exist."""
         try:
             return self.ask("GET", path).get("result") or {}
         except Refused as no:
-            if no.code == 404:
+            if no.own in gone:
                 return None
             raise
 
     def has_gateway(self, line):
-        return self.own(f"/workers/scripts/{line}/settings") is not None
+        return self.own(f"/workers/services/{line}", 10007, 10090) is not None
 
     def store(self, line):
         """The number of the line's own store, or None."""
-        found = self.own(f"/d1/database/{line}")
+        found = self.own(f"/d1/database/{line}", 7404)
         if found is None:
             return None
         if found.get("name") != line or not isinstance(found.get("uuid"), str):
@@ -656,9 +658,9 @@ def door(line, seen):
 
 
 def keys_stand(settings, cloudflare, vault, line, row):
-    """Whether the gateway has its keys already. The one that seals a customer's key is written last and only once, so
-    without it nobody can have joined. With it the gateway itself must say that nobody has: the list may be an old one."""
-    if not cloudflare.has_gateway(line) or "WRAP_KEY" not in cloudflare.runs(line)[1]:
+    """Whether the gateway has its keys already. The vault gets the admin key last, so without it there no ticket was ever given
+    and nobody joined. With it the gateway itself must say that nobody has: the list may be an old one."""
+    if not cloudflare.has_gateway(line) or Vault.name(line) not in vault.all():
         return False
     seen = Gateway(row, vault.admin_key(line)).look()
     if seen["key"] == "none":
@@ -680,12 +682,12 @@ def finish(settings, cloudflare, vault, app_secret, program, line, commit):
     row = {"address": f"https://{line}.{settings['zone']}", "commit": commit, "account": None, "joined": None}
     keep = until(lambda: keys_stand(settings, cloudflare, vault, line, row), 60)
     made = {name: hide(secrets.token_urlsafe(32)) for name in (SECRET_NAMES[1:2] if keep else SECRET_NAMES[1:])}
-    if not keep:
-        vault.put(line, made["ADMIN_TOKEN"])
-    for name, value in {"META_APP_SECRET": app_secret, **made}.items():   # WRAP_KEY is the last of them
+    for name, value in {"META_APP_SECRET": app_secret, **made}.items():
         cloudflare.ask("PUT", f"/workers/scripts/{line}/secrets", {"name": name, "text": value, "type": "secret_text"})
     if not cloudflare.runs(line)[1] >= set(SECRET_NAMES):
         raise Stop("Cloudflare does not show all four keys in the gateway")
+    if not keep:
+        vault.put(line, made["ADMIN_TOKEN"])
     gateway = Gateway(row, made.get("ADMIN_TOKEN") or vault.admin_key(line))
     seen = until(lambda: gateway.speaks_as(commit), 60)   # a new address waits for its certificate
     until(gateway.well, 12)
@@ -986,7 +988,7 @@ def status(args, settings, data):
             except Stop as stop:
                 faults.append(str(stop))
         if row["state"] != "standing":
-            faults.append("its making is not finished: make --again " + f"{line}, or remove {line} {line}" if row["state"] == "making"
+            faults.append("its making is not finished: make --again " + f"{line} --commit {row['commit']}, or remove {line} {line}" if row["state"] == "making"
                           else f"its leaving is not finished: remove {line} {line}")
         age = mark_age(row)
         say(f"{line}  {row['state']}  {row['name']}, answered by the box {row['box']}  {row['address']}")
@@ -1097,8 +1099,8 @@ def leave(settings, cloudflare, vault, line, row, without_meta):
         note("meta: not taken back")
         say("NOT TAKEN BACK at Meta: the gateway was gone before it could do it, and only it had the customer's key.")
         return outcome()
-    if row["state"] == "making" and "WRAP_KEY" not in cloudflare.runs(line)[1]:
-        note("meta: never joined")   # it stopped before it had the key that seals a customer's, so nobody could join
+    if row["state"] == "making" and Vault.name(line) not in vault.all():
+        note("meta: never joined")   # it stopped before the vault had its admin key, so no ticket was ever given
         return outcome()
     try:
         gateway = Gateway(row, vault.admin_key(line))
@@ -1108,7 +1110,7 @@ def leave(settings, cloudflare, vault, line, row, without_meta):
         if row["state"] == "making" and without_meta:
             note("meta: not known: the gateway did not answer")
             return outcome()
-        way = f"make --again {line} --commit ..., then again. When it never answers: remove {line} {line} --without-meta" \
+        way = f"make --again {line} --commit {row['commit']}, then again. When it never answers: remove {line} {line} --without-meta" \
             if row["state"] == "making" else f"roll {line} --commit ..., then again"
         raise Stop(f"{stop}. Its door comes first, so nothing else was touched. If the gateway is broken: {way}") from None
     if seen["key"] == "held":

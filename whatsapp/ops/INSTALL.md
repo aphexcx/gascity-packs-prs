@@ -93,7 +93,7 @@ None of these opens a key or calls anybody:
 
 ```sh
 python3 -I wa-line.py --help
-python3 -I wa-line.py make --dry --box box0000001 --contact "A Person" --commit <merged commit>
+python3 -I wa-line.py make --dry --box box0000001 --name "A Business" --contact "A Person" --commit <merged commit>
 python3 -I wa-line.py close --all --dry
 ```
 
