@@ -62,6 +62,15 @@ export function doorChange(body: Record<string, unknown>): DoorChange | null {
  */
 export const isLine = (type: string): boolean => movesWindow(type) && type !== "reaction";
 
+/**
+ * Meta's notice of a message it does not pass on (error 131060), on a number that is also in the
+ * app: often a person's very first one. A STRANGER'S is taken as their line, with no text in it.
+ * From somebody known it is no line: Meta sends it too when their device receives a message of the
+ * business, so our own answer could bring it, and each would allow the next.
+ */
+export const isWithheld = (raw: Record<string, unknown>): boolean =>
+  raw.type === "unsupported" && Array.isArray(raw.errors) && raw.errors.some((e: { code?: unknown } | null) => e?.code === 131060);
+
 /** The door takes a line Meta stamped at `stamp`: it is open, and was opened before that second. */
 const taken = (stamp: string) => `EXISTS (SELECT 1 FROM door WHERE state = 'open' AND ${stamp} > opened_at)`;
 
@@ -81,13 +90,15 @@ const numbersOf = (user: string) =>
 /** A mark `c` is on the chat of the binding `row`, under any id it goes by now. */
 const markOf = (row: string) => `(c.id IN (${row}.conversation_id, ${row}.user_id) OR c.id IN ${numbersOf(`${row}.user_id`)})`;
 /** The mark that stands is the newest; at the same second the office's (or the owner's keep, which is one). */
-const NEWEST_MARK = "ORDER BY c.since DESC, c.whose = 'assistant' LIMIT 1";
+const NEWEST_MARK = "ORDER BY c.since DESC, c.whose IN ('assistant', 'quiet') LIMIT 1";
 /** Behind an INSERT INTO chats: each kind has its own newest hour, so an older mark never undoes a newer one, whatever order they come in. */
 const UNLESS_NEWER = "ON CONFLICT (id, whose, wamid) DO UPDATE SET since = MAX(chats.since, excluded.since)";
-const SIDE = "IIF(c.whose = 'assistant', 'assistant', 'office')";
-const whose = (row: string, now: string) => `(SELECT ${SIDE} FROM chats c WHERE ${markOf(row)} AND ${counts(row, now)} ${NEWEST_MARK})`;
 /** The owner keeps the chat from the assistant by name: no word of the owner's gave it back since. */
 const kept = (row: string) => `COALESCE((SELECT c.whose = 'kept' FROM chats c WHERE ${markOf(row)} AND c.whose IN ('kept', 'assistant') ${NEWEST_MARK}), 0)`;
+/** The marks `c` that have a say in whose the chat of `row` is. The quiet days have none in a chat the owner keeps. */
+const say = (row: string, now: string) => `${markOf(row)} AND ${counts(row, now)} AND (c.whose <> 'quiet' OR NOT ${kept(row)})`;
+const SIDE = "IIF(c.whose IN ('assistant', 'quiet'), 'assistant', 'office')";
+const whose = (row: string, now: string) => `(SELECT ${SIDE} FROM chats c WHERE ${say(row, now)} ${NEWEST_MARK})`;
 
 /** What a send to the binding `who` would get at `now`: 'go', the code of its refusal, or NULL for no such binding. */
 const verdict = (who: string, now: string) =>
@@ -234,7 +245,7 @@ export function clientsMode(db: D1Database, { holder, newestId, stranger }: Iden
         .prepare(
           `SELECT t.conversation_id AS "to", ${kept("t")} AS kept,
              substr(COALESCE((SELECT k.number FROM marks k WHERE k.user_id = t.user_id ORDER BY k.stamp DESC, k.number LIMIT 1), t.conversation_id), -4) AS ends,
-             (SELECT c.since FROM chats c WHERE ${markOf("t")} AND ${counts("t", "?1")} ${NEWEST_MARK}) AS since
+             (SELECT c.since FROM chats c WHERE ${say("t", "?1")} ${NEWEST_MARK}) AS since
            FROM ${people(`SELECT DISTINCT ${chatId("c.id")} AS id FROM chats c WHERE c.whose IN ('office', 'kept')`)} t
            WHERE ${whose("t", "?1")} = 'office' ORDER BY since, t.conversation_id`,
         )
@@ -247,8 +258,7 @@ export function clientsMode(db: D1Database, { holder, newestId, stranger }: Iden
     async chatOf(id: string, now: number) {
       const row = await db
         .prepare(
-          `SELECT ${SIDE} AS whose, c.since, ${kept("p")} AS kept FROM ${person("?1")} p JOIN chats c ON c.id = ?1 OR ${markOf("p")}
-           WHERE ${counts("p", "?2")} ${NEWEST_MARK}`,
+          `SELECT ${SIDE} AS whose, c.since, ${kept("p")} AS kept FROM ${person("?1")} p JOIN chats c ON ${say("p", "?2")} ${NEWEST_MARK}`,
         )
         .bind(id, now)
         .first<{ whose: Whose; since: number; kept: number }>();

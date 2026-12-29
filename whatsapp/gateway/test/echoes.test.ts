@@ -153,6 +153,8 @@ describe("a line the office types", () => {
     }
     await g.sayAs(who, "hello again");
     expect(await seen()).toEqual(["assistant", 0, typed]);
+    await chat(g, box, { to: who.user, whose: "office", keep: true });
+    expect(await seen()).toEqual(["office", 0, g.clock.now]);
   });
 
   it("in Meta's other shape, with the number alone, counts for somebody known and for somebody not yet known", async () => {
@@ -539,6 +541,31 @@ describe("quiet days", () => {
     expect(await writesAfter(t, 3)).toBe("sent");
   });
 
+  it("a new person's first message that Meta withholds is a line of theirs here too", async () => {
+    const { g, box } = await newLine();
+    const who = person();
+    await door(g, box, { state: "open", quiet_days: 3 });
+    await officeTypes(g, who);
+    g.clock.now += 3 * DAY;
+    const p = textAs(who, "x", { wamid: `wamid.IN${uniq()}`, ts: g.clock.now }) as any;
+    const m = p.entry[0].changes[0].value.messages[0];
+    delete m.text;
+    Object.assign(m, { type: "unsupported", errors: [{ code: 131060 }] });
+    expect((await g.webhook(p)).status).toBe(200);
+    expect(await answered(g, box, who)).toBe("sent");
+  });
+
+  it("a keep whose hour is before the return, and which the box brings after it, holds", async () => {
+    const t = await talking();
+    await door(t.g, t.box, { quiet_days: 3 });
+    await officeTypes(t.g, t.who);
+    const word = t.g.clock.now + DAY;
+    expect(await writesAfter(t, 4)).toBe("sent");
+    expect((await chat(t.g, t.box, { to: t.who.user, whose: "office", keep: true, since: word })).body).toEqual({ whose: "office", since: word, kept: true });
+    expect(await answered(t.g, t.box, t.who)).toBe("office_chat");
+    expect(await writesAfter(t, 30)).toBe("office_chat");
+  });
+
   it("a keep given in the minute before the office's own line holds", async () => {
     const t = await talking();
     await door(t.g, t.box, { quiet_days: 3 });
@@ -650,6 +677,56 @@ describe("one person, whichever id a mark was made under", () => {
     await g.sayAs(next, "me again");
     expect(await answered(g, box, next)).toBe("office_chat");
     expect(await list(g, box)).toEqual([{ to: who.user, ends: next.wa.slice(-4), kept: true, since: T0 }]);
+  });
+
+  it("a keep made under the number stays with who had it when they first wrote, also when the number is somebody else's later", async () => {
+    const { g, box } = await newLine();
+    const who = person();
+    await chat(g, box, { to: who.wa, whose: "office", keep: true });
+    await door(g, box, { state: "open" });
+    g.clock.now += 1;
+    await g.sayAs(who, "hello");
+    g.clock.now += 1;
+    const heir = { wa: who.wa, user: bsuid() };
+    for (const p of [heir, { user: who.user }]) await g.sayAs(p, "hello");
+    expect([await answered(g, box, heir), await answered(g, box, who)]).toEqual(["sent", "office_chat"]);
+  });
+
+  it("a keep under the new number, made before Meta told of the change, ends by the person's id", async () => {
+    const { g, box, who } = await talking();
+    const next = person();
+    await chat(g, box, { to: next.wa, whose: "office", keep: true });
+    await changesNumber(g, who, next);
+    expect(await answered(g, box, who)).toBe("office_chat");
+    g.clock.now += 1;
+    await chat(g, box, { to: who.user, whose: "assistant" });
+    expect([await answered(g, box, who), await list(g, box), await marks("kept")]).toEqual(["sent", [], 0]);
+  });
+
+  it("a keep holds that Meta shows to be theirs only after the quiet days brought the chat back", async () => {
+    const { g, box } = await newLine();
+    const who = person();
+    await chat(g, box, { to: who.wa, whose: "office", keep: true });
+    await door(g, box, { state: "open", quiet_days: 3 });
+    await officeTypes(g, { user: who.user });
+    g.clock.now += 4 * DAY;
+    await g.sayAs({ user: who.user }, "hello");
+    g.clock.now += 1;
+    await g.sayAs(who, "hello?");
+    expect(await answered(g, box, who)).toBe("office_chat");
+    await g.gateway.maintain();
+    expect(await list(g, box)).toEqual([{ to: who.user, ends: who.wa.slice(-4), kept: true, since: T0 }]);
+  });
+
+  it("the number of somebody given back is forgotten after 8 days as before", async () => {
+    const { g, box } = await newLine();
+    const who = person();
+    await officeTypes(g, who);
+    g.clock.now += 1;
+    await chat(g, box, { to: who.user, whose: "assistant" });
+    g.clock.now += 9 * DAY;
+    await g.gateway.maintain();
+    expect((await db.prepare("SELECT * FROM marks").all()).results).toEqual([]);
   });
 
   it("the office's line to somebody not taken yet holds when they change the number before they write", async () => {

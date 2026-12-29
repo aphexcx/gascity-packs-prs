@@ -78,7 +78,7 @@ export function officeLines(db: D1Database, { markChat, bringMarks, markOf, pers
     /** Two columns for the box, which gets no word of the office's: how many lines they typed to `row` in the last 24 hours, and when the chat last became theirs. */
     officeSeen: (row: string, now: string) =>
       `(SELECT COUNT(*) FROM chats c WHERE ${markOf(row)} AND c.wamid <> '' AND c.since > ${now} - ${DAY} AND ${counts(row, now)}) AS office_lines,
-       (SELECT MAX(c.since) FROM chats c WHERE ${markOf(row)} AND c.whose = 'office' AND ${counts(row, now)}) AS office_last`,
+       (SELECT MAX(c.since) FROM chats c WHERE ${markOf(row)} AND c.whose IN ('office', 'kept') AND ${counts(row, now)}) AS office_last`,
 
     /** What Meta sends only for a number that lives in the app too. */
     appFields: ["smb_message_echoes", "smb_app_state_sync", "history"] as const,
@@ -106,13 +106,14 @@ export function officeLines(db: D1Database, { markChat, bringMarks, markOf, pers
      * A client's own line of the hour `at`, the door open or shut. When neither side had written for
      * the owner's quiet days before it, the chat is the assistant's again from the end of those days
      * on (not from this line on: a line of the office's that led to it may be reported after it). A
-     * chat the owner keeps stays. Then the hour is noted, and the count of the days starts anew.
+     * chat the owner keeps stays, also when the keep is known only later: the return is a kind of its
+     * own, 'quiet', and no word of the owner's. Then the hour is noted, and the count starts anew.
      */
     clientWrote: (user: string, at: number, now: number) => [
       db
         .prepare(
           `INSERT INTO chats (id, whose, since)
-           SELECT t.conversation_id, 'assistant', t.newest + t.quiet
+           SELECT t.conversation_id, 'quiet', t.newest + t.quiet
            FROM (SELECT p.conversation_id, p.user_id, d.quiet_days * ${DAY} AS quiet,
                    (SELECT MAX(c.since) FROM chats c WHERE ${markOf("p")} AND c.whose IN ('office', 'client')) AS newest
                  FROM ${person("?1")} p JOIN door d) t
@@ -129,8 +130,9 @@ export function officeLines(db: D1Database, { markChat, bringMarks, markOf, pers
     /** Meta refused a send that is not over yet: nothing of ours went out, so what was reported to this person until now was typed. */
     nothingSent: (conversation: string) => db.prepare("UPDATE chats SET heard = 0 WHERE id = ?1 AND wamid <> ''").bind(conversation),
 
-    /** Behind the daily cleaning of `marks`: the number of somebody the office or the owner has a mark on stays, so that the owner can name them by it. */
-    andNotMarked: " AND NOT EXISTS (SELECT 1 FROM chats c WHERE c.id = marks.user_id AND c.whose IN ('office', 'kept'))",
+    /** Behind the daily cleaning of `marks`: the number of somebody whose chat is the office's, and was not given back since, stays, so that the owner can name them by it. */
+    andNotMarked: ` AND NOT EXISTS (SELECT 1 FROM chats c WHERE c.id = marks.user_id AND c.whose IN ('office', 'kept')
+               AND NOT EXISTS (SELECT 1 FROM chats a WHERE a.id = c.id AND a.whose = 'assistant' AND a.since > c.since))`,
 
     /** The daily cleaning: a typed line we heard of a day ago is the office's for good. Its hour stays, and Meta's id of it goes, for it has the person's number in it. */
     clean: (now: number) => [

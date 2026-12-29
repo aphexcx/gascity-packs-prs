@@ -43,7 +43,7 @@ import {
   sha256Hex,
   verifySignature,
 } from "./meta.js";
-import { clientsMode, doorChange, isLine, type Refusal } from "./clients.js";
+import { clientsMode, doorChange, isLine, isWithheld, type Refusal } from "./clients.js";
 import { movesWindow, windowClosesAt, windowOpen } from "./window.js";
 import { isMediaKind, upload, validFilename } from "./uploads.js";
 
@@ -861,7 +861,11 @@ export function createGateway(deps: Deps) {
         push(db.prepare(REKEY).bind(user));
         plan.replies.push({ kind: "code", id: user, wamid: m.wamid, attempt, bind });
       }
-      if (clients && isLine(m.type)) {
+      // Stored under a key of its own (deliveries.status): Meta does not say whether the full message
+      // follows under the same wamid, and it must not be taken for a second copy of the notice.
+      const withheld = clients !== null && isWithheld(m.raw);
+      const line = isLine(m.type) || (!owned && withheld);
+      if (clients && line) {
         // A person's line. A stranger's makes them known to the one box when the door takes it, and
         // every statement below then treats them as it does an owner; a link already waiting from
         // their id is reached now, as after a code's bind.
@@ -873,7 +877,7 @@ export function createGateway(deps: Deps) {
       }
       if (clients && user !== null && !m.change) {
         for (const s of clients.bringMarks(user)) push(s);
-        if (isLine(m.type)) for (const s of clients.clientWrote(user, at, now)) push(s);
+        if (line) for (const s of clients.clientWrote(user, at, now)) push(s);
       }
       // The message itself, routed to the binding answering to its user id when Meta stamped it,
       // as the tables stand inside this transaction (point 1). After a bind by this very text its
@@ -885,7 +889,7 @@ export function createGateway(deps: Deps) {
           .prepare(
             `INSERT OR IGNORE INTO deliveries
                (city_id, received_at, kind, wamid, status, wa_id, user_id, username, conversation_id, profile_name, body, sent_at)
-             SELECT p.city_id, ?1, 'message', ?2, '', COALESCE(?3, ${shownNumber("p")}), COALESCE(?4, p.user_id), ?5, p.conversation_id, ?6, ?7, ?9
+             SELECT p.city_id, ?1, 'message', ?2, '${withheld ? "withheld" : ""}', COALESCE(?3, ${shownNumber("p")}), COALESCE(?4, p.user_id), ?5, p.conversation_id, ?6, ?7, ?9
              FROM phones p WHERE p.conversation_id = ${route("?4", "?8")}${onlyTaken("?8")}`,
           )
           .bind(now, m.wamid, wa, user, m.username, m.profileName, body, stamp, m.timestamp),
