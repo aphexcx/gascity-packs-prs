@@ -50,7 +50,8 @@ def in_front(text):
             ours = branches[-1] == front.name
         elif ours:
             own.append(line)
-    if front.name not in branches:
+    handle = re.search(r"Focused Window:\n[^\n]*\n[- ]+\n[^\n]* (\d+) *\n", head).group(1)
+    if front.name not in branches or re.search(r"\bhandle %s\b" % handle, notes):  # the notes name the windows that did not answer
         raise NotCounted("the window in front did not answer the program on the PC. That is no empty window: try again.")
     if (branches + behind).count(front.name) > 1:
         raise NotCounted("two windows have the same title, and nobody can say which one the elements belong to. Close one of them.")
@@ -70,10 +71,11 @@ def answer(elements, cut, words):
     stands = [[e for e in shown if e.value == w] for w in words]
     if all(stands) and any(not e.cursor for found in stands for e in found):
         return "every-field"
-    seen = {e.name for e in elements if e.kind == "word"}  # the words of a text field, all that is left of one without a name
-    elsewhere = any(not found and (any(e.value == w for e in elements) or seen.issuperset(w.split())) for w, found in zip(words, stands))
+    # A text without a field of its own comes in other pieces than a person sees: a whole line, or cut at each hyphen. So letters and digits are compared.
+    seen = {t for e in elements for s in (e.name, e.value or "") for t in [s] + re.findall(r"\w+", s)}
+    elsewhere = any(not found and seen.issuperset(re.findall(r"\w+", w) or [w]) for w, found in zip(words, stands))
     if cut or elsewhere or any(e.kind == OTHER and e.value for e in elements):
-        return "unclear"  # a field was not looked at, Windows gives the word in another way, or a kind has another name here
+        return "unclear"  # a field was not looked at, the word is there in another way, or a kind has another name here
     if not shown:
         return "none"
     return "cursor-only" if any(stands) and not all(stands) and all(e.cursor for e in shown) else "unclear"

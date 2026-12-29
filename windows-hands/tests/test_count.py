@@ -69,12 +69,12 @@ class TheStandIn(unittest.TestCase):
             has("menu bar", "Application", inside=[has("menu item", n) for n in ("File", "Edit", "Format", "View", "Help")])])
 
     def test_the_stand_in_moves_up_what_a_nameless_thing_holds_and_leaves_out_what_holds_nothing(self):
-        """By the source, tree/service.py and tree/views.py: no recorded answer shows it."""
+        """By the source, tree/service.py and tree/views.py. The order is that of the tree items and the tree in look_save_window."""
         pc = test_tool.FakePC()
         self.addCleanup(pc.close)
-        pc.form = [has("pane", "", inside=[has("edit", "Phone")]), has("pane", "Empty"), has("list", "Rows", inside=[has("list item", "One")])]
-        self.assertEqual(self.lines(pc.look(False)["content"][0]["text"])[1:], ['│   ├── [#N] (X,Y) edit "Phone"  [action: fill]', '│   ├── [#N] (X,Y) list "Rows"  [action: click]',
-                                                                          '│   └── [#N] (X,Y) list item "One"  [action: click]'])
+        pc.form = [has("pane", "", inside=[has("edit", "Phone")]), has("pane", "Empty"), has("tree", "Rows", "", "v:0.0%", inside=[has("tree item", "One")])]
+        self.assertEqual(self.lines(pc.look(False)["content"][0]["text"])[1:], ['│   ├── [#N] (X,Y) edit "Phone"  [action: fill]', '│   ├── [#N] (X,Y) tree item "One"  [action: click]',
+                                                                          '│   └── [#N] (X,Y) tree "Rows"  [action: click]  [v:0.0%]'])
 
     def test_the_stand_in_answers_without_a_picture_in_the_real_form(self):
         pc = test_tool.FakePC()
@@ -191,22 +191,28 @@ class TheAnswer(Case):
     def test_cursor_only(self):
         form = [has("edit", "Last name", "Zebra", "focused"), has("edit", "First name")]
         self.assertEqual(self.answer("Zebra", "Quince", form=form), "cursor-only")
-        self.assertEqual(self.answer("Zebra", "Quince", form=form + [has("text", "Quince")]), "cursor-only")  # a label is no field
+        self.assertEqual(self.answer("Zebra", "Quince Jam", form=form + [has("button", "Jam")]), "cursor-only")  # a part of it is not it
 
     def test_one_word_says_nothing_about_the_other_fields(self):
         """The reader's own steps: they may really be empty."""
         self.assertEqual(self.answer("Zebra", form=[has("edit", "Last name", "Zebra", "focused"), has("edit", "First name")]), "unclear")
 
     def test_a_word_that_windows_gives_in_another_way_is_not_hidden(self):
-        """The reader's own steps: a field without a name, one of several lines, a list to choose from, a kind with another name."""
+        """The reader's own steps: a field without a name, one of several lines, a list to choose from, a kind with another name, a cell whose name is its text.
+        And the words of a text come in other pieces than a person sees: a whole line from a console, "visible", "-", "word" from a web page."""
         zebra = has("edit", "Last name", "Zebra", "focused")
         for other in (has("edit", "", "Quince Jam"), has("document", "First name", "Quince Jam"), has("combo box", "First name", "Quince Jam"),
-                      has("Bearbeiten", "Born", "01.02.1980")):
+                      has("Bearbeiten", "Born", "01.02.1980"), has("data item", "Quince Jam"), has("text", "Name: Quince Jam"),
+                      has("edit", "", "x", words=["Quince Jam"]), has("edit", "", "x", words=["Jam,", "Quince"])):
             self.assertEqual(self.answer("Zebra", "Quince Jam", form=[zebra, other]), "unclear", other)  # and not cursor-only
             self.assertEqual(self.answer("Quince Jam", form=[other]), "unclear", other)  # and not none
+        self.assertEqual(self.answer("Smith-Jones", form=[has("edit", "", "x", words=["Jones", "-", "Smith"])]), "unclear")
+        self.assertEqual(self.answer("***", form=[has("edit", "", "***")]), "unclear")
+        for word in ("***", "Quince"):  # one without letters, and one that only looks like what is there
+            self.assertEqual(self.answer(word, form=[has("edit", "", "Quinces +++")]), "none", word)
 
     def test_none(self):
-        for form in ([has("edit", "Last name", "", "focused"), has("text", "Zebra")], [has("edit", "PIN", "", "password")], []):
+        for form in ([has("edit", "Last name", "", "focused"), has("text", "Last name")], [has("edit", "PIN", "", "password")], []):
             self.assertEqual(self.answer("Zebra", form=form), "none", form)
 
     def test_not_asked(self):
@@ -248,6 +254,23 @@ class ALookThatIsNotWhole(Case):
         code, said = self.count("--field", "Zebra", form=FORM)
         self.assertEqual(code, tool.FAILED, said)
         self.assertIn("did not answer", said)
+
+    def test_a_window_that_is_gone_from_the_tree_is_no_empty_window(self):
+        """One that closes while the program looks is left out without a word about it."""
+        self.pc.in_time = False
+        self.pc.recorded = self.pc.look(True)["content"][0]["text"].partition("\n\n... [incomplete")[0]
+        self.assertNotIn("handle", self.pc.recorded)
+        self.assertEqual(self.count("--field", "Zebra")[0], tool.FAILED)
+
+    def test_an_empty_window_of_its_title_does_not_answer_for_the_one_in_front(self):
+        """By the source, desktop/service.py: the program also walks windows that it does not list as opened. It names the handle that did not answer."""
+        self.pc.in_time = False
+        busy = self.pc.look(True)["content"][0]["text"]
+        self.pc.recorded = busy.replace("├── window", '├── window "%s"\n├── window' % self.pc.front, 1)
+        code, said = self.count("--field", "Zebra")
+        self.assertEqual(code, tool.FAILED, said)
+        self.pc.recorded = self.pc.recorded.replace("(handle 70000)", "(handle 170000)")  # another window did not answer
+        self.assertEqual(self.count("--field", "Zebra")[0], 0)
 
     def test_two_windows_of_the_same_title(self):
         self.pc.behind = self.pc.front
@@ -318,6 +341,12 @@ class NoWordOfTheScreen(Case):
         self.assertEqual((code, self.pc.calls), (tool.STOPPED, []))
         self.assertNotIn(self.MARK, said)
         self.assertIn("gc windows-hands state", said)
+
+    def test_a_word_that_older_pythons_take_for_the_end_of_the_options(self):
+        """There --field=-- comes out as an empty list."""
+        self.ready()
+        code, said = self.count("--field=--", form=FORM)
+        self.assertIn(code, (0, "refused"), said)
 
     def test_a_command_line_that_is_wrong_is_not_repeated(self):
         """The word of a field stands on the screen too."""

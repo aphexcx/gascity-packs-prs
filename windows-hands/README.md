@@ -89,15 +89,15 @@ It asks for no picture, presses nothing, and stops where `look` stops: a person 
 What it cannot tell:
 
 1. Whose record is open. With `--field` it says whether a word stands there, and for the name of a real person that is an answer about them. Only words of a made-up record, typed by a person.
-2. That a program has no text to give, when it says `none`. The program on the PC leaves out a field without a name, a field that is switched off and one that is out of sight. Of a field without a name only its words are there, as elements of the kind `word`, and on a web page nothing. That is also why nearly every element that it counts has a name. An area that scrolls gets one from the program when it has none.
+2. That a program has no text to give, when it says `none` or `cursor-only`. The program on the PC leaves out a field without a name, a field that is switched off and one that is out of sight. Of a field without a name only its words are there, as elements of the kind `word`, and on a web page nothing. That is also why nearly every element that it counts has a name. An area that scrolls gets one from the program when it has none. And a value is passed on only for text fields, lists to choose from, pictures and sliders, not for the cells of most tables.
 3. A field that is empty from one that could not be read. Both show no value. The password box of our test page showed none either, but the program on the PC does not hold one back.
 4. Whether typing works there, or what a program shows a moment later. It is one look.
-5. A value that the program writes its own way, like a date. Only a whole value counts, letter by letter. For an edit field the last word is then `unclear`, and the numbers say more. For a list to choose from it can be `none` or `cursor-only`, although the list shows its value.
-6. A field of the form from any other edit field in that window. The cells of a list and the address bar of a browser are edit fields too. So `every-field` can come from a list that shows the record, and with an address bar in the window `--form-empty` is never 0 and `none` never comes.
+5. A value that the program writes its own way, like a date. Only a whole value counts, letter by letter. For an edit field the last word is then `unclear`, and the numbers say more. For a list to choose from or a text of several lines it can be `none` or `cursor-only`, although the value is there.
+6. A field of the form from any other edit field in that window. The cells of a list and the address bar of a browser are edit fields too. So `every-field` can come from a list that shows the record, and with an address bar in the window `--form-empty` is never 0, and `none` and `cursor-only` never come.
 7. What lies beyond the first 500 elements. There the program on the PC stops, and the line says `look: cut-off`. The numbers can then be too small. In a program's window mostly the top is missing, on a web page the end.
 8. The kinds of a Windows in another language. They count as `other`, and so does every kind that is not on the list in `count.py`. Edit fields are then not known as such: `--form-empty` says 0, and that means nothing.
 
-It has been tried on recorded answers of the real program, not on a PC yet. Windows' question for more rights is the one stop that no recorded answer without a picture shows. By the program's code it says then that it cannot work, and it is asked right before the look and right behind it.
+It has been tried on recorded answers of the real program, not on a PC yet. Of the stops, only the sign-in screen is recorded without a picture. That a count stops for a person, a locked screen or Windows' question for more rights rests on the program's code. It is asked whether it can work right before the look and right behind it.
 
 ## Tests
 

@@ -359,7 +359,7 @@ class Unseen:
 def count(folder, a):
     """One look, and one line of numbers. Nothing of the screen may stand in what this says or writes down, so it passes on no words but fixed ones:
     not those of a stop from before, nor those in which the program refuses. That is why its line does not leave through eyes.py."""
-    words = [w.strip() for w in a.field]
+    words = [w.strip() if isinstance(w, str) else "" for w in a.field]  # Python 3.9 makes an empty list of the word --
     if any(not w or CONTROL.search(w) for w in words) or len(set(words)) < len(words):
         raise SystemExit("REFUSED, nothing was done: one line of text behind each --field, not an empty one and none twice.")
     s = settings(folder)

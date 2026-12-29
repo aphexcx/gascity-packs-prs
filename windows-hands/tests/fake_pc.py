@@ -68,7 +68,7 @@ def rows(things):
     whatever Windows gives, nothing in the recorded page."""
     out = []
     for t in things:
-        out += [('[#0] (5,5) word "%s"  [action: click]' % word, ()) for word in t["words"]]
+        words = [('[#0] (5,5) word "%s"  [action: click]' % word, ()) for word in t["words"]]
         first = [m for m in t["marks"] if m in ("focused", "password")]
         value = ['value:"%s"' % t["value"].strip()] if t["value"].strip() else []
         marks = first + value + [m for m in t["marks"] if m not in first]
@@ -76,10 +76,10 @@ def rows(things):
         if t["kind"] not in NO_PLACE:
             line = "[#0] (5,5) %s  [action: %s]%s" % (line, ACTIONS.get(t["kind"], "click"), "".join("  [%s]" % m for m in marks))
         inside, holds = rows(t["inside"]), t["kind"] in NO_PLACE and t["kind"] != "text"
-        if t["name"].strip() and (inside or not holds):
-            out.append((line, inside if holds else ()))
-            inside = [] if holds else inside
-        out += inside
+        if holds and t["name"].strip():
+            out += [(line, inside)] if inside else []
+        else:  # what it holds and its words stand before it
+            out += inside + words + ([(line, ())] if t["name"].strip() else [])
     return out
 
 
