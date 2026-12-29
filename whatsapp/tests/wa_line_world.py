@@ -143,6 +143,7 @@ class World:
         self.calls = []      # (method, host, path)
         self.faults = {}     # "METHOD path-regexp" -> (status, body) or a function
         self.last_page = 100
+        self.old_answers = 0   # how often a gateway still answers as its old version after a deploy
         self.lock = threading.RLock()
         self.log = self.home / "tools.jsonl"
         self.server = ThreadingHTTPServer(("127.0.0.1", 0), self._handler())
@@ -264,6 +265,8 @@ class World:
         gateway = old or {"secrets": {}, "door": {"state": "closed", "why": "never_opened", "changed_at": 1}, "key": "none",
                           "waba_id": None, "joined_at": None, "overrides": "none", "subscribed": False, "tickets": 0}
         self.gateways[name] = {**gateway, "config": config}
+        if old:
+            self.gateways[name].update(before=old["config"]["vars"]["LINE_COMMIT"], lag=self.old_answers)
         for route in config["routes"]:
             if route["custom_domain"]:
                 self.addresses.setdefault(route["pattern"], f"{len(self.calls):032x}")
@@ -281,7 +284,7 @@ class World:
         if path.startswith("/workers/domains/") and method == "DELETE":
             for host in [h for h, number in self.addresses.items() if number == path.rsplit("/", 1)[1]]:
                 del self.addresses[host]
-            return ok(None)
+            return 204, ""
         if re.fullmatch(r"/workers/scripts/[^/]+/schedules", path) and method == "GET":
             return ok({"schedules": [{"cron": "17 4 * * *"}]})
         if path == "/workers/scripts" and method == "GET":
@@ -304,6 +307,8 @@ class World:
                 store.executescript(body["sql"])
                 return ok([{"results": [], "success": True}])
             asked = store.execute(body["sql"])
+            if not asked.description:
+                return ok([{"results": [], "success": True}])
             return ok([{"results": [dict(zip([c[0] for c in asked.description], row)) for row in asked], "success": True}])
         if path.startswith("/d1/database/") and method == "DELETE":
             for name in [n for n, uuid in self.stores.items() if uuid == path.rsplit("/", 1)[1]]:
@@ -361,7 +366,12 @@ class World:
             return 200, {"city_id": "c", "credential": "a-made-up-box-key"}
         if not secrets.get("ADMIN_TOKEN") or bearer != secrets["ADMIN_TOKEN"]:
             return 401, {"error": "unauthorized"}
-        view = lambda: (200, {"door": dict(door), "health": gateway.get("health"), "no_training": gateway.get("no_training"), **{k: gateway[k] for k in ("key", "waba_id", "joined_at", "overrides", "subscribed")}})
+        if path == "/v1/admin/line" and gateway.get("lag", 0) > 0:
+            gateway["lag"] -= 1
+            speaks = gateway["before"]
+        else:
+            speaks = gateway["config"]["vars"]["LINE_COMMIT"]
+        view = lambda: (200, {"commit": speaks, "door": dict(door), "health": gateway.get("health"), "no_training": gateway.get("no_training"), **{k: gateway[k] for k in ("key", "waba_id", "joined_at", "overrides", "subscribed")}})
         if path == "/v1/admin/enroll-codes":
             code = f"MADE-UPCD-{len(self.calls):04d}-0001"
             store.execute("INSERT INTO enroll_codes (code, city_name, created_at, expires_at) VALUES (?, ?, 1, 9e9)", (code, body["city_name"]))

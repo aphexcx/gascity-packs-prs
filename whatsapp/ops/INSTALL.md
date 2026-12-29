@@ -29,7 +29,10 @@ installed programs.
 3. **A folder in the vault** for the admin keys, in an environment that is synced
    to nowhere. The program does not make the folder. Whoever can read that
    folder can hold and let go every line's door, ask for a sign-up ticket and
-   start a leaving. No customer's key can be read with it.
+   start a leaving. They can also make a code that gives a box's key to a line,
+   and with such a key read the clients' messages that wait at the gateway and
+   send answers. The customer's own key from Meta cannot be read with it.
+4. **The box** has the pack `whatsapp-clients` before `enroll`.
 
 ## The two files
 
@@ -101,6 +104,15 @@ says `0 on the list, 0 wrong`. That is one read at Cloudflare and one in the vau
 
 Each takes `--dry`. An act ends with 0 when all of it is done and read back.
 
+`enroll` sends the box a code through the box runner, which keeps the text of every
+command for good. So the code is cut to ten minutes before it leaves, and ended when
+the act is over, whatever came of it.
+
+`close --all` also reaches a line that the vault knows and the list does not.
+
+`roll` counts a line as well only when the new version itself answers. The list keeps
+the last version that was well, so a failed roll says the right way back.
+
 `remove` goes in this order, reads each step back, and can be run again after a
 stop: the door is held, the box's key ends, both addresses at Meta and our
 subscription are taken back, the customer's key is wiped, then the address, the
@@ -109,8 +121,11 @@ stays held, whatever fails after it. A line in the file remembers the name, the
 box, the days and what became of Meta's side; the contact and the account's id
 are gone.
 
-It stops once when the gateway can no longer open the customer's key, because after
-that nobody but the owner can take our app off his account. `--key-lost` goes on.
+It stops before the customer's key is wiped when Meta refuses to take our side back,
+gives no clear answer, or when the gateway can no longer open that key. Run again, it
+asks again. `--without-meta` goes on without: then our
+app may stay on the customer's account until the owner ends it himself, and the list
+keeps what was not taken back and why.
 
 What it cannot take away: Meta's own side, which the owner ends in the app
 (Settings, Account, Business Platform, Disconnect Account), and what the box
