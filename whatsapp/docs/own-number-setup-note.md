@@ -4,7 +4,8 @@ For the intake desk. An owner connects the business's WhatsApp number to their
 assistant in one sitting, by the sheet
 [`own-number-first-day.md`](own-number-first-day.md). This note is what must be
 true before that sitting. Send no sheet until this road has passed its trial on
-a number of our own: the last part of this page says what only the trial tells.
+a number of our own: the last part of this page says what only the trial tells. The
+commands named here come with the road; none of them is there before it.
 
 "The desk" is intake, who talks with the owner. "The build desk" sets up the
 line. Take the rows in order. A row that does not pass stops the ones after it.
@@ -29,8 +30,10 @@ line. Take the rows in order. A row that does not pass stops the ones after it.
 | 9 | The answers are ready. | The owner approved a folder of answers: hours, address, what is offered. What is not in it goes to the team. | The owner's assistant, with the owner |
 | 10 | Where the team hears of a chat that waits. | You wrote down which of the two it is: the team's WhatsApp group, with the assistant's own number in it, or the owner's own chat with the assistant. | The desk asks, the assistant sets it up |
 | 11 | The line's gateway stands. | It answers Meta's check of its address. | The build desk, by the installed command |
-| 12 | Only for a number that the assistant already answers through a linked browser: its lists come along. | Who said stop, whose chat is whose, and the owner's figures are copied to the new line. You told the owner two things. Their earlier yes carries over, so the assistant answers from the minute of the sign-up, and step 9 of the sheet is not for them. And Meta unlinks that browser at the sign-up; nobody links it to this number again. | The build desk copies, the desk tells the owner |
-| 13 | The sign-up link is made, last. | It is good for one sign-up. A try that Meta refuses does not use it up; a newer link ends it. The command makes none when the mark of row 1 is missing or older than a month. | The build desk makes it; the desk sends it with the sheet |
+| 12 | The line knows the owner. | `gc whatsapp door owner` has told it which chat is the owner's own with the assistant, and in which language to ask there. It can be changed only while the assistant is not answering clients. | The desk asks the owner, the assistant sets it |
+| 13 | Only for a number that the assistant already answers through a linked browser: its lists come along. | Who said stop, whose chat is whose, and the owner's figures are copied to the new line. The copy alone opens nothing, but the owner's earlier yes counts here too. So settle with the owner when the assistant begins: from the minute of the sign-up, and then step 9 of the sheet is not for them, or only at step 9. Meta unlinks that browser at the sign-up, and nobody links it to this number again. | The build desk copies, the desk settles it with the owner |
+| 14 | The assistant's machine is ready for the line. | `gc whatsapp status --line clients` there says that the route, the session, the gateway and the training mark are in order. The route must stand before the first client writes. | The build desk |
+| 15 | The sign-up link is made, last. | It is good for one sign-up. A try that Meta refuses does not use it up; a newer link ends it. The command makes none when the mark of row 1 is missing or older than a month. | The build desk makes it; the desk sends it with the sheet |
 
 ## On the day
 
@@ -47,9 +50,10 @@ line. Take the rows in order. A row that does not pass stops the ones after it.
 - When Meta's window refuses, write down its number and its sentence, stop, and
   send both to the build desk.
 - With the yes the assistant asks three things: which clients stay with the team
-  (**keep 1234**), at what hour the day's summary comes, and whether a chat of
-  the team's returns to the assistant after some quiet days. That last one is
-  off until the owner wants it.
+  (**keep 1234**; for somebody who has not written yet, the whole number with its
+  country code), at what hour the day's summary comes, and whether a chat of the
+  team's returns to the assistant after some quiet days. That last one is off
+  until the owner wants it.
 - Never take a password, a code of WhatsApp's or a card number, by message or
   in a picture. What Meta's window gives at the end goes straight to the line's
   gateway, which trades it for the line's key. Nobody at a desk sees either.
