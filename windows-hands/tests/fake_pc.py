@@ -64,18 +64,22 @@ def has(kind, name="", value="", *marks, words=None, inside=()):
 
 def rows(things):
     """What Windows-MCP 0.9.1 makes of them (tests/recorded, and its tree/service.py and tree/views.py): a thing without a name has no line of its own, only
-    its words do; an empty value is not shown, and none of a password box."""
+    its words and what it holds do; what only holds others is left out when it holds nothing; an empty value is not shown. The value of a password box is
+    whatever Windows gives, nothing in the recorded page."""
     out = []
     for t in things:
         out += [('[#0] (5,5) word "%s"  [action: click]' % word, ()) for word in t["words"]]
         first = [m for m in t["marks"] if m in ("focused", "password")]
-        value = ['value:"%s"' % t["value"].strip()] if t["value"].strip() and "password" not in first else []
+        value = ['value:"%s"' % t["value"].strip()] if t["value"].strip() else []
         marks = first + value + [m for m in t["marks"] if m not in first]
         line = '%s "%s"' % (t["kind"], t["name"].strip())
         if t["kind"] not in NO_PLACE:
             line = "[#0] (5,5) %s  [action: %s]%s" % (line, ACTIONS.get(t["kind"], "click"), "".join("  [%s]" % m for m in marks))
-        if t["name"].strip():
-            out.append((line, rows(t["inside"])))
+        inside, holds = rows(t["inside"]), t["kind"] in NO_PLACE and t["kind"] != "text"
+        if t["name"].strip() and (inside or not holds):
+            out.append((line, inside if holds else ()))
+            inside = [] if holds else inside
+        out += inside
     return out
 
 
@@ -94,6 +98,7 @@ class FakePC:
         self.behind, self.can_be_seen, self.looks_at_the_line = "Notepad", True, 0
         self.depth, self.form, self.limit, self.in_time = 1, None, 500, True  # form: what the window in front holds (has), in place of the words in seen
         self.recorded, self.reason = None, None  # an answer in place of every look; the program's own words for why it cannot work
+        self.behind_a_look = lambda: None  # what happens right after the program has looked
         self.fields = {(100, 100): "", (100, 200): "", (100, 300): ""}
         self.tools, self.policy, self.idle, self.enabled = list(SAFE), "strict", 30.0, True
         self.state, self.count, self.clipboard, self.can_copy = "ready", 1, "", True
@@ -156,9 +161,12 @@ class FakePC:
         if self.recorded:
             return self.say(self.recorded)
         these = rows(self.form) if self.form is not None else [('text "%s"' % self.seen, ())]
+        cut = self.in_time and len(these) >= self.limit
         kept = these[-self.limit:]  # the program walks from the last to the first, and stops
         text = LOOK % {**vars(self), "branch": '├── window "%s"\n%s' % (self.front, "".join(draw(kept))) if self.in_time else ""}
-        text = text.replace("Coordinate Scale: None\n", "").rstrip("\n") + (CUT % self.limit if len(these) >= self.limit else "") + ("" if self.in_time else LEFT_OUT % self.front)
+        if cut:  # it comes to no other window then
+            text = text.partition("├── window")[0] + '└── window "%s"\n%s' % (self.front, "".join(draw(kept, "    ")))
+        text = text.replace("Coordinate Scale: None\n", "").rstrip("\n") + (CUT % self.limit if cut else "") + ("" if self.in_time else LEFT_OUT % self.front)
         if picture:
             return self.say(text, picture=PICTURE)
         return self.say(json.dumps(["\n" + "\n".join(line for line in text.split("\n") if not line.startswith("Coordinate Scale: "))]))
@@ -183,7 +191,9 @@ class FakePC:
             return self.say("%s: %s: %s" % (tool, "USER_CONTROL" if self.state == "user" else "CONTROL_UNAVAILABLE", self.state), error=True)
         self.now("ai")
         if tool == "Snapshot":
-            return self.look(a.get("use_vision"))
+            said = self.look(a.get("use_vision"))
+            self.behind_a_look()
+            return said
         if tool == "Screenshot":
             if not self.can_be_seen:
                 return self.say("Error capturing screenshot: screen grab failed. Please try again.")

@@ -41,18 +41,18 @@ def in_front(text):
     front = careful.front_window(text)
     head, _, rest = text.partition("\nUI Tree:\ndesktop\n")
     tree, _, notes = rest.partition("\n\n")
-    titles = [t.strip() for t in re.findall(r"^(.*?) +\d+ +[A-Za-z]+ +\d+ +\d+ +\d+ *$", head.partition("Opened Windows:")[2], re.M)]
-    own, ours = [], False
+    behind = [t.strip() for t in re.findall(r"^(.*?) +\d+ +[A-Za-z]+ +\d+ +\d+ +\d+ *$", head.partition("Opened Windows:")[2], re.M)]
+    branches, own, ours = [], [], False
     for line in tree.split("\n"):  # and not splitlines(): a value can hold other line breaks, and they stay in it
         if line[:1] in ("├", "└"):  # a window of its own
             m = re.fullmatch(r'[├└]── window "(.*)"', line, re.S)
-            titles.append(m.group(1).strip() if m else None)
-            ours = titles[-1] == front.name
+            branches.append(m.group(1).strip() if m else None)
+            ours = branches[-1] == front.name
         elif ours:
             own.append(line)
-    if front.name not in titles:
+    if front.name not in branches:
         raise NotCounted("the window in front did not answer the program on the PC. That is no empty window: try again.")
-    if titles.count(front.name) > 1:
+    if (branches + behind).count(front.name) > 1:
         raise NotCounted("two windows have the same title, and nobody can say which one the elements belong to. Close one of them.")
     return [element(line) for line in own], any(note.startswith("... [truncated: ") for note in notes.split("\n"))
 
@@ -62,18 +62,21 @@ def by_kind(elements):
 
 
 def answer(elements, cut, words):
-    """What the words say about the fields of the kind edit. "unclear" is all that none of the other three is true of."""
+    """What the words say about the fields of the kind edit. "unclear" is all that none of the other three is surely true of: a false "none" would close a
+    road that is open."""
     if not words:
         return "not-asked"
     shown = [e for e in elements if e.kind == "edit" and e.value]
     stands = [[e for e in shown if e.value == w] for w in words]
     if all(stands) and any(not e.cursor for found in stands for e in found):
         return "every-field"
-    if cut or any(e.kind == OTHER and e.value in words for e in elements):
-        return "unclear"  # the field may be one that was not looked at, or one whose kind has another name here
+    seen = {e.name for e in elements if e.kind == "word"}  # the words of a text field, all that is left of one without a name
+    elsewhere = any(not found and (any(e.value == w for e in elements) or seen.issuperset(w.split())) for w, found in zip(words, stands))
+    if cut or elsewhere or any(e.kind == OTHER and e.value for e in elements):
+        return "unclear"  # a field was not looked at, Windows gives the word in another way, or a kind has another name here
     if not shown:
         return "none"
-    return "cursor-only" if any(stands) and all(e.cursor for e in shown) else "unclear"
+    return "cursor-only" if any(stands) and not all(stands) and all(e.cursor for e in shown) else "unclear"
 
 
 def line(text, words, form_empty):

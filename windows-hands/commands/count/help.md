@@ -8,9 +8,9 @@ Prints one line of numbers about the window in front, as far as Windows gives it
 The last word of the line:
 
 - `every-field`: each word stands as the value of an edit field, also of one without the cursor.
-- `cursor-only`: only the edit field with the cursor shows a value, one of the words.
-- `none`: no edit field shows a value.
-- `unclear`: none of these three is true, or the look was cut off before the end. Read the numbers.
+- `cursor-only`: the edit field with the cursor shows one of the words, no other edit field shows a value, and Windows gives another of the words nowhere as a value or a text. That needs two words.
+- `none`: no edit field shows a value, and Windows gives none of the words in another way.
+- `unclear`: none of these three is surely true, or the look was cut off before the end. Read the numbers.
 - `not-asked`: there was no `--field`.
 
 Never a word of a real person: whether it stands there is an answer about them, and the command cannot see whose record is open.

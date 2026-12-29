@@ -123,7 +123,7 @@ class Careful:
         self.stopped = None  # the same stop in memory, for a disk that does not take it
         self.last_file = stop_file + ".last"  # what the next caller has to know of the last one, see _last
         self.last = None  # the same in memory, only while the disk does not take it
-        self.names = True  # False: a stop's words, which are written down, hold no window's title and nothing the program says of itself
+        self.numbers_only = False  # True: the looks come without a picture, and a stop's words hold no window's title and nothing the program says of itself
         for name in (".turn", ".note"):
             with open(self.stop_file + name, "a"):
                 pass  # a folder that is not there is refused here, not at the first stop
@@ -215,7 +215,7 @@ class Careful:
             self._stop(("The PC was locked while I worked. " if tool else "The PC is locked. ") + done + UNLOCK)
         if seen.kind == "covered":
             title = front_window(seen.text).name or "it has no name"
-            self._stop("One window lies over the whole screen%s: the PC is probably locked. %s%s" % (" (%s)" % title if self.names else "", done, LOOK_AT_IT))
+            self._stop("One window lies over the whole screen%s: the PC is probably locked. %s%s" % ("" if self.numbers_only else " (%s)" % title, done, LOOK_AT_IT))
         if seen.kind == "blind" and "No active window found" in seen.text:
             self._stop("No window is in front: the PC is probably locked, waits for a sign-in, or somebody has clicked on the empty desktop. " + done + LOOK_AT_IT)
         if seen.kind == "blind" and "screen grab failed" not in text:
@@ -293,7 +293,7 @@ class Careful:
                         "Somebody seems to have been at the PC since my last step; or it was locked, a step of mine broke off, or the program there had a fault. ") + done + OFF)
         if state == "unavailable":
             self._look(tool)  # a lock that shows is said in better words
-            because = "It says: %s. " % why if why and self.names else "The PC is probably locked, or Windows is asking something. "
+            because = "It says: %s. " % why if why and not self.numbers_only else "The PC is probably locked, or Windows is asking something. "
             self._stop("The program on the PC cannot work now. " + because + done + LOOK_AT_IT)
         if state == "disabled":
             self._stop("The program on the PC is set not to watch for people, so I cannot work beside one. %sSomebody has to change that setting ([control] enabled) and say \"go on\"." % done)
@@ -322,7 +322,9 @@ class Careful:
             else:
                 self._who_has_it(ours=0)
             seen = self._look()
-            self._who_has_it()
+            state, _ = self._who_has_it()
+            if state == "unavailable" and self.numbers_only:  # with a picture the look itself would have failed
+                self._stop("The program on the PC cannot work now. The PC is probably locked, or Windows is asking something. Nothing was pressed or typed. " + LOOK_AT_IT)
             return seen
 
     def act(self, tool, args):

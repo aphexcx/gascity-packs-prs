@@ -17,7 +17,7 @@ FORM = [has("pane", "Details", inside=[has("button", "Save")]),
         has("edit", "Last name", "Zebra", "focused"),
         has("edit", "First name", "Quince"),
         has("edit", "Phone"),
-        has("edit", "PIN", "4711", "password"),
+        has("edit", "PIN", "", "password"),
         has("combo box", "State", "MA", "state:collapsed"),
         has("button", "Save")]
 
@@ -56,7 +56,7 @@ class TheStandIn(unittest.TestCase):
         self.stands_as("look_page_with_fields", "field test", [
             has("region", "field test", inside=[has("button", n) for n in ("Minimize", "Maximize", "Close")]),
             has("document", "field test", "file:///D:/example/field.html", "focused", words=()),
-            has("edit", "Name", "visible-word", words=()), has("edit", "Password", "made-up-word", "password"), has("text", "Name"), has("text", "Password")])
+            has("edit", "Name", "visible-word", words=()), has("edit", "Password", "", "password"), has("text", "Name"), has("text", "Password")])
 
     def test_the_stand_in_writes_a_text_field_as_the_real_program_did(self):
         text = ("<!doctype html><title>field test</title><p>our own test page</p><label>Name <input value=visible-word></label> "
@@ -67,6 +67,14 @@ class TheStandIn(unittest.TestCase):
             has("document", "Text Editor", text, "focused", words=seen), has("menu bar", "System", inside=[has("menu item", "System")]),
             *[has("button", n) for n in ("Minimize", "Maximize", "Close")],
             has("menu bar", "Application", inside=[has("menu item", n) for n in ("File", "Edit", "Format", "View", "Help")])])
+
+    def test_the_stand_in_moves_up_what_a_nameless_thing_holds_and_leaves_out_what_holds_nothing(self):
+        """By the source, tree/service.py and tree/views.py: no recorded answer shows it."""
+        pc = test_tool.FakePC()
+        self.addCleanup(pc.close)
+        pc.form = [has("pane", "", inside=[has("edit", "Phone")]), has("pane", "Empty"), has("list", "Rows", inside=[has("list item", "One")])]
+        self.assertEqual(self.lines(pc.look(False)["content"][0]["text"])[1:], ['│   ├── [#N] (X,Y) edit "Phone"  [action: fill]', '│   ├── [#N] (X,Y) list "Rows"  [action: click]',
+                                                                          '│   └── [#N] (X,Y) list item "One"  [action: click]'])
 
     def test_the_stand_in_answers_without_a_picture_in_the_real_form(self):
         pc = test_tool.FakePC()
@@ -97,7 +105,7 @@ class WhatRealAnswersCountTo(Case):
     def test_notepad(self):
         self.assertEqual(self.real("look_notepad_no_picture", "field", "--field", "own"),
                          "window in front: 26 elements; 26 with a name; 1 with a value; kinds: button 6, document 1, menu bar 2, menu item 6, scroll bar 1, word 10; "
-                         "22 names occur once; cursor: yes; look: whole; field 1: as a name 1 (word 1), as a value 0; none\n")
+                         "22 names occur once; cursor: yes; look: whole; field 1: as a name 1 (word 1), as a value 0; unclear\n")
 
     def test_a_window_to_save_a_file(self):
         """Names and values with quotes in them, a name that three kinds share, lines without a number."""
@@ -152,7 +160,7 @@ class WhatItSays(Case):
     def test_a_field_without_a_name_is_not_in_the_answer_and_its_words_are(self):
         said = self.count("--field", "Nettle", form=[has("edit", "", "Nettle"), has("button", "Save")])[1]
         self.assertIn("kinds: button 1, word 1; ", said)
-        self.assertIn("field 1: as a name 1 (word 1), as a value 0; none\n", said)
+        self.assertIn("field 1: as a name 1 (word 1), as a value 0; unclear\n", said)
 
     def test_a_kind_of_the_programs_own_is_not_said(self):
         """A program can call its fields what it likes, and Windows in another language has other words for them."""
@@ -183,10 +191,22 @@ class TheAnswer(Case):
     def test_cursor_only(self):
         form = [has("edit", "Last name", "Zebra", "focused"), has("edit", "First name")]
         self.assertEqual(self.answer("Zebra", "Quince", form=form), "cursor-only")
-        self.assertEqual(self.answer("Zebra", form=form), "cursor-only")
+        self.assertEqual(self.answer("Zebra", "Quince", form=form + [has("text", "Quince")]), "cursor-only")  # a label is no field
+
+    def test_one_word_says_nothing_about_the_other_fields(self):
+        """The reader's own steps: they may really be empty."""
+        self.assertEqual(self.answer("Zebra", form=[has("edit", "Last name", "Zebra", "focused"), has("edit", "First name")]), "unclear")
+
+    def test_a_word_that_windows_gives_in_another_way_is_not_hidden(self):
+        """The reader's own steps: a field without a name, one of several lines, a list to choose from, a kind with another name."""
+        zebra = has("edit", "Last name", "Zebra", "focused")
+        for other in (has("edit", "", "Quince Jam"), has("document", "First name", "Quince Jam"), has("combo box", "First name", "Quince Jam"),
+                      has("Bearbeiten", "Born", "01.02.1980")):
+            self.assertEqual(self.answer("Zebra", "Quince Jam", form=[zebra, other]), "unclear", other)  # and not cursor-only
+            self.assertEqual(self.answer("Quince Jam", form=[other]), "unclear", other)  # and not none
 
     def test_none(self):
-        for form in ([has("edit", "Last name", "", "focused"), has("text", "Zebra")], [has("document", "Text", "Zebra")], [has("edit", "PIN", "Zebra", "password")]):
+        for form in ([has("edit", "Last name", "", "focused"), has("text", "Zebra")], [has("edit", "PIN", "", "password")], []):
             self.assertEqual(self.answer("Zebra", form=form), "none", form)
 
     def test_not_asked(self):
@@ -221,6 +241,13 @@ class ALookThatIsNotWhole(Case):
         code, said = self.count(form=FORM)
         self.assertEqual(code, tool.FAILED)
         self.assertTrue(said.startswith("NOT COUNTED: "), said)
+
+    def test_a_window_behind_does_not_answer_for_the_one_in_front(self):
+        """The reader's own steps: the window in front is busy, and another one with its title is open."""
+        self.pc.in_time, self.pc.behind = False, self.pc.front
+        code, said = self.count("--field", "Zebra", form=FORM)
+        self.assertEqual(code, tool.FAILED, said)
+        self.assertIn("did not answer", said)
 
     def test_two_windows_of_the_same_title(self):
         self.pc.behind = self.pc.front
@@ -334,8 +361,17 @@ class TheStopRulesOfALook(Case):
     def test_no_window_in_front(self):
         self.both(lambda: setattr(self.pc, "recorded", recorded("look_signin_no_picture")), "No window is in front")
 
-    def test_a_screen_that_the_program_cannot_see(self):
-        self.both(lambda: setattr(self.pc, "recorded", recorded("look_blind_at_rights_question")), "Windows is asking something")
+    def test_a_look_that_failed(self):
+        self.both(lambda: setattr(self.pc, "recorded", '["Error capturing desktop state: it broke. Please try again."]'), "I cannot see the screen")
+
+    def test_a_question_for_more_rights_that_comes_with_the_look(self):
+        """With a picture the look itself fails then ("screen grab failed"). Without one it can succeed, so the program is asked once more behind it."""
+        self.ready()
+        self.pc.form, self.pc.behind_a_look = FORM, lambda: self.pc.now("unavailable")
+        code, said = self.count()
+        self.assertEqual(code, tool.STOPPED, said)
+        self.assertNotIn("elements", said)
+        self.assertIn("Windows is asking something", tool.stop_note(str(self.folder))[1])
 
     def test_a_window_over_everything_stops_too(self):
         self.pc.depth = 0

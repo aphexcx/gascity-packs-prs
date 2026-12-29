@@ -371,7 +371,7 @@ def count(folder, a):
             line, _ = connect(folder, s)
             eye = Unseen(line)
             c = caller(folder, eye)
-            c.names = False
+            c.numbers_only = True
             c.look()
             if not careful.front_window(eye.text).name.startswith(tuple(s["windows"])):
                 print("Another window than the agreed ones is in front, so nothing was counted.")
