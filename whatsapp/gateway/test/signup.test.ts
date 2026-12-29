@@ -6,7 +6,6 @@
 import { applyD1Migrations, env } from "cloudflare:test";
 import { beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import worker, { type Env } from "../src/index.js";
-import { NotSignedUp } from "../src/signup.js";
 import { bsuid, DAY, emptyLine, HOUR, LINE_CONFIG, phone, SECRETS, setup, T0, textAs, uniq } from "./harness.js";
 
 const db = env.CLIENTS_DB;
@@ -250,8 +249,8 @@ describe("the sign-up", () => {
     await emptyLine(db);
     await signedUp();
     expect((await row()).sealed).not.toBe(first);
-    expect((await g.gateway.line!.graph()).accessToken).toBe(KEY);
-    for (const wrapKey of ["B".repeat(43), ""]) await expect(line(db, { wrapKey }).g.gateway.line!.graph()).rejects.toThrow(NotSignedUp);
+    expect((await g.gateway.line!.graph())?.accessToken).toBe(KEY);
+    for (const wrapKey of ["B".repeat(43), ""]) expect(await line(db, { wrapKey }).g.gateway.line!.graph()).toBeNull();
   });
 
   it("leaves the ticket open when Meta does not take the code, and a good code then works", async () => {
@@ -540,7 +539,7 @@ describe("the line once it is signed up", () => {
     const ticket = await ticketOf(g);
     await post(g, ticket);
     expect(await facts()).toEqual({ key: "held", waba_id: WABA, joined_at: null, overrides: "none", subscribed: false });
-    await expect(g.gateway.line!.look()).rejects.toThrow(NotSignedUp);
+    expect(await g.gateway.line!.look()).toBeNull();
     await ask(g, ticket);
     expect(await facts()).toEqual({ key: "held", waba_id: WABA, joined_at: T0, overrides: "set", subscribed: true });
   });
@@ -725,7 +724,7 @@ describe("the way out", () => {
     await hold();
     expect((await leave(g, "overrides")).body.result).toBe("gone");
     await g.gateway.line!.settle();
-    await expect(g.gateway.line!.mend()).rejects.toThrow(NotSignedUp);
+    expect(await g.gateway.line!.mend()).toBe(false);
     expect(standing(meta)).toEqual({ subscribed: true, account: null, number: null });
   });
 

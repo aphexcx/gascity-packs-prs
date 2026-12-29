@@ -124,9 +124,6 @@ interface Found {
 /** What Meta says of this line: our app is on the account, and each address points here. */
 export type Look = Record<keyof Found, boolean>;
 
-/** There is no finished sign-up: nothing goes out, and there is nothing to look at. */
-export class NotSignedUp extends Error {}
-
 export function createSignup(deps: Deps) {
   const { db, config: cfg } = deps;
   const here = `${cfg.publicUrl}/meta/webhook`;
@@ -434,12 +431,14 @@ export function createSignup(deps: Deps) {
 
   // ---------------------------------------------------------------- For the rest of the gateway
 
-  /** The client and the account of a line whose sign-up is done, until the first step of the way out. */
-  async function joined(): Promise<{ g: GraphClient; waba: string }> {
+  /**
+   * The client and the account of a line whose sign-up is done, until the first step of the way out;
+   * null for any other, and when the key cannot be opened.
+   */
+  async function joined(): Promise<{ g: GraphClient; waba: string } | null> {
     const r = await read();
     const g = r.stage === "done" ? await withKey(r) : null;
-    if (!g || !r.waba_id) throw new NotSignedUp();
-    return { g, waba: r.waba_id };
+    return g && r.waba_id ? { g, waba: r.waba_id } : null;
   }
 
   return {
@@ -459,8 +458,11 @@ export function createSignup(deps: Deps) {
       }),
 
     settle,
-    /** The client every send goes out with. Throws NotSignedUp. */
-    graph: async (): Promise<GraphClient> => ({ ...(await joined()).g, timeoutMs: undefined }),
+    /** The client every send goes out with; null as joined() says. */
+    async graph(): Promise<GraphClient | null> {
+      const line = await joined();
+      return line && { ...line.g, timeoutMs: undefined };
+    },
     /** The number whose notices are taken: from the moment Meta said it is the customer's. */
     async numberId(): Promise<string | null> {
       const r = await read();
@@ -481,17 +483,18 @@ export function createSignup(deps: Deps) {
         subscribed: r.stage === "done" || r.stage === "overrides_gone" || Boolean(open.subscription),
       };
     },
-    /** Whether Meta sends this line's notices here now. Throws GraphError, and NotSignedUp. */
-    async look(): Promise<Look> {
-      const { g, waba } = await joined();
-      const { subscribed, account, number } = await lookAt(g, waba);
+    /** Whether Meta sends this line's notices here now; null as joined() says. Throws GraphError. */
+    async look(): Promise<Look | null> {
+      const line = await joined();
+      if (!line) return null;
+      const { subscribed, account, number } = await lookAt(line.g, line.waba);
       return { subscribed, account: account === "here", number: number === "here" };
     },
-    /** Puts back what is missing: true when all of it stands, false while another act runs. Throws GraphError, and NotSignedUp. */
+    /** Puts back what is missing: true when all of it stands; false as joined() says, or while another act runs. Throws GraphError. */
     async mend(): Promise<boolean> {
       const done = await alone(async () => {
-        const { g, waba } = await joined();
-        return put(g, waba);
+        const line = await joined();
+        return line ? put(line.g, line.waba) : false;
       });
       return done?.value ?? false;
     },
