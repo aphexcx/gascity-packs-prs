@@ -255,6 +255,7 @@ describe("a line that comes in", () => {
       expect(JSON.stringify((await db.prepare(`SELECT * FROM ${t}`).all()).results)).not.toContain(said);
     }
     expect(await count("phones") + await count("deliveries") + await count("media")).toBe(0);
+    expect(await g.stat("unrouted_messages")).toBe(0);
     expect(g.graph.calls).toEqual([]);
   });
 
@@ -607,16 +608,18 @@ describe("whose chat it is", () => {
     expect((await g.send(box, text(who.user))).status).toBe(200);
   });
 
-  it("stays the office's when the person changes the number", async () => {
-    const { g, box, who } = await talking();
-    await chat(g, box, { to: who.user, whose: "office" });
-    const next = person();
-    await g.webhook(changeAs("user_changed_number", { from: who.wa, previousUser: who.user, newUser: next.user, newWa: next.wa },
-      { wamid: `wamid.IN${uniq()}`, ts: g.clock.now }));
-    g.clock.now += 1;
-    await g.sayAs(next, "me again");
-    expect((await g.send(box, text(next.user))).body.error).toBe("office_chat");
-  });
+  it.each(["their user id", "their old number", "their new user id, before Meta told of the change"])(
+    "stays the office's when the person changes the number, marked under %s", async (under) => {
+      const { g, box, who } = await talking();
+      const next = person();
+      await chat(g, box, { to: under === "their user id" ? who.user : under === "their old number" ? who.wa : next.user, whose: "office" });
+      await g.webhook(changeAs("user_changed_number", { from: who.wa, previousUser: who.user, newUser: next.user, newWa: next.wa },
+        { wamid: "wamid.IN" + uniq(), ts: g.clock.now }));
+      g.clock.now += 1;
+      await g.sayAs(next, "me again");
+      expect(await count("phones")).toBe(1);
+      expect((await g.send(box, text(next.user))).body.error).toBe("office_chat");
+    });
 
   it.each([[{}], [{ whose: "office" }], [{ to: "abc", whose: "office" }], [{ to: "5511000000000" }], [{ to: "5511000000000", whose: "mine" }],
     [{ to: "5511000000000", whose: "assistant", since: T0 + 999 }], [{ to: "5511000000000", whose: "office", since: "now" }],
