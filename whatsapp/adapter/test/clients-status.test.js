@@ -128,7 +128,7 @@ test('on the whole line: who waits is counted and never named, and the office\'s
   assert.deepEqual([without.waiting, without.people], [null, 2]);
 });
 
-// Two processes on one folder: only where no lock can be had (lock.js).
+// gc runs two processes for some seconds when the pack moves to another commit.
 for (const [route, body] of [['GET /status'], ['GET /people'], ['POST /talk', { chat: 'p-1234' }]]) {
   test(`${route} writes nothing: whom another process has just written down stays`, async (t) => {
     const r = await clientsLine(t);
@@ -141,6 +141,25 @@ for (const [route, body] of [['GET /status'], ['GET /people'], ['POST /talk', { 
     assert.deepEqual(Object.keys(JSON.parse(r.file('people.json')).people), [ANA.id, BEN.id]);
   });
 }
+
+test('what a question taught is written down later, beside what another process has written meanwhile, and brings back nobody whom it forgot', async (t) => {
+  // The successor at its next turn, and the one before it when it stops.
+  for (const writes of [(line) => line.pass(), async (line) => line.people.keep()]) {
+    const r = await clientsLine(t);
+    r.says(ANA);
+    r.says(NIL);
+    await r.line.pass();
+    const other = r.open();
+    for (const { id } of [ANA, NIL]) r.refused.set(id, 'office_chat');
+    await r.ask('GET /status');
+    r.says(BEN);
+    await other.take();
+    other.people.forget([NIL.id]);
+    await writes(r.line);
+    r.restart();
+    assert.deepEqual(r.line.people.all().map(({ id, word }) => [id, word]), [[ANA.id, 'office_chat'], [BEN.id, undefined]]);
+  }
+});
 
 test('who waited until the 24 hours were over is told of as missed, and a chat that the office took is not', async (t) => {
   const r = await clientsLine(t);
