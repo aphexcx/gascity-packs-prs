@@ -769,7 +769,8 @@ cannot be known.
 | `waiting` | a message cannot be written down on this box | somebody has waited longer than ten minutes, or waited until the 24 hours were over; the day's figure is spent; the session was not woken |
 
 A door that the owner closed is green: that is the owner's word. For a program,
-`gc whatsapp status --line clients --json` has the gateway's answer in `door`.
+`gc whatsapp status --line clients --json` has the gateway's answer in `door`. It prints
+only the fields that `commands/status.sh` names: a new one is added there.
 
 Set-up:
 
