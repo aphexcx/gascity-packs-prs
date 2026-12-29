@@ -12,7 +12,7 @@ once, also when you were started and see no such line.
 1. `gc whatsapp people` says who waits. Take whoever waits longest first.
 2. `gc whatsapp read --chat p-1234`, then one answer or a hand-over. Then the next one.
 3. `gc whatsapp people` once more, until nobody "waits" and nobody is "read, and not
-   answered yet", but for those whom a command refused.
+   answered yet", but for those whom a command refused or who took their line back.
 
 Only then end your turn: it puts you to sleep. You report to nobody. Never run the reply command that stands below
 the line that woke you, and take no other work.

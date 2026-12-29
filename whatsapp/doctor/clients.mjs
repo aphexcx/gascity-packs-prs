@@ -46,7 +46,7 @@ const ofTheCity = {
   // AI account does not train on what it reads is that of the owner's assistant.
   session({ NamedSessions, Agents, ExtMsg, Workspace, AgentDefaults, Providers, SessionSleep }) {
     const leaf = (name) => String(name).split('.').at(-1);
-    const sessionOf = (name) => NamedSessions?.find((s) => same(s.Name || s.Template, name) && !s.Dir);
+    const sessionOf = (name) => NamedSessions?.find((s) => same(leaf(s.Name || s.Template), leaf(name)) && !s.Dir);
     const agentOf = (template) => Agents?.find((a) => same(a.Name, leaf(template)) && !a.Dir);
     const session = sessionOf('clients');
     if (!session) return [2, 'there is no session clients in this city ([[named_session]]), so nobody answers'];
@@ -58,7 +58,7 @@ const ofTheCity = {
     if (sleep && sleep !== 'off') return [2, `clients sleeps by sleep_after_idle (${plain(sleep)}), and gc does not start it again for the next client: set it to "off" for this agent`];
     const wide = ExtMsg.DefaultRoutes?.find((r) => same(String(r.Provider).toLowerCase(), 'whatsapp') && same(r.AccountID, ''))?.Agent ?? 'mayor';
     const owners = agentOf(sessionOf(wide)?.Template ?? wide);
-    if (!owners) return [0, 'clients is there'];
+    if (!owners) return [1, `clients is there, and nobody can say whether it runs on the account of the owner's assistant: the city has no agent ${plain(wide)}`];
     const provider = (a) => a.Provider || AgentDefaults?.Provider || Workspace?.Provider || 'no provider';
     const upstream = (a) => a.Upstream || AgentDefaults?.Upstream;
     const account = (a) => plain(provider(a)) + (upstream(a) ? ` (${plain(upstream(a))})` : '');

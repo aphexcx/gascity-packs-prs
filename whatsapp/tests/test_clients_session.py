@@ -158,6 +158,11 @@ def test_the_doctor_says_when_the_session_runs_on_another_account(city, workspac
     assert got == code and words in said and len(said.splitlines()) == 1, said
 
 
+def test_an_assistant_that_is_not_there_is_not_called_the_same_account(city):
+    got, said = city.runs(config(Agents=[{'Name': 'clients', 'Dir': ''}])).doctor('session')
+    assert got == 1 and 'nobody can say' in said and 'no agent mayor' in said, said
+
+
 @pytest.mark.parametrize('own,policy,code', [
     ('', None, 0), ('', {'InteractiveFresh': ''}, 0), ('off', {'InteractiveFresh': '5m'}, 0), ('', {'InteractiveFresh': 'off'}, 0),
     ('2m', None, 2), ('', {'InteractiveFresh': '5m'}, 2)])
@@ -170,7 +175,8 @@ def test_the_doctor_says_when_gc_would_not_start_the_session_again(city, own, po
 @pytest.mark.parametrize('route,sessions', [
     ('front', []),
     ('gastown.front', []),
-    ('reception', [{'Name': 'reception', 'Template': 'gastown.front', 'Dir': ''}])])
+    ('reception', [{'Name': 'reception', 'Template': 'gastown.front', 'Dir': ''}]),
+    ('gastown.reception', [{'Name': 'reception', 'Template': 'front', 'Dir': ''}])])
 def test_the_owners_assistant_is_whom_the_wide_route_names(city, route, sessions):
     agents = [{'Name': 'mayor', 'Dir': ''}, {'Name': 'front', 'Dir': '', 'Provider': 'codex'}, {'Name': 'clients', 'Dir': ''}]
     routes = [dict(WIDE, Agent=route), {'Provider': 'whatsapp', 'AccountID': 'clients', 'Agent': 'clients'}]

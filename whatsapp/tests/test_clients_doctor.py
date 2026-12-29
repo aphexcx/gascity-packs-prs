@@ -143,7 +143,7 @@ CLIENTS = {'Name': 'clients', 'Dir': ''}
     ([{'Name': '', 'Template': 'clients', 'Dir': ''}], None, 2, 'no agent'),
     ([{'Name': '', 'Template': 'clients', 'Dir': ''}], [{'Name': 'clients', 'Dir': 'a-rig'}], 2, 'no agent'),
     ([{'Name': '', 'Template': 'clients', 'Dir': ''}], [dict(CLIENTS, Suspended=True)], 2, 'suspended'),
-    ([{'Name': 'clients', 'Template': 'whatsapp-clients.answerer', 'Dir': ''}], [{'Name': 'answerer', 'Dir': '', 'Suspended': False}], 0, 'is there'),
+    ([{'Name': 'clients', 'Template': 'whatsapp-clients.answerer', 'Dir': ''}], [{'Name': 'answerer', 'Dir': '', 'Suspended': False}, {'Name': 'mayor', 'Dir': ''}], 0, 'is there'),
 ])
 def test_session(city, sessions, agents, code, words):
     got, said = city.runs(config(NamedSessions=sessions, Agents=agents)).doctor('session')
