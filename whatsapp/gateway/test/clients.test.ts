@@ -98,7 +98,7 @@ describe("the switch", () => {
     expect((await g.call("POST", "/v1/invites", { token: city.token })).status).toBe(200);
   });
 
-  it.each(["client", "Clients", " clients", "owners", "on"])("LINE_MODE %j is no mode: 503 everywhere but /healthz, nothing stored", async (lineMode) => {
+  it.each(["client", "Clients", " clients", "owners", "on", false, 0, true, null] as string[])("LINE_MODE %j is no mode: 503 everywhere but /healthz, nothing stored", async (lineMode) => {
     const g = setup({ db, config: { lineMode } });
     const r = await g.sayAs(person(), "hello");
     expect([r.res.status, r.res.body]).toEqual([503, { error: "not_configured" }]);
@@ -116,6 +116,9 @@ describe("the switch", () => {
     expect((await ask("")).status).toBe(404);
     expect((await ask("clients")).status).toBe(401);
     expect((await ask("nonsense")).status).toBe(503);
+    // LINE_MODE = false or 0 without quotes in wrangler.toml reaches the Worker as that value.
+    expect((await ask(false as unknown as string)).status).toBe(503);
+    expect((await ask(0 as unknown as string)).status).toBe(503);
   });
 
   it("no invite codes, and the gateway writes no line of its own, the door shut or open", async () => {
@@ -839,6 +842,18 @@ describe("whose chat it is", () => {
     await g.sayAs(next, "me again");
     expect((await g.send(box, text(next.user))).body.error).toBe("office_chat");
   });
+
+  it.each([["553187654321", "5531987654321"], ["5531987654321", "553187654321"]])(
+    "stays the office's when the notice names no old user id and spells the old number the other way: %s, then %s", async (wa, spelled) => {
+      const { g, box } = await openLine();
+      const [who, next] = [{ wa, user: bsuid() }, person()];
+      await g.sayAs(who, "hello");
+      await chat(g, box, { to: who.user, whose: "office" });
+      await movesUnnamed(g, { ...who, wa: spelled }, next);
+      g.clock.now += 1;
+      await g.sayAs(next, "me again");
+      expect((await g.send(box, text(next.user))).body.error).toBe("office_chat");
+    });
 
   it("a late notice without the old user id takes no mark from the number's next holder", async () => {
     const { g, box, who } = await talking();
