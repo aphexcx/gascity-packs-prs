@@ -8,12 +8,14 @@ from __future__ import annotations
 
 import ast
 import re
+import tomllib
 from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 FRAGMENT = REPO_ROOT / "gascity" / "template-fragments" / "gc-role-worker.template.md"
 RECORDER = REPO_ROOT / "gascity" / "assets" / "scripts" / "worker_provenance.py"
 README = REPO_ROOT / "gascity" / "README.md"
+REVIEW_FORMULA = REPO_ROOT / "gascity" / "formulas" / "review.formula.toml"
 WAIT_SWEEP = REPO_ROOT / "gascity" / "assets" / "scripts" / "wait_sweep.py"
 
 
@@ -481,9 +483,72 @@ def holding_paragraph() -> str:
 
 
 def test_the_worker_is_never_told_to_keep_its_own_lease() -> None:
-    """gc renews a claim's lease while the holder's session lives (gf-lqydd). A loop
+    """gc renews the leases of live holders that are not stuck (gf-lqydd). A loop
     a worker starts outlives its session and makes a dead one look alive."""
     assert re.findall(r"(?i)heartbeat|\blease", fragment()) == []
+
+
+def still_yours_paragraph() -> str:
+    text = fragment()
+    assert text.count("STILL YOURS:") == 1
+    return flat(text.split("STILL YOURS:", 1)[1].split("\n\n", 1)[0])
+
+
+STILL_YOURS_STOP = ("When one does not, leave that write undone and stop by the reassignment rule "
+                    "of the bounded wait below.")
+
+
+def test_a_worker_looks_whose_the_bead_is_before_each_write_others_read() -> None:
+    """A refused renewal used to tell a worker that its claim had moved. Without it
+    the worker looks for itself, and the look renews nothing (gp-885hc)."""
+    rule = still_yours_paragraph()
+    order = [
+        "Right before each write that others read, look at it once more:",
+        "a report or another file outside your lane worktree",
+        "a comment or an update on this bead or another (its workflow root too)",
+        "a push, a pull request, a provenance record, a hand-back with its mail, a close.",
+        "The look only reads",
+        "The bead is yours while its status is `in_progress` and its assignee and `gc.session_id` "
+        "read as they did right after your claim.",
+        STILL_YOURS_STOP,
+        "A look that fails is not a yes: write nothing until one succeeds.",
+        "One look covers commands you run straight after one another",
+        "In long work look between its steps too, yourself: never start a loop or a background "
+        "job for it.",
+    ]
+    for row in order:
+        assert row in rule, row
+    assert [rule.index(row) for row in order] == sorted(rule.index(row) for row in order)
+    # The line it points to stands above it and prints all three.
+    look = ("`gc bd show ID --json | jq -r '.[0] | [.id, .status, .assignee, "
+            '.metadata["gc.session_id"]] | @tsv\'`')
+    text = flat(fragment())
+    assert text.count(look) == 1
+    assert text.index(look) < text.index("STILL YOURS:") < text.index("BOUNDED WAIT:")
+    # Close holds most of these writes, far below the rule, so it opens with it.
+    assert flat(close_section()).startswith(
+        "Every record, comment, update, mail and close in this section is a write that others "
+        "read: look first, by STILL YOURS in Claim.")
+
+
+def test_a_bead_with_no_push_and_no_pull_request_is_held_to_the_look_too() -> None:
+    """The review formula's report step: a second session that took the bead over
+    writes the same report, and nothing refuses the first one's copy."""
+    formula = tomllib.loads(REVIEW_FORMULA.read_text(encoding="utf-8"))
+    step = next(step for step in formula["steps"] if step["id"] == "write-report")
+    contract = (REVIEW_FORMULA.parent / step["description_file"]).read_text(encoding="utf-8")
+    assert not re.search(r"(?i)\bpush|pull request|\bPR\b", contract)
+    role = step["metadata"]["gc.run_target"].removeprefix("gc.")
+    prompt = REPO_ROOT / "gascity" / "roles" / "agents" / role / "prompt.template.md"
+    assert '{{ template "gc-role-worker" . }}' in prompt.read_text(encoding="utf-8")
+    rule = still_yours_paragraph()
+    for written, named in (
+        ("$GC_RIG_ROOT/{{report_path}}", "a report"),
+        ('gc bd update "<workflow-root-id>"', "an update on this bead or another (its workflow root too)"),
+        ("Before closing", "a close."),
+    ):
+        assert written in contract, written
+        assert named in rule and rule.index(named) < rule.index(STILL_YOURS_STOP), named
 
 
 def test_bead_comments_are_part_of_its_spec_and_the_comment_verb_is_named() -> None:
@@ -504,9 +569,8 @@ def test_bead_comments_are_part_of_its_spec_and_the_comment_verb_is_named() -> N
             "not serve it (a city may serve workflow beads from such a store), go on without it, "
             "say so in your close reason, and put a comment the bead requires there instead; any "
             "other failure of a read or write the bead requires follows its failure contract. "
-            "A write refused because the bead is no longer yours is not that case. Then, and before "
-            "each push or pull request, re-read its status and assignee; when it is no longer yours, "
-            "stop by the reassignment rule of the bounded wait below.") in held
+            "A write refused because the bead is no longer yours is not that case: look at once, "
+            "by STILL YOURS below.") in held
     assert "refuses one of these verbs" not in held
 
 

@@ -339,6 +339,7 @@ def assert_clean_worker_render(prompt: str, persona_heading: str) -> None:
     assert "(for example `prepared` or `investigated`)" in close
     held = " ".join(prompt.split("## Claim", 1)[1].split("BOUNDED WAIT", 1)[0].split())
     assert "gc bd heartbeat" not in prompt
+    assert held.count("STILL YOURS: ") == 1
     assert 'gc bd show "$CLAIMED_BEAD_ID" --json --include-comments' in held
     assert 'add your own with `gc bd comment "$CLAIMED_BEAD_ID" --file /abs/path`' in held
     assert "if it does not exist there, name it in your READY or close reason and never guess another" in held
