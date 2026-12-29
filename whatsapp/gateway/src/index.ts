@@ -12,6 +12,7 @@ export interface Env {
   DB: D1Database;
   CITY_WAKE?: DurableObjectNamespace<CityWake>;
   WAKE?: string;
+  LINE_MODE?: string;
   META_ACCESS_TOKEN: string;
   META_APP_SECRET: string;
   META_VERIFY_TOKEN: string;
@@ -34,6 +35,7 @@ function gateway(env: Env) {
       adminToken: env.ADMIN_TOKEN ?? "",
       graphVersion: env.GRAPH_VERSION,
       displayName: env.DISPLAY_NAME,
+      lineMode: env.LINE_MODE,
     },
     now: () => Math.floor(Date.now() / 1000),
     fetch: (input, init) => fetch(input, init),

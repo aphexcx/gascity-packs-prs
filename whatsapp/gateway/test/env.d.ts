@@ -12,6 +12,7 @@ declare namespace Cloudflare {
     WAKE?: string;
     MIGRATION_DB: D1Database;
     BACKFILL_DB: D1Database;
+    CLIENTS_DB: D1Database;
     TEST_MIGRATIONS: import("cloudflare:test").D1Migration[];
     PUBLIC_URL: string;
     DISPLAY_NAME: string;

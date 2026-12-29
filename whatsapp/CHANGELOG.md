@@ -1,5 +1,19 @@
 # Changelog
 
+## Unreleased (gp-qet27)
+
+- The gateway has a second mode, for a customer's own WhatsApp number: people
+  nobody invited write first, and the customer's assistant answers them. It is
+  off unless the var `LINE_MODE` is `clients`. A door that the owner opens and
+  closes decides whether anybody is taken, and every rule that holds back an
+  answer is checked in the gateway: only after a person's own line, only within
+  24 hours, no templates, not in a chat the office has, three answers after a
+  person's last line, and a daily figure of the owner's. The gateway README has
+  the routes and the refusals ("The clients' mode").
+
+The Dynasty number's gateway does nothing differently. Its store gets two tables
+that it never reads and two indexes (`0007_clients.sql`). No box changes.
+
 ## Unreleased (gp-e9hdv)
 
 - When an owner sends several pictures at once, WhatsApp first sends a
