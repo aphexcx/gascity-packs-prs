@@ -81,6 +81,7 @@ type quiet struct {
 	hung      int    // so many of them
 	wakes     bool   // the wake socket works from the next connection on
 	wake      func()
+	dialed    string // the key of the newest wake socket
 	lines     int
 	missed    []object // lines written while Microsoft was quiet
 	late      bool     // it still sends a notice of the first of them, once it is confirmed
@@ -144,6 +145,7 @@ func (q *quiet) socket(req *http.Request) (*http.Response, error) {
 		return nil, err
 	}
 	ctx := context.Background()
+	q.dialed = strings.TrimPrefix(req.Header.Get("Authorization"), "Bearer ")
 	q.wake = func() { _ = conn.Write(ctx, websocket.MessageText, []byte("wake")) }
 	go func() {
 		defer conn.CloseNow()

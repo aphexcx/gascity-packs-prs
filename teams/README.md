@@ -233,7 +233,11 @@ Set both gateway keys in the secrets file and restart the service, then
 enroll once. The running service finds the new credential within two
 seconds, so enrolling needs no second restart. `gc teams status` then says
 `enrolled`, and shows the subscription's expiry once Microsoft has accepted
-it. With either key missing, inbound stays off and token handling
+it. A box that enrolls again gets another key and other addresses at the
+ingress. The reader sees the new key in about a minute, or in five where the
+ingress has its wake turned off. It then ends the subscription of the old key,
+makes one for the new addresses and reads in each chat what was written in
+between. With either key missing, inbound stays off and token handling
 continues. gc supplies `GC_CITY_NAME` and `GC_API_BASE_URL` for delivery.
 The key holder must report the app's client id and the account's tenant
 through `/v1/info`. The separate ingress holds sealed notices until ack.
@@ -249,8 +253,11 @@ subscription, chat cursors, drop counts, the receipts of messages that gc
 is still working on and the last 16,384 delivery results. Preserve this
 file across restarts and moves. The reader registers the clientState hash
 before subscribing to creates, edits and deletes in the signed-in user's
-chats. It requests 23 hours. A replacement keeps the old hash registered for
-four hours.
+chats. It requests 23 hours. The file also notes, as a digest, the ingress key
+that the subscription was made with. A file from an older version has no such
+note. The next renewal then compares the address that Microsoft names with the
+one of the ingress, and moves the subscription when they differ. A
+replacement keeps the old hash registered for four hours.
 
 Microsoft asks from time to time that a subscription be confirmed. If nobody
 does it, "eventually change notification delivery pauses", and what people

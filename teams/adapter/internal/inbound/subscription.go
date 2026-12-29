@@ -60,6 +60,44 @@ func (r *Reader) register(ctx context.Context) error {
 	return nil
 }
 
+// move makes the subscription anew after the box got another key of the
+// gateway. That key opens a new city with addresses of its own, and Microsoft
+// still sends to the old one, which the box can no longer read.
+func (r *Reader) move(ctx context.Context) error {
+	r.missed()
+	r.s.Ending = r.s.Subscription
+	return r.replace(ctx)
+}
+
+// settle completes a state file from a version that did not note the key.
+// Microsoft names the address in its answer to a renewal. When one of the two
+// addresses is not known, the next renewal comes here again.
+func (r *Reader) settle(ctx context.Context) error {
+	if r.sends == "" {
+		return nil
+	}
+	notice, _, err := r.addresses(ctx)
+	if err != nil {
+		return nil
+	}
+	if r.sends != notice {
+		return r.move(ctx)
+	}
+	r.s.Enrolment = digest([]byte(r.bearer))
+	return r.save()
+}
+
+func (r *Reader) addresses(ctx context.Context) (notice, lifecycle string, err error) {
+	var answer struct {
+		Notice    string `json:"notification_url"`
+		Lifecycle string `json:"lifecycle_url"`
+	}
+	if err := r.gateway(ctx, "GET", "addresses", nil, &answer); err != nil || !validBase(answer.Notice) || !validBase(answer.Lifecycle) {
+		return "", "", errRemote
+	}
+	return answer.Notice, answer.Lifecycle, nil
+}
+
 func (r *Reader) replace(ctx context.Context) error {
 	s := &r.s
 	if s.Subscription != "" {
@@ -69,28 +107,32 @@ func (r *Reader) replace(ctx context.Context) error {
 		s.Expires = time.Time{}
 		s.Retry = time.Time{} // it was for a PATCH of the old one
 	}
+	s.Enrolment = digest([]byte(r.bearer))
 	s.Gap = true
 	if err := r.save(); err != nil {
 		return err
 	}
-	var addresses struct {
-		Notice    string `json:"notification_url"`
-		Lifecycle string `json:"lifecycle_url"`
-	}
-	if err := r.gateway(ctx, "GET", "addresses", nil, &addresses); err != nil || !validBase(addresses.Notice) || !validBase(addresses.Lifecycle) {
-		return errRemote
+	notice, lifecycle, err := r.addresses(ctx)
+	if err != nil {
+		return err
 	}
 	if err := r.register(ctx); err != nil {
 		return err
 	}
+	if s.Ending != "" {
+		// Microsoft answers 409 to a second subscription for the same chats, so
+		// the old one ends first. A failure here is not the last word: when the
+		// old one still stands, the POST fails, and the next try comes here again.
+		_ = r.graph(ctx, "DELETE", "subscriptions/"+url.PathEscape(s.Ending), nil, nil)
+	}
 	body := map[string]any{
 		"resource":        "/users/" + url.PathEscape(r.me) + "/chats/getAllMessages",
-		"notificationUrl": addresses.Notice, "lifecycleNotificationUrl": addresses.Lifecycle,
+		"notificationUrl": notice, "lifecycleNotificationUrl": lifecycle,
 		"changeType": "created,updated,deleted", "clientState": s.ClientState, "includeResourceData": true,
 		"encryptionCertificate":   base64.StdEncoding.EncodeToString(s.Certificate),
 		"encryptionCertificateId": digest(s.Certificate),
 	}
-	err := r.subscribe(ctx, "POST", "subscriptions", body)
+	err = r.subscribe(ctx, "POST", "subscriptions", body)
 	if err != nil && ctx.Err() == nil {
 		if err := r.note(err); err != nil {
 			return err
@@ -105,8 +147,8 @@ func (r *Reader) subscribe(ctx context.Context, method, path string, body map[st
 	ends := r.source.Status().ExpiresAt
 	body["expirationDateTime"] = r.now().UTC().Add(23 * time.Hour).Format(time.RFC3339)
 	var answer struct {
-		ID                 string
-		ExpirationDateTime time.Time
+		ID, NotificationURL string
+		ExpirationDateTime  time.Time
 	}
 	r.wait = 0
 	access, err := r.source.Token(ctx)
@@ -134,7 +176,8 @@ func (r *Reader) subscribe(ctx context.Context, method, path string, body map[st
 	if r.silent(s.Confirmed) {
 		r.missed()
 	}
-	s.Subscription, s.Expires = answer.ID, answer.ExpirationDateTime
+	s.Subscription, s.Expires, s.Ending = answer.ID, answer.ExpirationDateTime, ""
+	r.sends = answer.NotificationURL
 	s.Confirmed, s.TokenEnds, s.Owed, s.Asked, s.Retry = r.wall(), ends, false, false, time.Time{}
 	r.mark.Store(int64(r.up()))
 	r.answered = r.top
@@ -229,6 +272,9 @@ func (r *Reader) maintain(ctx context.Context) error {
 		}
 		return r.replace(ctx)
 	}
+	if s.Enrolment != "" && s.Enrolment != digest([]byte(r.bearer)) {
+		return r.move(ctx)
+	}
 	if !r.registered {
 		if err := r.register(ctx); err != nil {
 			return err
@@ -245,6 +291,9 @@ func (r *Reader) maintain(ctx context.Context) error {
 	cancel()
 	if err == responseCode(404) {
 		return r.replace(ctx)
+	}
+	if err == nil && s.Enrolment == "" {
+		return r.settle(ctx)
 	}
 	if err == nil || ctx.Err() != nil {
 		return err

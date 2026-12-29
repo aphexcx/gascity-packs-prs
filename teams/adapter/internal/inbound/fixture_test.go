@@ -65,6 +65,7 @@ type fixture struct {
 	mu                            sync.Mutex // Run reads and listens at once
 	hold                          string     // this request waits for release
 	release                       chan struct{}
+	other                         func(http.ResponseWriter, *http.Request) bool // answers first, and says whether it did
 }
 
 func must(t *testing.T, err error) {
@@ -142,6 +143,9 @@ func (f *fixture) serve(w http.ResponseWriter, r *http.Request) {
 			w.Header().Set("Retry-After", f.after)
 		}
 		http.Error(w, "private body", code)
+		return
+	}
+	if f.other != nil && f.other(w, r) {
 		return
 	}
 	if strings.HasPrefix(p, "/v1/") && p != "/v1/enroll" {

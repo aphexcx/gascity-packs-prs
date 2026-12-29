@@ -57,6 +57,7 @@ type Reader struct {
 	account          token.Account
 	registered       bool
 	wait             time.Duration // what Microsoft's last refusal asked for
+	sends            string        // the address that Microsoft's last good answer named
 	now              func() time.Time
 	up               func() time.Duration // how long this process has run, whatever the clock says
 	mark             atomic.Int64         // up at the last good POST or PATCH
@@ -269,7 +270,9 @@ func (r *Reader) socket(ctx context.Context, cred string, wake chan<- struct{}) 
 		ticker := time.NewTicker(25 * time.Second)
 		defer ticker.Stop()
 		for {
-			if conn.Write(ctx, websocket.MessageText, []byte("ping")) != nil {
+			// The ingress closes the socket of an ended key when something comes
+			// for that key's city. After a second enrolment nothing does.
+			if now, _ := credential(r.cfg); now != cred || conn.Write(ctx, websocket.MessageText, []byte("ping")) != nil {
 				stop()
 				return
 			}

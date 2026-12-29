@@ -299,6 +299,9 @@ Admin calls carry `Authorization: Bearer $ADMIN_TOKEN`.
   The rebuilt box then subscribes with its new addresses. What the old subscription posts after
   the move stays with the old city until the cron deletes it, so the box's catch-up covers the
   gap between the move and its new subscription.
+- **A second key for a box that keeps its files.** End the old key and delete the file that
+  `TEAMS_GATEWAY_CREDENTIAL` names on the box, then mint a code and run `gc teams enroll` there again.
+  In about a minute the adapter moves its subscription and reads the chats, so move no held rows.
 - **A leaked address.** Rule A already keeps a stranger's POSTs out. To retire an address anyway,
   re-key the box as above.
 

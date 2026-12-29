@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- A box that enrolls with the ingress a second time hears again. Microsoft
+  went on sending to the addresses of the old key, which nobody can read any
+  more. The reader now ends that subscription, makes one for the new addresses
+  and reads what was written in between, each message once. It also opens its
+  wake connection anew with the new key. A box that got its second key under an
+  older version is mended at the first renewal of this one, within half an
+  hour.
 - The reader confirms its subscription with Microsoft at the latest every 30
   minutes, and whenever the key holder has served a newer token. Before, it
   sent the first renewal 21 hours after the start. Microsoft pauses delivery
