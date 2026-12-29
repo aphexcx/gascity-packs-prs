@@ -144,6 +144,7 @@ class World:
         self.faults = {}     # "METHOD path-regexp" -> (status, body) or a function
         self.last_page = 100
         self.old_answers = 0   # how often a gateway still answers as its old version after a deploy
+        self.sick = None       # a commit whose program is not well
         self.lock = threading.RLock()
         self.log = self.home / "tools.jsonl"
         self.server = ThreadingHTTPServer(("127.0.0.1", 0), self._handler())
@@ -352,6 +353,12 @@ class World:
 
     def gateway(self, gateway, method, path, query, bearer, body):
         secrets, door = gateway["secrets"], gateway["door"]
+        speaks = gateway["config"]["vars"]["LINE_COMMIT"]
+        if gateway.get("lag", 0) > 0:
+            gateway["lag"] -= 1
+            speaks = gateway["before"]
+        if path == "/healthz" and speaks == self.sick:
+            return 500, {"error": "internal"}
         if path == "/healthz":
             return 200, {"ok": True, "pending_total": 0, "last_webhook_at": None}
         if path == "/meta/webhook" and method == "GET":
@@ -366,11 +373,6 @@ class World:
             return 200, {"city_id": "c", "credential": "a-made-up-box-key"}
         if not secrets.get("ADMIN_TOKEN") or bearer != secrets["ADMIN_TOKEN"]:
             return 401, {"error": "unauthorized"}
-        if path == "/v1/admin/line" and gateway.get("lag", 0) > 0:
-            gateway["lag"] -= 1
-            speaks = gateway["before"]
-        else:
-            speaks = gateway["config"]["vars"]["LINE_COMMIT"]
         view = lambda: (200, {"commit": speaks, "door": dict(door), "health": gateway.get("health"), "no_training": gateway.get("no_training"), **{k: gateway[k] for k in ("key", "waba_id", "joined_at", "overrides", "subscribed")}})
         if path == "/v1/admin/enroll-codes":
             code = f"MADE-UPCD-{len(self.calls):04d}-0001"

@@ -616,9 +616,9 @@ def finish(settings, cloudflare, vault, app_secret, program, line, commit):
     if not cloudflare.runs(line)[1] >= set(SECRET_NAMES):
         raise Stop("Cloudflare does not show all four keys in the gateway")
     gateway = Gateway({"address": f"https://{line}.{settings['zone']}"}, made["ADMIN_TOKEN"])
-    until(gateway.well, 60)   # a new address waits for its certificate
+    seen = until(lambda: gateway.speaks_as(commit), 60)   # a new address waits for its certificate
+    until(gateway.well, 12)
     until(lambda: gateway.meets_meta(made["META_VERIFY_TOKEN"]), 12)
-    seen = until(lambda: gateway.speaks_as(commit), 12)
     if seen["door"]["state"] == "open" or seen["key"] != "none":
         raise Stop("a new gateway must have a closed door and no customer's key, and this one has not")
     write_down(settings, lambda data: data["lines"][line].update(state="standing", commit=commit))
@@ -656,7 +656,10 @@ def enroll(args, settings, data):
         # What counts is the gateway: a key is out only when the box itself came and fetched it.
         holds = gateway.box_keys()
     finally:
-        cloudflare.limit_codes(args.line, 0)
+        try:
+            cloudflare.limit_codes(args.line, 0)
+        except Stop as stop:   # what became of the box's key is said below, whatever happens here
+            say(f"The code could not be ended ({stop}). When it was not used it ends by itself: ten minutes after it was sent to the box.", sys.stderr)
     if fault or holds != [row["box"]]:
         raise Stop(f"{fault or 'the box says yes'}, and at the gateway {len(holds)} key(s) are out where one should be. "
                    "Look on the box: gc whatsapp status --line clients")
@@ -748,7 +751,7 @@ def close(args, settings, data):
         raise Stop("close wants one line, or --all")
     lines = {args.line: the_row(data, args.line)} if args.line else data["lines"]
     if args.dry:
-        say(f"would hold the door of: {', '.join(lines) or 'no line, there is none'}")
+        say(f"would hold the door of: {', '.join(lines) or 'no line on the list'}" + (", and of every line that only the vault knows" if args.all else ""))
         return 0
     keys = Vault(settings).all()
     if args.all:   # the vault knows each line too, so a lost list leaves no door open
@@ -849,8 +852,8 @@ def roll_one(settings, cloudflare, keys, program, line, row, args):
             raise
         before = None   # a gateway that does not answer may be what this roll is for
     deploy(settings, cloudflare, program, line, store, args.commit)
-    until(gateway.well, 12)
     after = until(lambda: gateway.speaks_as(args.commit), 12)
+    until(gateway.well, 12)   # asked last, or the old version's good answer would stand for the new one
     door = after["door"]["state"]
     if before and (door not in (before["door"]["state"], "held") or after["key"] != before["key"]):
         raise Stop(f"its door was {before['door']['state']} and is {door}, its customer's key was {before['key']} and is {after['key']}")
@@ -1015,16 +1018,18 @@ def leave(settings, cloudflare, vault, line, row, without_meta):
     results, told = {}, {}
     for step in LEAVING:
         refused = [words for name, words in told.items() if results[name] == "refused"]
-        if step == "key" and refused and not without_meta:
+        if step == "key" and refused and seen["key"] == "held" and not without_meta:
             # A refusal can pass, and once the key is wiped nobody but the owner can take our side off his account.
             raise Stop(f"{'; '.join(refused)}. The customer's key stays for now, so that Meta can be asked again. "
                        f"When it stays a refusal: remove {line} {line} --without-meta")
         try:
             answer = patient(lambda: gateway.ask("POST", "/v1/admin/leave", {"step": step}, timeout=90))   # it asks Meta several times
         except Stop as stop:
-            if not without_meta:
-                raise Stop(f"{stop}. When Meta never gives a clear answer: remove {line} {line} --without-meta") from None
-            answer = {"result": "no_answer"}   # the key goes with the gateway and its store
+            # Only Meta's silence can be passed over. The steps after it are then out of order, and the key goes with the gateway and its store.
+            metas = isinstance(stop, Refused) and stop.code in ("meta_error", "out_of_order")
+            if not (metas and without_meta):
+                raise Stop(f"{stop}" + (f". When Meta never gives a clear answer: remove {line} {line} --without-meta" if metas else "")) from None
+            answer = {"result": "no_answer"}
         result = answer.get("result")
         if result == "key_unreadable" and not without_meta:
             raise Stop("the gateway cannot open the customer's key: its WRAP_KEY is another one than at the sign-up, so Meta was not asked. "

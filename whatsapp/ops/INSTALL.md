@@ -108,7 +108,12 @@ Each takes `--dry`. An act ends with 0 when all of it is done and read back.
 command for good. So the code is cut to ten minutes before it leaves, and ended when
 the act is over, whatever came of it.
 
-`close --all` also reaches a line that the vault knows and the list does not.
+For a box whose owner is asked first, `--owner-yes "WORDS"` hands the box runner what
+it asks for.
+
+`close --all` also reaches a line that the vault knows and the list does not. It
+stops at a list that is damaged: move that file away, and it closes what the vault
+knows.
 
 `roll` counts a line as well only when the new version itself answers. The list keeps
 the last version that was well, so a failed roll says the right way back.

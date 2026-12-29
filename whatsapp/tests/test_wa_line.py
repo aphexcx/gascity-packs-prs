@@ -421,6 +421,18 @@ sys.exit(1)
     assert world.run("enroll", line).returncode == 1 and len(world.tools("runner")) == runs
 
 
+def test_a_code_that_could_not_be_ended_does_not_turn_a_good_enroll_into_a_fault(world):
+    line, asked = make(world), []
+
+    def fails_after_the_box_came(method, path, body):
+        asked.append(body["sql"])
+        return (500, {"success": False}) if "expires_at = 0" in body["sql"] else None
+    world.faults[r"POST /client/v4/.*/query"] = fails_after_the_box_came
+    done = world.run("enroll", line)
+    assert done.returncode == 0 and "holds its one key" in done.stdout and "could not be ended" in done.all, done.all
+    assert len(asked) == 3
+
+
 def test_what_the_runner_says_is_passed_on_without_the_code_and_the_owners_yes_goes_to_it(world):
     line = make(world)
     world.replace("runner.py", "import sys; sys.exit('REFUSED: ask the owner first ' + open('/dev/stdin').read()[-90:])")
@@ -502,6 +514,15 @@ def test_a_roll_waits_until_the_new_version_itself_answers(world, old_answers, w
     assert done.returncode == (0 if well else 1), done.all
     assert listed == ([world.commits[1]] * 2 if well else [world.commits[0]] * 2)
     assert well or world.gateways[lines[1]]["config"]["vars"]["LINE_COMMIT"] == world.commits[0]
+
+
+@pytest.mark.parametrize("old_answers", [0, 1, 2])
+def test_a_sick_new_version_is_not_covered_by_a_late_answer_of_the_old_one(world, old_answers):
+    line = make(world)
+    world.old_answers, world.sick = old_answers, world.commits[1]
+    done = world.run("roll", line, "--commit", world.commits[1])
+    assert done.returncode == 1 and "is not well (HTTP 500" in done.all
+    assert world.lines()["lines"][line]["commit"] == world.commits[0]
 
 
 def test_roll_all_goes_one_after_the_other_over_every_line(world):
@@ -653,6 +674,29 @@ def test_a_refusal_that_stays_is_kept_in_the_list(world):
     assert done.returncode == 0 and asked == ["overrides", "subscription", "key"], done.all
     assert "NOT TAKEN BACK at Meta" in done.stdout and "overrides: Meta refused it (400/368)" in done.stdout
     assert standing(world) == set() and world.lines()["left"][0]["at_meta"] == "not taken back: overrides (refused)"
+
+
+def test_a_run_that_stopped_after_the_key_was_wiped_is_finished_by_the_next(world):
+    line, asked, failed = make(world), [], []
+    world.join(line)
+    world.faults[r"POST /v1/admin/leave"] = refusing(world, line, asked)
+    world.faults[r"GET /v1/admin/line"] = lambda method, path, body: (
+        failed.append(1) or (500, "no")) if world.gateways[line]["key"] == "wiped" and not failed else None
+    assert world.run("remove", line, line, "--without-meta").returncode == 1 and failed
+    done = world.run("remove", line, line)
+    assert done.returncode == 0 and "stays for now" not in done.all, done.all
+    assert standing(world) == set() and world.lines()["left"][0]["at_meta"] == "not taken back: overrides (refused)"
+
+
+@pytest.mark.parametrize("answer", [(404, {"error": "not_found"}), (500, "no"), (0, "")])
+def test_a_fault_that_is_not_metas_is_no_reason_to_go_on_without_meta(world, answer):
+    line = make(world)
+    world.join(line)
+    world.faults[r"POST /v1/admin/leave"] = answer
+    for more in ([], ["--without-meta"]):
+        done = world.run("remove", line, line, *more)
+        assert done.returncode == 1 and "never gives a clear answer" not in done.all, done.all
+        assert world.gateways[line]["key"] == "held"
 
 
 def test_a_meta_that_never_gives_a_clear_answer_does_not_keep_a_customer_for_good(world):
