@@ -186,9 +186,9 @@ export function createHandover(line, { routes, client, gc, city }) {
   function ownersChat() {
     const { owner } = line.door;
     if (!owner) return null;
-    return owner.road === 'linked' ? { tool: owner.tool, more: [] } : { gc: true };
+    return owner.road === 'linked' ? { tool: owner.tool, line: owner.line, more: [] } : { gc: true };
   }
-  const whereTo = () => (state.team ? { team: true, tool: state.team.tool, more: ['--chat', state.team.group] } : ownersChat());
+  const whereTo = () => (state.team ? { team: true, ...state.team, more: ['--chat', state.team.group] } : ownersChat());
 
   // Sends a letter once. True: it went out. False: nobody will ever know. A throw: it
   // did not go; or, with `again` on the error, that is not known yet, and the same
@@ -203,9 +203,9 @@ export function createHandover(line, { routes, client, gc, city }) {
     }
     const paper = path.join(line.dir, 'notice.txt');
     fs.writeFileSync(paper, text, { mode: 0o600 });
-    try { await run('python3', ['-I', to.tool, 'send', paper, ...to.more], '', TOOL_MS); } catch (err) {
-      if (err.code === 6) return true; // written, and WhatsApp sends it by itself
-      if (err.code === 5 || err.code === null) return false; // null: it was killed
+    try { await run('python3', ['-I', to.tool, ...(to.line ? ['--line', to.line] : []), 'send', paper, ...to.more], '', TOOL_MS); } catch (err) {
+      if (err.exit === 6) return true; // written, and WhatsApp sends it by itself
+      if (err.exit === 5 || err.exit === null) return false; // null: it was killed
       throw Object.assign(err, { gone: /same text went to this chat/.test(err.message) });
     } finally { fs.rmSync(paper, { force: true }); }
     return true;
@@ -412,11 +412,12 @@ export function createHandover(line, { routes, client, gc, city }) {
   }
 
   const SETTINGS = {
-    team({ tool, group }) {
+    team({ tool, line: name, group }) {
       if (tool === undefined) { state.team = null; return 'the team has no group here any more: your owner hears of a hand-over in their own chat'; }
       if (!(path.isAbsolute(String(tool)) && fs.existsSync(tool))) throw stop(2, 'ERR --linked takes the whole path of the linked road\'s wa.py, and there is no such file (nothing changed)');
       if (!/^[a-z0-9][a-z0-9-]{0,39}$/.test(String(group))) throw stop(2, 'ERR --group takes the name of a group that your owner allowed, as wa.py allow-group registered it (nothing changed)');
-      state.team = { tool, group };
+      if (name && !/^[^\s-]\S*$/.test(String(name))) throw stop(2, 'ERR --line is the name of one of the linked road\'s lines (nothing changed)');
+      state.team = { tool, group, ...(name ? { line: String(name) } : {}) };
       return `the team hears of a hand-over in the group ${group} from now on. Nothing was sent there yet`;
     },
     hours({ value }) {

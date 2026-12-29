@@ -29,8 +29,8 @@
   the door. "Close the door" in the owner's chat on the Dynasty number closes it
   within seconds, and needs no proof. The owner keeps a chat or gives it back, allows
   somebody who said stop, and sets the figures. Who said stop on one road is not
-  answered on the other. The linked road's lists are taken along once. The Dynasty
-  number's adapter is not changed.
+  answered on the other. The linked road's lists are taken along once. Last digits that
+  fit two people touch nobody. The Dynasty number's adapter is not changed.
 
 ## Unreleased (gp-pgynx)
 

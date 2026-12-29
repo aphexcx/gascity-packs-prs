@@ -51,12 +51,13 @@ def test_the_settings_go_to_the_line_by_name(fake, city):
     gc = fake({f'POST {SVC}/verb/handover-set': answer('noted')})
     for script, *args in [
             ('handover.sh', 'team', '--linked', '/opt/wa kit/wa.py', '--group', 'team'), ('handover.sh', 'team', 'off'),
-            ('handover.sh', 'hours', 'Mon-Fri 08:00-18:00'), ('handover.sh', 'hours', 'all-day'),
+            ('handover.sh', 'team', '--linked', '/w', '--line', 'shop', '--group', 'team'), ('handover.sh', 'hours', 'Mon-Fri 08:00-18:00'), ('handover.sh', 'hours', 'all-day'),
             ('day.sh', 'tz', 'America/Sao_Paulo'), ('day.sh', 'empty', 'off')]:
         result = ask(gc, city, script, *args)
         assert (result.returncode, result.stdout) == (0, 'noted\n'), result.stderr
     assert [body for *_, body in gc.requests] == [
         {'name': 'team', 'tool': '/opt/wa kit/wa.py', 'group': 'team'}, {'name': 'team'},
+        {'name': 'team', 'tool': '/w', 'group': 'team', 'line': 'shop'},
         {'name': 'hours', 'value': 'Mon-Fri 08:00-18:00'}, {'name': 'hours', 'value': 'all-day'},
         {'name': 'tz', 'value': 'America/Sao_Paulo'}, {'name': 'empty', 'value': 'off'}]
 

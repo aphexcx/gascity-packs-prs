@@ -15,6 +15,8 @@ export const HANDOVER = JSON.parse(fs.readFileSync(new URL('../../handover-words
 const TOOL = `import json, os, sys, time
 here = os.path.dirname(os.path.abspath(__file__))
 words = sys.argv[1:]
+line = {'line': words[1]} if words[0] == '--line' else {}
+words = words[2:] if line else words
 text = open(words[1]).read()
 answers = os.path.join(here, 'answers')
 rows = open(answers).read().splitlines() if os.path.exists(answers) else []
@@ -22,7 +24,7 @@ code, said = (rows[0].split(' ', 1) if rows else ['0', 'sent'])
 with open(answers, 'w') as f:
     f.write(''.join(row + '\\n' for row in rows[1:]))
 with open(os.path.join(here, 'runs'), 'a') as f:
-    f.write(json.dumps({'words': [words[0]] + words[2:], 'text': text, 'env': sorted(k for k in os.environ if k.startswith('WHATSAPP_'))}) + '\\n')
+    f.write(json.dumps({'words': [words[0]] + words[2:], 'text': text, 'env': sorted(k for k in os.environ if k.startswith('WHATSAPP_')), **line}) + '\\n')
 print(said)
 if code == 'dies':
     os.kill(os.getpid(), 9)
@@ -86,8 +88,8 @@ export async function handoverLine(t) {
   const matter = 'quer remarcar a consulta';
   return Object.assign(r, {
     // As the set-up leaves it: where the owner's chat is, their language and hour.
-    owned({ road = 'linked', lang = 'en', hour = null } = {}) {
-      const owner = road === 'linked' ? { road, tool: r.tool } : road && { road, conversation_id: OWNER };
+    owned({ road = 'linked', line, lang = 'en', hour = null } = {}) {
+      const owner = road === 'linked' ? { road, tool: r.tool, ...(line ? { line } : {}) } : road && { road, conversation_id: OWNER };
       fs.writeFileSync(path.join(r.dir, 'door.json'), JSON.stringify({ owner, lang, hour }));
       r.restart();
     },
