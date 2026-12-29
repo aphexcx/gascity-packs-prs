@@ -57,8 +57,9 @@ esac
 wa_call POST "/door/$verb" "$body"
 if [ "$WA_STATUS" != 200 ]; then
   why=$(wa_error_of "$WA_BODY")
-  [ -n "$why" ] || why="the process of this line does not run (gc service list)"
-  wa_die "NOTHING WAS DONE: $why (HTTP $WA_STATUS)"
+  # Only a 404 says that the act never began.
+  [ "$WA_STATUS" != 404 ] || wa_die "NOTHING WAS DONE: ${why:-the process of this line does not run} (HTTP 404): gc service list"
+  wa_die "nobody can tell from here what was done: ${why:-no reason was given} (HTTP $WA_STATUS). How it stands: gc whatsapp door list"
 fi
 code=$(printf '%s' "$WA_BODY" | jq -r '.code')
 case "$code" in

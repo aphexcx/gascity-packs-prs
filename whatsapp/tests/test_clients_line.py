@@ -315,6 +315,14 @@ def test_door_says_that_nothing_was_done_when_the_lines_process_does_not_run(fak
     assert 'NOTHING WAS DONE' in result.stderr and 'gc service list' in result.stderr
 
 
+@pytest.mark.parametrize('answer', [(500, {'error': 'no space left'}), (502, {'title': 'Bad Gateway'})])
+def test_door_does_not_say_what_was_done_when_nobody_can_tell(fake, city, answer):
+    gc = fake({f'POST {SVC}/door/open': answer})
+    result = verb('door.sh', 'open', **dict(city, GC_API_BASE_URL=gc.url))
+    assert result.returncode == 1 and result.stdout == ''
+    assert 'NOTHING WAS DONE' not in result.stderr and 'gc whatsapp door list' in result.stderr
+
+
 @pytest.mark.parametrize('args', [(), ('opened',), ('open', 'everybody'), ('close', 'now'), ('keep',), ('set', 'day'), ('set', 'day', '1', '2'),
                                   ('move',), ('owner', '--to'), ('owner', '--for', 'x'), ('since', '2026-11-01')])
 def test_door_does_nothing_with_words_it_does_not_know(fake, city, args):
