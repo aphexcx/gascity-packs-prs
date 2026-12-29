@@ -28,7 +28,8 @@ test('whom a line names', () => {
   for (const [word, line, want] of [
     ['keep', 'keep 1234', ['1234']], ['keep', 'Please keep p-1234!', ['1234']], ['keep', 'Keep the chats 1234, 5678 and 91011 please', ['1234', '5678', '91011']],
     ['keep', 'I\'ll keep 1234 myself', ['1234']], ['keep', 'fico com o 1234', ['1234']], ['keep', 'Me quedo con el 1234.', ['1234']],
-    ['keep', 'keep 1234 5678', ['1234', '5678', '12345678']], ['keep', 'keep +1 202 555-0123', [WHOLE]],
+    // Pieces with a gap between them are one number, for a local one is written so.
+    ['keep', 'keep 1234 5678', ['12345678']], ['keep', 'fico com 98765 0123', ['987650123']], ['keep', 'keep +1 202 555-0123', [WHOLE]],
     ['allow', 'permite 1234', ['1234']], ['allow', 'allow 1234', ['1234']], ['allow', 'allow +55 11 98765-0123', ['5511987650123']],
     ['back', 'give back p-1234 and p-5678', ['1234', '5678']], ['back', 'Devolvo o 1234', ['1234']], ['back', 'devuelvo 1234 y 5678', ['1234', '5678']],
     ['back', 'give back 98765 0123', ['987650123']],
@@ -118,4 +119,11 @@ test('a line that takes a figure back: it names a figure, a limit or a no', () =
   ]) assert.equal(takesBack(name, text), true, text);
   for (const [name, text] of [['day', 'thanks'], ['day', '5 lines'], ['lines', '60 answers a day'], ['lines', 'which lines?'], ['quiet-days', '5 lines'], ['day', 'ok, obrigado'], ['day', 'gracias'], ['day', 'yes please'],
     ['day', 'give back 1234'], ['day', 'allow 1234'], ['day', 'A2B3']]) assert.equal(takesBack(name, text), false, text);
+});
+
+test('a line that takes the yes to the door back', () => {
+  for (const text of ['no', 'No, don\u2019t open', 'wait', 'cancel', 'hold on', 'not yet', 'later', 'tomorrow', 'close the door', '\u{1F44E}', 'não', 'espera', 'melhor não', 'depois', 'amanhã', 'mejor no', 'más tarde', 'luego', 'mañana', 'ok\nno, wait']) {
+    assert.equal(takesBack('open', text), true, text);
+  }
+  for (const text of ['A2B3', 'thanks', 'obrigado', 'gracias', 'ok', 'keep 1234', 'fico com 1234', 'give back 1234', 'allow 1234', '5 lines', 'no limit of answers']) assert.equal(takesBack('open', text), false, text);
 });

@@ -4,7 +4,7 @@
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import { test } from 'node:test';
-import { ANA, BEN, BIA, NIL, OTHER, doorRig, stopKey } from './owner-rig.js';
+import { ANA, BEN, BIA, NIL, OTHER, T0, doorRig, stopKey } from './owner-rig.js';
 
 const words = JSON.parse(fs.readFileSync(new URL('../../door-words.json', import.meta.url), 'utf8'));
 
@@ -288,7 +288,7 @@ test('two with the same last digits said stop, and one of them is known here: fo
   assert.match(two.out, /more than one person.*whole number/);
   const whole = await r.run('allow', { who: `+${BEN.number}` });
   assert.equal(whole.code, 4, 'the owner\'s line names two');
-  assert.match(whole.out, /"allow THE WHOLE NUMBER/);
+  assert.match(whole.out, /"allow 05678"/);
   assert.equal(r.stopped(BEN), true);
   r.later(60);
   r.owner(`allow +${BEN.number}`);
@@ -357,14 +357,13 @@ for (const [who, there] of [
       assert.match(out, /more than one person.*whole number, with \+ and its country code/);
     }
     assert.deepEqual([[...r.s.chats], [...r.s.stops]], before);
-    // Where the other's number is known, one digit more tells the two apart.
-    const longer = r.s.chats.has(TWIN.number) || r.people.all().length === 2;
-    assert.equal(/ or p-01234/.test((await r.run('keep', { who: 'p-1234' })).out), longer);
-    assert.equal((await r.run('keep', { who: 'p-01234' })).code, longer ? 0 : 2);
+    // One digit more tells the two apart, also when only four of the other's are known.
+    assert.match((await r.run('keep', { who: 'p-1234' })).out, / or p-01234/);
+    assert.equal((await r.run('keep', { who: 'p-01234' })).code, 0);
     // The whole number names one, and the owner's line has to name that one too.
     const two = await r.run('back', { who: `+${ANA.number}` });
     assert.equal(two.code, 4, two.out);
-    assert.match(two.out, longer ? /"give back 01234"/ : /"give back THE WHOLE NUMBER/);
+    assert.match(two.out, /"give back 01234"/);
     r.later(60);
     r.owner(`give back +${ANA.number}`);
     assert.equal((await r.run('back', { who: `+${ANA.number}` })).code, 0);
@@ -384,9 +383,7 @@ test('stop takes the person whom the last read under that name showed, also when
     assert.equal(r.stopped(ANA), undefined, why);
   };
   await refused('p-1234', 'nobody was read under that name');
-  r.showed(ANA, 'p-01234');
-  await refused('p-1234', 'they were read under another one');
-  r.showed(ANA, 'p-01234', 'p-1234');
+  await r.read('p-1234');
   await refused('1234', 'digits are no name');
   for (const verb of ['keep', 'back', 'allow']) assert.equal((await r.run(verb, { who: 'p-1234' })).code, 2, verb);
   const { code, out } = await r.run('stop', { who: 'p-1234' });
@@ -397,15 +394,17 @@ test('stop takes the person whom the last read under that name showed, also when
 });
 
 test('stop asks when the name that was read can be somebody else\'s by now', async (t) => {
-  for (const [why, then] of [
+  for (const [why, then, name = 'p-1234'] of [
     ['somebody else with these digits wrote', (r) => r.writes(TWIN)],
     ['the owner keeps somebody with these digits', (r) => r.run('keep', { who: `+${TWIN.number}` })],
     ['who was read is forgotten, and somebody new has the name', (r) => { r.people.forget([ANA.id]); r.writes(TWIN); }],
+    ['the read called them by a longer name', (r) => r.people.forget([TWIN.id]), 'p-01234'],
   ]) {
     const r = await doorRig(t);
     await r.opened();
     r.writes(ANA);
-    r.showed(ANA, 'p-1234');
+    if (name !== 'p-1234') r.writes(TWIN);
+    await r.read(name);
     r.saidStop('15558881234');
     await then(r);
     const before = [...r.s.stops.keys()];
@@ -413,6 +412,112 @@ test('stop asks when the name that was read can be somebody else\'s by now', asy
     assert.equal(code, 2, `${why}: ${out}`);
     assert.deepEqual([...r.s.stops.keys()], before, why);
   }
+});
+
+const MOVED = { ...ANA, number: '15550109999' }; // Ana with a new number
+
+test('a name that changed hands after the read: stop and keep do nothing to whoever has it now, and say so', async (t) => {
+  for (const [why, then] of [
+    ['somebody who wrote has it', (r) => r.writes(TWIN)],
+    ['their first line still lies at the gateway', (r) => r.lies(TWIN)],
+    ['somebody who said stop on another number has it', (r) => r.saidStop(TWIN.number)],
+    ['nobody has it', () => {}],
+  ]) {
+    const r = await doorRig(t);
+    await r.opened();
+    r.writes(ANA);
+    await r.read('p-1234');
+    r.writes(MOVED);
+    await then(r);
+    const before = structuredClone([[...r.s.chats], [...r.s.stops]]);
+    r.later(60);
+    for (const [verb, who] of [['stop', 'p-1234'], ['stop', '1234'], ['keep', 'p-1234']]) {
+      const { code, out } = await r.run(verb, { who });
+      assert.equal(code, 2, `${why}, ${verb} ${who}: ${out}`);
+      assert.match(out, /p-1234 is not any more whom a read under that name showed you.*read first/);
+    }
+    assert.deepEqual([[...r.s.chats], [...r.s.stops]], before, why);
+    assert.equal((await r.run('stop', { who: 'p-9999' })).code, 0, 'by the name they have now');
+    assert.equal(r.stopped(MOVED), true);
+  }
+});
+
+test('a name that changed hands means the new one after a read of theirs, and in the owner\'s own "keep 1234" at once', async (t) => {
+  const r = await doorRig(t);
+  await r.opened();
+  r.writes(ANA);
+  await r.read('p-1234');
+  r.writes(MOVED);
+  r.writes(TWIN);
+  r.owner('keep 1234');
+  await r.turn();
+  assert.deepEqual([...r.s.chats.keys()], [TWIN.id]);
+  r.s.chats.clear();
+  await r.read('p-1234');
+  assert.equal((await r.run('keep', { who: 'p-1234' })).code, 0);
+  assert.deepEqual([...r.s.chats.keys()], [TWIN.id]);
+  assert.equal((await r.run('stop', { who: 'p-1234' })).code, 0);
+  assert.deepEqual([r.stopped(TWIN), r.stopped(MOVED)], [true, undefined]);
+});
+
+test('of somebody known by four digits alone no other digit is taken for theirs', async (t) => {
+  const r = await doorRig(t);
+  await r.opened();
+  r.saidStop('15550201234'); // on another number of this box; only 1234 is known of it
+  r.later(60);
+  r.owner('allow 91234');
+  for (const [who, want] of [['91234', 2], ['5550991234', 2], ['1234', 4]]) {
+    const { code, out } = await r.run('allow', { who });
+    assert.equal(code, want, `${who}: ${out}`);
+    if (want === 2) assert.match(out, /whole number, with \+ and its country code/);
+  }
+  assert.equal(r.s.stops.get(stopKey('15550201234')).stopped, true);
+});
+
+test('whoever was allowed again and is known by nothing else stands in nobody\'s way', async (t) => {
+  const freed = { key: stopKey(TWIN.number), ends: '1234', since: T0 - 90, off: T0 - 60, stopped: false, by: 'person' };
+  for (const act of [
+    async (r) => { r.owner('keep 1234'); await r.turn(); return { code: r.s.chats.get(ANA.id)?.whose === 'office' ? 0 : 9, out: r.logs.join('\n') }; },
+    (r) => r.run('keep', { who: 'p-1234' }),
+    async (r) => { r.s.chats.set(ANA.id, { whose: 'office', since: T0 - 30, kept: true }); r.owner('give back 1234'); return r.run('back', { who: 'p-1234' }); },
+    (r) => r.run('stop', { who: 'p-1234' }),
+    async (r) => { r.saidStop(ANA.number, T0 - 30); r.owner('allow 1234'); return r.run('allow', { who: 'p-1234' }); },
+  ]) {
+    const r = await doorRig(t);
+    await r.opened();
+    r.writes(ANA);
+    r.s.stops.set(freed.key, { ...freed });
+    const { code, out } = await act(r);
+    assert.equal(code, 0, out);
+    assert.deepEqual(r.s.stops.get(freed.key), freed);
+  }
+  const r = await doorRig(t);
+  await r.opened();
+  r.s.stops.set(freed.key, { ...freed });
+  assert.match((await r.run('allow', { who: '1234' })).out, /is not on the list/, 'and alone they are still found');
+});
+
+test('one number written with a gap is never taken for two people', async (t) => {
+  const r = await doorRig(t);
+  await r.opened();
+  const others = [ANA, BEN, { id: 'US.1000000000000444', number: '5511911110123' }, { id: 'US.1000000000000333', number: '15550198765' }];
+  for (const who of others) r.writes(who);
+  for (const text of ['fico com 98765 0123', 'keep 8765 0123', 'keep 1234 5678', 'keep 1234 5678 9012']) {
+    const before = r.logs.length;
+    r.owner(text);
+    await r.turn();
+    assert.equal(r.s.chats.size, 0, text);
+    assert.match(r.logs.slice(before).join('\n'), /"keep" of the owner's was not taken.*with \+ and its country code/, text);
+    const { code, out } = await r.run('keep', { who: text.replace(/^\D+/, '') });
+    assert.equal(code, 2, text);
+    assert.match(out, /whole number, with \+ and its country code/);
+  }
+  // Once somebody with that number has written, it is them; and a comma tells two people apart.
+  r.writes(BIA);
+  r.owner('fico com 98765 0123');
+  r.owner('keep 1234, 5678');
+  await r.turn();
+  assert.deepEqual([...r.s.chats.keys()].sort(), [ANA.id, BEN.id, BIA.id].sort());
 });
 
 test('a whole number with gaps and four digits more is two numbers: nobody is marked for it', async (t) => {
@@ -561,6 +666,58 @@ test('a back or an allow whose answer got lost still makes their last line wait,
     r.people.settled(ANA.id);
     await r.run(word, { who: 'p-1234' });
     assert.equal(r.people.find('p-1234').unread, 0, word);
+  }
+});
+
+test('allow leaves the talk as it was of somebody who never said stop, or whose stop was lifted before', async (t) => {
+  const r = await doorRig(t);
+  await r.opened();
+  const settled = async (who) => {
+    const { code, out } = await r.run('allow', { who });
+    assert.deepEqual([code, /is not on the list/.test(out)], [0, true], out);
+    for (const p of r.people.all()) assert.deepEqual([p.unread, p.owing], [0, undefined], who);
+  };
+  for (const who of [ANA, NIL]) { r.writes(who); r.people.settled(who.id); }
+  r.owner('allow 1234');
+  r.owner('allow p-aB9z');
+  await settled('p-1234');
+  await settled('p-aB9z'); // Meta hides the number: only the gateway can say that they are on no list
+  r.s.hides[NIL.id] = '15550107777';
+  await r.run('stop', { who: 'p-aB9z' });
+  r.later(60);
+  r.owner('allow p-aB9z');
+  assert.match((await r.run('allow', { who: 'p-aB9z' })).out, /is off the list/);
+  assert.equal(r.people.find('p-aB9z').unread, 1, 'a stop that was lifted makes them wait');
+  r.people.settled(NIL.id);
+  await settled('p-aB9z');
+});
+
+test('a give-back that was refused is not finished by a later allow, and one that broke off is not lost by it', async (t) => {
+  for (const [who, name] of [[NIL, 'p-aB9z'], [ANA, 'p-1234']]) {
+    for (const refused of [true, false]) {
+      const r = await doorRig(t);
+      await r.opened();
+      r.writes(who);
+      r.people.settled(who.id);
+      if (who === ANA) r.s.stops.set(stopKey(ANA.number), { key: stopKey(ANA.number), ends: '1234', since: T0 - 90, off: T0 - 60, stopped: false, by: 'person' });
+      await r.run('keep', { who: name });
+      r.later(60);
+      r.owner(`give back ${name}`);
+      r.owner(`allow ${name}`);
+      r.later(60);
+      const real = r.line.gateway.chats;
+      if (refused) r.s.chats.set(who.id, { whose: 'office', since: r.now() - 30 }); // the office wrote after that line
+      else r.line.gateway.chats = async (change) => { const answer = await real(change); if (change) throw Object.assign(new Error('cut off'), { noAnswer: true }); return answer; };
+      const unread = () => r.people.find(name).unread;
+      assert.equal((await r.run('back', { who: name })).code, refused ? 4 : 3);
+      r.line.gateway.chats = real;
+      assert.match((await r.run('allow', { who: name })).out, /is not on the list/);
+      assert.equal(unread(), 0);
+      if (refused) r.s.chats.delete(who.id); // its quiet days are over, and it came back by itself
+      r.owner(`give back ${name}`);
+      const { code, out } = await r.run('back', { who: name });
+      assert.deepEqual([code, /nothing changed/.test(out), unread()], refused ? [0, true, 0] : [0, false, 1], out);
+    }
   }
 });
 

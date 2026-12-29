@@ -71,8 +71,9 @@ function written(text) {
 }
 
 // The numbers in a text, each as its digits, four at least: what stands together
-// is ONE number, and a whole one is never known by its pieces. wide: groups of
-// four or more with only a space between them can be several people too.
+// is ONE number, and never known by its pieces: "98765 0123" is how a local one is
+// written. wide, for what only takes a word back: groups of four or more with only a
+// space between them can be several people too.
 export function numbers(text, wide = false) {
   const got = new Set();
   for (const found of written(folded(text).replace(BY_ID, ' '))) {
@@ -94,7 +95,7 @@ export const speaksOf = (text) => new Set([...numbers(text, true), ...byId(text)
 
 // The last signs of everybody whom a line names after this word (keep, back,
 // allow); none when the line says anything else.
-export const named = (word, line) => new Set(SAYS[word].test(plain(line)) ? [...numbers(line, word === 'keep'), ...byId(line)] : []);
+export const named = (word, line) => new Set(SAYS[word].test(plain(line)) ? [...numbers(line), ...byId(line)] : []);
 
 // --- numbers ---------------------------------------------------------------------
 
@@ -126,17 +127,17 @@ const SAID = [
   ['quiet-days', /^(?:no quiet days|sem dias (?:quietos|parados)|sin dias (?:tranquilos|quietos))$/],
 ];
 // What takes a figure back is read widely, for a figure can cost the business money: a
-// number in digits or in words, a limit, a no in whatever form. One word too many here
-// makes an owner say it again, no more.
+// number in digits or in words, a limit, a no in whatever form. The same words take a yes
+// to the door back. One word too many here makes an owner say it again, no more.
 const AGAINST = new RegExp(`\\b(?:\\d|(?:${[
   'two|three|four|five|six|seven|eight|nine|ten|twenty|thirty|forty|fifty|sixty|seventy|eighty|ninety|hundreds?|thousands?',
   'dois|duas|tres|quatro|cinco|seis|sete|oito|nove|dez|vinte|trinta|quarenta|cinquenta|sessenta|setenta|oitenta|noventa|cem|cento|mil|duzent[oa]s|trezent[oa]s|quinhent[oa]s|\\w*cent[oa]s',
   'cuatro|siete|ocho|nueve|diez|veinte|treinta|cuarenta|cincuenta|sesenta|ochenta|cien|ciento|quinient[oa]s|\\w*cient[oa]s',
   'limit(?:s|ed)?|limites?|caps?|max|maximum|maxim[oa]|most|ceiling|teto|tope|less|fewer|lower|reduce|menos|menor|baix[ae]|baj[ae]|reduz\\w*|reduc\\w*|too|enough|demais|demasiad[oa]s?|chega|basta',
   'no|nope|nah|not|nao|never|nunca|jamais|nor|nem|cannot|cant|dont|doesnt|didnt|isnt|wont|shouldnt|wouldnt',
-  'wait|stop|cancel\\w*|undo|forget|instead|actually|changed?|mistake|wrong|sorry|leave|keep|back|before|revert',
-  'esper[ae]|pare|deix[ae]|mantenha|mantem|manter|volt[ae]|voltar|antes|melhor|desculp[ae]|errado|errei|engan\\w*|mud[ae]|mudei|esquec[ae]|desfa\\w*|anul\\w*',
-  'dej[ae]\\w*|manten\\w*|vuelv[ae]|volver|mejor|perdon|equivoqu\\w*|cambi\\w*|olvid\\w*',
+  'wait|hold|later|tomorrow|stop|cancel\\w*|undo|forget|instead|actually|changed?|mistake|wrong|sorry|leave|keep|back|before|revert',
+  'esper[ae]|pare|deix[ae]|mantenha|mantem|manter|volt[ae]|voltar|antes|depois|amanha|melhor|desculp[ae]|errado|errei|engan\\w*|mud[ae]|mudei|esquec[ae]|desfa\\w*|anul\\w*',
+  'dej[ae]\\w*|manten\\w*|vuelv[ae]|volver|mas tarde|luego|manana|mejor|perdon|equivoqu\\w*|cambi\\w*|olvid\\w*',
 ].join('|')})\\b)`);
 const NO_SIGN = /[\u{1F44E}\u{274C}\u{1F6AB}\u{26D4}\u{1F6D1}\u{1F645}\u{270B}]/u;
 
@@ -150,12 +151,13 @@ export function figureSaid(line) {
   return null;
 }
 
-// Whether a newer line of the owner's takes their word on that figure back. A line that
-// says another figure, or gives somebody back, and nothing else, has no part in it.
+// Whether a newer line of the owner's takes their word on that figure back, or (name
+// open) their yes to the door. A line that says another figure, or gives somebody back,
+// and nothing else, has no part in it; nor has a "keep 1234" in the yes.
 export function takesBack(name, text) {
   const said = figureSaid(alone(text));
   if (said) return said.name === name;
-  if (['back', 'allow'].some((word) => named(word, sentenceOf(text)).size)) return false;
+  if (['back', 'allow', ...(name === 'open' ? ['keep'] : [])].some((word) => named(word, sentenceOf(text)).size)) return false;
   return closes(text) || AGAINST.test(plain(text)) || NO_SIGN.test(text);
 }
 
