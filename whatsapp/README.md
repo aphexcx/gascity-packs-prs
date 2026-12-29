@@ -743,7 +743,8 @@ model's turn.
   yellow or red, or that is over, the owner's assistant (`mayor`) gets one wake with the
   gateway's own sentence, in the conversation `line-news` of the account `clients`, which
   the process binds to that session first. It is told when gc's receipt says that it is in
-  the session; one that gc held goes again under the same id.
+  the session, or kept for one that is starting; one that gc held goes again under the
+  same id.
 - **The line of the day** goes to the owner at their hour (`gc whatsapp door set hour`, in
   the zone of `gc whatsapp day tz`): counted by the tool, never remembered, from the
   last count to this one, so that nothing is in two of them or in none; after more than a

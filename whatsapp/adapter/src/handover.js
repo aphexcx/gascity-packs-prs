@@ -358,15 +358,15 @@ export function createHandover(line, { routes, client, gc, city }) {
 
   // --- the door, and the owner's assistant --------------------------------------------------
 
-  // How that wake ended: 'there', in the session; 'pending'; or 'gone', when gc put
-  // nothing there, not all of it, or has forgotten it. (Concluded as pending with every
-  // byte: it is in the session, and only its turn was not seen.)
+  // How that wake ended: 'there', when gc has it; 'pending'; or 'gone', when gc put nothing
+  // there, not all of it, or has forgotten it. Concluded as pending is 'there', with no byte
+  // typed too: gc keeps it for a session that is starting, or did not see its turn. It says
+  // that such a one may never be sent again, and types nothing when it is.
   async function endOf({ receipt }) {
     if (!receipt) return 'gone';
     const { state: at, delivery } = await gc.receipt(receipt);
     if (at === 'pending') return at;
-    const { verdict } = verdictOf(delivery);
-    return at === 'concluded' && (verdict === 'delivered' || (verdict === 'pending' && delivery.delivered_bytes >= delivery.expected_bytes)) ? 'there' : 'gone';
+    return at === 'concluded' && ['delivered', 'pending'].includes(verdictOf(delivery).verdict) ? 'there' : 'gone';
   }
 
   async function look() {
