@@ -1,0 +1,2 @@
+description = "a wake for the clients goes to the session clients (red without its route)"
+run = "./run.sh"

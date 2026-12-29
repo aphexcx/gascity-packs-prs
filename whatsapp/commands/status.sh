@@ -25,13 +25,16 @@ esac
 [ "$#" -eq 0 ] || wa_die 'Usage: gc whatsapp status [--json]'
 
 wa_call GET /status
-[ "$WA_STATUS" = 200 ] || wa_die "adapter answered HTTP $WA_STATUS to /status"
-if [ "$WA_SERVICE" = whatsapp-clients ]; then
-  if [ "$json" = true ]; then printf '%s' "$WA_BODY" | jq .; exit; fi
-  printf '%s' "$WA_BODY" | jq -r '"Line:          \(.line)", "Enrolled:      \(.health.gateway_auth)",
-    "Messages:      \(if .taking then "taken from the gateway" else "stay at the gateway (this version takes none)" end)"'
+if [ "$WA_SERVICE" = whatsapp-clients ] && [ "$json" = false ]; then
+  # The doctor's own judge, a line for each of its rows. It judges the city's
+  # part also when the line's process does not answer.
+  [ "$WA_STATUS" = 200 ] || WA_BODY=''
+  printf '%s' "$WA_BODY" | node "$(dirname "$0")/../doctor/clients.mjs" status
+  [ "$WA_STATUS" = 200 ] || exit 1
   exit
 fi
+[ "$WA_STATUS" = 200 ] || wa_die "adapter answered HTTP $WA_STATUS to /status"
+if [ "$WA_SERVICE" = whatsapp-clients ]; then printf '%s' "$WA_BODY" | jq .; exit; fi
 if [ "$json" = true ]; then
   printf '%s\n' "$WA_BODY" | jq '
     def last4: tostring | gsub("[^0-9A-Za-z]"; "") | .[-4:];

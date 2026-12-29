@@ -1,0 +1,2 @@
+description = "the AI account is marked as one that does not train, and the day on which that was seen"
+run = "./run.sh"

@@ -68,6 +68,7 @@ export function createGatewayClient({ url, credential, timeoutMs = 15000, fetchI
     } }),
     read: (messageId) => call('POST', '/v1/read', { body: { message_id: messageId } }),
     window: () => call('GET', '/v1/window'),
+    door: () => call('GET', '/v1/door'), // a clients' line's gateway alone has one
     media: (mediaId) => call('GET', `/v1/media/${encodeURIComponent(mediaId)}`, { expect: 'bytes' }),
     healthz: () => call('GET', '/healthz', { auth: false }),
   };
