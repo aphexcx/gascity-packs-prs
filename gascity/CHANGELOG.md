@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- The `mayor` skill approves requirements, implementation plans and task plans itself and goes on, unless the user asked to see them first. It asks only what it cannot find out or decide, and launches the formula for a result the user asked for without a second request. A formula's own gates, work that cannot be undone, and money keep the user's yes.
 - The worker prompt's Codex review command passes `--bead "$CLAIMED_BEAD_ID"`, so the gate helper reads the review class the bead records. The prompt also says what to do when the helper refuses over the class. The prompt-file form leaves `--bead` out, because the helper takes it only for a review.
 - The worker prompt (`gc-role-worker`) no longer passes a model to the Codex gate, so it no longer overrides the one a city's gate helper names. The pack's own helper (`codex-gate.sh`) now defaults to `gpt-6.3-astra`. The prompt also states the review cap in full: at most three rounds on the worker's own model, and a read by another model counts against the pull request's own cap of two reviews (three where the change touches robot motion, the relay, keys or sign-in, money or deletes).
 - The worker prompt (`gc-role-worker`) says what gc's exit 4 to a `gc mail send --notify` or `gc mail reply --notify` means: the mail is stored and only the recipient's wake was not queued. A worker never sends it again and never records it as failed; it runs the nudge command from gc's last line once. Each of the five places that tell a worker what to do when a send fails now leaves exit 4 out.
