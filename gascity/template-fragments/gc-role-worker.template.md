@@ -629,19 +629,19 @@ WORK_BRANCH=$(git branch --show-current) || exit 1
 : "${KEPT_ASSIGNEE:?}" "${KEPT_SESSION_ID?}"
 still_yours() {
   gc bd show "$CLAIMED_BEAD_ID" --json |
-    jq -e --arg assignee "$KEPT_ASSIGNEE" --arg session "$KEPT_SESSION_ID" \
-      '.[0] | .status == "in_progress" and .assignee == $assignee and
+    jq -es --arg assignee "$KEPT_ASSIGNEE" --arg session "$KEPT_SESSION_ID" \
+      '.[0][0] | .status == "in_progress" and .assignee == $assignee and
        (.metadata["gc.session_id"] // "") == $session' >/dev/null || {
     printf '%s\n' 'Stopped before the next write: not yours, or not readable.' \
-      'Look again by STILL YOURS. When it is yours, go on from that write.' >&2
+      'Look again by STILL YOURS. When it is yours, set this look and the values again, then go on from that write.' >&2
     exit 1
   }
 }
-still_yours
+still_yours || exit 1
 gc "$PROVENANCE_PACK_ALIAS" provenance record "$CLAIMED_BEAD_ID" \
   --outcome shipped --commit "$WORK_COMMIT" --pr "$PR_URL" \
   --reviews "$REVIEW_RECORDS" --evidence-dir "$EVIDENCE_DIR" || exit 1
-still_yours
+still_yours || exit 1
 # Keep the explicit compatibility assignments for readers of this recipe.
 gc bd update "$CLAIMED_BEAD_ID" \
   --set-metadata 'gc.outcome=pass' \
@@ -651,7 +651,7 @@ gc bd update "$CLAIMED_BEAD_ID" \
 git -C "$GC_DIR" switch --detach || exit 1
 RELEASED_BRANCH=$(git -C "$GC_DIR" branch --show-current) || exit 1
 [ -z "$RELEASED_BRANCH" ] || exit 1
-still_yours
+still_yours || exit 1
 gc bd close "$CLAIMED_BEAD_ID" --reason "Shipped $WORK_COMMIT."
 ```
 

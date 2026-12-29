@@ -567,7 +567,7 @@ def test_a_bead_that_stays_unreadable_keeps_its_claim() -> None:
     assert drains[0].startswith("If reassigned or already closed, stop")
     # No other sentence of the prompt sends a bead that cannot be read to a drain.
     assert [s for s in flat(fragment()).split(". ")
-            if "drain" in s and re.search(r"(?i)unread|\blook", s)] == [
+            if "drain" in s and re.search(r"(?i)unread|\blook|\bbe read\b", s)] == [
         "A bead that stays unreadable keeps its claim: a failed look does not show that the bead "
         "moved, so run no close and no `gc runtime drain-ack` for it"]
 
@@ -594,7 +594,8 @@ esac
 
 
 def run_shipped_recipe(
-    folder: Path, start: int = 9, then: str = "", first: str | None = None, session: str = "s-1",
+    folder: Path, start: int = 9, then: str = "", first: str | None = None,
+    session: str | None = "s-1", recipe: str = "",
 ) -> tuple[int, list[str]]:
     folder.mkdir()
     for name, body in (("gc", RECIPE_GC), ("git", RECIPE_GIT)):
@@ -604,9 +605,11 @@ def run_shipped_recipe(
     env = {"PATH": f"{folder}{os.pathsep}{os.environ['PATH']}", "LOG": str(log), "FROM": str(start),
            "FIRST": first or bead_json(), "THEN": then, "PROVENANCE_PACK_ALIAS": "gc",
            "GC_DIR": str(folder), "CLAIMED_BEAD_ID": "b-1", "KEPT_ASSIGNEE": "pool/worker",
-           "KEPT_SESSION_ID": session,
            "PR_URL": "", "REVIEW_RECORDS": "r", "EVIDENCE_DIR": "e"}
-    result = subprocess.run(["sh", "-c", shipped_recipe()], env=env, cwd=folder,
+    if session is not None:
+        env["KEPT_SESSION_ID"] = session
+    log.touch()
+    result = subprocess.run(["sh", "-c", recipe or shipped_recipe()], env=env, cwd=folder,
                             capture_output=True, text=True, check=False)
     names = {"bd show": "look", "gc provenance": "record", "bd update": "update", "bd close": "close"}
     calls = [" ".join(line.split(" ")[:2]) for line in log.read_text(encoding="utf-8").splitlines()]
@@ -627,9 +630,13 @@ def test_the_shipped_recipe_looks_before_each_of_its_writes(tmp_path: Path) -> N
     unstamped = json.dumps([{"id": "b-1", "status": "in_progress", "assignee": "pool/worker"}])
     assert run_shipped_recipe(tmp_path / "unstamped", first=unstamped, session="") == (0, whole)
     assert run_shipped_recipe(tmp_path / "stamped-since", session="") == (1, ["look"])
+    # A value never set is not an empty one: the recipe stops before its first look.
+    code, calls = run_shipped_recipe(tmp_path / "not-kept", session=None)
+    assert code != 0 and calls == []
     answers = {
         # Two sessions of one pool share the assignee: only the session id differs.
         "session": bead_json(session="s-2"),
+        "session gone": unstamped,
         "assignee": bead_json(assignee="other"),
         "status": bead_json(status="open"),
         "unreadable": "",
@@ -639,6 +646,21 @@ def test_the_shipped_recipe_looks_before_each_of_its_writes(tmp_path: Path) -> N
             code, calls = run_shipped_recipe(tmp_path / f"{name}-{look}", look, answer)
             assert code != 0, (name, look)
             assert calls == whole[:2 * look - 1], (name, look)
+    # jq 1.6 answers a filter over empty input with exit 0, so `-e` alone would
+    # take a failed read for a yes. `-s` makes the empty input a list.
+    assert "jq -es " in shipped_recipe()
+
+
+def test_a_later_part_of_the_recipe_run_alone_writes_nothing(tmp_path: Path) -> None:
+    """A stopped look ends the shell. In a new one the look and the values are gone,
+    and the rest of the recipe must not write empty ones (gp-berde)."""
+    parts = shipped_recipe().split("still_yours || exit 1\n")
+    assert len(parts) == 4
+    for n in (1, 2, 3):
+        rest = "".join("still_yours || exit 1\n" + part for part in parts[n:])
+        code, calls = run_shipped_recipe(tmp_path / f"part-{n}", recipe=rest)
+        assert code != 0, n
+        assert calls == [], n
 
 
 def test_a_bead_with_no_push_and_no_pull_request_is_held_to_the_look_too() -> None:
