@@ -14,19 +14,15 @@ from test_pack import PACK, fake, verb  # noqa: F401 (fake is a fixture)
 WORDS = json.loads((PACK / 'handover-words.json').read_text())
 
 
-@pytest.fixture
-def matter(tmp_path):
-    file = tmp_path / 'matter.txt'
-    file.write_text('quer "remarcar" $HOME `id`\n')
-    return str(file)
+MATTER = 'quer "remarcar" $HOME `id`\n'
 
 
-def test_a_hand_over_gives_the_person_the_language_and_the_matter(fake, city, matter):
+def test_a_hand_over_gives_the_person_the_language_and_the_matter(fake, city):
     gc = fake({f'POST {SVC}/verb/handover': answer("handed over: p-1234 is the office's chat now", 'Write nothing more to p-1234')})
-    result = ask(gc, city, 'handover.sh', 'p-1234', '--lang', 'pt', '--matter', matter)
+    result = ask(gc, city, 'handover.sh', 'p-1234', '--lang', 'pt', '--matter', '-', stdin=MATTER)
     assert (result.returncode, result.stdout, result.stderr) == (0, "handed over: p-1234 is the office's chat now\nWrite nothing more to p-1234\n", '')
-    ask(gc, city, 'handover.sh', 'p-1234', '--no-answer', '--matter', matter, '--lang', 'en')
-    ask(gc, city, 'handover.sh', 'p-1234', '--lang', 'pt', '--urgent', '--matter', matter)
+    ask(gc, city, 'handover.sh', 'p-1234', '--no-answer', '--matter', '-', '--lang', 'en', stdin=MATTER)
+    ask(gc, city, 'handover.sh', 'p-1234', '--lang', 'pt', '--urgent', '--matter=-', stdin=MATTER)
     text = 'quer "remarcar" $HOME `id`'
     assert [body for *_, body in gc.requests] == [
         {'chat': 'p-1234', 'lang': 'pt', 'matter': text, 'question': False},
@@ -34,18 +30,18 @@ def test_a_hand_over_gives_the_person_the_language_and_the_matter(fake, city, ma
         {'chat': 'p-1234', 'lang': 'pt', 'matter': text, 'question': False, 'urgent': True}]
 
 
-def test_a_refusal_keeps_its_words_and_its_exit_code(fake, city, matter):
+def test_a_refusal_keeps_its_words_and_its_exit_code(fake, city):
     words = 'They said stop, and that holds until your owner allows them again. Nothing was sent. Nothing was handed over.'
     gc = fake({f'POST {SVC}/verb/handover': answer(words, exit=4)})
-    result = ask(gc, city, 'handover.sh', 'p-1234', '--lang', 'pt', '--matter', matter)
+    result = ask(gc, city, 'handover.sh', 'p-1234', '--lang', 'pt', '--matter', '-', stdin=MATTER)
     assert (result.returncode, result.stdout) == (4, words + '\n')
 
 
-def test_a_hand_over_whose_answer_never_came_is_told_as_not_known(fake, city, matter):
-    args = ('handover.sh', 'p-1234', '--lang', 'pt', '--matter', matter)
-    result = ask(fake({f'POST {SVC}/verb/handover': (502, {'title': 'Bad Gateway'})}), city, *args)
+def test_a_hand_over_whose_answer_never_came_is_told_as_not_known(fake, city):
+    args = ('handover.sh', 'p-1234', '--lang', 'pt', '--matter', '-')
+    result = ask(fake({f'POST {SVC}/verb/handover': (502, {'title': 'Bad Gateway'})}), city, *args, stdin=MATTER)
     assert result.returncode == 5 and 'Run the same command again in a minute' in result.stdout
-    result = ask(fake({}), city, *args)
+    result = ask(fake({}), city, *args, stdin=MATTER)
     assert (result.returncode, result.stdout) == (3, ''), 'no such command there: nothing began'
 
 
@@ -71,18 +67,15 @@ def test_day_prints_and_asks_for_nothing_else(fake, city):
     assert [(method, path) for method, path, _ in gc.requests] == [('GET', f'{SVC}/verb/day')]
 
 
-def test_a_wrong_word_on_the_line_asks_nothing(fake, city, matter, tmp_path):
+def test_a_wrong_word_on_the_line_asks_nothing(fake, city):
     gc = fake({})
-    long = tmp_path / 'long.txt'
-    long.write_text('x' * 4097)
     for script, *args in [
-            ('handover.sh',), ('handover.sh', '1234', '--lang', 'pt', '--matter', matter), ('handover.sh', 'p-1234'), ('handover.sh', 'p-1234', '--lang', 'pt'),
-            ('handover.sh', 'p-1234', '--matter', matter), ('handover.sh', 'p-1234', '--lang', 'pt', '--matter'), ('handover.sh', 'p-1234', 'p-5678', '--lang', 'pt', '--matter', matter),
-            ('handover.sh', 'p-1234', '--lang', 'pt', '--matter', str(tmp_path / 'none.txt')), ('handover.sh', 'p-1234', '--lang', 'pt', '--matter', str(long)),
+            ('handover.sh',), ('handover.sh', '1234', '--lang', 'pt', '--matter', '-'), ('handover.sh', 'p-1234'), ('handover.sh', 'p-1234', '--lang', 'pt'),
+            ('handover.sh', 'p-1234', '--matter', '-'), ('handover.sh', 'p-1234', '--lang', 'pt', '--matter'), ('handover.sh', 'p-1234', 'p-5678', '--lang', 'pt', '--matter', '-'),
             ('handover.sh', 'team'), ('handover.sh', 'team', '--linked', '/x/wa.py'), ('handover.sh', 'team', '--group', 'team'), ('handover.sh', 'team', 'on'), ('handover.sh', 'team', 'off', 'now'),
             ('handover.sh', 'hours'), ('handover.sh', 'hours', 'Mon-Fri', '08:00-18:00'),
             ('day.sh', 'send'), ('day.sh', ''), ('day.sh', 'tz'), ('day.sh', 'empty', 'on', 'off')]:
-        result = ask(gc, city, script, *args)
+        result = ask(gc, city, script, *args, stdin=MATTER)
         assert result.returncode == 2 and result.stderr and not result.stdout, (script, args, result)
     assert gc.requests == []
 

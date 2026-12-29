@@ -20,6 +20,8 @@ usage() { wa_usage_error "$(sed -n '2,7p' "$0" | sed 's/^# //')"; }
 
 verb="${1:-}"
 [ "$#" -eq 0 ] || shift
+# Somebody who asks not to be written to is stopped by the session itself.
+case "$verb" in stop|-h|--help) ;; *) wa_not_for_clients ;; esac
 case "$verb" in
   -h|--help) sed -n '2,12p' "$0"; exit 0 ;;
   open|close|list)

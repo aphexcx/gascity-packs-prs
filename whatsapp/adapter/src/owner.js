@@ -37,6 +37,7 @@ import { fileURLToPath } from 'node:url';
 
 import { conversationRef, createGcClient } from './gc.js';
 import { requestJSON } from './http.js';
+import { linkedTool } from './linked.js';
 import { accountKey, alone, closes, exampleOf, figureSaid, isTwo, named, sentenceOf, speaksOf, spellings, takesBack, unsaysYes, withCountry } from './owner-words.js';
 import { loadJSON, saveJSON } from './people.js';
 
@@ -201,8 +202,12 @@ export function openDoor(line, { gcAPIBase, city, stopFolder, random = crypto.ra
   // The linked road's tool; its answer is the last line it prints.
   async function tool(...args) {
     let said;
-    const line = state.owner.line ? ['--line', state.owner.line] : []; // a box can have two linked lines
-    try { said = await run('python3', ['-I', state.owner.tool, ...line, ...args]); } catch (err) {
+    let file;
+    const name = state.owner.line ? ['--line', state.owner.line] : []; // a box can have two linked lines
+    try { file = linkedTool(state.owner.tool, line.noTools); } catch (err) {
+      throw Object.assign(new No(3, `the linked road's tool is not run: ${err.message}`), { notSent: true });
+    }
+    try { said = await run('python3', ['-I', file, ...name, ...args]); } catch (err) {
       throw Object.assign(new No(3, `the linked road's tool said: ${err.message}`), { notSent: NOT_TYPED.has(err.exit) });
     }
     try { return JSON.parse(said.trim().split('\n').at(-1)); } catch { throw new No(3, 'the linked road\'s tool gave no answer that can be read'); }
@@ -554,7 +559,9 @@ export function openDoor(line, { gcAPIBase, city, stopFolder, random = crypto.ra
     async owner({ to, linked, line: name, lang }) {
       if (Boolean(to) === Boolean(linked)) throw new No(2, 'say one of the two: --to CONVERSATION, or --linked /path/to/wa.py');
       if (!Object.hasOwn(WORDS, String(lang))) throw new No(2, '--lang is the language in which your owner is asked: en, pt or es');
-      if (linked && !(path.isAbsolute(linked) && fs.existsSync(linked))) throw new No(2, '--linked takes the whole path of the linked road\'s wa.py, and there is no such file');
+      if (linked) {
+        try { linkedTool(linked, line.noTools); } catch (err) { throw new No(2, `--linked takes the whole path of the linked road's wa.py, and ${err.message}`); }
+      }
       if (name && (to || typeof name !== 'string' || !/^[^\s-]\S*$/.test(name))) throw new No(2, '--line is the name of one of the linked road\'s lines, and goes with --linked');
       const next = to ? { road: 'dynasty', conversation_id: String(to) } : { road: 'linked', tool: linked, ...(name ? { line: name } : {}) };
       if (JSON.stringify(state.owner) === JSON.stringify(next)) {

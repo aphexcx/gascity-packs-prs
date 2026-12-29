@@ -1,12 +1,18 @@
 # gc whatsapp send
 
 ```
-gc whatsapp send FILE --chat p-1234 [--reply-to ID] [--again]
+gc whatsapp send - --chat p-1234 [--reply-to ID] [--again] <<'END'
+Your words.
+END
 ```
 
-For the clients' line (the pack `whatsapp-clients`): one message with FILE's text to a
-person who wrote to the business's own number. Read first, answer what they asked, and
-write as one writes to a person: one short text.
+For the clients' line (the pack `whatsapp-clients`): one message to a person who
+wrote to the business's own number. Read first, answer what they asked, and write as one
+writes to a person: one short text.
+
+The words come on standard input and in no other way: `-` stands for them, and a file's
+name is refused, so that no file of this box can go to somebody outside by its name. Keep
+the quotes around the first `END`: without them the shell changes the words.
 
 What it asks before anything goes out:
 

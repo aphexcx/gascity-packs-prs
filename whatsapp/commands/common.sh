@@ -34,6 +34,24 @@ wa_line() {
   unset WHATSAPP_ADAPTER_URL
 }
 
+# wa_words MOST FORM: sets WA_WORDS to what stands on standard input, MOST bytes of it
+# at most. The words of a client's session come this way and never by a file's name,
+# so that no command can send a file of this box to somebody outside.
+wa_words() {
+  WA_WORDS=$(head -c "$(($1 + 1))")
+  [ -n "$WA_WORDS" ] || wa_usage_error "there are no words on standard input: $2"
+  [ "$(printf '%s' "$WA_WORDS" | wc -c)" -le "$1" ] || wa_usage_error "the words are too long, $1 bytes at most: make it shorter"
+}
+
+# For what is the owner's word or the set-up of the clients' line: the session that
+# strangers write to does none of it. It keeps an honest session from a mistake. A
+# caller that changes its environment is not held here (README, "The session").
+wa_not_for_clients() {
+  case "${GC_TEMPLATE:-}" in
+    clients | *[./]clients) wa_usage_error "this is the owner's to say, by their own assistant, and never the session clients'. When a client asks for it, hand them over: gc whatsapp handover p-KEY --lang en|pt|es --matter - (nothing was done)" ;;
+  esac
+}
+
 wa_adapter_base() {
   api_base="${GC_API_BASE_URL:-http://127.0.0.1:9443}"
   api_base="${api_base%/}"

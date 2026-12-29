@@ -13,7 +13,8 @@ gc whatsapp door move FILE
 ```
 
 For the clients' line (the pack `whatsapp-clients`): the owner says whether the
-people who write to the business's own number are answered.
+people who write to the business's own number are answered. The session `clients` itself
+may use `stop` alone; every other verb refuses it.
 
 - **`owner`** once, at the set-up: where the owner's own chat with you is, and the
   language in which they are asked. `--to` names it on the Dynasty number, as gc

@@ -507,10 +507,10 @@ Operator mail contains only city, adapter, cause, times, aggregate counts and ag
 | `gc whatsapp status --line clients` | the clients' line in eight lines: enrolled or not, and what its seven doctor rows say |
 | `gc whatsapp people` | the clients' line: who wrote and waits for an answer |
 | `gc whatsapp read [N] --chat p-1234` | the clients' line: the talk with one person, and what no read has shown yet |
-| `gc whatsapp send FILE --chat p-1234 [--reply-to ID] [--again]` | the clients' line: one text to a person who wrote |
+| `gc whatsapp send - --chat p-1234 [--reply-to ID] [--again]`, the words on standard input | the clients' line: one text to a person who wrote |
 | `gc whatsapp send-file PATH --chat p-1234 [--caption-file FILE] [--again]` | the clients' line: one file out of `.wa-media` |
 | `gc whatsapp react ID EMOJI --chat p-1234` | the clients' line: a reaction on a line of theirs, or `off` |
-| `gc whatsapp handover p-1234 --lang pt --matter FILE [--no-answer] [--urgent]` | the clients' line: the chat goes to the office; they read one fixed line, and the team is told |
+| `gc whatsapp handover p-1234 --lang pt --matter - [--no-answer] [--urgent]`, the matter on standard input | the clients' line: the chat goes to the office; they read one fixed line, and the team is told |
 | `gc whatsapp handover team ...` \| `hours ...` | where the team is told, and in which hours it hears that people wait |
 | `gc whatsapp day` \| `tz <zone>` \| `empty on\|off` | the clients' line: the owner's one line a day, as it would read now |
 | `gc whatsapp forget p-1234` \| `--all [--yes]` | the clients' line, on the owner's word: what is kept of one person, or of everybody, goes at once |
@@ -695,6 +695,15 @@ city, started by the wake and never a pool.
   `AGENTS.md` of a city that is a git repository, on Codex, and whatever a city gives to
   every agent with `[agent_defaults] append_fragments`. gc has no way out of the second for
   one agent, so do not set it in a city with a clients' line.
+- **It names no file and no program.** `send` and `handover` take its words on standard
+  input alone, so no file of the box goes to a client by its name, and none of its answers
+  stays in its folder. What is the owner's or the set-up's (every `door` verb but `stop`,
+  `handover team` and `hours`, `day tz` and `empty`, `enroll --line clients`) refuses it by
+  its name in `GC_TEMPLATE`, and the linked road's tool is never run from a folder into
+  which a session writes. **This is no fence.** All sessions of a box are one unix user, and
+  a caller can change its own environment: with a shell of its own the session could go
+  round it. It makes the list of what the session needs short, so that a gate in front of
+  its tools can let whole commands through and nothing else.
 - **Each wake is a new conversation.** After two quiet minutes gc ends the session
   (`idle_timeout`), and the next wake starts it. With `sleep_after_idle` in its place, on
   the agent or as the city's `[session_sleep]`, gc would take the next wake and not start
@@ -703,7 +712,7 @@ city, started by the wake and never a pool.
   not reach it.
 
 How a person is read and answered (`adapter/src/door.js`): `gc whatsapp people`,
-`read [N] --chat p-1234`, `send FILE --chat p-1234`, `send-file PATH --chat p-1234`,
+`read [N] --chat p-1234`, `send - --chat p-1234`, `send-file PATH --chat p-1234`,
 `react ID EMOJI --chat p-1234`. Each has a `help.md` with its lines and exit codes.
 
 - **Who may be answered is the gateway's to say.** A refusal is printed in its own

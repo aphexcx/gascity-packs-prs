@@ -61,13 +61,12 @@ def test_a_read_that_cannot_be_counted_says_so(fake, city):
     assert result.returncode == 1 and 'this person waits on: nobody (HTTP 404)' in result.stderr
 
 
-def test_send_gives_the_files_text_and_what_was_asked_for(fake, city, tmp_path):
+def test_send_gives_the_words_and_what_was_asked_for(fake, city):
     gc = fake({f'POST {SVC}/verb/send': answer('sent 09:31:04Z dest=p-1234')})
-    reply = tmp_path / 'reply.txt'
-    reply.write_text('Olá! "Dez" euros $HOME \\n %s\nAté logo\n')
-    result = ask(gc, city, 'send.sh', str(reply), '--chat', 'p-1234')
+    reply = 'Olá! "Dez" euros $HOME \\n %s\nAté logo\n'
+    result = ask(gc, city, 'send.sh', '-', '--chat', 'p-1234', stdin=reply)
     assert (result.returncode, result.stdout) == (0, 'sent 09:31:04Z dest=p-1234\n'), result.stderr
-    ask(gc, city, 'send.sh', '--chat=p-1234', '--reply-to', 'wamid.in.1', str(reply), '--again')
+    ask(gc, city, 'send.sh', '--chat=p-1234', '--reply-to', 'wamid.in.1', '-', '--again', stdin=reply)
     text = 'Olá! "Dez" euros $HOME \\n %s\nAté logo'
     assert [body for *_, body in gc.requests] == [
         {'chat': 'p-1234', 'text': text, 'again': False},
@@ -79,21 +78,51 @@ def test_a_send_that_was_printed_is_told_as_heard_and_nothing_hangs_on_that(fake
         name = script.removesuffix('.sh')
         for told in ((200, {}), (500, {'error': 'no'}), (404, {})):
             gc = fake({f'POST {SVC}/verb/{name}': answer('sent', told='key-1'), f'POST {SVC}/verb/told': told})
-            result = ask(gc, city, script, *args)
+            result = ask(gc, city, script, *args, stdin='Ten euros.')
             assert (result.returncode, result.stdout, result.stderr) == (0, 'sent\n', ''), result
             assert gc.requests[-1][1:] == (f'{SVC}/verb/told', {'key': 'key-1'})
         gc = fake({f'POST {SVC}/verb/{name}': answer('sent', told='key-1'), f'POST {SVC}/verb/told': (200, {})})
         env = clean_env(**dict(city, GC_API_BASE_URL=gc.url))
-        subprocess.run(['bash', '-c', '"$0" "$@" >&-', str(PACK / 'commands' / script), *args], env=env, capture_output=True, timeout=20)
+        subprocess.run(['bash', '-c', '"$0" "$@" >&-', str(PACK / 'commands' / script), *args], env=env, input=b'Ten euros.', capture_output=True, timeout=20)
         assert [path for _, path, _ in gc.requests] == [f'{SVC}/verb/{name}'], 'nobody took the line'
 
 
-def test_a_refusal_is_printed_as_it_stands_and_nothing_is_tried_again(fake, city, tmp_path):
+# The two commands that take words, and the field in which each gives them on.
+WORDS = [(('send.sh', '-', '--chat', 'p-1234'), 'send', 'text', 16384), (('handover.sh', 'p-1234', '--lang', 'pt', '--matter', '-'), 'handover', 'matter', 4096)]
+
+
+@pytest.mark.parametrize('command,route,field,most', WORDS, ids=['send', 'handover'])
+def test_the_words_come_on_standard_input_as_they_are_and_within_the_limit(fake, city, command, route, field, most):
+    gc = fake({f'POST {SVC}/verb/{route}': answer('done')})
+    for words in ('$HOME `id` $(id) "a" \'b\' \\n %s', 'Olá, às 9h \U0001F44D\n\n- um', 'x' * most, '\u00e9' * (most // 2), '-'):
+        result = ask(gc, city, *command, stdin=words + '\n')
+        assert (result.returncode, gc.requests[-1][2][field]) == (0, words), result.stderr
+    n = len(gc.requests)
+    for words, says in (('', 'no words'), ('\n\n', 'no words'), ('x' * (most + 1), 'too long'), ('\u00e9' * (most // 2 + 1), 'too long'), ('x' * 3_000_000, 'too long')):
+        # Bytes are counted, also where a sign of two bytes is one character.
+        result = ask(gc, city, *command, stdin=words, LC_ALL='en_US.UTF-8')
+        assert (result.returncode, result.stdout) == (2, '') and says in result.stderr, result
+    assert len(gc.requests) == n
+
+
+@pytest.mark.parametrize('command', [w[0] for w in WORDS], ids=['send', 'handover'])
+def test_no_file_is_taken_in_place_of_the_words(fake, city, tmp_path, command):
+    gc = fake({})
+    own = tmp_path / '.gc' / 'worktrees' / 'whatsapp-clients.clients'
+    own.mkdir(parents=True)
+    (own / 'answer.txt').write_text('Ten euros.')
+    (tmp_path / 'notes.txt').write_text('the owner sells the shop')
+    (own / 'link.txt').symlink_to(tmp_path / 'notes.txt')
+    for name in (own / 'answer.txt', own / 'link.txt', tmp_path / 'notes.txt', tmp_path / 'none.txt', '/dev/stdin'):
+        result = ask(gc, city, *[str(name) if word == '-' else word for word in command], stdin='Ten euros.')
+        assert (result.returncode, result.stdout) == (2, '') and "<<'END'" in result.stderr and len(result.stderr.splitlines()) == 1, result
+    assert gc.requests == []
+
+
+def test_a_refusal_is_printed_as_it_stands_and_nothing_is_tried_again(fake, city):
     words = 'The office answered here; nothing sent. The chat is theirs until your owner gives it back.'
     gc = fake({f'POST {SVC}/verb/send': answer(words, exit=4)})
-    reply = tmp_path / 'reply.txt'
-    reply.write_text('Ten euros.')
-    result = ask(gc, city, 'send.sh', str(reply), '--chat', 'p-1234')
+    result = ask(gc, city, 'send.sh', '-', '--chat', 'p-1234', stdin='Ten euros.')
     assert (result.returncode, result.stdout) == (4, words + '\n')
     assert len(gc.requests) == 1
 
@@ -127,39 +156,33 @@ def test_react_is_the_clients_lines_with_chat_and_the_dynasty_numbers_with_to(fa
         assert (result.returncode, gc.requests[-1][2]['idempotency_key']) == (0, key[-1].removeprefix('--idempotency-key=')), result.stderr
 
 
-def test_a_wrong_word_on_the_line_asks_nothing(fake, city, tmp_path):
+def test_a_wrong_word_on_the_line_asks_nothing(fake, city):
     gc = fake({})
-    reply = tmp_path / 'reply.txt'
-    reply.write_text('Ten euros.')
-    long = tmp_path / 'long.txt'
-    long.write_text('x' * 16385)
     for script, *args in [
             ('people.sh', 'p-1234'),
             ('read.sh',), ('read.sh', '--chat'), ('read.sh', 'ten', '--chat', 'p-1234'), ('read.sh', '-1', '--chat', 'p-1234'), ('read.sh', '99999', '--chat', 'p-1234'),
-            ('send.sh', str(reply)), ('send.sh', '--chat', 'p-1234'), ('send.sh', str(reply), str(reply), '--chat', 'p-1234'), ('send.sh', str(reply), '--dry-run', '--chat', 'p-1234'),
-            ('send.sh', str(reply), '--reply-to', '', '--chat', 'p-1234'), ('send.sh', str(tmp_path / 'none.txt'), '--chat', 'p-1234'), ('send.sh', str(long), '--chat', 'p-1234'),
+            ('send.sh', '-'), ('send.sh', '--chat', 'p-1234'), ('send.sh', '-', '-', '--chat', 'p-1234'), ('send.sh', '-', '--dry-run', '--chat', 'p-1234'),
+            ('send.sh', '-', '--reply-to', '', '--chat', 'p-1234'),
             ('send-file.sh', '/media/a.pdf'), ('send-file.sh', '--chat', 'p-1234'), ('send-file.sh', '/media/a.pdf', '--chat', 'p-1234', '--caption-file', ''),
             ('react.sh', 'wamid.in.1', '--chat', 'p-1234'), ('react.sh', '--message', 'wamid.in.1', '--emoji', 'x', '--chat', 'p-1234')]:
-        result = ask(gc, city, script, *args)
+        result = ask(gc, city, script, *args, stdin='Ten euros.')
         assert result.returncode == 2 and result.stderr and not result.stdout, (script, args, result)
     assert gc.requests == []
 
 
 @pytest.fixture
-def sends(tmp_path):
-    reply = tmp_path / 'reply.txt'
-    reply.write_text('Ten euros.')
+def sends():
     to = ('--chat', 'p-1234')
-    return [('send.sh', str(reply), *to), ('send-file.sh', '/media/a.pdf', *to), ('react.sh', 'm', 'like', *to)]
+    return [('send.sh', '-', *to), ('send-file.sh', '/media/a.pdf', *to), ('react.sh', 'm', 'like', *to)]
 
 
 def test_a_line_that_is_not_there_or_does_not_know_the_command_is_said(fake, city, sends):
     for script, *args in [('people.sh',), ('read.sh', '--chat', 'p-1234'), *sends]:
         code, nothing = (3, ' (nothing sent)') if (script, *args) in sends else (1, '')
-        old = ask(fake({}), city, script, *args)
+        old = ask(fake({}), city, script, *args, stdin='Ten euros.')
         assert (old.returncode, old.stdout) == (code, ''), old
         assert old.stderr.endswith(f'the clients\' line does not run, or does not know this command (gc service list) (HTTP 404){nothing}\n'), old
-        gone = verb(script, *args, **city)
+        gone = verb(script, *args, stdin='Ten euros.', **city)
         assert gone.returncode == code and f'is the whatsapp-clients service running? (gc service list){nothing}\n' in gone.stderr
 
 
@@ -179,7 +202,7 @@ def test_a_send_whose_answer_never_came_is_told_as_not_known(fake, city, sends):
     try:
         for script, *args in sends:
             for url, why in ((f'http://127.0.0.1:{server.getsockname()[1]}', 'curl exit'), (down.url, 'HTTP 502')):
-                result = verb(script, *args, **dict(city, GC_API_BASE_URL=url))
+                result = verb(script, *args, stdin='Ten euros.', **dict(city, GC_API_BASE_URL=url))
                 assert result.returncode == 5, result
                 assert result.stdout.startswith(f'UNSURE: the line gave no answer ({why}') and 'Run the same command again in a minute' in result.stdout
                 assert 'gc service list' in result.stdout
