@@ -8,6 +8,7 @@ import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import fs from 'node:fs';
 import http from 'node:http';
+import net from 'node:net';
 import path from 'node:path';
 import { test } from 'node:test';
 
@@ -124,7 +125,10 @@ test('side by side: the owner reaches the mayor as before; a client\'s message s
   await stays(() => city.dynasty.requests.length === asked[0] && city.gc.requests.length === asked[1], { what: 'silence at the Dynasty gateway and at gc' });
   assert.deepEqual(filesUnder(path.join(city.dir, '.gc', 'whatsapp')), folder);
   assert.ok(city.clients.held(waiting), 'the client\'s message waits at its gateway');
-  assert.ok(!JSON.stringify(city.gc.requests).includes('What does it cost?'));
+  // The stand-in for gc keeps each message with its text, as the owner's shows.
+  const told = JSON.stringify([city.gc.posts, city.gc.outbound, city.gc.requests]);
+  assert.ok(told.includes('Good morning'), told);
+  for (const theirs of ['What does it cost?', 'wamid.client-1', CLIENT]) assert.ok(!told.includes(theirs), told);
   assert.equal(owners.log().includes(CLIENTS_CREDENTIAL) || clients.log().includes(CREDENTIAL), false);
 });
 
@@ -175,6 +179,25 @@ test('the clients\' line says who it is, that it has a credential, and that it t
   });
   const { code } = await clients.stop();
   assert.equal(code, 0);
+});
+
+test('a second stop signal changes nothing: the request that is being answered still gets its answer', async (t) => {
+  const city = await twoLines(t);
+  const clients = city.start('whatsapp-clients');
+  await clients.up();
+  const request = net.connect(path.join(city.dir, 'whatsapp-clients.sock'));
+  let answer = '';
+  request.on('data', (d) => { answer += d; }).on('error', () => {});
+  request.write('GET /healthz HTTP/1.1\r\nHost: adapter\r\n');
+  await sleep(50);
+  const stopped = clients.stop();
+  await waitFor(() => clients.log().includes('SIGTERM: stopping'), { what: 'the first signal to be taken' });
+  void clients.stop();
+  await sleep(150);
+  request.write('\r\n');
+  assert.equal((await stopped).code, 0);
+  assert.match(answer, /^HTTP\/1\.1 200 /);
+  assert.equal(clients.log().split('SIGTERM: stopping').length, 2, clients.log());
 });
 
 test('a clients\' line without a credential of its own is not enrolled, though the environment holds the Dynasty number\'s', async (t) => {

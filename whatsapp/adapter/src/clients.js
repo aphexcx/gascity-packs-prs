@@ -78,8 +78,11 @@ export function main() {
   server.requestTimeout = 60000;
   fs.rmSync(cfg.socket, { force: true });
   server.listen(cfg.socket, () => log(`clients' line: listening on ${cfg.socket}; no message is taken from the gateway yet`));
+  let stopping = false;
   for (const signal of ['SIGTERM', 'SIGINT']) {
     process.on(signal, () => {
+      if (stopping) return;
+      stopping = true;
       log(`${signal}: stopping`);
       // gc kills what still runs after two seconds: a request that is being
       // answered gets most of them.
