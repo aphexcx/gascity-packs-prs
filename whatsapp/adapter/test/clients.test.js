@@ -188,7 +188,7 @@ test('the clients\' line says who it is, that its gateway knows it, and since wh
   await waitFor(async () => (await status()).took, { what: 'the first look at the gateway' });
   assert.deepEqual(await status(), {
     line: 'clients', health: { ok: true, line: 'clients', city: CITY, gateway_auth: 'ok' }, taking: true, took: Math.floor(city.clock.now() / 1000),
-    people: 0, unread: 0, since: null, wake: { form: 1, last: 0, count: 0, tried: 0 },
+    stuck: 0, people: 0, unread: 0, since: null, wake: { form: 1, last: 0, count: 0, tried: 0 },
   });
   const { code } = await clients.stop();
   assert.equal(code, 0);

@@ -5,6 +5,8 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { test } from 'node:test';
 
+import { waitFor } from './fakes.js';
+
 import { ANA, BEN, DAY, MINUTE, NIL, WORDS, clientsLine } from './clients-rig.js';
 
 // --- what comes in ---------------------------------------------------------------
@@ -67,13 +69,54 @@ test('a message that cannot be written down stays at the gateway and holds up no
   r.says(ANA);
   await r.line.pass();
   const file = path.join(r.dir, 'talk', r.talks()[0]);
-  fs.writeFileSync(file, `not a line of ours, but ${WORDS}\n`);
+  fs.writeFileSync(file, `${WORDS}, and no line of ours\n`);
   const [stays, goes] = [r.says(ANA, 'more'), r.says(BEN)];
   await r.line.pass();
   assert.deepEqual([r.gw.held(stays), r.gw.held(goes)], [true, false]);
   assert.match(r.logs.join('\n'), /stay at the gateway/);
+  assert.equal((await r.ask('GET /status')).json.stuck, 1);
   assert.ok(!r.logs.join('\n').includes('zebra'));
-  assert.match(fs.readFileSync(file, 'utf8'), /^not a line of ours/);
+  assert.match(fs.readFileSync(file, 'utf8'), /^zebrawords .*, and no line of ours/);
+});
+
+// A disk that is full in the middle of a write: a part goes, then the error.
+function fullDisk(t) {
+  const real = fs.writeSync;
+  return t.mock.method(fs, 'writeSync', (fd, data, from = 0) => {
+    const rest = Buffer.from(data).subarray(from);
+    if (rest.length < 8) throw Object.assign(new Error('no space'), { code: 'ENOSPC' });
+    return real(fd, rest.subarray(0, Math.floor(rest.length / 2)));
+  }).mock;
+}
+
+test('a full disk confirms nothing that is not whole on it, and leaves the list as it was', async (t) => {
+  const r = await clientsLine(t);
+  r.says(ANA, 'one');
+  await r.line.pass();
+  const list = r.file('people.json');
+  const id = r.says(ANA, 'two');
+  const disk = fullDisk(t);
+  await r.line.pass().catch(() => {});
+  assert.ok(r.gw.held(id));
+  assert.equal(r.file('people.json'), list);
+  disk.restore();
+  r.says(ANA, 'three');
+  r.restart();
+  await r.line.pass();
+  assert.deepEqual((await r.talk('p-1234')).lines.map((l) => [l.n, l.text]), [[1, 'one'], [2, 'two'], [3, 'three']]);
+});
+
+test('a look that begins while an older one still confirms takes what has come since', async (t) => {
+  const r = await clientsLine(t);
+  r.says(ANA);
+  r.gw.ackBehaviour = ['hang', 'ok'];
+  const older = r.line.take();
+  await waitFor(() => r.gw.hung.length, { what: 'the confirmation' });
+  r.says(BEN);
+  const newer = r.line.take();
+  r.gw.hung.pop().writeHead(200, { 'Content-Type': 'application/json' }).end('{"ok": true}');
+  await Promise.all([older, newer]);
+  assert.equal(r.line.people.all().length, 2);
 });
 
 test('more than a page and more than one confirmation takes are taken in one pass', async (t) => {
@@ -120,15 +163,16 @@ test('what each kind of message leaves in the talk, and which of them want an an
     { type: 'button', button: { text: 'Yes', payload: 'y' } },
     { type: 'interactive', interactive: { type: 'list_reply', list_reply: { id: 'x', title: 'Second' } } },
     { type: 'contacts', contacts: [{}] },
+    { type: 'order', order: { text: 'two of these', product_items: [{}] } },
   ]) r.says(ANA, null, message);
   await r.line.pass();
   const keep = (lines) => lines.map(({ n, at: when, by, id, ...rest }) => rest);
   const { lines, unread, upto } = await r.talk('p-1234');
   assert.deepEqual(keep(lines), [
     { type: 'text', text: 'Hello' }, { type: 'image', text: 'my car', of: 'wamid.out.9' }, { type: 'audio' }, { type: 'document', name: 'plan.pdf' },
-    { type: 'location', text: 'Here, 1.5, -2' }, { type: 'button', text: 'Yes' }, { type: 'interactive', text: 'Second' }, { type: 'contacts' }]);
+    { type: 'location', text: 'Here, 1.5, -2' }, { type: 'button', text: 'Yes' }, { type: 'interactive', text: 'Second' }, { type: 'contacts' }, { type: 'order', text: 'two of these' }]);
   assert.ok(lines.every((l) => l.by === 'them' && l.at === at));
-  assert.equal(unread, 8);
+  assert.equal(unread, 9);
   await r.ask('POST /seen', { chat: 'p-1234', upto });
 
   const report = (status, more) => r.gw.addDelivery({ kind: 'status', conversation_id: ANA.id, wa_id: ANA.number, message: { id: 'wamid.out.9', status, timestamp: String(at), ...more } });
@@ -140,11 +184,32 @@ test('what each kind of message leaves in the talk, and which of them want an an
   await r.runs(2 * MINUTE);
   assert.ok(reports.every((id) => !r.gw.held(id)));
   const after = await r.talk('p-1234');
-  assert.deepEqual(keep(after.lines.slice(8)), [
+  assert.deepEqual(keep(after.lines.slice(9)), [
     { type: 'failed', of: 'wamid.out.9', code: 131026 }, { type: 'reaction', text: '👍', of: 'wamid.out.9' },
     { type: 'edit', text: 'Hello you', of: 'wamid.in.1' }, { type: 'revoke', of: 'wamid.in.1' }, { type: 'unsupported' }]);
   assert.equal(after.unread, 0);
   assert.deepEqual(r.wakes(), []);
+});
+
+test('a first message that WhatsApp did not pass on is a line without words, and its writer waits; a later notice of that kind brings nothing', async (t) => {
+  const r = await clientsLine(t);
+  const notPassedOn = { type: 'unsupported', errors: [{ code: 131060, title: 'This message is unavailable' }] };
+  r.says(ANA, null, notPassedOn);
+  r.says(BEN, null, { type: 'unsupported', errors: [{ code: 131051, title: 'Message type unknown' }], unsupported: { type: 'album' } });
+  await r.runs(MINUTE);
+  const { state, unread, lines: [line] } = await r.talk('p-1234');
+  assert.deepEqual([state, unread, line.type, line.code, line.first, line.text], ['waits', 1, 'unsupported', 131060, true, undefined]);
+  assert.equal(r.line.people.all().length, 1, 'any other unsupported one makes nobody known');
+  assert.equal(r.gc.posts.length, 1);
+  // Meta sends the same notice when an old device of theirs receives our answer:
+  // were that a line of theirs, each answer would bring the next.
+  await r.read('p-1234');
+  r.line.people.wrote(ANA.id, { id: 'wamid.out.1', type: 'text', text: 'Please write that again' });
+  r.says(ANA, null, notPassedOn);
+  await r.runs(15 * MINUTE, MINUTE);
+  assert.deepEqual([(await r.talk('p-1234')).state, r.gc.posts.length], ['quiet', 1]);
+  r.says(ANA, 'I am asking for a price');
+  assert.equal((await r.talk('p-1234')).state, 'waits');
 });
 
 // --- who is who ------------------------------------------------------------------
@@ -164,6 +229,16 @@ test('a person is called by four signs, by more where two end alike, and never g
   assert.equal((await r.ask('POST /talk', { chat: 'p-0000' })).status, 404);
   for (const chat of ['1234', 'p-234', '15550101234', '', undefined, 'p-12 34', 'p-ab9z x']) assert.equal((await r.ask('POST /talk', { chat })).status, 400, String(chat));
   assert.equal((await r.ask('POST /talk', { chat: 'p-ab9z' })).status, 404, 'letters count as they are written');
+});
+
+test('a number that somebody new has now: both are called by Meta\'s id, and each can be read and forgotten', async (t) => {
+  const r = await clientsLine(t);
+  r.says(ANA, 'of the first');
+  r.says({ id: 'US.1000000000000999', number: ANA.number }, 'of the new one');
+  assert.deepEqual(Object.keys(await r.states()).sort(), ['p-0777', 'p-0999']);
+  assert.equal((await r.talk('p-0999')).lines[0].text, 'of the new one');
+  assert.equal((await r.ask('POST /forget', { chat: 'p-0777' })).json.forgotten, 1);
+  assert.equal((await r.talk('p-1234')).lines[0].text, 'of the new one');
 });
 
 test('who waits, who was read, whose chat is the office\'s: as the gateway says it now', async (t) => {
@@ -266,11 +341,39 @@ test('90 days after a person\'s last line their file and their entry go, and nob
   assert.ok(r.file('people.json').includes(BEN.id));
 });
 
+test('what still lay at the gateway is forgotten too; when it does not answer, that is said', async (t) => {
+  const r = await clientsLine(t);
+  r.says(ANA, 'one');
+  await r.line.pass();
+  r.says(ANA, 'not taken in yet');
+  assert.deepEqual((await r.ask('POST /forget', { chat: 'p-1234' })).json, { forgotten: 1, whole: true });
+  await r.line.pass();
+  assert.equal(r.line.people.all().length, 0);
+  r.says(BEN);
+  await r.line.pass();
+  r.gw.revoked = true;
+  assert.deepEqual((await r.ask('POST /forget', { all: true })).json, { forgotten: 1, whole: false });
+  assert.deepEqual(r.talks(), []);
+});
+
+test('a forget that could not write the list says so, and can be said again', async (t) => {
+  const r = await clientsLine(t);
+  r.says(ANA);
+  await r.line.pass();
+  const disk = fullDisk(t);
+  const { status, json } = await r.ask('POST /forget', { chat: 'p-1234' });
+  assert.equal(status, 500);
+  assert.match(json.error, /the talk is gone.*say it again/);
+  disk.restore();
+  assert.equal((await r.ask('POST /forget', { chat: 'p-1234' })).json.forgotten, 1);
+  assert.ok(!r.file('people.json').includes(ANA.id));
+});
+
 test('on the owner\'s word a person\'s talk is gone at once, or everybody\'s; who writes again is new', async (t) => {
   const r = await clientsLine(t);
   r.says(ANA, 'secret'); r.says(BEN);
   await r.line.pass();
-  assert.deepEqual((await r.ask('POST /forget', { chat: 'p-1234' })).json, { forgotten: 1 });
+  assert.deepEqual((await r.ask('POST /forget', { chat: 'p-1234' })).json, { forgotten: 1, whole: true });
   const disk = () => r.file('people.json') + r.talks().map((f) => r.file(`talk/${f}`)).join('');
   assert.ok(!disk().includes('secret') && !disk().includes(ANA.id) && !disk().includes(ANA.number));
   // What Meta still reports about it brings nobody back.
@@ -286,7 +389,7 @@ test('on the owner\'s word a person\'s talk is gone at once, or everybody\'s; wh
   assert.equal((await r.ask('POST /forget', {})).status, 400, 'nobody is forgotten by a slip');
   assert.equal((await r.ask('POST /forget', { all: true, chat: 'p-1234' })).status, 400, 'one person or everybody');
   assert.equal(r.line.people.all().length, 2);
-  assert.deepEqual((await r.ask('POST /forget', { all: true })).json, { forgotten: 2 });
+  assert.deepEqual((await r.ask('POST /forget', { all: true })).json, { forgotten: 2, whole: true });
   assert.deepEqual([r.talks(), JSON.parse(r.file('people.json')).people], [[], {}]);
   r.restart();
   assert.equal(r.line.people.all().length, 0);

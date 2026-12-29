@@ -23,6 +23,10 @@ export async function clientsLine(t) {
   const clock = { now: () => now, advance(ms) { now += ms; } };
   const gw = await startFakeGateway({ clock });
   const gc = await startFakeGc({ clock });
+  // Five seconds by default, and a loaded machine can stop a test for longer:
+  // then a kept connection is cut in the middle of a call.
+  gw.server.keepAliveTimeout = 60000;
+  gc.server.keepAliveTimeout = 60000;
   // The gateway's clients' mode: only people of the last 24 hours, each with
   // whose chat it is and the code that a send would be refused with.
   const refused = new Map();
@@ -45,13 +49,12 @@ export async function clientsLine(t) {
         message: { id: `wamid.in.${k}`, from_user_id: who.id, timestamp: String(Math.floor(clock.now() / 1000)), type: 'text', ...(body === null ? {} : { text: { body } }), ...message },
       });
     },
-    // A pass at every step, as long as is said. The stand-in closes a connection
-    // that a loaded machine leaves alone for five seconds: then once more.
+    // A pass at every step, as long as is said.
     async runs(ms, step = MINUTE / 2) {
       for (let left = ms; left > 0; left -= step) {
         clock.advance(step);
         inDay();
-        await r.line.pass().catch((err) => { if (err.noAnswer) return r.line.pass(); throw err; });
+        await r.line.pass();
       }
     },
     ask: async (route, body) => {
