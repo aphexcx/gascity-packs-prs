@@ -14,6 +14,8 @@ const DAY = 86_400;
 const SILENCE_SECONDS = 2 * 3600;
 /** Meta's code in health_status for an account without a card. Not on Meta's pages: developers' reports. */
 const NO_CARD = 141006;
+/** Meta's codes for an account that is restricted or locked for breaking its rules. */
+const BANNED = [368, 131031];
 
 /** Why the door is held, and what an owner reads. 'let_go' is the state after it. */
 const WORDS = {
@@ -23,7 +25,7 @@ const WORDS = {
   key_refused:
     "Meta no longer lets the assistant into this number. This happens when the account was disconnected in the WhatsApp Business app. The number has to be connected again.",
   cut_off:
-    "Meta has disconnected this number from the assistant. This happens after a change of phone, or when the WhatsApp Business app was not opened for about two weeks.",
+    "Meta has disconnected this number from the assistant. This can happen after a change of phone, or when the WhatsApp Business app was not opened for about two weeks.",
   mark_low: "Meta has given this number its lowest quality rating, so the assistant stopped.",
   account_blocked: "Meta has blocked this WhatsApp account from sending messages. WhatsApp Manager shows the reason and what to do.",
   no_answer: "Meta has not answered our checks for two hours, so we cannot tell whether this number is in order.",
@@ -68,7 +70,7 @@ export function day(v: unknown): string | null {
 
 /** What Meta says no with; null for an error that is no answer to the question (its own trouble, or too many calls). */
 function refusedBy({ status, code }: GraphError): Fault | null {
-  if (code === 368 || code === 131031) return "account_blocked";
+  if (code !== null && BANNED.includes(code)) return "account_blocked";
   if (status === 401 || (code !== null && ([0, 3, 10, 33, 190, 803, 131005, 133010].includes(code) || (code >= 200 && code <= 299)))) return "key_refused";
   return null;
 }
@@ -80,15 +82,18 @@ function refusedBy({ status, code }: GraphError): Fault | null {
 async function askNumber(g: GraphClient) {
   const fields = "quality_rating,health_status,is_on_biz_app,platform_type";
   const { quality_rating: mark, health_status: health, ...on } = await graphJson(g, "GET", `${g.phoneNumberId}?fields=${fields}`);
-  if (!isObj(health) || !Array.isArray(health.entities)) throw new GraphError(200, null);
+  const cutOff = on.is_on_biz_app === false || (typeof on.platform_type === "string" && on.platform_type !== "CLOUD_API");
+  const entities = isObj(health) && Array.isArray(health.entities) ? health.entities : null;
+  if (!entities && !cutOff) throw new GraphError(200, null);
   // Each entity's own word on sending. The one word for all of them is also BLOCKED when only calls are.
-  const shut = health.entities
+  const shut = (entities ?? [])
     .map((e: unknown) => (isObj(e) ? e : {}))
     .filter((e) => e.can_send_message === "BLOCKED")
     .map((e) => arr(e.errors).map((x) => (isObj(x) ? x.error_code : null)));
   return {
     mark: mark === "GREEN" || mark === "YELLOW" || mark === "RED" ? mark : null,
-    cutOff: on.is_on_biz_app === false || (typeof on.platform_type === "string" && on.platform_type !== "CLOUD_API"),
+    cutOff,
+    banned: shut.some((codes) => codes.some((c) => BANNED.includes(Number(c)))),
     blocked: shut.some((codes) => !codes.length || codes.some((c) => c !== NO_CARD)),
     cardMissing: shut.some((codes) => codes.includes(NO_CARD)),
   };
@@ -144,21 +149,25 @@ export function healthCheck({ db, now: clock, log }: Deps, line: SignedUp) {
     const here = look.status === "fulfilled" ? look.value : null;
     const said = number.status === "fulfilled" ? number.value : null;
     const was = await db
-      .prepare("SELECT silent_since, red_accepted FROM health")
-      .first<{ silent_since: number | null; red_accepted: number }>();
+      .prepare("SELECT silent_since, red_accepted, fault FROM health")
+      .first<{ silent_since: number | null; red_accepted: number; fault: string | null }>();
     const since = silent ? (was?.silent_since ?? now) : null;
 
     let fault: Fault | null = null;
     if (refusals.includes("key_refused")) fault = "key_refused";
+    else if (refusals.includes("account_blocked") || said?.banned) fault = "account_blocked";
     // A number that is cut off may be called blocked as well, and its address lost: this says why.
     else if (said?.cutOff) fault = "cut_off";
-    else if (refusals.includes("account_blocked") || said?.blocked) fault = "account_blocked";
+    else if (said?.blocked) fault = "account_blocked";
     // Meta asks for the number's address first, and for the account's only when there is none.
     else if (here && !(here.subscribed && here.number)) fault = "override_lost";
     else if (said?.mark === "RED" && !was?.red_accepted) fault = "mark_low";
     else if (since !== null && now - since >= SILENCE_SECONDS) fault = "no_answer";
     const astray = here && !(here.subscribed && here.account && here.number) && (fault === null || fault === "override_lost");
-    const holds = !(astray && (await triedToMend(now))) && fault !== null;
+    // After a change of phone Meta itself mostly brings the number back within minutes: held at the second sight.
+    const passing = fault === "cut_off" && was?.fault !== "cut_off";
+    const tried = astray && (await triedToMend(now));
+    const holds = fault !== null && !passing && !tried;
 
     const writes = [
       // What Meta did not say this time stays as it said it last.

@@ -753,7 +753,7 @@ A fault holds the door. Only an answer that says so is one, or two hours without
 |---|---|
 | `override_lost` | Meta does not send here: the number's address is not this gateway's, or our app is not subscribed. First the gateway tries to set it again, once in 24 hours and never on a door that is held for a fault or by us. The next check holds the door when that did not help; so does one that finds the address lost again within the 24 hours. The account's address is set again in the same way and is no fault: Meta asks for it only when the number has none. |
 | `key_refused` | Meta answers 401, or one of the codes 0, 3, 10, 33, 190, 200 to 299, 803, 131005, 133010. |
-| `cut_off` | `is_on_biz_app` is false, or `platform_type` is another than `CLOUD_API`: Meta took the number off the app or off the platform, while the key, the subscription and the addresses may all stand. An answer without these fields says nothing. |
+| `cut_off` | `is_on_biz_app` is false, or `platform_type` is another than `CLOUD_API`: Meta took the number off the app or off the platform, while the key, the subscription and the addresses may all stand. An answer without these fields says nothing. The second check in a row that finds it holds the door: after a change of phone Meta mostly brings the number back by itself within minutes. |
 | `mark_low` | `quality_rating` is `RED`. `YELLOW` and no rating yet are no fault. |
 | `account_blocked` | Codes 368 and 131031, or `health_status` says `BLOCKED` on sending for the number, its account, its business or our app. An account that is blocked for want of a card alone (code 141006) is no fault: the box is told `card_missing`. |
 | `no_answer` | Two hours of checks that Meta left without a full answer, or that the gateway could not ask, because the sealed key does not open. This holds an open door only, and ends by itself: at the first check that Meta answers in full and that finds nothing, the door is open as before. "Close the door" by its owner works meanwhile, and then it stays closed; opened before Meta answers, it is held again at the next check. |
@@ -771,9 +771,11 @@ that `RED`: the door is held for it again only after Meta has given another mark
 
 `health` is `{checked_at, fault, mark, card_missing, last_notice_at}`: the last check that Meta answered in full, what the
 last check found (null: nothing; after one without an answer, what stood before it), Meta's mark (`GREEN`,
-`YELLOW`, `RED`, null: not rated), whether a card is missing, and when Meta last sent a notice of any
-kind. A `checked_at` older than an hour on a signed-up line says that the check does not run, or gets no
-answer. Hours without a notice hold nothing: only the box knows what is usual on its line.
+`YELLOW`, `RED`, null: not rated), whether a card is missing, and when a notice of Meta's last
+reached this gateway: a message, a report on one of our own sends, or a notice for another number of the
+same account. (Meta sends its notices about the account itself elsewhere.) A `checked_at` older than an
+hour on a signed-up line says that the check does not run, or gets no answer. Hours without a notice hold
+nothing: only the box knows what is usual on its line.
 
 There is no alarm to us. The box reads `GET /v1/door` and its assistant tells the owner. The log has
 `door_held` with the reason, `door_resumed`, `door_let_go`, `override_reset` (`stands`: what

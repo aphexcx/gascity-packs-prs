@@ -141,7 +141,7 @@ const WORDS = {
   key_refused:
     "Meta no longer lets the assistant into this number. This happens when the account was disconnected in the WhatsApp Business app. The number has to be connected again.",
   cut_off:
-    "Meta has disconnected this number from the assistant. This happens after a change of phone, or when the WhatsApp Business app was not opened for about two weeks.",
+    "Meta has disconnected this number from the assistant. This can happen after a change of phone, or when the WhatsApp Business app was not opened for about two weeks.",
   mark_low: "Meta has given this number its lowest quality rating, so the assistant stopped.",
   account_blocked: "Meta has blocked this WhatsApp account from sending messages. WhatsApp Manager shows the reason and what to do.",
   no_answer: "Meta has not answered our checks for two hours, so we cannot tell whether this number is in order.",
@@ -166,6 +166,9 @@ describe("a fault closes the door and says why", () => {
     ["the number is no longer in the Business app", "cut_off", (m) => { m.onApp = false; }],
     ["the number is no longer on the platform", "cut_off", (m) => { m.platform = "NOT_APPLICABLE"; }],
     ["the number is cut off, blocked for it, and its address is lost too", "cut_off", (m) => { m.onApp = false; m.blocked = { PHONE_NUMBER: [133010] }; m.look.number = false; }],
+    ["the number is cut off and Meta leaves its health out", "cut_off", (m) => { m.onApp = false; m.without = "health_status"; }],
+    ["the number is cut off because the account broke a rule", "account_blocked", (m) => { m.onApp = false; m.blocked = { WABA: [131031] }; }],
+    ["the look answers 368 and the number is cut off", "account_blocked", (m) => { m.onApp = false; m.lookFails = refusal(368); }],
     ["the mark is red", "mark_low", (m) => { m.mark = "RED"; }],
     ["the number is blocked", "account_blocked", (m) => { m.blocked = { PHONE_NUMBER: [131031] }; }],
     ["the account is blocked", "account_blocked", (m) => { m.blocked = { WABA: [131031] }; }],
@@ -187,8 +190,8 @@ describe("a fault closes the door and says why", () => {
     expect(await check()).toMatchObject({ state: "open", why: "owner", words: null, health: { fault: null } });
 
     plant(meta);
-    // The day's one try to set the address again comes first; the next check sees what it was worth.
-    if (why === "override_lost") expect(await check()).toMatchObject({ state: "open", health: { fault: why } });
+    // A lost address is first set again, and a cut-off is often over within minutes: the next check holds.
+    if (why === "override_lost" || why === "cut_off") expect(await check()).toMatchObject({ state: "open", health: { fault: why } });
     expect(await check()).toMatchObject({ state: "held", why, words: WORDS[why], changed_at: g.clock.now, dropped: 0, health: { fault: why } });
     expect(await door({ state: "open" })).toMatchObject({ status: 409, error: "door_held" });
     const sent = await g.send(box, { to: who.user, idempotency_key: uniq(), type: "text", text: "Yes, until six." });
@@ -232,6 +235,16 @@ describe("what is no fault", () => {
     const { meta, check } = await openLine();
     meta.mark = mark;
     expect(await check()).toMatchObject({ state: "open", health: { fault: null, mark: told } });
+  });
+
+  it("a cut-off that is over at the next check, as after most changes of phone", async () => {
+    const { meta, check } = await openLine();
+    meta.onApp = false;
+    expect(await check()).toMatchObject({ state: "open", health: { fault: "cut_off" } });
+    meta.onApp = true;
+    expect(await check()).toMatchObject({ state: "open", health: { fault: null } });
+    meta.onApp = false;
+    expect(await check()).toMatchObject({ state: "open", health: { fault: "cut_off" } });
   });
 
   it("Meta says nothing of the app or of the platform", async () => {

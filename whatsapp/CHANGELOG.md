@@ -6,7 +6,8 @@
   still sends that number's messages here, whether its key works, whether the
   number is still in the Business app and on Meta's platform, what mark Meta
   gives it and whether the account may send. When not, it closes the door
-  itself, and `GET /v1/door` has the reason and a sentence for the owner. An
+  itself, and `GET /v1/door` has the reason, a sentence for the owner and when
+  Meta's last notice came. An
   address that got lost is set again once a day. After two hours without an
   answer from Meta the door closes too, and opens again when Meta answers.
 - Our own switch: `POST /v1/admin/door` stops one line at once and lets go of
