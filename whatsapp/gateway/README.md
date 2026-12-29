@@ -721,6 +721,14 @@ With the door open they go to the box from somebody known, but give neither new 
 and from a stranger they are counted as `unrouted_messages`. With the door shut they are dropped and
 not counted.
 
+One notice of Meta's is a line all the same, from a stranger alone: `unsupported` with error 131060, a
+message Meta does not pass on, often a person's very first. They are known from it on, the box gets
+the notice as Meta sent it, and it can be answered. Whether Meta opens its own 24 hours on it is not
+known; if not, its 131047 reads `window_closed`. From somebody known it is no line, because Meta also
+sends it when the person's device receives a message of the business. The full message is delivered
+too when it follows, under the same id or another: the box can get two deliveries with one `id`, the
+first of type `unsupported`.
+
 ### Whose chat it is
 
 `POST /v1/chats {to, whose, since?}`: `whose` is `office` or `assistant`. `to` is a user id, a
@@ -730,8 +738,15 @@ the word was given (now when left out, never ahead of now). It answers the mark 
 office's. The mark stays with the person when they change the number, known to the gateway or not, by
 the old user id in Meta's notice or, where that is left out, by the old number. A
 Brazilian mobile number is the same with and without its ninth digit; every other number has to be
-written as Meta writes it. **Somebody who has not written yet and whom Meta then shows without a number
-is not found by a mark made under their number.**
+written as Meta writes it.
+
+Two limits, because Meta does not say who the person is:
+
+- Somebody who has not written yet, and whom Meta then shows without a number, is not found by a mark
+  made under their number.
+- When Meta's notice of a new number leaves out the old user id, the person is somebody new to the
+  gateway. The mark that stands at the notice goes with them. One made later under the old chat does
+  not. The same holds for a mark made under the old number after any change of number.
 
 ### Who said stop
 
@@ -769,9 +784,8 @@ somebody who never said stop is kept (`since: 0`) but is not in the list. 400, 4
 are as for the door.
 
 The lines of somebody on the list still reach the box while the door is open; what is refused is every
-send to them and `POST /v1/read`. Meta can deliver a new person's first message without its text
-(`unsupported`, error 131060; its page on business app numbers, "Errors", read 2026-12-28): a stop word
-in it is not heard here.
+send to them and `POST /v1/read`. A stop word in a message that Meta withholds (error 131060) is heard
+only when the full message follows.
 
 ### What holds back a send
 

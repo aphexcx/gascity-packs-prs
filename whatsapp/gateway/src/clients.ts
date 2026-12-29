@@ -60,6 +60,15 @@ export function doorChange(body: Record<string, unknown>): DoorChange | null {
  */
 export const isLine = (type: string): boolean => movesWindow(type) && type !== "reaction";
 
+/**
+ * Meta's notice of a message it does not pass on (error 131060), on a number that is also in the
+ * app: often a person's very first one. A STRANGER'S is taken as their line, with no text in it.
+ * From somebody known it is no line: Meta sends it too when their device receives a message of the
+ * business, so our own answer could bring it, and each would allow the next.
+ */
+export const isWithheld = (raw: Record<string, unknown>): boolean =>
+  raw.type === "unsupported" && Array.isArray(raw.errors) && raw.errors.some((e: { code?: unknown } | null) => e?.code === 131060);
+
 /** The door takes a line Meta stamped at `stamp`: it is open, and was opened before that second. */
 const taken = (stamp: string) => `EXISTS (SELECT 1 FROM door WHERE state = 'open' AND ${stamp} > opened_at)`;
 

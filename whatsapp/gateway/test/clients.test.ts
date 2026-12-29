@@ -346,6 +346,88 @@ describe("a line that comes in", () => {
       expect(await lastLine(who)).toBe(T0 + 60);
     });
 
+  describe("a message Meta passes on without its text (error 131060)", () => {
+    const LOST = { errors: [{ code: 131060, title: "This message is unavailable" }] };
+
+    it("a stranger's is their first line: they are known, the box gets it as it is, and it can be answered three times", async () => {
+      const { g, box } = await openLine();
+      const who = person();
+      await g.webhook(typed(who, "unsupported", LOST, g.clock.now));
+      expect((await g.inbox(box)).body.deliveries).toMatchObject([{ kind: "message", conversation_id: who.user, message: { type: "unsupported", errors: [{ code: 131060 }] } }]);
+      expect((await g.window(box)).body.windows).toMatchObject([{ user_id: who.user, last_inbound_at: T0 + 60, refused: null }]);
+      expect(await g.stat("unrouted_messages")).toBe(0);
+      for (const code of [200, 200, 200, 422]) expect((await g.send(box, text(who.user))).status).toBe(code);
+    });
+
+    it("Meta's refusal of an answer to it is passed on, and the next line can be answered", async () => {
+      const { g, box } = await openLine();
+      const who = person();
+      await g.webhook(typed(who, "unsupported", LOST, g.clock.now));
+      g.graph.failNext({ status: 400, body: { error: { code: 131047 } } });
+      expect(await g.send(box, text(who.user))).toMatchObject({ status: 422, body: { error: "window_closed" } });
+      await g.sayAs(who, "Do you have a table?");
+      expect((await g.send(box, text(who.user))).status).toBe(200);
+    });
+
+    // Meta sends the same notice when a device it does not support RECEIVES a message of the business.
+    it("a known person's gives no new answers and no new hours: it may come of our own answer", async () => {
+      const { g, box, who } = await talking();
+      for (let i = 0; i < 3; i++) await g.send(box, text(who.user));
+      g.clock.now += 5;
+      await g.webhook(typed(who, "unsupported", LOST, g.clock.now));
+      expect((await g.send(box, text(who.user))).body.error).toBe("lines_spent");
+      expect(await lastLine(who)).toBe(T0 + 60);
+      expect((await g.inbox(box)).body.deliveries).toHaveLength(2);
+    });
+
+    it("a second one of the same person moves nothing either", async () => {
+      const { g, box } = await openLine();
+      const who = person();
+      await g.webhook(typed(who, "unsupported", LOST, g.clock.now));
+      g.clock.now += 5;
+      await g.webhook(typed(who, "unsupported", LOST, g.clock.now));
+      expect(await lastLine(who)).toBe(T0 + 60);
+      expect((await g.inbox(box)).body.deliveries).toHaveLength(2);
+    });
+
+    // Meta does not say whether the full message comes later under the same id.
+    it.each(["a stranger's", "a known person's"])("the full message under the same id still reaches the box and is a line: %s", async (whose) => {
+      const { g, box } = await openLine();
+      const who = person();
+      if (whose === "a known person's") await g.sayAs(who, "hello");
+      const wamid = `wamid.IN${uniq()}`;
+      const notice = typed(who, "unsupported", LOST, g.clock.now);
+      notice.entry[0].changes[0].value.messages[0].id = wamid;
+      await g.webhook(notice);
+      await g.webhook(notice);
+      const before = (await g.inbox(box)).body.deliveries;
+      expect(before.filter((d: any) => d.message.id === wamid)).toHaveLength(1);
+      await g.ack(box, before.map((d: any) => d.id));
+      g.clock.now += 5;
+      await g.sayAs(who, "Do you have a table?", { wamid });
+      await g.sayAs(who, "Do you have a table?", { wamid });
+      expect((await g.inbox(box)).body.deliveries.map((d: any) => [d.kind, d.message.text?.body])).toEqual([["message", "Do you have a table?"]]);
+      expect(await lastLine(who)).toBe(T0 + 65);
+      const r = await g.send(box, text(who.user, { context: { message_id: wamid } }));
+      expect([r.status, r.headers.get("x-gc-quoted")]).toEqual([200, "true"]);
+    });
+
+    it("a stranger's to a shut door is counted and takes nobody in", async () => {
+      const { g, box } = await newLine();
+      await g.webhook(typed(person(), "unsupported", LOST, g.clock.now));
+      expect((await door(g, box)).body.dropped).toBe(1);
+      expect(await count("phones") + await count("deliveries")).toBe(0);
+    });
+
+    it("in a chat the office has it changes nothing", async () => {
+      const { g, box } = await openLine();
+      const who = person();
+      await chat(g, box, { to: who.user, whose: "office" });
+      await g.webhook(typed(who, "unsupported", LOST, g.clock.now));
+      expect((await g.send(box, text(who.user))).body.error).toBe("office_chat");
+    });
+  });
+
   it("a box with 5,000 waiting makes Meta try again later, for a stranger's line too", async () => {
     const { g, box } = await openLine();
     await db.prepare(`WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 5000)
