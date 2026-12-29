@@ -308,6 +308,13 @@ def test_door_never_takes_an_odd_answer_for_done(fake, city, answer):
     assert result.returncode == 1 and result.stdout == '' and result.stderr
 
 
+def test_door_says_that_nothing_was_done_when_the_lines_process_does_not_run(fake, city):
+    gc = fake({f'POST {SVC}/door/close': (404, {'title': 'Not Found', 'status': 404})})  # gc's own answer
+    result = verb('door.sh', 'close', **dict(city, GC_API_BASE_URL=gc.url))
+    assert result.returncode == 1 and result.stdout == ''
+    assert 'NOTHING WAS DONE' in result.stderr and 'gc service list' in result.stderr
+
+
 @pytest.mark.parametrize('args', [(), ('opened',), ('open', 'everybody'), ('close', 'now'), ('keep',), ('set', 'day'), ('set', 'day', '1', '2'),
                                   ('move',), ('owner', '--to'), ('owner', '--for', 'x'), ('since', '2026-11-01')])
 def test_door_does_nothing_with_words_it_does_not_know(fake, city, args):
