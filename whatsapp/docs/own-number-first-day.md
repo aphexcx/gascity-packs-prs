@@ -16,7 +16,7 @@ Facebook que administra a empresa, o CNPJ e um cartão Visa ou Mastercard.
 - Desligue no aplicativo a mensagem de saudação e a de ausência. Com elas
   ligadas, pode parecer que a equipe já respondeu, e o assistente fica quieto.
 - Desligue as listas automáticas e o Meta Business Agent, a inteligência
-  artificial da dona do WhatsApp. Com eles ligados, o WhatsApp recusa o número.
+  artificial da Meta. Com eles ligados, o WhatsApp recusa o número.
 - Se o número usa transmissões comerciais ("business broadcasts", não as listas
   de transmissão comuns), fale com a gente: o WhatsApp também recusa.
 - Nos computadores, troque o programa do WhatsApp para Windows pelo navegador.
@@ -27,7 +27,7 @@ Facebook que administra a empresa, o CNPJ e um cartão Visa ou Mastercard.
 
 1. No computador, abra o nosso link, entre com o Facebook e aceite o acesso.
 2. Digite o número da empresa e confirme o perfil que aparece.
-3. Escolha a conta da empresa na Meta, a dona do WhatsApp, ou crie uma.
+3. Escolha a conta da empresa na Meta (dona do WhatsApp) ou crie uma.
 4. No WhatsApp Business do celular, escaneie o código quadrado do computador.
 5. Quando o celular perguntar, escolha não compartilhar as conversas antigas.
 6. Escolha o fuso horário, aceite os termos e clique em Concluir (Finish) no fim.
@@ -92,7 +92,7 @@ Mastercard card.
 - In the app, switch off the greeting message and the away message. With them
   on, it can look as if your team already answered, and the assistant stays
   quiet.
-- Switch off automatic lists and Meta Business Agent, the AI of WhatsApp's owner.
+- Switch off automatic lists and Meta Business Agent, Meta's own AI.
   With them on, WhatsApp refuses the number.
 - If the number uses business broadcasts (not the ordinary broadcast lists),
   talk to us: WhatsApp refuses that too.
