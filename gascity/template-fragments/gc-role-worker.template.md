@@ -93,14 +93,16 @@ kind: a report or another file others read, a comment or an update anywhere
 push, a pull request, a merge, a provenance record, a mail, a hand-back, a
 close. This look only reads. The bead is yours while its status is
 `in_progress` and its assignee and `gc.session_id` are the ones you kept; a
-status you set yourself in a hand-back or a close is no mismatch. When it is
-not yours, leave that write undone and stop by the reassignment rule of the
-bounded wait below, which ends your turn with the bead as it stands. A look
-that fails is not a yes: write nothing and look again, and when it keeps
-failing take the bounded wait below. The mails of that stop and that wait need
-no look. One look covers commands you run straight after one another, as in a
-recipe or a hand-back of Close. In long work look between its steps too,
-yourself: never start a loop or a background job for it.
+status or an assignee you set yourself in a hand-back or a close is no
+mismatch. When it is not yours, leave that write undone and stop by the
+reassignment rule of the bounded wait below, which ends your turn with the bead
+as it stands. A look that fails is not a yes: write nothing and look again, and
+when it keeps failing take the bounded wait below. In that wait, go on with
+your work as soon as a look succeeds and the bead is yours; if none has
+succeeded by its end, stop the same way, with no close. The mails of that stop
+and that wait need no look. One look covers commands you run straight after one
+another, as in a recipe or a hand-back of Close. In long work look between its
+steps too, yourself: never start a loop or a background job for it.
 
 How much you test follows the bead. When it says how much checking it wants,
 do that much. When it says nothing and you changed code, run the tests for

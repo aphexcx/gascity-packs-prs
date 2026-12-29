@@ -505,12 +505,15 @@ STILL_YOURS = (
     "provenance record, a mail, a hand-back, a close.",
     "This look only reads.",
     "The bead is yours while its status is `in_progress` and its assignee and `gc.session_id` "
-    "are the ones you kept; a status you set yourself in a hand-back or a close is no "
-    "mismatch.",
+    "are the ones you kept; a status or an assignee you set yourself in a hand-back or a "
+    "close is no mismatch.",
     "When it is not yours, leave that write undone and stop by the reassignment rule of the "
     "bounded wait below, which ends your turn with the bead as it stands.",
     "A look that fails is not a yes: write nothing and look again, and when it keeps failing "
     "take the bounded wait below.",
+    # That wait ends in a `blocked` close; a look that failed for a while must not.
+    "In that wait, go on with your work as soon as a look succeeds and the bead is yours; if "
+    "none has succeeded by its end, stop the same way, with no close.",
     "The mails of that stop and that wait need no look.",
     "One look covers commands you run straight after one another, as in a recipe or a "
     "hand-back of Close.",
@@ -531,7 +534,7 @@ def test_a_worker_looks_whose_the_bead_is_before_each_write_others_read() -> Non
     assert text.count(look) == 1
     assert text.index(look) < text.index("STILL YOURS:") < text.index("BOUNDED WAIT:")
     # Close holds most of these writes, far below the rule, so it opens with it.
-    assert flat(close_section()).startswith(
+    assert flat(close_section().strip().split("\n\n", 1)[0]) == (
         "Every record, comment, update, mail and close in this section is a write that others "
         "read: look first, by STILL YOURS in Claim.")
 
