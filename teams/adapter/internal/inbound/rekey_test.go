@@ -265,6 +265,39 @@ func TestNothingBetweenTheKeysIsLostOrComesTwice(t *testing.T) {
 	})
 }
 
+// The operator takes the key file away and waits until the box says that it
+// has no key, for teams-code.py gives none before. The ingress may have its
+// wake turned off, so the reader has to look by itself.
+func TestTheStatusFollowsTheKeyFile(t *testing.T) {
+	for _, wakes := range []bool{true, false} {
+		t.Run(fmt.Sprint("wakes ", wakes), func(t *testing.T) {
+			inQuiet(t, 24*time.Hour, 24*time.Hour, func(q *quiet) {
+				g := withTwoKeys(q)
+				if !wakes {
+					g.stop()
+					g.wakes = false
+					g.start()
+					g.pass(time.Minute)
+				}
+				must(t, os.Remove(g.cfg.Credential))
+				g.pass(look + time.Second)
+				if g.words()["enrolled"] != false {
+					t.Errorf("after the file went: %v", g.words())
+				}
+				g.enrol()
+				g.pass(3 * time.Second)
+				g.moved()
+				// Another key is written over the one that is there.
+				must(t, os.WriteFile(g.cfg.Credential, []byte(firstKey+"\n"), 0600))
+				g.pass(look + time.Second)
+				if g.count(create) != 3 {
+					t.Errorf("another key in the file: %d POST", g.count(create))
+				}
+			})
+		})
+	}
+}
+
 // older makes the state file one of a version that did not note the key. The
 // service is off.
 func (g *twoKeys) older() {

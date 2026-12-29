@@ -282,33 +282,31 @@ The admin key is opened by `teams-code.py` alone.
 - **Read the cities:** `teams-code.py list`: each name, enrolled or not, and when the last
   notification came.
 - **Revoke a city's credential** (the box gets 401 on its next call, and its sockets close with
-  4401 at the next wake). Two cities can have one name, so look first, and end the one id:
+  4401 at the next wake). When `teams-code.py` refuses a box, it names the city's id. Without it,
+  look for the name, in any capitals. Two cities can have one name, so end the one id:
 
   ```sh
   $PNPM exec wrangler d1 execute teams-gateway --remote \
-    --command "SELECT id, name, box_name, datetime(created_at, 'unixepoch') AS enrolled FROM cities WHERE '<box name>' IN (name, box_name)"
+    --command "SELECT id, name, box_name, datetime(created_at, 'unixepoch') AS enrolled FROM cities WHERE lower('<box name>') IN (lower(name), lower(box_name))"
   $PNPM exec wrangler d1 execute teams-gateway --remote \
-    --command "UPDATE credentials SET revoked_at = unixepoch() WHERE city_id = '<city id>'"
+    --command "UPDATE credentials SET revoked_at = unixepoch() WHERE city_id = '<city id>' AND revoked_at IS NULL"
   ```
 
-- **Re-key a rebuilt box.** Mint a code and let the box enroll, which mints a new city with new
-  addresses. Move the old city's held rows to it and revoke the old credential, in one
-  `wrangler d1 execute --remote --command`:
+- **A second key**, for a rebuilt box and for a leaked address alike, in this order:
+  1. End the old enrolment by its id, as above.
+  2. On the box, delete the file that `TEAMS_GATEWAY_CREDENTIAL` names, if there is one. Wait two minutes.
+  3. Run `teams-code.py enrol`, as above.
 
-  ```sql
-  UPDATE notifications SET city_id = '<new>' WHERE city_id = '<old>';
-  UPDATE credentials SET revoked_at = unixepoch() WHERE city_id = '<old>' AND revoked_at IS NULL
-  ```
+  The box then has a new city with new addresses. Its adapter ends the old subscription within a
+  minute, makes one for the new addresses, and reads in the chats what was written in between. Move
+  no held rows: the box does not need them, and the cron deletes them.
 
-  The rebuilt box then subscribes with its new addresses. What the old subscription posts after
-  the move stays with the old city until the cron deletes it, so the box's catch-up covers the
-  gap between the move and its new subscription.
-  A box that has had messages needs its subscription made anew after a new key; ask the boxes desk.
-- **A second key for a box that keeps its files.** End the old key and delete the file that
-  `TEAMS_GATEWAY_CREDENTIAL` names on the box, then mint a code and run `gc teams enroll` there again.
-  In about a minute the adapter moves its subscription and reads the chats, so move no held rows.
+  An adapter from before this page needs five minutes in step 2, and it keeps the old subscription:
+  ask the boxes desk first. A box that was rebuilt without its `inbound.json` does not know its old
+  subscription. As long as that one stands, up to 23 hours, Microsoft refuses a new one, and
+  `gc teams status` on the box shows `HTTP 409`. So keep that file.
 - **A leaked address.** Rule A already keeps a stranger's POSTs out. To retire an address anyway,
-  re-key the box as above.
+  give the box a second key as above.
 
 ## Data, retention, logs
 

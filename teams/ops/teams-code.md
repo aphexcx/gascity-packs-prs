@@ -79,8 +79,8 @@ gateway shows as enrolled, get no second code.
 | `DONE` | the box is enrolled: it spent its code and keeps its key, and the gateway shows it | one line to the assistant in Teams. No answer: look at the route, above |
 | "No code was made, and the box got no key" | everything is as it was | what the line before it says, then the same command |
 | "is not ready for a code" | the same | the line names what is missing on the box. Once it is there, the same command |
-| "holds a key to a Teams gateway already" | the same | `list`. When the gateway shows the box as enrolled, there is nothing to do. When it does not, wait five minutes and run the command again, for the box's word can be so old. The same again: the box's key is a dead one. Ask the boxes desk |
-| "is enrolled already" | the same. The gateway has a live key out, and the box says that it holds none | wait five minutes and run the same command again, for the box's word can be so old. Only when it says the same: end that one enrolment by the id in the line, `teams/gateway/README.md`, "Revoke a city's credential". A box that has had messages also needs its subscription made anew after a new key: ask the boxes desk first |
+| "holds a key to a Teams gateway already" | the same | `list`. When the gateway shows the box as enrolled, there is nothing to do. When it does not, wait five minutes and run the command again, for the box's word can be so old. The same again: the box's key is a dead one. Give it a second key: `teams/gateway/README.md`, "A second key", from step 2 |
+| "is enrolled already" | the same. The gateway has a live key out, and the box says that it holds none | wait five minutes and run the same command again, for the box's word can be so old. Only when it says the same: give it a second key, `teams/gateway/README.md`, "A second key". That begins with the end of this one enrolment, by the id in the line |
 | "no box has exactly this name", "more than one box", "do not agree whose box", "the call says" | the same; no key was opened | the name, the word, or the list that is wrong |
 | "nothing was sent to the box" | the box runner refused, and its reason stands behind the words | what the reason says; for an owner who is asked first, `--owner-yes` |
 | "another teams-code is running" | the same | wait for its end |
@@ -96,6 +96,10 @@ not stand in the way.
 
 An enrolment that was ended stays on the gateway's list for good, "not enrolled (its key
 was ended)". It does not stop a new one.
+
+**A box gets a second key in this order:** end its old enrolment by the id, delete the old
+key file on the box if there is one, wait two minutes, then `enrol`. The other way round
+this program refuses. `teams/gateway/README.md`, "A second key", has the commands.
 
 ## Where the code is, and for how long
 

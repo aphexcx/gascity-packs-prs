@@ -210,8 +210,9 @@ func (r *Reader) Run(ctx context.Context) {
 	}
 }
 
-// rest waits for the next cycle: a wake, the pause, or a renewal that is due.
-// One that has failed waits for the pause.
+// rest waits for the next cycle: a wake, the pause, a renewal that is due, or
+// a key file that went or changed. A renewal that has failed waits for the
+// pause.
 func (r *Reader) rest(ctx context.Context, wake <-chan struct{}) {
 	pause := time.After(r.Status().pause())
 	ticker := time.NewTicker(look)
@@ -225,7 +226,7 @@ func (r *Reader) rest(ctx context.Context, wake <-chan struct{}) {
 		case <-pause:
 			return
 		case <-ticker.C:
-			if !r.Status().Stalled && r.due() {
+			if now, _ := credential(r.cfg); now != r.bearer || (!r.Status().Stalled && r.due()) {
 				return
 			}
 		}

@@ -234,10 +234,9 @@ enroll once. The running service finds the new credential within two
 seconds, so enrolling needs no second restart. `gc teams status` then says
 `enrolled`, and shows the subscription's expiry once Microsoft has accepted
 it. A box that enrolls again gets another key and other addresses at the
-ingress. The reader sees the new key in about a minute, or in five where the
-ingress has its wake turned off. It then ends the subscription of the old key,
-makes one for the new addresses and reads in each chat what was written in
-between. With either key missing, inbound stays off and token handling
+ingress. The reader sees within half a minute that the key file went or
+changed. With the new key it ends the subscription of the old one, makes one
+for the new addresses and reads in each chat what was written in between. With either key missing, inbound stays off and token handling
 continues. gc supplies `GC_CITY_NAME` and `GC_API_BASE_URL` for delivery.
 The key holder must report the app's client id and the account's tenant
 through `/v1/info`. The separate ingress holds sealed notices until ack.
