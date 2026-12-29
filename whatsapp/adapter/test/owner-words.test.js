@@ -66,7 +66,7 @@ test('a number is what stands together', () => {
 });
 
 test('a number with its country code is one with a + before it', () => {
-  for (const [text, want] of [['keep +1 202 555-0123', [WHOLE]], ['keep 202 555-0123', []], ['fico com +55 (11) 98765-0123 e 1234', ['5511987650123']], ['keep +12025550123 5678', [WHOLE]], ['keep +55 11 98765 0123', ['5511987650123']], ['keep +1234', []]]) {
+  for (const [text, want] of [['keep +1 202 555-0123', [WHOLE]], ['keep 202 555-0123', []], ['fico com +55 (11) 98765-0123 e 1234', ['5511987650123']], ['keep +12025550123 5678', [WHOLE]], ['keep +55 11 98765 0123', ['5511987650123']], ['keep +5511987650 123', ['5511987650123']], ['keep +1234', []]]) {
     assert.deepEqual([...withCountry(text)], want, text);
   }
 });

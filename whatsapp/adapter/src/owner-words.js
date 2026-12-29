@@ -54,11 +54,11 @@ const SAYS = {
   allow: sentence('allow|i allow|libero|eu libero|libera|libere|permito|yo permito|permite|permita'),
 };
 
-// Each number as it is written. Behind a whole one that stands without a gap, the
-// next is somebody else's.
+// Each number as it is written. Behind a whole one that stands without a gap, four
+// digits or more are somebody else's.
 function written(text) {
   return (text.match(NUMBER) ?? []).flatMap((x) => {
-    const [, first, rest] = /^(\+?\d{10,15}) +(.*)$/.exec(x) ?? [];
+    const [, first, rest] = /^(\+?\d{10,15}) +((?:\D*\d){4}.*)$/.exec(x) ?? [];
     return first ? [first, ...written(rest)] : [x];
   });
 }

@@ -55,8 +55,11 @@ case "$verb" in
 esac
 
 wa_call POST "/door/$verb" "$body"
-why=$(wa_error_of "$WA_BODY")
-[ "$WA_STATUS" = 200 ] || wa_die "NOTHING WAS DONE: ${why:-the line's own process does not run (gc service list)} (HTTP $WA_STATUS)"
+if [ "$WA_STATUS" != 200 ]; then
+  why=$(wa_error_of "$WA_BODY")
+  [ -n "$why" ] || why="the process of this line does not run (gc service list)"
+  wa_die "NOTHING WAS DONE: $why (HTTP $WA_STATUS)"
+fi
 code=$(printf '%s' "$WA_BODY" | jq -r '.code')
 case "$code" in
   0) printf '%s' "$WA_BODY" | jq -r '.say[]' ;;
