@@ -20,7 +20,7 @@ tw = importlib.util.module_from_spec(_spec)
 sys.modules["teams_code_world"] = tw
 _spec.loader.exec_module(tw)
 
-BOX, OURS, TOKEN = tw.BOX, tw.OURS, tw.TOKEN
+BOX, OURS, TOKEN, GATEWAY = tw.BOX, tw.OURS, tw.TOKEN, tw.GATEWAY
 CITIES, CODES = "GET /v1/admin/cities", "POST /v1/admin/enroll-codes"
 NO_CODE = "No code was made, and the box got no key."
 AGAIN = f"enrol {BOX} --customer --live"
@@ -196,7 +196,7 @@ def test_a_warning_alone_is_no_answer(world, shape):
 
 
 def test_a_box_without_the_two_lines_is_not_ready(world):
-    world.box_says(enabled=False, enrolled=False)
+    world.box_says(enabled=False, enrolled=False, gateway=GATEWAY)
     refused_before_the_key(world, world.enrol(), f"{BOX} is not ready for a code", "TEAMS_GATEWAY_URL and TEAMS_GATEWAY_CREDENTIAL", NO_CODE)
 
 
@@ -205,15 +205,47 @@ def test_a_box_whose_pack_has_no_inbound_is_not_ready(world):
     refused_before_the_key(world, world.enrol(), f"{BOX} is not ready for a code", "older than this command", NO_CODE)
 
 
+@pytest.mark.parametrize("enrolled", [False, True])
+@pytest.mark.parametrize("other", ["https://gateway.example.com", "http://teams.dynasty.computer", "https://teams.dynasty.computer.example.com", "https://teams.dynasty.computer:8443"])
+def test_a_box_that_speaks_to_another_gateway_gets_no_code(world, other, enrolled):
+    world.box_says(enabled=True, enrolled=enrolled, gateway=other)
+    refused_before_the_key(world, world.enrol(), f"{BOX} speaks to another gateway: {other}, not to {GATEWAY}", NO_CODE)
+
+
+@pytest.mark.parametrize("own", [GATEWAY.replace("teams.dynasty", "Teams.Dynasty"), GATEWAY + "/", GATEWAY.upper() + "/"])
+def test_our_own_gateway_in_another_spelling_is_our_own(world, own):
+    world.box_says(enabled=True, enrolled=False, gateway=own)
+    assert world.enrol().code == 0
+
+
+@pytest.mark.parametrize("enabled", [True, False])
+def test_a_box_that_does_not_name_its_gateway_is_not_ready(world, enabled):
+    world.box_says(enabled=enabled, enrolled=False)
+    refused_before_the_key(world, world.enrol(), f"{BOX} is not ready for a code: its teams pack is older than this command", NO_CODE)
+
+
+def test_a_box_whose_gateway_is_no_web_address_is_not_ready(world):
+    world.box_says(enabled=True, enrolled=False, gateway="")
+    refused_before_the_key(world, world.enrol(), f"{BOX} is not ready for a code: TEAMS_GATEWAY_URL", "is no web address", NO_CODE)
+
+
+@pytest.mark.parametrize("odd", [7, ["x"], "words of a box " + TOKEN, "https://x/y", "https://" + "a" * 300])
+def test_a_gateway_that_is_no_origin_is_no_clear_answer_and_is_not_shown(world, odd):
+    world.box_says(enabled=True, enrolled=False, gateway=odd)
+    run = world.enrol()
+    refused_before_the_key(world, run, "no clear answer came from the box", NO_CODE)
+    assert "words of" not in run.all and "aaaa" not in run.all
+
+
 def test_a_box_that_holds_a_key_is_left_alone(world):
-    world.box_says(enabled=True, enrolled=True)
+    world.box_says(enabled=True, enrolled=True, gateway=GATEWAY)
     refused_before_the_key(world, world.enrol(), f"{BOX} holds a key to a Teams gateway already", NO_CODE, "teams-code.py list")
 
 
-def test_the_look_takes_nothing_but_two_words_from_the_box(world):
+def test_the_look_takes_nothing_but_three_words_from_the_box(world):
     world.enrol()
     look = world.kept()[0]["text"]
-    assert "[.enabled, .enrolled]" in look and "subject" not in look
+    assert "[.enabled, .enrolled, .gateway]" in look and "subject" not in look
 
 
 def test_a_refusal_of_the_box_runner_is_shown_and_the_owners_yes_is_handed_on(world):
@@ -226,7 +258,7 @@ def test_a_refusal_of_the_box_runner_is_shown_and_the_owners_yes_is_handed_on(wo
         assert row["argv"][row["argv"].index("--owner-yes") + 1] == yes
 
 
-@pytest.mark.parametrize("does", ["never", "cut", "say {}", "say [true]", "say [1, false]", "say [true, 0]", "say [true, null]", "say yes"])
+@pytest.mark.parametrize("does", ["never", "cut", "say {}", "say [true, false]", f"say [1, false, \"{GATEWAY}\"]", f"say [true, 0, \"{GATEWAY}\"]", f"say [true, null, \"{GATEWAY}\"]", "say yes"])
 def test_a_look_without_a_clear_answer_ends_it(world, does):
     world.runner_does(look=does)
     refused_before_the_key(world, world.enrol(), NO_CODE)
@@ -295,7 +327,7 @@ def test_a_name_with_a_live_key_is_refused(world, row):
     run = world.enrol()
     assert run.code == 1 and world.codes == {} and len(world.kept()) == 1
     assert f"{BOX} is enrolled already: on the gateway's list {row['id']}, named {row['name'].strip()}, since 20" in run.all
-    assert "can be five minutes old" in run.all and "Revoke a city's credential" in run.all and NO_CODE in run.all
+    assert "wait two minutes and run this again" in run.all and "five minutes" not in run.all and "Revoke a city's credential" in run.all and NO_CODE in run.all
 
 
 def test_every_live_enrolment_of_a_name_is_named_by_its_id(world):
@@ -507,7 +539,7 @@ def test_the_box_did_it_and_its_answer_was_lost(world, does):
     run = world.enrol()
     assert run.code == 1 and f"The gateway shows {BOX} as enrolled, but the box did not say that it keeps its key" in run.all
     world.runner_does()
-    world.box_says(enabled=True, enrolled=True)
+    world.box_says(enabled=True, enrolled=True, gateway=GATEWAY)
     run = world.enrol()
     assert run.code == 1 and "holds a key to a Teams gateway already" in run.all and len(world.codes) == 1
 
@@ -678,6 +710,6 @@ def test_help_opens_nothing(world):
 def test_the_page_has_every_sentence_that_a_run_ends_with():
     page = " ".join((HERE.parent / "ops/teams-code.md").read_text().split())
     for words in ("DONE", "is not ready for a code", "holds a key to a Teams gateway already", "is enrolled already", "No code was made, and the box got no key",
-                  "It is not known whether the gateway made a code", "is NOT enrolled", "but the box did not say that it keeps its key", "last notification", "five minutes", "wait two minutes", "default_route", "can still lie in `/tmp`",
+                  "It is not known whether the gateway made a code", "is NOT enrolled", "but the box did not say that it keeps its key", "last notification", "five minutes", "wait two minutes", "default_route", "can still lie in `/tmp`", "speaks to another gateway",
                   "It is not known here whether", "nothing was sent to the box", "more than one box", "do not agree whose box", "another teams-code is running"):
         assert words in page, words
