@@ -3,8 +3,9 @@
 ## Unreleased (gp-tbnkv)
 
 - The gateway of a customer's own number checks every 15 minutes whether Meta
-  still sends that number's messages here, whether its key works, what mark Meta
-  gives the number and whether the account may send. When not, it closes the door
+  still sends that number's messages here, whether its key works, whether the
+  number is still in the Business app and on Meta's platform, what mark Meta
+  gives it and whether the account may send. When not, it closes the door
   itself, and `GET /v1/door` has the reason and a sentence for the owner. An
   address that got lost is set again once a day. After two hours without an
   answer from Meta the door closes too, and opens again when Meta answers.

@@ -1,8 +1,8 @@
 /**
  * The check of a customer's own line, and our own switch (README.md, "The check and the switch").
- * Every 15 minutes, in the gateway's one timed job, it asks Meta four things with the customer's
- * key: do both addresses still point here, does the key still work, what mark does Meta give the
- * number, and may the account still send. When Meta says no, the door goes to 'held' with the reason,
+ * Every 15 minutes, in the gateway's one timed job, it asks Meta with the customer's key: do both
+ * addresses still point here, does the key still work, is the number still both in the Business app and
+ * on Meta's platform, what mark does it have, and may the account still send. When Meta says no, the door goes to 'held' with the reason,
  * and the box cannot open it. Only an answer that says so counts, or two hours without any.
  *
  * Only the clients' mode builds this (clients.ts); the Dynasty number's gateway never does.
@@ -22,6 +22,8 @@ const WORDS = {
     "Meta no longer sends this number's messages to the assistant, so it cannot see who writes. They all still arrive on your phone.",
   key_refused:
     "Meta no longer lets the assistant into this number. This happens when the account was disconnected in the WhatsApp Business app. The number has to be connected again.",
+  cut_off:
+    "Meta has disconnected this number from the assistant. This happens after a change of phone, or when the WhatsApp Business app was not opened for about two weeks.",
   mark_low: "Meta has given this number its lowest quality rating, so the assistant stopped.",
   account_blocked: "Meta has blocked this WhatsApp account from sending messages. WhatsApp Manager shows the reason and what to do.",
   no_answer: "Meta has not answered our checks for two hours, so we cannot tell whether this number is in order.",
@@ -71,9 +73,13 @@ function refusedBy({ status, code }: GraphError): Fault | null {
   return null;
 }
 
-/** Meta's mark for the number, and whether it, its account, its business or our app is shut out from sending. */
+/**
+ * Meta's mark for the number, whether Meta cut it off (it is on the platform or in the Business app no
+ * more), and whether it, its account, its business or our app is shut out from sending.
+ */
 async function askNumber(g: GraphClient) {
-  const { quality_rating: mark, health_status: health } = await graphJson(g, "GET", `${g.phoneNumberId}?fields=quality_rating,health_status`);
+  const fields = "quality_rating,health_status,is_on_biz_app,platform_type";
+  const { quality_rating: mark, health_status: health, ...on } = await graphJson(g, "GET", `${g.phoneNumberId}?fields=${fields}`);
   if (!isObj(health) || !Array.isArray(health.entities)) throw new GraphError(200, null);
   // Each entity's own word on sending. The one word for all of them is also BLOCKED when only calls are.
   const shut = health.entities
@@ -82,6 +88,7 @@ async function askNumber(g: GraphClient) {
     .map((e) => arr(e.errors).map((x) => (isObj(x) ? x.error_code : null)));
   return {
     mark: mark === "GREEN" || mark === "YELLOW" || mark === "RED" ? mark : null,
+    cutOff: on.is_on_biz_app === false || (typeof on.platform_type === "string" && on.platform_type !== "CLOUD_API"),
     blocked: shut.some((codes) => !codes.length || codes.some((c) => c !== NO_CARD)),
     cardMissing: shut.some((codes) => codes.includes(NO_CARD)),
   };
@@ -143,6 +150,8 @@ export function healthCheck({ db, now: clock, log }: Deps, line: SignedUp) {
 
     let fault: Fault | null = null;
     if (refusals.includes("key_refused")) fault = "key_refused";
+    // A number that is cut off may be called blocked as well, and its address lost: this says why.
+    else if (said?.cutOff) fault = "cut_off";
     else if (refusals.includes("account_blocked") || said?.blocked) fault = "account_blocked";
     // Meta asks for the number's address first, and for the account's only when there is none.
     else if (here && !(here.subscribed && here.number)) fault = "override_lost";
@@ -177,10 +186,13 @@ export function healthCheck({ db, now: clock, log }: Deps, line: SignedUp) {
 
   async function told() {
     const row = await db
-      .prepare("SELECT checked_at, fault, mark, card_missing, no_training FROM health")
-      .first<{ checked_at: number | null; fault: string | null; mark: string | null; card_missing: number; no_training: string | null }>();
-    const { no_training = null, ...found } = row ?? {};
-    return { health: { ...found, card_missing: Boolean(row?.card_missing) }, no_training };
+      .prepare(
+        `SELECT checked_at, fault, mark, card_missing, no_training,
+           (SELECT value FROM stats WHERE name = 'last_webhook_at') AS last_notice_at FROM health`,
+      )
+      .first<Record<string, string | number | null>>();
+    const { no_training = null, card_missing, ...found } = row ?? {};
+    return { health: { ...found, card_missing: card_missing === 1 }, no_training };
   }
 
   return {

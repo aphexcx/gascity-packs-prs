@@ -1,8 +1,8 @@
 /**
  * The check of a customer's own line (src/health.ts): what holds the door and what does not, the
  * address set again, the silence, and our own switch. Meta is a stand-in here, in the shapes of its
- * reference pages (GET /<number>?fields=quality_rating,health_status), and so is the sign-up, whose
- * look() and mend() the check calls. The store is the clients' own (CLIENTS_DB), emptied before each test.
+ * pages (GET /<number>?fields=quality_rating,health_status,is_on_biz_app,platform_type), and so is the
+ * sign-up, whose look() and mend() the check calls. The store is the clients' own (CLIENTS_DB), emptied before each test.
  */
 import { applyD1Migrations, createScheduledController, env } from "cloudflare:test";
 import { beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
@@ -44,6 +44,9 @@ function standIn() {
     mends: 0,
     asked: 0,
     mark: "GREEN" as string | undefined,
+    /** Whether the number lives in the Business app, and on Meta's platform, as Meta says it. */
+    onApp: true as boolean | undefined,
+    platform: "CLOUD_API" as string | undefined,
     /** The entities that cannot send, each with Meta's error codes for it. */
     blocked: {} as Partial<Record<Entity, number[]>>,
     limited: false,
@@ -75,6 +78,8 @@ function standIn() {
     });
     const all: Record<string, unknown> = {
       quality_rating: s.mark,
+      is_on_biz_app: s.onApp,
+      platform_type: s.platform,
       health_status: {
         can_send_message: Object.keys(s.blocked).length || s.callsBlocked ? "BLOCKED" : s.limited ? "LIMITED" : "AVAILABLE",
         entities: (["PHONE_NUMBER", "WABA", "BUSINESS", "APP"] as const).map(entity),
@@ -135,6 +140,8 @@ const WORDS = {
   override_lost: "Meta no longer sends this number's messages to the assistant, so it cannot see who writes. They all still arrive on your phone.",
   key_refused:
     "Meta no longer lets the assistant into this number. This happens when the account was disconnected in the WhatsApp Business app. The number has to be connected again.",
+  cut_off:
+    "Meta has disconnected this number from the assistant. This happens after a change of phone, or when the WhatsApp Business app was not opened for about two weeks.",
   mark_low: "Meta has given this number its lowest quality rating, so the assistant stopped.",
   account_blocked: "Meta has blocked this WhatsApp account from sending messages. WhatsApp Manager shows the reason and what to do.",
   no_answer: "Meta has not answered our checks for two hours, so we cannot tell whether this number is in order.",
@@ -156,6 +163,9 @@ describe("a fault closes the door and says why", () => {
     ["the number answers 33 (the number is deleted)", "key_refused", (m) => { m.numberFails = refusal(33); }],
     ["the number answers 131005 (permission taken away)", "key_refused", (m) => { m.numberFails = refusal(131005, 403); }],
     ["the number answers 133010 (not registered)", "key_refused", (m) => { m.numberFails = refusal(133010); }],
+    ["the number is no longer in the Business app", "cut_off", (m) => { m.onApp = false; }],
+    ["the number is no longer on the platform", "cut_off", (m) => { m.platform = "NOT_APPLICABLE"; }],
+    ["the number is cut off, blocked for it, and its address is lost too", "cut_off", (m) => { m.onApp = false; m.blocked = { PHONE_NUMBER: [133010] }; m.look.number = false; }],
     ["the mark is red", "mark_low", (m) => { m.mark = "RED"; }],
     ["the number is blocked", "account_blocked", (m) => { m.blocked = { PHONE_NUMBER: [131031] }; }],
     ["the account is blocked", "account_blocked", (m) => { m.blocked = { WABA: [131031] }; }],
@@ -213,7 +223,7 @@ describe("what is no fault", () => {
   it("all is well: the door stays as it is, and the box reads when it was last looked at", async () => {
     const { g, meta, check } = await openLine();
     const before = await db.prepare("SELECT * FROM door").first();
-    expect((await check()).health).toEqual({ checked_at: g.clock.now, fault: null, mark: "GREEN", card_missing: false });
+    expect((await check()).health).toEqual({ checked_at: g.clock.now, fault: null, mark: "GREEN", card_missing: false, last_notice_at: null });
     expect(await db.prepare("SELECT * FROM door").first()).toEqual(before);
     expect(meta.mends).toBe(0);
   });
@@ -222,6 +232,20 @@ describe("what is no fault", () => {
     const { meta, check } = await openLine();
     meta.mark = mark;
     expect(await check()).toMatchObject({ state: "open", health: { fault: null, mark: told } });
+  });
+
+  it("Meta says nothing of the app or of the platform", async () => {
+    const { meta, check } = await openLine();
+    Object.assign(meta, { onApp: undefined, platform: undefined });
+    expect(await check()).toMatchObject({ state: "open", health: { fault: null } });
+  });
+
+  it("days without any notice: the box reads when the last one came, and the door stays open", async () => {
+    const { g, check } = await openLine();
+    expect((await check()).health.last_notice_at).toBeNull();
+    await g.sayAs({ wa: null, user: bsuid() }, "hello");
+    const came = g.clock.now;
+    expect(await check(3 * DAY)).toMatchObject({ state: "open", health: { fault: null, last_notice_at: came } });
   });
 
   it("an account that may send less, and one whose calls are blocked", async () => {
@@ -486,7 +510,7 @@ describe("our switch", () => {
     const { g, door, we } = await openLine();
     g.clock.now += 60;
     const facts = { key: "held", waba_id: WABA, joined_at: T0, overrides: "set", subscribed: true };
-    const health = { checked_at: null, fault: null, mark: null, card_missing: false };
+    const health = { checked_at: null, fault: null, mark: null, card_missing: false, last_notice_at: null };
     const at = g.clock.now;
     const held = { door: { state: "held", why: "us", changed_at: at }, health, no_training: null, ...facts };
     expect(await we("held")).toEqual(held);
@@ -557,7 +581,7 @@ describe("a line that is not signed up", () => {
     await check();
     meta.connected = false;
     const asked = meta.asked;
-    expect((await check(3 * HOUR)).health).toEqual({ checked_at: null, fault: null, mark: null, card_missing: false });
+    expect((await check(3 * HOUR)).health).toEqual({ checked_at: null, fault: null, mark: null, card_missing: false, last_notice_at: null });
     expect((await door()).state).toBe("open");
     expect(meta.asked).toBe(asked);
     meta.connected = true;
@@ -571,7 +595,7 @@ describe("a line that is not signed up", () => {
     await g.gateway.check();
     expect((await g.admin("GET", "/v1/admin/line")).body).toEqual({
       door: { state: "closed", why: "never_opened", changed_at: null },
-      health: { checked_at: null, fault: null, mark: null, card_missing: false },
+      health: { checked_at: null, fault: null, mark: null, card_missing: false, last_notice_at: null },
       no_training: null,
       key: "none", waba_id: null, joined_at: null, overrides: "none", subscribed: false,
     });
