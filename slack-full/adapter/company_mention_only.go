@@ -178,7 +178,7 @@ func (g *companyGateway) mentionOnlyOutsiders(ev slackMessageEvent, room *Compan
 	if g == nil || room == nil || g.cfg.mentionOnly == nil {
 		return nil
 	}
-	bindings := g.cfg.mentionOnly.ForChannel(ev.Channel)
+	bindings := g.lineBindings(ev)
 	if len(bindings) == 0 {
 		return nil
 	}
@@ -600,7 +600,7 @@ func (g *companyGateway) mentionOnlyReplays() (replays []mentionOnlyReplay, err 
 				}
 			}
 		}
-		bindings := g.cfg.mentionOnly.ForChannel(ev.Channel)
+		bindings := g.lineBindings(ev)
 		for _, pt := range r.MentionOnlyPending {
 			for _, b := range bindings {
 				if b.matchesSession(pt.SessionID) && !isCompanyMemberBinding(b, members) {
@@ -796,6 +796,9 @@ func isCompanyMemberBinding(b mentionOnlyBinding, members map[string]bool) bool 
 // chosen, when set, hears the selection before anything is posted.
 func (g *companyGateway) deliverMentionOnlyForCompanyRoom(env slackEventEnvelope, ev slackMessageEvent, bindings []mentionOnlyBinding, chosen func([]mentionOnlyTarget)) {
 	cfg := g.cfg
+	if room, ok := g.dirStore.Snapshot().RoomByChannel(env.TeamID, ev.Channel); ok {
+		bindings = g.namedOutsiders(ev, room, bindings)
+	}
 	isThreadReply := ev.ThreadTS != "" && ev.ThreadTS != ev.TS
 	// The legacy dispatcher's address resolution (`@handle:` prefix, labeled
 	// and mapped User Group mentions — resolveAddressTarget), so a session

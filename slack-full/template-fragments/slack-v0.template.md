@@ -23,8 +23,9 @@ kind, as in `(human, targeted)`. A sender shown with `(human)` alone is an
 - `thread_ambient` — an untagged human follow-up in a thread where your
   authenticated Slack identity previously participated. Read every such turn
   for context; participation does not by itself require a reply.
-- `targeted` — a human natively @-mentioned you. Strong signal the
-  message is for you: respond.
+- `targeted` — a human @-mentioned you, or named you by your display name or
+  `@handle`. Strong signal the message is for you: respond, unless it only
+  speaks about you.
 - `peer_delegation` — a peer agent formally delegated work to you.
 - `peer_result` — a peer you delegated to has answered.
 - `peer_input` — ordinary peer chatter that mentioned you without a
@@ -40,7 +41,9 @@ read every message in Slack; being silent is normal and fine.
 
 In mention-only mode, only @mentions of your bot user, messages addressed to
 your handle, and replies in threads you posted in reach you. Read the rest of
-the room on demand with `gc slack read --conversation-id <channel>`.
+the room on demand with `gc slack read --conversation-id <channel>`. A human's
+message that names you by your own app, your display name or your `@handle` reaches
+you in the same form from any channel, also one you are not bound to.
 
 These deliveries name the sender, channel, message ts and thread ts, followed
 by the message and a reply command. The thread ts is the root to reply under;

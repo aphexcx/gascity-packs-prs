@@ -497,6 +497,9 @@ type config struct {
 	// configs: only the `@handle:` prefix resolves then.
 	handleAliases  *handleAliasRegistry
 	subteamAliases *subteamAliasMap
+	// identities holds the display names that the seats post under. A person's
+	// line can name a seat by one (named_seats.go). Nil in bare test configs.
+	identities *identityRegistry
 	// threadSessionsStorePath is the JSON file backing the thread →
 	// session registry used by Slack launcher mode (cby.5). When a
 	// `@@<handle>` post arrives in a thread, the adapter checks this
@@ -1755,6 +1758,11 @@ type identityRecord struct {
 	Username  string `json:"username,omitempty"`
 	IconURL   string `json:"icon_url,omitempty"`
 	IconEmoji string `json:"icon_emoji,omitempty"`
+	// Alias and SessionName are gc's names of the session. The seat keeps them
+	// when its session is replaced, so its display name goes on naming it
+	// (named_seats.go). Empty until gc was asked.
+	Alias       string `json:"alias,omitempty"`
+	SessionName string `json:"session_name,omitempty"`
 }
 
 // identityRequest is the body of POST /identity. SessionID is required;
@@ -2012,6 +2020,10 @@ func main() {
 	}
 	takeOverOldStore("identity registry", cfg.oldIdentityStorePath, cfg.identityStorePath, identityReg.takeOver)
 	log.Printf("identity registry: store=%s", cfg.identityStorePath)
+	cfg.identities = identityReg
+	asking := cfg
+	identityReg.onSet = func(session string) { learnSeat(asking, session) }
+	go learnSeats(asking)
 
 	aliasReg, err := newHandleAliasRegistry(cfg.handleAliasStorePath)
 	if err != nil {
@@ -5170,9 +5182,15 @@ func processSlackEvent(cfg config, aliasReg *handleAliasRegistry, threadReg *thr
 	if convKind == "room" && isThreadReply {
 		ownThreadPosters, ownThreadKnown = cfg.ownThreads.posters(msg.Channel, msg.ThreadTS)
 	}
-	if len(mentionOnlyBindings) > 0 {
+	// A seat that the line names is addressed like a session that listens here
+	// for mentions alone (named_seats.go).
+	addressable := mentionOnlyBindings
+	if convKind == "room" {
+		addressable = namedSeatBindings(cfg, msg, mentionOnlyBindings)
+	}
+	if len(addressable) > 0 {
 		moIn := mentionOnlyInput{
-			bindings:         mentionOnlyBindings,
+			bindings:         addressable,
 			botMentioned:     botMentioned,
 			target:           target,
 			aliasedSessionID: aliasedSessionID,
@@ -5181,7 +5199,7 @@ func processSlackEvent(cfg config, aliasReg *handleAliasRegistry, threadReg *thr
 		}
 		if isThreadReply {
 			moIn.threadPosters, moIn.threadKnown = ownThreadPosters, ownThreadKnown
-			if !moIn.threadKnown {
+			if !moIn.threadKnown && len(mentionOnlyBindings) > 0 {
 				// Threads that predate the own-thread registry: scan
 				// the thread for the adapter's own bot user. Reuses
 				// the preamble's fetch when it ran; fetches once
@@ -7192,6 +7210,7 @@ type identityRegistry struct {
 	mu       sync.RWMutex
 	byID     map[string]identityRecord
 	diskPath string
+	onSet    func(sessionID string) // set once, before the first request
 }
 
 func newIdentityRegistry(diskPath string) (*identityRegistry, error) {
@@ -7221,8 +7240,74 @@ func (r *identityRegistry) Get(sessionID string) (identityRecord, bool) {
 func (r *identityRegistry) Set(sessionID string, rec identityRecord) error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	if rec.Alias == "" && rec.SessionName == "" {
+		rec.Alias, rec.SessionName = r.byID[sessionID].Alias, r.byID[sessionID].SessionName
+	}
 	r.byID[sessionID] = rec
+	if r.onSet != nil {
+		go r.onSet(sessionID)
+	}
 	return r.saveLocked()
+}
+
+// all returns a copy of the records.
+func (r *identityRegistry) all() map[string]identityRecord {
+	if r == nil {
+		return nil
+	}
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	return maps.Clone(r.byID)
+}
+
+// remember puts gc's names of a live session on its record, and takes them off the
+// record of an earlier session of the same seat: that one's display name may be out
+// of date.
+func (r *identityRegistry) remember(rec gcSessionIdentityRecord) {
+	if r == nil {
+		return
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	own, ok := r.byID[rec.ID]
+	if !ok || (own.Alias == rec.Alias && own.SessionName == rec.Name) {
+		return
+	}
+	for id, other := range r.byID {
+		if id != rec.ID && ((rec.Alias != "" && other.Alias == rec.Alias) || (rec.Name != "" && other.SessionName == rec.Name)) {
+			other.Alias, other.SessionName = "", ""
+			r.byID[id] = other
+		}
+	}
+	own.Alias, own.SessionName = rec.Alias, rec.Name
+	r.byID[rec.ID] = own
+	if err := r.saveLocked(); err != nil {
+		log.Printf("identity store: the names of session %s stay in memory only: %v", rec.ID, err)
+	}
+}
+
+// sessionCalled finds the record of the session that has one of names.
+func (r *identityRegistry) sessionCalled(names []string) (id string, rec identityRecord, ok bool) {
+	if r == nil {
+		return "", identityRecord{}, false
+	}
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	for _, name := range names {
+		if name == "" {
+			continue
+		}
+		if rec, ok := r.byID[name]; ok {
+			return name, rec, true
+		}
+		key := canonicalSessionKey(name)
+		for id, rec := range r.byID {
+			if key == canonicalSessionKey(rec.Alias) || key == canonicalSessionKey(rec.SessionName) {
+				return id, rec, true
+			}
+		}
+	}
+	return "", identityRecord{}, false
 }
 
 // Delete removes the identity record for sessionID and persists the
@@ -7338,6 +7423,16 @@ func (r *handleAliasRegistry) Get(handle string) (string, bool) {
 	defer r.mu.RUnlock()
 	sid, ok := r.byHandle[handle]
 	return sid, ok
+}
+
+// all returns a copy of the aliases.
+func (r *handleAliasRegistry) all() map[string]string {
+	if r == nil {
+		return nil
+	}
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	return maps.Clone(r.byHandle)
 }
 
 // Set stores handle -> sessionID. Empty sessionID removes the entry.

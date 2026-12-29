@@ -923,6 +923,7 @@ func (g *companyGateway) deliverReceipt(origin ReceiptOrigin) deliverOutcome {
 			// botResolveUnknown: leave ResolvedBotUserID empty.
 		}
 
+		msg.NamedAgents = g.namedMembers(dir, msg)
 		decision := ComputeWakeSet(dir, msg, g.cfg.companySelfBotUserID)
 		if decision.Room == nil {
 			g.parkReceipt(r)

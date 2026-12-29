@@ -278,7 +278,8 @@ Implemented:
 - [x] `gc slack react` — add an emoji reaction to a Slack message
 - [x] `gc slack identity` — register/unregister a per-session
       `chat:write.customize` identity (display name + icon) so each
-      bound session posts under its own persona
+      bound session posts under its own persona; a person's line that
+      has the name reaches the seat ("A line that names a seat")
 - [x] `gc slack handle-alias` — register/unregister a cross-channel
       `@handle` → session-id alias used by the address-by-handle
       protocol
@@ -1574,6 +1575,36 @@ conversation members. When the publishing session calls
 in the conversation transcript and fans out a peer-publication
 reminder to the other bound sessions so they see what their peer just
 said.
+
+#### A line that names a seat
+
+When a person's line names a seat, the seat gets the line as a targeted turn, in
+every channel the adapter reads, also where nothing binds the seat to it. A line
+names a seat in one of three ways:
+
+| In the line | Counts |
+| --- | --- |
+| The mention of the seat's own Slack app | anywhere in the line, whichever app brings it |
+| The display name the seat posts under (`gc slack identity`) | anywhere, with or without `@`. Of `Robin, Front Desk Lead` the name `Robin` alone counts too |
+| Its handle: a `gc slack handle-alias`, the handle of a mention-only binding, or the agent's name in the company directory | anywhere, only with `@`. Handles are ordinary words such as `ops` |
+
+- A name is a word of its own: `Robinson`, `Robin's` and `desk@robin.example` name
+  nobody. After an `@` the case of the letters does not matter; without one the name
+  is written as registered.
+- When several seats share a name, the longest match decides (`Robin, Back Office
+  Lead`). For `Robin` alone all of them get the line, except one that only posts
+  through another seat's app (a posts-only row).
+- The seat gets one copy, in the form of a mention-only delivery (below). Everybody
+  else gets the line as before. A seat that has the line anyway gets no second copy.
+- In a company room a member that is named is woken as `targeted`, if the room's
+  `mention_wake` lists it; the ambient readers keep their wake. A seat that is no
+  member gets a copy of its own. A mention of an app keeps the company room's rules
+  ([docs/company-rooms.md](docs/company-rooms.md#routing-contract)).
+- A direct message reaches nobody else. Nor does a group direct message that a
+  seat's own app is in: there the mention of an app wakes its seat, as before. In one
+  with the main app alone a name counts only with `@`.
+- The adapter keeps gc's alias and name of a session beside its display name, so the
+  name goes on naming the seat when the session is replaced.
 
 #### Mention-only rooms
 

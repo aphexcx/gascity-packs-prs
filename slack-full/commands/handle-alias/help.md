@@ -16,6 +16,9 @@ API, regardless of any channel binding.
 This lets mayor / chief-of-staff be addressed from any channel even
 though they aren't bound to most channels.
 
+`@<handle>` counts anywhere in a person's line, not only at its start. The
+session then gets the line as a mention-only delivery.
+
 ## Usage
 
 ```

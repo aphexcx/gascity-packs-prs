@@ -174,6 +174,7 @@ func (g *companyGateway) observeArrival(env slackEventEnvelope, ev slackMessageE
 			}
 		}
 		if !addressed {
+			msg.NamedAgents = g.namedMembers(dir, msg)
 			decision := ComputeWakeSet(dir, msg, g.cfg.companySelfBotUserID)
 			if decision.Room == nil {
 				return

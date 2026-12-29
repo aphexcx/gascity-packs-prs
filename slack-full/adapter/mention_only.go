@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"cmp"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -83,6 +84,9 @@ type mentionOnlyBinding struct {
 	// (codex r6 P2: a company member bound under its session name was not
 	// recognized and got the gateway copy AND the mention-only copy).
 	Aliases []string `json:"aliases,omitempty"`
+	// namedAs is set for one line that names the seat (named_seats.go): the id
+	// under which every copy of that line claims it. Never stored.
+	namedAs string
 }
 
 // matchesSession reports whether id names this binding's session under
@@ -634,6 +638,7 @@ const (
 	mentionOnlyReasonBotMention = "bot_mention"
 	mentionOnlyReasonHandle     = "handle"
 	mentionOnlyReasonOwnThread  = "own_thread"
+	mentionOnlyReasonNamed      = "named"
 )
 
 // mentionOnlyInput is everything selectMentionOnlyTargets needs, gathered
@@ -689,7 +694,7 @@ type mentionOnlyTarget struct {
 }
 
 func (t mentionOnlyTarget) claimKey(channel, ts string) string {
-	sid := t.claimSessionID
+	sid := cmp.Or(t.binding.namedAs, t.claimSessionID)
 	if sid == "" {
 		sid = t.binding.SessionID
 	}
@@ -710,6 +715,8 @@ func selectMentionOnlyTargets(in mentionOnlyInput) []mentionOnlyTarget {
 			reason = mentionOnlyReasonHandle
 		case in.isThreadReply && threadPostedBySession(in, b):
 			reason = mentionOnlyReasonOwnThread
+		case b.namedAs != "":
+			reason = mentionOnlyReasonNamed
 		}
 		if reason == "" {
 			continue
