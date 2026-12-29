@@ -280,13 +280,19 @@ export function openDoor(line, { gcAPIBase, city, stopFolder }) {
 
   async function publish(text, key, session) {
     let answer;
+    let cut = false; // a first call that ended without an answer may have gone out, whatever becomes of the second
+    const call = () => requestJSON(`${gc.root}/svc/whatsapp/publish`, {
+      method: 'POST', headers: { 'X-GC-Request': 'gc-whatsapp-clients' }, timeoutMs: 50000,
+      body: { session_id: session || 'whatsapp-clients', conversation: conversationRef(city, state.owner.conversation_id), text, idempotency_key: key },
+    });
     try {
       // The same key both times: that number never sends one twice.
-      answer = await twice(() => requestJSON(`${gc.root}/svc/whatsapp/publish`, {
-        method: 'POST', headers: { 'X-GC-Request': 'gc-whatsapp-clients' }, timeoutMs: 50000,
-        body: { session_id: session || 'whatsapp-clients', conversation: conversationRef(city, state.owner.conversation_id), text, idempotency_key: key },
-      }));
-    } catch (err) { throw Object.assign(new No(3, `the Dynasty number did not answer (${err.message})`), { notSent: err.notSent || err.status < 500 }); }
+      answer = await call().catch((err) => {
+        if (!err.noAnswer) throw err;
+        cut = !err.notSent;
+        return call();
+      });
+    } catch (err) { throw Object.assign(new No(3, `the Dynasty number did not answer (${err.message})`), { notSent: !cut && (err.notSent || err.status < 500) }); }
     const reason = answer.metadata?.reason;
     if (!answer.delivered) throw Object.assign(new No(3, String(answer.error)), { reason, notSent: NOT_SENT.has(reason) });
   }

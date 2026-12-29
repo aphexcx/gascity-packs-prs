@@ -19,8 +19,9 @@
 // over the linked road; over the Dynasty number go the last four digits alone.
 //
 // A MESSAGE IS WRITTEN DOWN BEFORE IT GOES. The Dynasty number sends once for a key:
-// while nobody knows whether one went out, the same words go again under the same
-// key. The linked road has no keys; its tool refuses the same text for ten minutes.
+// once a try of one had no answer, the same words go again under the same key until
+// there is one. The linked road has no keys; its tool refuses the same text for ten
+// minutes.
 //
 // TWO MORE THINGS ARE LOOKED AT HERE, because nothing else looks when the session
 // `clients` does not answer: how many people have waited longer than 15 minutes (one
@@ -50,7 +51,7 @@ const UNTOLD = 30 * MINUTE;
 const KEPT = 7 * DAY;
 const DAY_LATEST = 12 * HOUR; // a line of the day that is later than this is left out
 const DAY_PACE = 15 * MINUTE;
-const DAY_APART = 12 * HOUR; // two of them, also when the owner picks another hour
+const DAY_APART = 11 * HOUR; // two of them, also when the owner picks another hour
 const MATTER_MOST = 160;
 // The linked road's tool waits for its browser as long as another command of it may
 // take (13 minutes), and is never cut off between typing and Enter.
@@ -197,7 +198,7 @@ export function createHandover(line, { routes, client, gc, city }) {
     if (to.gc) {
       try { await line.door.publish(text, key); } catch (err) {
         if (err.reason === 'outcome_unknown') return false;
-        throw Object.assign(new Error(REASONS[err.reason] ?? err.reason ?? 'the Dynasty number did not answer'), { again: !err.notSent });
+        throw Object.assign(new Error(REASONS[err.reason] ?? err.reason ?? 'the Dynasty number did not answer'), { again: !err.notSent, reason: err.reason });
       }
       return true;
     }
@@ -209,6 +210,18 @@ export function createHandover(line, { routes, client, gc, city }) {
       throw Object.assign(err, { gone: /same text went to this chat/.test(err.message) });
     } finally { fs.rmSync(paper, { force: true }); }
     return true;
+  }
+
+  // One try of a letter that stands in the state. From before it goes until its end is
+  // known it is `open`, also over a restart: a later refusal says nothing of this try.
+  async function post(to, letter) {
+    const was = letter.open === true;
+    letter.open = true;
+    save();
+    try { return await tell(to, letter); } catch (err) {
+      letter.open = was || err.again === true;
+      throw Object.assign(err, { again: letter.open && err.reason !== 'idempotency_conflict' });
+    }
   }
 
   // By what a person is called in a message: longer where two end alike, but never in gc.
@@ -226,30 +239,35 @@ export function createHandover(line, { routes, client, gc, city }) {
   async function notify() {
     const { notice } = state;
     const to = whereTo();
-    if (!untold().length || !to || within(notice.tried, PACE)) return;
-    await refresh().catch((err) => log(`handover: the gateway did not say whose chats these are now: ${err.message}`));
-    const open = to.gc && untold().some((c) => notice.letter?.ids.includes(c.id)) ? notice.letter : null;
-    const those = untold().filter((c) => !open || open.ids.includes(c.id));
-    if (!those.length) {
-      Object.assign(notice, { letter: null, why: null });
-      save();
+    if (untold().length && to && !within(notice.tried, PACE)) {
+      await refresh().catch((err) => log(`handover: the gateway did not say whose chats these are now: ${err.message}`));
+    } else if (untold().length) return;
+    if (!untold().length) {
+      if (notice.letter || notice.why) {
+        Object.assign(notice, { letter: null, why: null });
+        save();
+      }
       return;
     }
+    // The same words while one is open, and while it still names just those who wait.
+    const last = to.gc ? notice.letter : null;
+    const named = untold().filter((c) => last?.ids.includes(c.id));
+    const old = named.length && (last.open || named.length === Math.max(untold().length, last.ids.length)) ? last : null;
+    const those = old ? named : untold();
     // Over the linked road a process that ends in the middle leaves `unsure`: it then
     // goes once more, and a team that reads it twice is no harm.
     const before = those.map((c) => c.unsure);
     for (const c of those) c.unsure = true;
-    const letter = open ?? { key: `handover-${now()}`, text: noticeText(those, to), ids: those.map((c) => c.id) };
+    const letter = old ?? { key: `handover-${now()}`, text: noticeText(those, to), ids: those.map((c) => c.id) };
     Object.assign(notice, { tried: now(), letter: to.gc ? letter : null });
-    save();
     try {
-      const sure = await tell(to, letter);
+      const sure = await post(to, letter);
       those.forEach((c, i) => { c.told = sure || before[i] === true; });
       Object.assign(notice, { letter: null, why: sure ? null : 'nobody can say whether it went out' });
       log(`handover: the notice of ${those.length} ${sure ? 'went out' : 'may have gone out'}`);
     } catch (err) {
       those.forEach((c, i) => { c.unsure = before[i]; });
-      if (!err.again) notice.letter = null;
+      if (err.reason === 'idempotency_conflict') notice.letter = null;
       if (notice.why !== err.message) log(`handover: the notice of ${those.length} did not go out: ${err.message}`);
       notice.why = err.message;
     }
@@ -364,9 +382,8 @@ export function createHandover(line, { routes, client, gc, city }) {
         const text = dayText(counted, words().day, { matters: !to.gc, training, empty: state.empty });
         day.letter = { slot, gc: Boolean(to.gc), key: `day-${now()}`, text, month: training ? monthOf(now(), zone()) : null };
       }
-      save();
       const { text, month } = day.letter;
-      if (text) await tell(to, day.letter).catch((err) => { if (!err.gone) throw err; });
+      if (text) await post(to, day.letter).catch((err) => { if (!err.gone) throw err; });
       Object.assign(day, { slot, why: null, letter: null, ...(text ? { went: now() } : {}), ...(text && month ? { month } : {}) });
       log(`day: ${text ? 'the line of the day went out' : 'nothing happened, and nothing goes out'}`);
     } catch (err) {

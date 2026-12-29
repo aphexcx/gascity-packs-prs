@@ -108,6 +108,47 @@ test('the Dynasty number does not answer at the hour: the same line, under the s
   }
 });
 
+test('gc goes away in the middle of the send: the owner reads one line that day', async (t) => {
+  const r = await handoverLine(t);
+  r.owned({ road: 'dynasty', hour: 18 });
+  await r.set('tz', { value: 'UTC' });
+  await r.turn();
+  r.later(3 * HOUR);
+  r.gcGoes();
+  await r.turn();
+  await r.gc.up();
+  for (let i = 0; i < 4; i += 1) { r.later(15 * MINUTE); await r.turn(); }
+  assert.equal(r.published.length, 1);
+});
+
+test('the owner\'s chat is another one since the last try: nothing that was written for the linked road goes into gc', async (t) => {
+  const r = await busy(t);
+  r.later(3 * HOUR);
+  const slot = r.sec();
+  const state = r.notes();
+  Object.assign(state.day, { tried: slot, letter: { slot, gc: false, open: true, key: `day-${slot}`, text: 'asks for delivery to the island', month: null } });
+  fs.writeFileSync(`${r.dir}/handover.json`, JSON.stringify(state));
+  r.owned({ road: 'dynasty', hour: 18 });
+  await r.turn();
+  assert.deepEqual(r.published.map((p) => p.text.split('\n')[0]), [EN.title]);
+  assert.ok(!JSON.stringify(r.asked).includes('island'));
+});
+
+test('the hour moves from the evening to the morning: the next line comes that morning', async (t) => {
+  const r = await handoverLine(t);
+  r.owned({ hour: 20 });
+  await r.set('tz', { value: 'UTC' });
+  await r.turn();
+  r.later(5 * HOUR + 4000);
+  await r.turn();
+  assert.equal(r.runs().length, 1);
+  await r.ask('POST /door/set', { name: 'hour', value: '8' });
+  await r.turn();
+  r.later(12 * HOUR - 2000);
+  await r.turn();
+  assert.equal(r.runs().length, 2);
+});
+
 test('a restart in the middle of the send: the line goes at once again, and the linked road\'s tool says when it had gone', async (t) => {
   for (const [ends, runs] of [[[], 1], [['2 ERR this same text went to this chat 40 seconds ago (Enter was pressed then)'], 1]]) {
     const r = await handoverLine(t);
@@ -122,6 +163,8 @@ test('a restart in the middle of the send: the line goes at once again, and the 
     r.restart();
     r.ends(...ends);
     r.later(MINUTE);
+    await r.turn();
+    assert.equal(r.runs().length, 1, 'within the ten minutes in which the tool still knows');
     for (let i = 0; i < 5; i += 1) { await r.turn(); r.later(15 * MINUTE); }
     assert.deepEqual(r.runs().map((x) => x.text), Array(runs).fill(EN.empty));
   }

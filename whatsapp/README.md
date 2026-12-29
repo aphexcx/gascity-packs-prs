@@ -739,7 +739,7 @@ model's turn.
 - **The line of the day** goes to the owner at their hour (`gc whatsapp door set hour`, in
   the zone of `gc whatsapp day tz`): counted by the tool, never remembered. One that did
   not go out is tried again for twelve hours. Another hour or zone counts from its next
-  turn, and two lines are never closer than twelve hours.
+  turn, and two lines are never closer than eleven hours.
 - `data/handover.json` holds the settings and the chats handed over in the last seven
   days, each with its matter. `forget` takes a person out of it too.
 

@@ -283,6 +283,69 @@ test('the Dynasty number does not answer: the same notice, under the same key, u
   assert.deepEqual([r.asked.length, new Set(r.asked.map(([key]) => key)).size], [2, 2], 'nobody will ever know: once more, as a new one');
 });
 
+test('gc goes away in the middle of a send: the owner reads it once', async (t) => {
+  const r = await handoverLine(t);
+  r.owned({ road: 'dynasty' });
+  await r.ready();
+  r.gcGoes();
+  await r.hand();
+  await r.turn();
+  r.later(5 * MINUTE);
+  await r.turn(); // it is still away: nobody was there to take the call
+  await r.gc.up();
+  for (let i = 0; i < 3; i += 1) { r.later(5 * MINUTE); await r.turn(); }
+  assert.equal(r.published.length, 1);
+  assert.equal(r.notes().chats[0].told, true);
+});
+
+test('once a send had no answer, a refusal of the next one says nothing about it; a key that is spent is given up', async (t) => {
+  const r = await handoverLine(t);
+  r.owned({ road: 'dynasty' });
+  await r.ready();
+  r.publishing.push(503, 'not_enrolled', 'rate_limited');
+  await r.hand();
+  for (let i = 0; i < 4; i += 1) { await r.turn(); r.later(5 * MINUTE); }
+  assert.deepEqual([r.asked.length, new Set(r.asked.map(String)).size], [4, 1]);
+  const c = await handoverLine(t);
+  c.owned({ road: 'dynasty' });
+  await c.ready();
+  c.publishing.push(503, 'idempotency_conflict');
+  await c.hand();
+  for (let i = 0; i < 3; i += 1) { await c.turn(); c.later(5 * MINUTE); }
+  assert.deepEqual([c.asked.length, new Set(c.asked.map(([key]) => key)).size, c.published.length], [3, 2, 1]);
+});
+
+test('somebody new is not told of by an old notice, and has one of their own; refused for sure, all of them stand in the next', async (t) => {
+  for (const [first, texts] of [[503, [/ 1234\.$/, / 5678\.$/]], ['window_closed', [/ 1234, 5678\.$/]]]) {
+    const r = await handoverLine(t);
+    r.owned({ road: 'dynasty' });
+    for (const [who, chat] of [[ANA, 'p-1234'], [BEN, 'p-5678']]) { r.says(who, 'hi'); await r.read(chat); }
+    r.publishing.push(first, first);
+    await r.hand();
+    await r.turn();
+    r.later(5 * MINUTE);
+    await r.turn();
+    assert.equal(new Set(r.asked.map(String)).size, 1, 'the same words, the same key');
+    await r.hand('p-5678');
+    for (let i = 0; i < 4; i += 1) { r.later(5 * MINUTE); await r.turn(); }
+    assert.equal(r.published.length, texts.length, String(first));
+    texts.forEach((text, i) => assert.match(r.published[i].text, text));
+  }
+});
+
+test('the team gets a group while a notice to the owner has no answer yet: it reads one of its own', async (t) => {
+  const r = await handoverLine(t);
+  r.owned({ road: 'dynasty' });
+  await r.ready();
+  r.publishing.push(503);
+  await r.hand();
+  await r.turn();
+  await r.team();
+  r.later(5 * MINUTE);
+  await r.turn();
+  assert.deepEqual(r.runs().map((x) => x.text), [`${HANDOVER.en.team.one} 1234: ${MATTER}`]);
+});
+
 test('a tool that cannot even be started has sent nothing', async (t) => {
   const r = await handoverLine(t);
   r.owned();
@@ -364,9 +427,11 @@ test('the office was faster than the notice, or the owner gave the chat back: no
     await r.hand();
     await r.turn();
     r.mark(ANA.id, whose, r.sec() + after);
+    if (whose === 'office') await r.day(); // which hears of it first
     r.later(5 * MINUTE);
     await r.turn();
     assert.equal(r.runs().length, 1, whose);
+    assert.equal(r.notes().notice.why, null);
     r.says(BEN, 'hi');
     await r.read('p-5678');
     assert.doesNotMatch((await r.hand('p-5678')).text, /DID NOT GO OUT/, 'that one is over');
@@ -386,6 +451,21 @@ test('whoever is forgotten leaves nothing here either', async (t) => {
   r.later(5 * MINUTE);
   await r.turn();
   assert.equal(r.runs().length, 1);
+});
+
+test('whoever is forgotten while a notice of them has no answer yet: it does not go again', async (t) => {
+  const r = await handoverLine(t);
+  r.owned({ road: 'dynasty' });
+  await r.ready();
+  r.publishing.push(503);
+  await r.hand();
+  await r.turn();
+  assert.match(r.file('handover.json'), / 1234\./);
+  await r.ask('POST /forget', { chat: 'p-1234' });
+  assert.doesNotMatch(r.file('handover.json'), /1234|1000000000000777/);
+  r.later(5 * MINUTE);
+  await r.turn();
+  assert.deepEqual([r.asked.length, r.published.length], [1, 0]);
 });
 
 // --- who has waited too long -------------------------------------------------------------
