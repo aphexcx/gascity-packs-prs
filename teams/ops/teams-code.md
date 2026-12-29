@@ -46,8 +46,9 @@ git -C <clone> show <merged commit>:teams/ops/teams-code.py | shasum -a 256
    when the last message came.
 
 The box must be ready first: its city imports the teams pack, and `TEAMS_GATEWAY_URL`
-and `TEAMS_GATEWAY_CREDENTIAL` stand in the pack's env. The box's own start sees to
-both. This program looks whether it is so, and never writes them.
+and `TEAMS_GATEWAY_CREDENTIAL` stand in the pack's env. A box's own start writes the two
+lines once its image has Teams. This program looks whether it is so, and never writes
+them.
 
 For a box whose owner is asked first, `--owner-yes WORDS` hands the owner's answer to
 the box runner, in the runner's own form.
@@ -63,8 +64,8 @@ gateway shows as enrolled, get no second code.
 | `DONE` | the box spent its code and keeps its key, and the gateway shows it | nothing. The box's Teams service finds the key within two seconds |
 | "No code was made, and the box got no key" | everything is as it was | what the line before it says, then the same command |
 | "is not ready for a code" | the same | the line names what is missing on the box. Once it is there, the same command |
-| "holds a key to a Teams gateway already" | the same | `list`. When the gateway shows the box as enrolled, there is nothing to do. When it does not, the box's key is a dead one: ask the boxes desk |
-| "is enrolled already" | the same. The gateway has a live key out, and the box says that it holds none | end the old enrolment: `teams/gateway/README.md`, "Revoke a city's credential". Then the same command |
+| "holds a key to a Teams gateway already" | the same | `list`. When the gateway shows the box as enrolled, there is nothing to do. When it does not, the box's key is a dead one: the file that `TEAMS_GATEWAY_CREDENTIAL` names on the box has to go first. Ask the boxes desk |
+| "is enrolled already" | the same. The gateway has a live key out, and the box says that it holds none | end the old enrolment by the name that the line gives, the gateway's own: `teams/gateway/README.md`, "Revoke a city's credential". Then the same command |
 | "no box has exactly this name", "more than one box", "do not agree whose box", "the call says" | the same; no key was opened | the name, the word, or the list that is wrong |
 | "nothing was sent to the box" | the box runner refused, and its reason stands behind the words | what the reason says; for an owner who is asked first, `--owner-yes` |
 | "another teams-code is running" | the same | wait for its end |

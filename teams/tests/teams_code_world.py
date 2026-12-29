@@ -64,8 +64,8 @@ if does == "late":   # the answer is lost, and the box comes to it a little late
 there = text.replace("/tmp/teams-code.", box + "/tmp/teams-code.")
 done = subprocess.run(["sh", "-c", ":" if does.startswith("only ") else there], capture_output=True, text=True, stdin=subprocess.DEVNULL,
                       env={"PATH": stubs + ":/usr/bin:/bin", "BOX": box, "PORT": os.environ["PORT"]})
-if does == "ctrl-c":
-    os.kill(os.getppid(), signal.SIGINT)
+if does.startswith("signal "):
+    os.kill(os.getppid(), int(does[7:]))
     time.sleep(5)
 if does == "lost":
     print(lost)
@@ -89,7 +89,12 @@ STUBS = {
 [ "$AS" = agent ] && [ "$PWD" = "$BOX/the-city" ] && [ "$GC_HOME" = "$BOX/.gc" ] && [ "$HOME" = "$BOX" ] || exit 9
 printf '%s\n' "$*" >> "$BOX/gc.argv"
 case "$1 $2 $3" in
-  "teams status --json") cat "$BOX/status.json" 2>/dev/null || exit 1 ;;
+  "teams status --json")
+    says() { echo '{"schema_version":"1","ok":false,"error":{"code":"'"$1"'","message":"made up","exit_code":1}}'; exit 1; }
+    # what gc itself says of a command that no imported pack has, and, when it is strict, of one that declares no JSON
+    [ ! -e "$BOX/no-pack" ] || says json_command_not_found
+    [ "${GC_JSON_CONTRACT_STRICT:-1}" = 0 ] || says json_unsupported
+    cat "$BOX/status.json" 2>/dev/null || exit 1 ;;
   "teams enroll --code")
     [ ! -e "$BOX/refuses" ] || { echo "a fault that repeats the code $4" >&2; exit 1; }
     curl -sf -m 10 -o "$BOX/key" -H "X-World: $PORT" -d "{\"code\": \"$4\", \"name\": \"$6\"}" "http://127.0.0.1:$PORT/v1/enroll" || exit 1

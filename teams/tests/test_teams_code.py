@@ -8,6 +8,8 @@ import importlib.util
 import json
 from pathlib import Path
 import re
+import signal
+import subprocess
 import sys
 
 import pytest
@@ -97,6 +99,15 @@ def test_one_id_under_two_names_is_refused(world):
     refused_before_the_key(world, world.enrol(), "more than one box")
 
 
+def test_a_long_name_is_shown_whole(world):
+    name = "a-bakery-with-a-very-long-name-on-the-corner-of-a-long-street"
+    world.boxes[0]["name"] = name
+    world.lists()
+    assert f"DONE: {name} spent" in world.enrol(name=name).out
+    assert world.log()[0].endswith(f" {name} done")
+    assert world.run("list").out.startswith(name + "  enrolled")
+
+
 def test_of_two_boxes_of_a_like_name_the_named_one_is_taken(world):
     assert world.enrol().code == 0
     assert {row["argv"][0] for row in world.kept()} == {tw.BOX_ID}
@@ -125,6 +136,13 @@ def test_a_box_of_ours_that_the_list_calls_a_customers_is_refused(world):
         refused_before_the_key(world, world.enrol(name=OURS, whose=whose), "do not agree whose box")
 
 
+@pytest.mark.parametrize("change", [{"id": "made0up008"}, {"name": "someone"}])
+def test_a_box_of_ours_must_have_its_name_and_its_id_on_our_list(world, change):
+    world.ours[0].update(change)
+    world.lists()
+    refused_before_the_key(world, world.enrol(name=OURS, whose="--ours"), "do not agree whose box")
+
+
 @pytest.mark.parametrize("name", ["boxes.json", "ours.json"])
 @pytest.mark.parametrize("text", [None, "{", "[]", '{"boxes": {}}', '{"boxes": ["x"]}'])
 def test_a_list_that_cannot_be_read_is_refused(world, name, text):
@@ -140,6 +158,21 @@ def test_an_id_that_is_none_is_refused(world):
 
 
 # --- the look on the box, before the key is opened ---------------------------------------------------------------
+
+
+def test_a_box_without_the_teams_pack_is_not_ready(world):
+    world.write(world.box / "no-pack", "")
+    run = world.enrol()
+    refused_before_the_key(world, run, f"{BOX} is not ready for a code: its city has not imported the teams pack", NO_CODE)
+    assert "older" not in run.all
+
+
+@pytest.mark.parametrize("says", ['{"ok": false, "error": {"code": "json_unsupported"}}', '{"ok": false, "error": "words"}', '{"ok": false}', "{}", '{"state": ""}'])
+def test_another_answer_of_gc_is_no_reason(world, says):
+    world.write(world.box / "status.json", says)
+    run = world.enrol()
+    refused_before_the_key(world, run, "no clear answer came from the box", NO_CODE)
+    assert "not ready" not in run.all
 
 
 def test_a_box_without_the_teams_service_is_not_ready(world):
@@ -247,7 +280,8 @@ def test_a_name_with_a_live_key_is_refused(world, row):
     world.cities.append(row)
     run = world.enrol()
     assert run.code == 1 and world.codes == {} and len(world.kept()) == 1
-    assert f"{BOX} is enrolled already" in run.all and "Revoke a city's credential" in run.all and NO_CODE in run.all
+    assert f"{BOX} is enrolled already, on the gateway's list as {row['name'].strip()}, since 20" in run.all
+    assert "Revoke a city's credential" in run.all and NO_CODE in run.all
 
 
 def test_an_enrolment_that_was_ended_does_not_stand_in_the_way(world):
@@ -467,8 +501,9 @@ def test_ctrl_c_while_the_code_is_made(world):
     assert run.code == 1 and "broken off" in run.all and "It is not known whether the gateway made a code" in run.all
 
 
-def test_ctrl_c_while_the_box_spends_it(world):
-    world.runner_does(spend="ctrl-c")
+@pytest.mark.parametrize("sent", [signal.SIGINT, signal.SIGTERM, signal.SIGHUP])
+def test_ctrl_c_a_time_limit_or_a_closed_window_while_the_box_spends_it(world, sent):
+    world.runner_does(spend=f"signal {int(sent)}")
     run = world.enrol()
     assert run.code == 1 and "broken off" in run.all and f"The gateway shows {BOX} as enrolled" in run.all
     assert len(world.log()) == 1
@@ -551,7 +586,7 @@ def test_list(world):
     run = world.run("list")
     assert run.code == 0 and world.calls == [CITIES] and run.opened == ["teams/ADMIN_TOKEN"] and run.started == [] and world.log() == []
     lines = run.out.splitlines()
-    assert re.fullmatch(rf"{BOX} +enrolled +last message 20\d\d-\d\d-\d\d \d\d:\d\d", lines[0])
+    assert re.fullmatch(rf"{BOX} +enrolled +last message 20\d\d-\d\d-\d\d \d\d:\d\d \S+", lines[0])
     assert re.fullmatch(rf"{OURS} +not enrolled \(its key was ended\) +no message yet", lines[1])
     assert re.fullmatch(r"quiet-shop +enrolled +no message yet", lines[2])
     assert lines[3].startswith("asked-as (the box says: calls-itself) ")
@@ -563,6 +598,13 @@ def test_list_of_nothing_and_list_refused(world):
     world.faults = {CITIES: (401, {"error": "unauthorized"})}
     run = world.run("list")
     assert run.code == 1 and "HTTP 401, unauthorized" in run.all and "ADMIN_TOKEN" in run.all
+
+
+def test_started_by_its_path_it_takes_no_module_from_elsewhere(world, tmp_path):
+    world.write(tmp_path / "planted/json.py", "raise SystemExit('a planted module')")
+    env = {"PATH": f"{Path(sys.executable).parent}:/usr/bin:/bin", "HOME": str(world.home), "PYTHONPATH": str(tmp_path / "planted")}
+    done = subprocess.run([str(tw.PROGRAM), "--help"], env=env, cwd=tmp_path / "planted", capture_output=True, text=True, timeout=30)
+    assert done.returncode == 0 and "enrol" in done.stdout, done.stderr
 
 
 def test_help_opens_nothing(world):

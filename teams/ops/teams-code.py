@@ -1,4 +1,4 @@
-#!/usr/bin/env python3
+#!/usr/bin/env -S python3 -I
 """teams-code.py: connect one named box to our Teams gateway. It gets the one-use code from the gateway and hands it to
 that box in the same run.
 
@@ -23,6 +23,7 @@ import os
 from pathlib import Path
 import re
 import shlex
+import signal
 import stat
 import subprocess
 import sys
@@ -75,10 +76,13 @@ def say(text="", out=None):
     print(scrub(text), file=out or sys.stdout, flush=True)
 
 
+def on_one_line(text):
+    return " ".join("".join(c if c.isprintable() else " " for c in scrub(str(text))).split())
+
+
 def foreign(text):
     """Words of another program or server, fit to be shown: no key, no long run of signs that might be one."""
-    text = re.sub(r"[A-Za-z0-9_+/=.-]{24,}", "(...)", scrub(str(text)))
-    return " ".join("".join(c if c.isprintable() else " " for c in text).split())[:600].rstrip(".")
+    return re.sub(r"[A-Za-z0-9_+/=.-]{24,}", "(...)", on_one_line(text))[:600].rstrip(".")
 
 
 def open_token():
@@ -193,7 +197,7 @@ def the_box(settings, args):
     boxes, ours = rows_of(settings["boxes"]), rows_of(settings["our_boxes"])
     found = [row for row in boxes if row.get("name") == name]
     if not found or not re.fullmatch(r"[a-z0-9][a-z0-9-]{0,60}", name):
-        raise Stop(f"no box has exactly this name: {foreign(name) or '(none)'}")
+        raise Stop(f"no box has exactly this name: {on_one_line(name)[:100] or '(none)'}")
     number, customer = found[0].get("instance"), found[0].get("customer")
     if not isinstance(number, str) or not re.fullmatch(r"[a-z0-9]{6,20}", number):
         raise Stop(f"{name} has no id in the list of boxes")
@@ -217,7 +221,12 @@ def the_box(settings, args):
 # -- the box ------------------------------------------------------------------------------------------------------
 
 # Each runs on the box as its own user, in its city's folder. "sh -eu" ends it at the first act that fails.
-LOOK = "timeout 60 gc teams status --json </dev/null 2>/dev/null | jq -c '.inbound | if . then [.enabled, .enrolled] else [] end'"
+# gc has a say in --json: it answers itself when no pack has the command, and could refuse one that declares no JSON.
+LOOK = """
+GC_JSON_CONTRACT_STRICT=0 timeout 60 gc teams status --json </dev/null 2>/dev/null | jq -c '
+  if (.state // "") != "" then (.inbound | if . then [.enabled, .enrolled] else [] end)
+  elif (.error.code? // "") == "json_command_not_found" then "no pack" else "unclear" end'
+"""
 MASK = """
 umask 077
 rm -rf /tmp/teams-code.*
@@ -272,6 +281,8 @@ def ready(settings, box):
     said = on_the_box(settings, box, LOOK)
     if not said:
         raise Stop(not_yet + "`gc teams status` gives no answer there. Its city has not imported the teams pack, or the pack's service does not run")
+    if said == '"no pack"':
+        raise Stop(not_yet + "its city has not imported the teams pack")
     if said == "[]":
         raise Stop(not_yet + "its teams pack is older than this command and takes in no messages")
     try:
@@ -279,7 +290,7 @@ def ready(settings, box):
     except (ValueError, TypeError):
         raise Stop("no clear answer came from the box") from None
     if enabled is False:
-        raise Stop(not_yet + "TEAMS_GATEWAY_URL and TEAMS_GATEWAY_CREDENTIAL do not both stand in its teams pack's env. The box's own start writes them, never this command")
+        raise Stop(not_yet + "TEAMS_GATEWAY_URL and TEAMS_GATEWAY_CREDENTIAL do not both stand in its teams pack's env. A box's own start writes them once its image has Teams, and this command never does")
     if enabled is not True or not isinstance(enrolled, bool):
         raise Stop("no clear answer came from the box")
     if enrolled:
@@ -300,7 +311,7 @@ def a_mask(settings, box):
 
 def clock(seconds):
     try:
-        return datetime.fromtimestamp(seconds).strftime("%Y-%m-%d %H:%M")
+        return datetime.fromtimestamp(seconds).astimezone().strftime("%Y-%m-%d %H:%M %Z")
     except (TypeError, ValueError, OverflowError, OSError):
         return "at a time that the gateway does not name"
 
@@ -321,7 +332,8 @@ def live(settings, box):
     ready(settings, box)
     gateway = Gateway()
     if there := gateway.live(box.name):
-        raise Stop(f"{box.name} is enrolled already, since {clock(there[0].get('created_at'))}, and says itself that it holds no key. That enrolment has to be ended first: "
+        raise Stop(f"{box.name} is enrolled already, on the gateway's list as {on_one_line(there[0]['name'])}, since {clock(there[0].get('created_at'))}, "
+                   "and says itself that it holds no key. That enrolment has to be ended first: "
                    "teams/gateway/README.md, \"Revoke a city's credential\"")
     folder, mask = a_mask(settings, box)
     code = fault = None
@@ -351,7 +363,6 @@ def live(settings, box):
                    f"{box.name} is NOT enrolled up to now. Its code is shown nowhere, and it dies by itself after 72 hours")
     if fault:
         raise Stop(fault, f"The gateway shows {box.name} as enrolled, but the box did not say that it keeps its key. The next run looks at the box and says it, and makes no second enrolment")
-    say(f"DONE: {box.name} spent its code and keeps its key, and the gateway shows it as enrolled.")
 
 
 def add_line(file, line):
@@ -381,7 +392,7 @@ def logged(name):
         outcome = f"STOP: broken off. {NO_CODE}."
         raise
     finally:
-        line = scrub(f"{datetime.now(timezone.utc):%Y-%m-%dT%H:%M:%SZ} {foreign(name) or '(none)'} {outcome}\n")
+        line = scrub(f"{datetime.now(timezone.utc):%Y-%m-%dT%H:%M:%SZ} {on_one_line(name)[:100] or '(none)'} {outcome}\n")
         try:
             add_line(file, line)
         except OSError:
@@ -399,6 +410,7 @@ def enrol(args, settings):
         except Stop as stop:
             stop.then = stop.then or f"{ME} {box.again}"
             raise
+    say(f"DONE: {box.name} spent its code and keeps its key, and the gateway shows it as enrolled.")
 
 
 def show(args, settings):
@@ -407,7 +419,7 @@ def show(args, settings):
              f"last message {clock(row['last_received_at'])}" if row.get("last_received_at") else "no message yet") for row in Gateway().rows()]
     if not rows:
         say("No box is enrolled.")
-    rows = [[foreign(word) for word in row] for row in rows]
+    rows = [[on_one_line(word) for word in row] for row in rows]
     wide = [max(map(len, column)) for column in zip(*rows)]
     for name, enrolled, last in rows:
         say(f"{name:{wide[0]}}  {enrolled:{wide[1]}}  {last}")
@@ -434,6 +446,9 @@ def words():
 def main(argv=None):
     os.umask(0o077)
     args = words().parse_args(argv)
+    for ends in (signal.SIGTERM, signal.SIGHUP):   # a time limit or a closed window: it still says and logs what stands
+        if signal.getsignal(ends) == signal.SIG_DFL:
+            signal.signal(ends, signal.default_int_handler)
     try:
         args.does(args, read_settings())
         return 0

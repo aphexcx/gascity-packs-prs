@@ -295,7 +295,8 @@ The admin key is opened by `teams-code.py` alone.
   the move stays with the old city until the cron deletes it, so the box's catch-up covers the
   gap between the move and its new subscription.
 - **A leaked address.** Rule A already keeps a stranger's POSTs out. To retire an address anyway,
-  re-key the box as above.
+  re-key the box as above. That box still has its old key, and `teams-code.py` refuses a box that holds
+  one: after the revoke, delete the file that `TEAMS_GATEWAY_CREDENTIAL` names on the box.
 
 ## Data, retention, logs
 
