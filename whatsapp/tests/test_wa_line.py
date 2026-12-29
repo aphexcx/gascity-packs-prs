@@ -1056,6 +1056,16 @@ def test_what_stands_on_a_later_page_is_still_found(world):
     world.last_page = 1
     done = world.run("remove", line, line)
     assert done.returncode == 0 and world.stores == {} == world.gateways and "NOT TAKEN BACK" not in done.all, done.all
+    assert world.addresses == {}   # an address is found by the list alone
+
+
+def test_status_reads_every_page_for_what_is_on_no_list(world):
+    make(world)
+    world.last_page = 1
+    world.stores["wa-zzzzzzzz"] = "5" * 8 + "-0000-4000-8000-000000000000"
+    done = world.run("status")
+    assert done.returncode == 1 and "wa-zzzzzzzz  WRONG: it stands at Cloudflare and is on no list" in done.stdout
+    assert "it has no" not in done.stdout
 
 
 # -- status ----------------------------------------------------------------------------------------------

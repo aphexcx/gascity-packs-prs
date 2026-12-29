@@ -285,8 +285,9 @@ class World:
         path = path.removeprefix(f"/client/v4/accounts/{ACCOUNT}")
         page = int(query.get("page", ["1"])[0])
         if path == "/workers/domains" and method == "GET":
-            return ok([{"id": "d" * 32, "hostname": "whatsapp.lines.example", "service": "whatsapp-gateway"},
-                       *({"id": number, "hostname": host, "service": host.partition(".")[0]} for host, number in self.addresses.items())])
+            rows = [{"id": "d" * 32, "hostname": "whatsapp.lines.example", "service": "whatsapp-gateway"},
+                    *({"id": number, "hostname": host, "service": host.partition(".")[0]} for host, number in self.addresses.items())]
+            return ok(rows[(page - 1) * self.last_page:page * self.last_page] if self.last_page < 100 else rows)
         if path.startswith("/workers/domains/") and method == "DELETE":
             for host in [h for h, number in self.addresses.items() if number == path.rsplit("/", 1)[1]]:
                 del self.addresses[host]
