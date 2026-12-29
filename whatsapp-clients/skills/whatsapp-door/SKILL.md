@@ -33,8 +33,8 @@ asks for it.
    they want none on a day without anything, and
    `gc whatsapp handover hours "Mon-Fri 08:00-18:00"` for the hours in which the team wants to
    hear that people wait. Somebody who has not written yet is named by the whole number,
-   with + and its country code; ask for it when they give you four digits and the command
-   does not find them.
+   with + and its country code; ask the owner for it when the command says that four digits
+   fit nobody, or two people.
 5. **Tell them what the command says** of Meta's mark for the number or of a missing card, in
    one line: `gc whatsapp door list` prints it, and so does the `open` that they asked for.
    The same when a script's line about that number wakes you (its door, Meta's mark,
