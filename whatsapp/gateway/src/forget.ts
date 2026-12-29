@@ -6,10 +6,8 @@
  * What goes: the person, their numbers, and whose chat it was. Everything else that names them has a
  * shorter clock of its own in maintain(). Two things stay: a stop, which is not this file's to touch,
  * and the owner's word to keep somebody from the assistant (a mark of the kind 'kept', and the number
- * that goes with it) for as long as the owner has not given the chat back.
- *
- * The kinds 'kept', 'quiet' and 'client' (the hour of a client's own line, noted with the door shut
- * too) come with the office's lines (gp-wotjw); until then no row has them.
+ * that goes with it) for as long as the owner has not given the chat back. The kinds of marks are in
+ * migration 0011.
  */
 import { twin } from "./clients.js";
 

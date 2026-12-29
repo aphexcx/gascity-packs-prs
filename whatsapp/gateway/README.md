@@ -36,9 +36,11 @@ A city box never holds a Meta secret. It holds one gateway credential, minted at
 | `migrations/0008_stops.sql` | Who said stop on a customer's number (gp-gmlvx): `stops`, and `marks.stop_key`. Additive; the Dynasty number's gateway never writes or reads them. |
 | `migrations/0009_signup.sql` | The sign-up of a customer's own number (gp-2drmu): `signup`, one row with the ticket's SHA-256, the sealed key and how far it has got. Additive; the Dynasty number's gateway never reads it. |
 | `migrations/0010_health.sql` | The check of a clients' line (gp-tbnkv): `health`, one row with what the last check found. Additive; the Dynasty number's gateway never reads it. |
+| `migrations/0011_office.sql` | The office's own lines (gp-wotjw): `door.quiet_days`, and `chats` with one row for each id and kind (0007's rows are copied over). The Dynasty number's gateway never reads either. |
 | `src/index.ts` | The Worker entry: env to gateway, the cron to `maintain()` and, on a clients' line, to an unfinished sign-up and to `check()`. |
 | `src/gateway.ts` | The routes, the webhook plan and its one D1 transaction, enrollment, the inbox and ack, send, read, window, media, the operator routes, the cron. |
 | `src/clients.ts` | The clients' mode ("The clients' mode"): the door, whose chat it is, and the one expression that holds back a send. |
+| `src/echoes.ts` | The clients' mode: the lines the office types in the WhatsApp Business app, and the owner's quiet days. |
 | `src/stops.ts` | Who said stop on a customer's number ("Who said stop"): the words, and the list that is one with the box's own. |
 | `src/signup.ts` | The clients' mode: the sign-up, the seal on the customer's key, and the way out. |
 | `src/forget.ts` | The clients' mode: a person is forgotten after 90 days. |
@@ -709,8 +711,8 @@ One row (`door`), with three states: `closed` (at birth, and by the owner's word
 
 | Route (the box's bearer) | What |
 |---|---|
-| `GET /v1/door` | `{state, opened_at, changed_at, why, words, dropped, answers_last_day, figures: {lines, day}, joined_at, health, no_training}`. `joined_at` is the second the sign-up was finished, null before it and after the way out. `why` is `never_opened`, `owner` or `let_go`, or what held it; `words` says a hold, or its end, in a sentence for the owner, else null. `health` and `no_training`: "The check and the switch". `dropped` counts the lines not taken since the last close, by delivery: one that Meta sends twice counts twice, and it is no number of people. |
-| `POST /v1/door {state?, lines?, day?}` | `state` is `open` or `closed`; `lines` 1 to 99 (starts at 3); `day` 0 to 99999, or null for no limit (starts at 500). At least one. Answers as GET does. Opening an open door changes nothing. 409 `door_held` when it is held, 403 `other_box` for any box but the first that opened it. |
+| `GET /v1/door` | `{state, opened_at, changed_at, why, words, dropped, answers_last_day, figures: {lines, day, quiet_days}, joined_at, health, no_training}`. `joined_at` is the second the sign-up was finished, null before it and after the way out. `why` is `never_opened`, `owner` or `let_go`, or what held it; `words` says a hold, or its end, in a sentence for the owner, else null. `health` and `no_training`: "The check and the switch". `dropped` counts the lines not taken since the last close, by delivery: one that Meta sends twice counts twice, and it is no number of people. |
+| `POST /v1/door {state?, lines?, day?, quiet_days?}` | `state` is `open` or `closed`; `lines` 1 to 99 (starts at 3); `day` 0 to 99999, or null for no limit (starts at 500); `quiet_days` 1 to 365, or null for never (as at birth; "The office's own lines"). At least one. Answers as GET does. Opening an open door changes nothing. 409 `door_held` when it is held, 403 `other_box` for any box but the first that opened it. |
 
 Whoever holds the box's credential can open the door. The owner's yes is asked and proven on the box.
 
@@ -718,7 +720,8 @@ Whoever holds the box's credential can open the door. The owner's yes is asked a
 Then the person is known from this line on, and it reaches the box as a delivery of kind `message`
 (there is no `joined`). Any other line is counted and dropped: its text and the person's name are
 written nowhere. The pair of number and user id is noted as for any stranger, for 8 days ("Data,
-retention, logs", Marks). Every opening starts afresh: who wrote before it has to write again.
+retention, logs", Marks), and the hour of the line for the quiet days (below). Every opening starts
+afresh: who wrote before it has to write again.
 
 A line is text, a picture, voice, a video, a file, a sticker, a place, a contact card, a button's
 answer or an order. A reaction, an edit, a deletion and a type Meta marks unsupported are no lines.
@@ -752,6 +755,45 @@ Two limits, because Meta does not say who the person is:
 - When Meta's notice of a new number leaves out the old user id, the person is somebody new to the
   gateway. The mark that stands at the notice goes with them. One made later under the old chat does
   not. The same holds for a mark made under the old number after any change of number.
+
+`keep: true` beside `whose: "office"` is the owner's own word that this person is left alone. The answer
+then has `kept: true`. A keep ends when the chat is given back (`whose: "assistant"`), and by nothing else.
+
+`GET /v1/chats` answers `{chats: [{to, ends, kept, since}]}`: every chat that is the office's now, the
+oldest mark first, each person once. `to` can be used as it stands in `POST /v1/chats`. `ends` is the
+last four digits of the number, or the last four signs of Meta's id when Meta shows no number.
+
+### The office's own lines (gp-wotjw)
+
+The number also lives in the WhatsApp Business app, and Meta reports what somebody does there
+(`smb_message_echoes`). Each such line makes the chat the office's, at Meta's hour of the line:
+a text, a picture, also an edit or a deletion; with the door open, closed or held; for somebody who has
+not written yet too. The rules are in `src/echoes.ts`. No text of it is kept, and the box gets no
+delivery: it sees `whose` in `GET /v1/window`.
+
+A line that this gateway sent is not the office's. Meta's page says that it reports the app's lines
+alone; should it report one of ours, the id tells. While a send to that person that had begun before the
+report is under way, the line decides nothing, because Meta may be faster than the answer that brings
+our id. Once the send has ended, the line is ours or counts. Two cases cannot be told apart and count as
+the office's: a send whose outcome stays unknown, and one whose id could not be written down.
+
+**Quiet days** is the owner's figure `quiet_days` of the door (1 to 365, or null for never, as at birth).
+When neither the client nor the office wrote for so many days of 24 hours, the client's next line gives
+the chat back to the assistant, and that line can already be answered. A client who writes sooner starts
+the count anew. A chat handed over (`whose: "office"` without `keep`) comes back the same way; a kept one
+never does. For this the hour of each client's last line is noted, with the door shut too.
+
+Contacts (`smb_app_state_sync`) and old chats (`history`) that Meta sends from the app are dropped. For
+them a notice may be as large as Meta makes one (3 MB), where the Dynasty number's gateway stops at 1.9 MB.
+The counters of `GET /v1/admin/cities` say how many notices came: `dropped_contacts`, `dropped_history`,
+and beside them `office_lines` (reported lines, one that Meta reports twice counted twice) and
+`unreadable_office_lines` (without an id or a person: they marked nothing).
+
+**After migration 0011, never deploy a version from before it on a gateway in this mode.** On the new
+`chats` that version answers 500 to every message and can send into chats that are the office's. No
+statement that turns the table back is written; one would lose which chats the owner keeps, the quiet
+days and the hour of each client's last line. When something is wrong, close the door (that holds in
+the older version too) and deploy a newer version.
 
 ### Who said stop
 
@@ -872,7 +914,9 @@ unread mark away. A message of another person's chat is 404 `not_found`, until t
 it: after that no row says whose it was.
 
 `GET /v1/window` lists only the people whose last line is less than 24 hours old, each with `whose` and
-with `refused`: null, or the code a send would get now.
+with `refused`: null, or the code a send would get now. `office_lines` counts the lines the office typed to
+them in the last 24 hours, and `office_last` is the second the chat last became the office's (a line of
+theirs, a chat handed over or kept), null when it never did.
 
 ### The sign-up (gp-2drmu)
 
@@ -1280,10 +1324,12 @@ Admin calls carry `Authorization: Bearer $ADMIN_TOKEN`.
 ## Data, retention, logs
 
 - **On a clients' line** a person's row keeps the `conversation_id`, the user id and the times, and no
-  name. It and the marks in `chats` go 90 days after the last line in the chat ("Forgotten after 90
-  days"). Whom a stop or an "allow" was about stays for good, and needs no other table: a hash of the
-  number, its last four digits, Meta's user id, the times and who said it. No name, no text, no whole
-  number. The customer's key is there sealed until the way out wipes it.
+  name. It and the rows in `chats` (whose chat it is, and the hour of the client's last line, also of
+  somebody who wrote to a closed door) go 90 days after the last line in the chat ("Forgotten after 90
+  days"). A line the office typed keeps Meta's id for a day; then the daily cron leaves its hour alone.
+  Whom a stop or an "allow" was about stays for good, and needs no other table: a hash of the number,
+  its last four digits, Meta's user id, the times and who said it. No name, no text, no whole number.
+  The customer's key is there sealed until the way out wipes it.
 - **Bodies.** A delivery's body is deleted on the city's ack, or by the daily cron 7 days after
   receipt, and its wa_id, user_id, username, conversation_id and profile name go with it. The
   body-less row keeps its timing fields and deduplication data until the existing
@@ -1307,7 +1353,9 @@ Admin calls carry `Authorization: Bearer $ADMIN_TOKEN`.
 - **Marks.** Each phone number's newest pairing with a user id, and Meta's stamp of it (`marks`).
   A mark naming an owner's current user id is the number that owner shows, kept while it does. Any
   other mark (a stranger's number, an unbound owner's, one a notice cleared) is deleted 8 days
-  after its stamp. A stranger's number beside its user id is kept nowhere else.
+  after its stamp. A stranger's number beside its user id is kept nowhere else. On a clients' line a
+  mark also stays while the office has the chat of its user id and the owner has not given it back, so
+  that the owner can name that person by the number.
 - **Orphan statuses** (a status no send has recorded) are pruned after one day. The gateway's own
   lines leave theirs there.
 - **Codes and keys.** Spent and expired invite codes are pruned 7 days after expiry, enrollment

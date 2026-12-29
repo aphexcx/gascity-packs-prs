@@ -47,6 +47,24 @@ The Dynasty number's gateway does nothing differently: its timed job, its routes
 and its answers are as they were. Its store gets one table that it never reads
 (`0010_health.sql`). No box changes.
 
+## Unreleased (gp-wotjw)
+
+For the gateway on a customer's own number (`LINE_MODE` = `clients`):
+
+- When somebody of the office types in the WhatsApp Business app, that chat is
+  theirs and the assistant no longer answers there. This holds with the door
+  closed too, and for people who have not written yet.
+- The owner can have quiet chats come back to the assistant after so many days
+  (`quiet_days`, off at birth). A chat the owner keeps by name (`keep`) never
+  comes back by itself.
+- `GET /v1/chats` lists the chats the office has. `GET /v1/window` says how many
+  lines the office typed to a person in the last 24 hours (`office_lines`) and
+  when the chat last became theirs (`office_last`), without a word of them.
+- Contacts and old chats that Meta sends from the app are counted and dropped.
+
+The Dynasty number's gateway does nothing differently. `0011_office.sql` changes
+two tables that it never reads. No box changes.
+
 ## Unreleased (gp-qet27)
 
 - The gateway has a second mode, for a customer's own WhatsApp number: people

@@ -136,16 +136,9 @@ describe("90 days after the last line in the chat", () => {
   });
 });
 
-describe("with a row for each kind of mark, as the office's lines bring them (gp-wotjw)", () => {
-  beforeAll(async () => {
-    await db.batch([
-      db.prepare("ALTER TABLE chats RENAME TO chats_of_0007"),
-      db.prepare(`CREATE TABLE chats (id TEXT NOT NULL, whose TEXT NOT NULL CHECK (whose IN ('office', 'kept', 'assistant', 'quiet', 'client')),
-        since INTEGER NOT NULL, wamid TEXT NOT NULL DEFAULT '', heard INTEGER NOT NULL DEFAULT 0, PRIMARY KEY (id, whose, wamid))`),
-    ]);
-  });
+describe("with marks of every kind, put in by hand under any of a person's ids", () => {
   const mark = (id: string, whose: string, since: number) => db.prepare("INSERT INTO chats (id, whose, since) VALUES (?, ?, ?)").bind(id, whose, since).run();
-  /** Somebody who wrote just now. Not by a message: the webhook still writes chats by 0007's key. */
+  /** Somebody who wrote just now. Not by a message, which would bring all their marks under one id. */
   const wrote = ({ g, box }: Awaited<ReturnType<typeof openLine>>, p: { wa: string; user: string }, conversation = p.user) =>
     db.batch([
       db.prepare(`INSERT INTO phones (conversation_id, user_id, city_id, bound_at, bound_wamid, last_inbound_at, bound_stamp)
