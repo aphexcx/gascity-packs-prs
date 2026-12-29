@@ -226,7 +226,7 @@ export function clientsMode(db: D1Database, { holder, newestId, stranger }: Iden
      * itself counts unless Meta pairs it with somebody else.
      */
     moveMarks(was: string | null, now: string, number: string | null, stamp: number) {
-      const old = "COALESCE(?1, (SELECT f.user_id FROM marks f WHERE f.number = ?3 AND f.stamp <= ?4))";
+      const old = `COALESCE(?1, (SELECT f.user_id FROM marks f WHERE f.number IN (?3, ${twin("?3")}) AND f.stamp <= ?4 ORDER BY f.number = ?3 DESC LIMIT 1))`;
       return gather(
         `SELECT ${old} UNION ALL SELECT ${holder(old)} UNION ALL SELECT * FROM ${numbersOf(old)}
          UNION ALL SELECT n.id FROM (SELECT ?3 AS id UNION ALL SELECT ${twin("?3")}) n
