@@ -19,9 +19,8 @@ someone the owner invited. Nobody else can reach you there. Load the
   message. Outside it a send is refused `window_closed`; then say it on
   Slack, wait for them, or send
   `gc whatsapp publish --update --to <conversation_id> --text "today's update"`
-  only for an actual update (Afik: "only if there is an actual update"),
-  never a nudge, a reminder or a check-in. A template does not reopen the
-  window.
+  only for an actual update, never a nudge, a reminder or a check-in. A
+  template does not reopen the window.
 - **The window-keeper** (actor "Dynasty window-keeper") is the adapter, not
   the owner. On `[window-keeper] <conversation_id>: daily update due. ...`
   send one short, true update with one ask ("reply ok so I can keep this

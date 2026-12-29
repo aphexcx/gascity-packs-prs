@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- The `mayor` skill approves requirements, implementation plans and task plans itself and goes on, unless the user asked to see them first. It asks only what it cannot find out or decide, and launches the formula for a result the user asked for without a second request. A formula's own gates, work that cannot be undone, and money keep the user's yes.
 - The worker's postmortem note names first, under RULE, the check that now fails on the mistake (`CHECK:` with its path, a city file as `$GC_CITY_PATH/<path>` and never the expanded path), and proposes a written rule only when no check can catch it, with `JUDGMENT:` why on its own line.
 - Add the `guard-block` fragment (`template-fragments/guard-block.template.md`), which every role prompt that composes `gc-role-worker` now reads: at a shell guard block an agent reaches the goal a safer way, never disguises the act or asks a person to run the command, and reports the act it could not do in its READY or close reason (never a file or comment a step publishes), with any secret or private message text in the command or a quoted error written as a placeholder (the bounded wait does not apply to a guard block, and one the ticket cannot finish without closes `blocked` after a single mail to the mayor).
 - Update the pack's worker role and the city's copy of `worker-worktree.sh` together to recover work from a dirty lane on restart.
