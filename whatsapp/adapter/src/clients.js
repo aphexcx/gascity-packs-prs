@@ -24,6 +24,7 @@
 //   WHATSAPP_GATEWAY_CREDENTIAL       what `gc whatsapp enroll --line clients` got from it
 //   GC_SERVICE_SOCKET                 gc's; commands reach it at /svc/whatsapp-clients
 //   GC_CITY_PATH                      gc's; the files are in its .gc/services/whatsapp-clients/data
+//   HOME                              the linked road's list of those who said stop is in it (owner.js)
 //   WHATSAPP_POLL_MS (15000)          how often the gateway is asked; a command asks at once
 //   WHATSAPP_TEST_CLOCK               test-only; unset in production
 
@@ -37,6 +38,7 @@ import { createDoor } from './door.js';
 import { createGatewayClient, readWholeInbox } from './gateway.js';
 import { createGcClient } from './gc.js';
 import { ladderDelay } from './http.js';
+import { HEAR_MS, openDoor } from './owner.js';
 import { notPassedOn, openPeople } from './people.js';
 import { ACCOUNT, createWake } from './wake.js';
 
@@ -66,6 +68,8 @@ export function loadConfig(env = process.env) {
     gatewayURL: env.WHATSAPP_GATEWAY_URL,
     credential: env.WHATSAPP_GATEWAY_CREDENTIAL || '',
     pollMs: Number(env.WHATSAPP_POLL_MS) || 15000,
+    // The linked road's list of those who said stop, for all numbers of the box.
+    stopFolder: env.HOME ? path.join(env.HOME, '.whatsapp-stopped') : '',
   };
 }
 
@@ -242,6 +246,9 @@ export function createLine({ cfg, clock, log: say = log }) {
   const door = createDoor(line, { routes, files: cfg.files });
   Object.assign(routes, door.routes);
 
+  line.door = openDoor(line, cfg);
+  Object.assign(routes, line.door.routes);
+
   // Whom the gateway refused at the last look, and when that was.
   let notNow = { at: 0, ids: new Set() };
 
@@ -293,11 +300,13 @@ export function main() {
     timer = setTimeout(turn, next);
   }
   void turn();
+  const hearing = setInterval(() => void line.door.turn(), HEAR_MS);
 
   for (const signal of ['SIGTERM', 'SIGINT']) {
     process.on(signal, () => {
       log(`${signal}: stopping`);
       clearTimeout(timer);
+      clearInterval(hearing);
       // gc kills what still runs after two seconds: a request that is being
       // answered gets most of them.
       server.close(() => process.exit(0));
