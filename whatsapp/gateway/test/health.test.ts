@@ -36,9 +36,11 @@ type Entity = "PHONE_NUMBER" | "WABA" | "BUSINESS" | "APP";
 function standIn() {
   const s = {
     connected: true,
+    /** The key opens. When not, the sign-up has no client and no look (null). */
+    opens: true,
     look: { subscribed: true, account: true, number: true },
-    /** What mend() does: sets the address again, is refused by Meta, or is taken without any effect. */
-    mending: "works" as "works" | "refused" | "no effect",
+    /** What mend() does: sets the address again, sets it and gets no answer, is refused by Meta, or is taken without any effect. */
+    mending: "works" as "works" | "unanswered" | "refused" | "no effect",
     mends: 0,
     asked: 0,
     mark: "GREEN" as string | undefined,
@@ -86,8 +88,9 @@ function standIn() {
       s.connected
         ? { key: "held", waba_id: WABA, joined_at: T0, overrides: "set", subscribed: true }
         : { key: "none", waba_id: null, joined_at: null, overrides: "none", subscribed: false },
-    graph: async () => ({ base: "https://graph.facebook.com", version: "v26.0", phoneNumberId: PNID, accessToken: KEY, fetch: fetcher as typeof fetch }),
+    graph: async () => s.opens ? ({ base: "https://graph.facebook.com", version: "v26.0", phoneNumberId: PNID, accessToken: KEY, fetch: fetcher as typeof fetch }) : null,
     look: async () => {
+      if (!s.opens) return null;
       s.asked += 1;
       if (s.lookFails) throw thrown(s.lookFails);
       return { ...s.look };
@@ -95,7 +98,9 @@ function standIn() {
     mend: async () => {
       s.mends += 1;
       if (s.mending === "refused") throw new GraphError(400, 100);
-      if (s.mending === "works") s.look = { subscribed: true, account: true, number: true };
+      if (s.mending !== "no effect") s.look = { subscribed: true, account: true, number: true };
+      if (s.mending === "unanswered") throw new GraphError(0, null);
+      return s.mending === "works";
     },
   };
   return Object.assign(s, { line });
@@ -136,8 +141,8 @@ const WORDS = {
 describe("a fault closes the door and says why", () => {
   const FAULTS: Array<[string, keyof typeof WORDS, (m: Meta) => void]> = [
     ["the number's address is another", "override_lost", (m) => Object.assign(m, { look: { ...m.look, number: false }, mending: "refused" })],
-    ["the account's address is another", "override_lost", (m) => Object.assign(m, { look: { ...m.look, account: false }, mending: "refused" })],
     ["our app is not subscribed", "override_lost", (m) => Object.assign(m, { look: { ...m.look, subscribed: false }, mending: "refused" })],
+    ["the key cannot be opened", "key_refused", (m) => { m.opens = false; }],
     ["the look answers 190 (the key is over)", "key_refused", (m) => { m.lookFails = refusal(190, 401); }],
     ["the look answers 401 without a code", "key_refused", (m) => { m.lookFails = { status: 401 }; }],
     ["the number answers 0 (no such user)", "key_refused", (m) => { m.numberFails = refusal(0); }],
@@ -146,6 +151,9 @@ describe("a fault closes the door and says why", () => {
     ["the number answers 200 (no access)", "key_refused", (m) => { m.numberFails = refusal(200, 403); }],
     ["the number answers 299 (no access)", "key_refused", (m) => { m.numberFails = refusal(299, 403); }],
     ["the number answers 803 (not ours to see)", "key_refused", (m) => { m.numberFails = refusal(803, 404); }],
+    ["the number answers 33 (the number is deleted)", "key_refused", (m) => { m.numberFails = refusal(33); }],
+    ["the number answers 131005 (permission taken away)", "key_refused", (m) => { m.numberFails = refusal(131005, 403); }],
+    ["the number answers 133010 (not registered)", "key_refused", (m) => { m.numberFails = refusal(133010); }],
     ["the mark is red", "mark_low", (m) => { m.mark = "RED"; }],
     ["the number is blocked", "account_blocked", (m) => { m.blocked = { PHONE_NUMBER: [131031] }; }],
     ["the account is blocked", "account_blocked", (m) => { m.blocked = { WABA: [131031] }; }],
@@ -167,6 +175,8 @@ describe("a fault closes the door and says why", () => {
     expect(await check()).toMatchObject({ state: "open", why: "owner", words: null, health: { fault: null } });
 
     plant(meta);
+    // The day's one try to set the address again comes first; the next check sees what it was worth.
+    if (why === "override_lost") expect(await check()).toMatchObject({ state: "open", health: { fault: why } });
     expect(await check()).toMatchObject({ state: "held", why, words: WORDS[why], changed_at: g.clock.now, dropped: 0, health: { fault: why } });
     expect(await door({ state: "open" })).toMatchObject({ status: 409, error: "door_held" });
     const sent = await g.send(box, { to: who.user, idempotency_key: uniq(), type: "text", text: "Yes, until six." });
@@ -307,6 +317,9 @@ describe("Meta does not answer", () => {
     Object.assign(meta, { numberFails: null, look: { ...meta.look, number: false } });
     expect(await check()).toMatchObject({ state: "held", why: "no_answer", health: { fault: "override_lost" } });
     expect(meta.mends).toBe(1);
+    meta.lookFails = "network";
+    expect(await check()).toMatchObject({ state: "held", why: "no_answer" });
+    meta.lookFails = null;
     expect(await check()).toMatchObject({ state: "open", health: { fault: null } });
   });
 
@@ -342,16 +355,34 @@ describe("a lost address", () => {
     meta.look.number = false;
     expect(await check()).toMatchObject({ state: "open", health: { fault: "override_lost" } });
     expect(meta.mends).toBe(1);
-    expect(g.logs).toContainEqual({ event: "override_reset" });
+    expect(g.logs).toContainEqual({ event: "override_reset", stands: true });
     expect(await check()).toMatchObject({ state: "open", health: { fault: null } });
   });
 
   it("does not stand after that: the next check holds the door, without setting it again", async () => {
     const { meta, check } = await openLine();
-    Object.assign(meta, { look: { ...meta.look, account: false }, mending: "no effect" });
+    Object.assign(meta, { look: { ...meta.look, number: false }, mending: "no effect" });
     expect(await check()).toMatchObject({ state: "open" });
     expect(await check()).toMatchObject({ state: "held", why: "override_lost" });
     expect(meta.mends).toBe(1);
+  });
+
+  it("Meta takes it and gives no answer: the door is not held, for the address stands", async () => {
+    const { meta, check } = await openLine();
+    Object.assign(meta, { look: { ...meta.look, number: false }, mending: "unanswered" });
+    expect(await check()).toMatchObject({ state: "open" });
+    expect(await check()).toMatchObject({ state: "open", health: { fault: null } });
+    expect(meta.mends).toBe(1);
+  });
+
+  it("of the account alone is set again once a day, and is no fault: Meta asks the number's first, and that stands", async () => {
+    const { meta, check } = await openLine();
+    Object.assign(meta, { look: { ...meta.look, account: false }, mending: "refused" });
+    for (let i = 0; i < 3; i++) expect(await check()).toMatchObject({ state: "open", health: { fault: null } });
+    expect(meta.mends).toBe(1);
+    meta.mending = "works";
+    await check(DAY);
+    expect([meta.mends, meta.look.account]).toEqual([2, true]);
   });
 
   it("a check without an answer in between does not hold the door for it", async () => {
@@ -399,7 +430,9 @@ describe("our letting go after a red mark", () => {
     expect(await check()).toMatchObject({ state: "open", health: { fault: null, mark: "RED" } });
     meta.numberFails = "network";
     expect(await check()).toMatchObject({ state: "open", health: { mark: "RED" } });
-    Object.assign(meta, { numberFails: null, mark: "YELLOW" });
+    meta.numberFails = null;
+    expect(await check()).toMatchObject({ state: "open", health: { fault: null, mark: "RED" } });
+    meta.mark = "YELLOW";
     expect(await check()).toMatchObject({ state: "open", health: { mark: "YELLOW" } });
     meta.mark = "RED";
     expect(await check()).toMatchObject({ state: "held", why: "mark_low" });
@@ -412,6 +445,16 @@ describe("our letting go after a red mark", () => {
     await we("held");
     await we("closed");
     meta.mark = "RED";
+    expect(await check()).toMatchObject({ state: "held", why: "mark_low" });
+  });
+
+  it("accepts no red that came while the door was held for something else: it is held for it once", async () => {
+    const { meta, door, we, check } = await openLine();
+    await we("held");
+    meta.mark = "RED";
+    expect(await check()).toMatchObject({ state: "held", why: "us", health: { fault: "mark_low" } });
+    expect((await we("closed")).health.fault).toBe("mark_low");
+    await door({ state: "open" });
     expect(await check()).toMatchObject({ state: "held", why: "mark_low" });
   });
 

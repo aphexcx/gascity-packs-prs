@@ -7,7 +7,7 @@
  *
  * Only the clients' mode builds this (clients.ts); the Dynasty number's gateway never does.
  */
-import { arr, type GraphClient, GraphError, graphGet, isObj } from "./meta.js";
+import { arr, type GraphClient, GraphError, graphJson, isObj } from "./meta.js";
 
 const DAY = 86_400;
 /** How long Meta may stay without an answer. */
@@ -29,26 +29,23 @@ const WORDS = {
 };
 type Fault = Exclude<keyof typeof WORDS, "us" | "let_go">;
 
-/** What the check asks of the sign-up (src/signup.ts, gp-2drmu). look() and mend() throw GraphError. */
+/** What the check asks of the sign-up (src/signup.ts, gp-2drmu). look() and mend() throw GraphError; graph() and look() are null when the key cannot be opened. */
 export interface SignedUp {
   /** The sign-up's part of GET /v1/admin/line. key is "held" while there is one; joined_at is set when the sign-up is done. */
   facts(): Promise<{ key: string; joined_at: number | null; [more: string]: unknown }>;
-  graph(): Promise<GraphClient>;
+  graph(): Promise<GraphClient | null>;
   /** Whether Meta still sends here: our app's subscription, the account's address, the number's. */
-  look(): Promise<{ subscribed: boolean; account: boolean; number: boolean }>;
-  /** Sets again whichever of the three is missing. */
-  mend(): Promise<unknown>;
+  look(): Promise<{ subscribed: boolean; account: boolean; number: boolean } | null>;
+  /** Sets again whichever of the three is missing; whether all three stand after it. */
+  mend(): Promise<boolean>;
 }
 
-const never = async (): Promise<never> => {
-  throw new Error("not signed up");
-};
 /** A gateway without a sign-up: nothing to look at. */
 export const NOT_SIGNED_UP: SignedUp = {
   facts: async () => ({ key: "none", waba_id: null, joined_at: null, overrides: "none", subscribed: false }),
-  graph: never,
-  look: never,
-  mend: never,
+  graph: async () => null,
+  look: async () => null,
+  mend: async () => false,
 };
 
 /** Whether the run of a clients' line's 15-minute job at this time (ms) is the one that also cleans, once a day. */
@@ -67,14 +64,18 @@ export function day(v: unknown): string | null {
 /** What Meta says no with; null for an error that is no answer to the question (its own trouble, or too many calls). */
 function refusedBy({ status, code }: GraphError): Fault | null {
   if (code === 368 || code === 131031) return "account_blocked";
-  if (status === 401 || (code !== null && ([0, 3, 10, 190, 803].includes(code) || (code >= 200 && code <= 299)))) return "key_refused";
+  if (status === 401 || (code !== null && ([0, 3, 10, 33, 190, 803, 131005, 133010].includes(code) || (code >= 200 && code <= 299)))) return "key_refused";
   return null;
 }
 
+/** A key that cannot be opened is as good as one that Meta refuses. */
+const noKey = (): never => {
+  throw new GraphError(401, null);
+};
+
 /** Meta's mark for the number, and whether it, its account, its business or our app is shut out from sending. */
 async function askNumber(g: GraphClient) {
-  const answer = await graphGet(g, `${g.phoneNumberId}?fields=quality_rating,health_status`);
-  const { quality_rating: mark, health_status: health } = isObj(answer) ? answer : {};
+  const { quality_rating: mark, health_status: health } = await graphJson(g, "GET", `${g.phoneNumberId}?fields=quality_rating,health_status`);
   if (!isObj(health) || !Array.isArray(health.entities)) throw new GraphError(200, null);
   // Each entity's own word on sending. The one word for all of them is also BLOCKED when only calls are.
   const shut = health.entities
@@ -103,20 +104,18 @@ const FREE = "(state <> 'held' OR why = 'no_answer')";
 const HELD = "state = 'held', changed_at = ?1, dropped = CASE WHEN state = 'open' THEN 0 ELSE dropped END";
 
 export function healthCheck({ db, now: clock, log }: Deps, line: SignedUp) {
-  /** Sets a lost address again: once a day, and never on a held door, whose addresses may be off on purpose. */
-  async function mended(now: number): Promise<boolean> {
+  /**
+   * Tries to set a lost address again: once a day, and never on a held door, whose addresses may be off
+   * on purpose. False when there was no try. What it was worth, the next check sees.
+   */
+  async function triedToMend(now: number): Promise<boolean> {
     const may = await db
       .prepare(`UPDATE health SET reset_at = ?1 WHERE COALESCE(reset_at, 0) <= ?1 - ${DAY} AND EXISTS (SELECT 1 FROM door WHERE ${FREE})`)
       .bind(now)
       .run();
     if (may.meta.changes !== 1) return false;
-    try {
-      await line.mend();
-    } catch (e) {
-      log({ event: "override_reset_failed", error: e instanceof Error ? e.name : typeof e });
-      return false;
-    }
-    log({ event: "override_reset" });
+    const stands = await line.mend().catch(() => false);
+    log({ event: "override_reset", stands });
     return true;
   }
 
@@ -128,7 +127,7 @@ export function healthCheck({ db, now: clock, log }: Deps, line: SignedUp) {
       await db.prepare("REPLACE INTO health (one, no_training) SELECT one, no_training FROM health").run();
       return { signed_up: false };
     }
-    const [look, number] = await Promise.allSettled([line.look(), line.graph().then(askNumber)]);
+    const [look, number] = await Promise.allSettled([line.look().then((l) => l ?? noKey()), line.graph().then((g) => (g ? askNumber(g) : noKey()))]);
     const failures = [look, number].flatMap((r) => (r.status === "rejected" ? [r.reason as unknown] : []));
     const refusals = failures.map((e) => {
       if (!(e instanceof GraphError)) throw e;
@@ -145,10 +144,12 @@ export function healthCheck({ db, now: clock, log }: Deps, line: SignedUp) {
     let fault: Fault | null = null;
     if (refusals.includes("key_refused")) fault = "key_refused";
     else if (refusals.includes("account_blocked") || said?.blocked) fault = "account_blocked";
-    else if (here && !(here.subscribed && here.account && here.number)) fault = "override_lost";
+    // Meta asks for the number's address first, and for the account's only when there is none.
+    else if (here && !(here.subscribed && here.number)) fault = "override_lost";
     else if (said?.mark === "RED" && !was?.red_accepted) fault = "mark_low";
     else if (since !== null && now - since >= SILENCE_SECONDS) fault = "no_answer";
-    const holds = fault !== null && !(fault === "override_lost" && (await mended(now)));
+    const astray = here && !(here.subscribed && here.account && here.number) && (fault === null || fault === "override_lost");
+    const holds = !(astray && (await triedToMend(now))) && fault !== null;
 
     const writes = [
       // What Meta did not say this time stays as it said it last.
@@ -202,12 +203,12 @@ export function healthCheck({ db, now: clock, log }: Deps, line: SignedUp) {
       const r = await db.prepare(`UPDATE door SET why = 'us', ${HELD} WHERE NOT (state = 'held' AND why = 'us')`).bind(clock()).run();
       if (r.meta.changes === 1) log({ event: "door_held", reason: "us" });
     },
-    /** Lets go of a held door, whatever held it: it is closed, and its box may open it. This accepts a RED as it stands. */
+    /** Lets go of a held door, whatever held it: it is closed, and its box may open it. Held for a RED, this accepts that RED. */
     async letGo(): Promise<void> {
       const [, r] = await db.batch([
         db.prepare(
           `UPDATE health SET red_accepted = 1, fault = CASE WHEN fault = 'mark_low' THEN NULL ELSE fault END
-           WHERE mark = 'RED' AND EXISTS (SELECT 1 FROM door WHERE state = 'held')`,
+           WHERE mark = 'RED' AND EXISTS (SELECT 1 FROM door WHERE state = 'held' AND why = 'mark_low')`,
         ),
         db.prepare("UPDATE door SET state = 'closed', why = 'let_go', changed_at = ?1 WHERE state = 'held'").bind(clock()),
       ]);

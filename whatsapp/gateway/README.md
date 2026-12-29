@@ -34,7 +34,7 @@ A city box never holds a Meta secret. It holds one gateway credential, minted at
 | `migrations/0005_send_attempt.sql` | Nullable opaque attempt identity on sends, for original activity attribution after a lost answer. |
 | `migrations/0007_clients.sql` | The clients' mode (gp-qet27): `door` (one row: its state and the owner's figures) and `chats` (whose chat it is), and two indexes on sends. Additive; the Dynasty number's gateway never reads the two tables. |
 | `migrations/0010_health.sql` | The check of a clients' line (gp-tbnkv): `health`, one row with what the last check found. Additive; the Dynasty number's gateway never reads it. |
-| `src/index.ts` | The Worker entry: env to gateway, the cron to `maintain()`. |
+| `src/index.ts` | The Worker entry: env to gateway, the cron to `maintain()` and, on a clients' line, to `check()`. |
 | `src/gateway.ts` | The routes, the webhook plan and its one D1 transaction, enrollment, the inbox and ack, send, read, window, media, the operator routes, the cron. |
 | `src/clients.ts` | The clients' mode ("The clients' mode"): the door, whose chat it is, and the one expression that holds back a send. |
 | `src/health.ts` | The check of a clients' line every 15 minutes, and our own switch ("The check and the switch"). |
@@ -708,16 +708,16 @@ A fault holds the door. Only an answer that says so is one, or two hours without
 
 | `why` | When |
 |---|---|
-| `override_lost` | Meta does not send here: one of the two addresses is another, or our app is not subscribed. First the gateway sets it again by itself, once in 24 hours and never on a door that is held for a fault or by us. It holds the door when Meta refuses that, or when the address is lost again within the 24 hours. |
-| `key_refused` | Meta answers 401, or one of the codes 0, 3, 10, 190, 200 to 299, 803. |
+| `override_lost` | Meta does not send here: the number's address is another, or our app is not subscribed. First the gateway tries to set it again, once in 24 hours and never on a door that is held for a fault or by us. The next check holds the door when that did not help; so does one that finds the address lost again within the 24 hours. The account's address is set again in the same way and is no fault: Meta asks for it only when the number has none. |
+| `key_refused` | Meta answers 401, or one of the codes 0, 3, 10, 33, 190, 200 to 299, 803, 131005, 133010. Or the key cannot be opened. |
 | `mark_low` | `quality_rating` is `RED`. `YELLOW` and no rating yet are no fault. |
 | `account_blocked` | Codes 368 and 131031, or `health_status` says `BLOCKED` on sending for the number, its account, its business or our app. An account that is blocked for want of a card alone (code 141006) is no fault: the box is told `card_missing`. |
-| `no_answer` | Two hours of checks that Meta left without a full answer. This holds an open door only, and ends by itself: at the first check that Meta answers in full and that finds nothing, the door is open as before. "Close the door" by its owner works meanwhile, and then it stays closed. |
+| `no_answer` | Two hours of checks that Meta left without a full answer. This holds an open door only, and ends by itself: at the first check that Meta answers in full and that finds nothing, the door is open as before. "Close the door" by its owner works meanwhile, and then it stays closed; opened before Meta answers, it is held again at the next check. |
 | `us` | Our own stop. It takes the place of any other reason, and the check never undoes it. |
 
 The first reason stands until we let go; the check changes only `no_answer`. After that the door is
-`closed` with `why` = `let_go`, and its box may open it. Letting go accepts a `RED` as it stands: the
-door is held for it again only after Meta has given another mark in between.
+`closed` with `why` = `let_go`, and its box may open it. Letting go of a door held for `mark_low` accepts
+that `RED`: the door is held for it again only after Meta has given another mark in between.
 
 | Route (the operator's bearer) | What |
 |---|---|
@@ -726,12 +726,13 @@ door is held for it again only after Meta has given another mark in between.
 | `POST /v1/admin/door {state}` | `held` stops the line at once, from any state. `closed` lets go of a held door and changes nothing on another. Answers as the GET does. |
 
 `health` is `{checked_at, fault, mark, card_missing}`: the last check that Meta answered in full, what the
-last check found (null: nothing), Meta's mark (`GREEN`, `YELLOW`, `RED`, null: not rated), and whether a
-card is missing. A `checked_at` older than an hour on a signed-up line says that the check does not run,
-or gets no answer.
+last check found (null: nothing; after one without an answer, what stood before it), Meta's mark (`GREEN`,
+`YELLOW`, `RED`, null: not rated), and whether a card is missing. A `checked_at` older than an hour on a
+signed-up line says that the check does not run, or gets no answer.
 
 There is no alarm to us. The box reads `GET /v1/door` and its assistant tells the owner. The log has
-`door_held` with the reason, `door_resumed`, `door_let_go`, `override_reset`, and `line_check` for each run.
+`door_held` with the reason, `door_resumed`, `door_let_go`, `override_reset` (`stands`: whether it
+helped), `no_training_marked`, and `line_check` for each run.
 
 ### What holds back a send
 
