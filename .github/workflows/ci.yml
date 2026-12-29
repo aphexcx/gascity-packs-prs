@@ -53,13 +53,13 @@ jobs:
       - name: Install Python test dependencies
         run: python3 -m pip install PyYAML pytest jsonschema
 
-      # No `if`, so that no part can switch it off: the Python pack tests run
-      # this file too, but a mistyped part name there would skip both. A block,
-      # because tests take the first `run: python3 -m pytest` line of this file
-      # as the list of Python suites.
+      # No `if`: the Python pack tests run this test too, but a mistyped part
+      # name there would skip the suite and the test together. The command is a
+      # block because other tests take the first `run: python3 -m pytest` line of
+      # ci.yml as the list of Python suites.
       - name: Check that every step runs in its part
         run: |
-          python3 -m pytest tests/test_ci_workflow.py -q
+          python3 -m pytest tests/test_ci_workflow.py::test_every_step_of_check_runs_in_its_part -q
 
       - name: Install Gastown shell test dependencies
         run: |
