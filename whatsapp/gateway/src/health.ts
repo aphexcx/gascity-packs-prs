@@ -2,8 +2,9 @@
  * The check of a customer's own line, and our own switch (README.md, "The check and the switch").
  * Every 15 minutes, in the gateway's one timed job, it asks Meta with the customer's key: do both
  * addresses still point here, does the key still work, is the number still both in the Business app and
- * on Meta's platform, what mark does it have, and may the account still send. When Meta says no, the door goes to 'held' with the reason,
- * and the box cannot open it. Only an answer that says so counts, or two hours without any.
+ * on Meta's platform, what mark does it have, and may the account still send. When Meta says no, the door
+ * goes to 'held' with the reason, and the box cannot open it. Only an answer that says so counts, or two
+ * hours without any; and each sign counts by itself, whatever else the answer leaves out.
  *
  * Only the clients' mode builds this (clients.ts); the Dynasty number's gateway never does.
  */
@@ -19,7 +20,7 @@ const BANNED = [368, 131031];
 
 /** Why the door is held, and what an owner reads. 'let_go' is the state after it. */
 const WORDS = {
-  us: "We stopped the assistant on this number ourselves. It starts again when we lift the stop.",
+  us: "We stopped the assistant on this number ourselves. When we lift the stop, the door stays closed until you open it again.",
   override_lost:
     "Meta no longer sends this number's messages to the assistant, so it cannot see who writes. They all still arrive on your phone.",
   key_refused:
@@ -77,25 +78,28 @@ function refusedBy({ status, code }: GraphError): Fault | null {
 
 /**
  * Meta's mark for the number, whether Meta cut it off (it is on the platform or in the Business app no
- * more), and whether it, its account, its business or our app is shut out from sending.
+ * more), and whether it, its account, its business or our app is shut out from sending. `whole`: Meta
+ * gave its word on sending for all of them. Without it the rest still counts, but it is no full answer.
  */
 async function askNumber(g: GraphClient) {
   const fields = "quality_rating,health_status,is_on_biz_app,platform_type";
   const { quality_rating: mark, health_status: health, ...on } = await graphJson(g, "GET", `${g.phoneNumberId}?fields=${fields}`);
   const cutOff = on.is_on_biz_app === false || (typeof on.platform_type === "string" && on.platform_type !== "CLOUD_API");
-  const entities = isObj(health) && Array.isArray(health.entities) ? health.entities : null;
-  if (!entities && !cutOff) throw new GraphError(200, null);
   // Each entity's own word on sending. The one word for all of them is also BLOCKED when only calls are.
-  const shut = (entities ?? [])
-    .map((e: unknown) => (isObj(e) ? e : {}))
+  const entities = arr(isObj(health) ? health.entities : null).map((e) => (isObj(e) ? e : {}));
+  const whole = entities.length > 0 && entities.every((e) => ["AVAILABLE", "LIMITED", "BLOCKED"].includes(String(e.can_send_message)));
+  const shut = entities
     .filter((e) => e.can_send_message === "BLOCKED")
     .map((e) => arr(e.errors).map((x) => (isObj(x) ? x.error_code : null)));
+  const cardMissing = shut.some((codes) => codes.includes(NO_CARD));
   return {
+    whole,
     mark: mark === "GREEN" || mark === "YELLOW" || mark === "RED" ? mark : null,
     cutOff,
     banned: shut.some((codes) => codes.some((c) => BANNED.includes(Number(c)))),
     blocked: shut.some((codes) => !codes.length || codes.some((c) => c !== NO_CARD)),
-    cardMissing: shut.some((codes) => codes.includes(NO_CARD)),
+    // 1, 0, or null: not said.
+    cardMissing: cardMissing || whole ? Number(cardMissing) : null,
   };
 }
 
@@ -145,13 +149,15 @@ export function healthCheck({ db, now: clock, log }: Deps, line: SignedUp) {
       log({ event: "line_look_broke", error: e instanceof Error ? e.name : typeof e });
       return null;
     });
-    const silent = refusals.includes(null);
     const here = look.status === "fulfilled" ? look.value : null;
     const said = number.status === "fulfilled" ? number.value : null;
+    const silent = refusals.includes(null) || said?.whole === false;
     const was = await db
       .prepare("SELECT silent_since, red_accepted, fault FROM health")
       .first<{ silent_since: number | null; red_accepted: number; fault: string | null }>();
     const since = silent ? (was?.silent_since ?? now) : null;
+    const unanswered = since !== null && now - since >= SILENCE_SECONDS;
+    const red = said?.mark === "RED" && !was?.red_accepted;
 
     let fault: Fault | null = null;
     if (refusals.includes("key_refused")) fault = "key_refused";
@@ -161,35 +167,37 @@ export function healthCheck({ db, now: clock, log }: Deps, line: SignedUp) {
     else if (said?.blocked) fault = "account_blocked";
     // Meta asks for the number's address first, and for the account's only when there is none.
     else if (here && !(here.subscribed && here.number)) fault = "override_lost";
-    else if (said?.mark === "RED" && !was?.red_accepted) fault = "mark_low";
-    else if (since !== null && now - since >= SILENCE_SECONDS) fault = "no_answer";
+    else if (red) fault = "mark_low";
+    else if (unanswered) fault = "no_answer";
     const astray = here && !(here.subscribed && here.account && here.number) && (fault === null || fault === "override_lost");
     // After a change of phone Meta itself mostly brings the number back within minutes: held at the second sight.
     const passing = fault === "cut_off" && was?.fault !== "cut_off";
     const tried = astray && (await triedToMend(now));
-    const holds = fault !== null && !passing && !tried;
+    // What may be over by the next check does not hold yet, and hides neither a red mark nor the silence.
+    const reason: Fault | null = !passing && !tried ? fault : red ? "mark_low" : unanswered ? "no_answer" : null;
+    // What Meta did not say this time stays as it said it last: a red mark until it gives another.
+    const stays = was?.fault === "mark_low" ? !said?.mark : silent;
 
     const writes = [
-      // What Meta did not say this time stays as it said it last.
       db
         .prepare(
           `UPDATE health SET silent_since = ?2,
              checked_at = CASE WHEN ?2 IS NULL THEN ?1 ELSE checked_at END,
-             fault = CASE WHEN ?2 IS NULL THEN ?3 ELSE COALESCE(?3, fault) END,
-             mark = CASE WHEN ?4 THEN ?5 ELSE mark END,
-             red_accepted = CASE WHEN ?4 AND ?5 IS NOT 'RED' THEN 0 ELSE red_accepted END,
+             fault = CASE WHEN ?4 THEN COALESCE(?3, fault) ELSE ?3 END,
+             mark = COALESCE(?5, mark),
+             red_accepted = CASE WHEN ?5 <> 'RED' THEN 0 ELSE red_accepted END,
              card_missing = COALESCE(?6, card_missing)`,
         )
-        .bind(now, since, fault, said ? 1 : 0, said?.mark ?? null, said ? Number(said.cardMissing) : null),
+        .bind(now, since, fault, Number(stays), said?.mark ?? null, said?.cardMissing ?? null),
     ];
     // For want of an answer only an open door is held, so that the check can open it again: the
     // owner's yes stands, and so does the owner's "close the door" said meanwhile (clients.ts, setDoor).
-    if (holds) writes.push(db.prepare(`UPDATE door SET why = ?2, ${HELD} WHERE ${fault === "no_answer" ? "state = 'open'" : FREE}`).bind(now, fault));
+    if (reason) writes.push(db.prepare(`UPDATE door SET why = ?2, ${HELD} WHERE ${reason === "no_answer" ? "state = 'open'" : FREE}`).bind(now, reason));
     else if (fault === null && !silent) {
       writes.push(db.prepare("UPDATE door SET state = 'open', why = 'owner', changed_at = ?1 WHERE state = 'held' AND why = 'no_answer'").bind(now));
     }
     const turned = (await db.batch(writes))[1]?.meta.changes === 1;
-    if (turned) log(holds ? { event: "door_held", reason: fault } : { event: "door_resumed" });
+    if (turned) log(reason ? { event: "door_held", reason } : { event: "door_resumed" });
     return { signed_up: true, fault, silent };
   }
 

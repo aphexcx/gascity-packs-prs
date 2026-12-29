@@ -16,8 +16,11 @@ const QUARTER = HOUR / 4;
 const KEY = `customer-key-${uniq()}`;
 const WABA = "102290129340398";
 
+/** The table as the migration leaves it, before a test puts a row of its own there. */
+let born: unknown[];
 beforeAll(async () => {
   await applyD1Migrations(db, env.TEST_MIGRATIONS);
+  born = (await db.prepare("SELECT * FROM health").all()).results;
 });
 beforeEach(async () => {
   await db.batch([
@@ -56,6 +59,8 @@ function standIn() {
     numberFails: null as Failure | null,
     /** Takes a field out of the number's answer. */
     without: null as string | null,
+    /** The list in the number's health, when not the usual four with a word on sending each. */
+    entities: null as unknown[] | null,
   };
   const thrown = (f: Failure) => (f === "network" ? new GraphError(0, null) : new GraphError(f.status, (f.body as any)?.error?.code ?? null));
   const fetcher = async (input: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
@@ -82,7 +87,7 @@ function standIn() {
       platform_type: s.platform,
       health_status: {
         can_send_message: Object.keys(s.blocked).length || s.callsBlocked ? "BLOCKED" : s.limited ? "LIMITED" : "AVAILABLE",
-        entities: (["PHONE_NUMBER", "WABA", "BUSINESS", "APP"] as const).map(entity),
+        entities: s.entities ?? (["PHONE_NUMBER", "WABA", "BUSINESS", "APP"] as const).map(entity),
       },
     };
     const asked = (url.searchParams.get("fields") ?? "").split(",");
@@ -136,7 +141,7 @@ async function openLine() {
 }
 
 const WORDS = {
-  us: "We stopped the assistant on this number ourselves. It starts again when we lift the stop.",
+  us: "We stopped the assistant on this number ourselves. When we lift the stop, the door stays closed until you open it again.",
   override_lost: "Meta no longer sends this number's messages to the assistant, so it cannot see who writes. They all still arrive on your phone.",
   key_refused:
     "Meta no longer lets the assistant into this number. This happens when the account was disconnected in the WhatsApp Business app. The number has to be connected again.",
@@ -147,6 +152,21 @@ const WORDS = {
   no_answer: "Meta has not answered our checks for two hours, so we cannot tell whether this number is in order.",
   let_go: "The stop is lifted. The door is closed until you open it again.",
 };
+
+it("the migration brings the one row that every check writes to, with nothing found yet", () => {
+  expect(born).toEqual([
+    { one: 1, checked_at: null, silent_since: null, fault: null, mark: null, red_accepted: 0, card_missing: 0, reset_at: null, no_training: null },
+  ]);
+});
+
+/** Lists that say nothing on whether the line may send. */
+const NO_WORD: Array<[string, unknown[]]> = [
+  ["is empty", []],
+  ["names no status", [{ entity_type: "PHONE_NUMBER", id: "1" }, { entity_type: "WABA", id: "1" }]],
+  ["has one entry without a status", [{ entity_type: "PHONE_NUMBER", id: "1", can_send_message: "AVAILABLE" }, { entity_type: "WABA", id: "1", can_receive_call_sip: "AVAILABLE" }]],
+  ["has a status Meta's page does not know", [{ entity_type: "PHONE_NUMBER", id: "1", can_send_message: "UNKNOWN" }]],
+  ["has an entry that is none", ["PHONE_NUMBER"]],
+];
 
 describe("a fault closes the door and says why", () => {
   const FAULTS: Array<[string, keyof typeof WORDS, (m: Meta) => void]> = [
@@ -178,6 +198,9 @@ describe("a fault closes the door and says why", () => {
     ["the look answers 368 (the account is restricted)", "account_blocked", (m) => { m.lookFails = refusal(368); }],
     ["the number answers 131031 (the account is locked)", "account_blocked", (m) => { m.numberFails = refusal(131031); }],
     ["the key is over and the address was lost with it", "key_refused", (m) => { m.look.number = false; m.numberFails = refusal(190, 401); }],
+    ["the mark is red and Meta leaves the health out", "mark_low", (m) => { m.mark = "RED"; m.without = "health_status"; }],
+    ["the mark is red and the health is an empty list", "mark_low", (m) => { m.mark = "RED"; m.entities = []; }],
+    ["the account is blocked, beside an entry without a status", "account_blocked", (m) => { m.entities = [{ entity_type: "WABA", id: "1", can_send_message: "BLOCKED", errors: [{ error_code: 131031 }] }, {}]; }],
     ["the mark is red while the look has no answer", "mark_low", (m) => { m.mark = "RED"; m.lookFails = "network"; }],
     ["the address is lost while the number has no answer", "override_lost", (m) => { m.look.number = false; m.mending = "refused"; m.numberFails = "network"; }],
   ];
@@ -219,6 +242,54 @@ describe("a fault closes the door and says why", () => {
     meta.mark = "GREEN";
     expect(await check()).toMatchObject({ state: "held", why: "key_refused", changed_at: at, health: { fault: null } });
     expect(await check(DAY)).toMatchObject({ state: "held", why: "key_refused" });
+  });
+});
+
+describe("what may be over by the next check hides nothing else", () => {
+  it("a first cut-off with a red mark: held for the mark at once, and for the cut-off after we let go", async () => {
+    const { meta, door, we, check } = await openLine();
+    Object.assign(meta, { onApp: false, mark: "RED" });
+    expect(await check()).toMatchObject({ state: "held", why: "mark_low", words: WORDS.mark_low, health: { fault: "cut_off", mark: "RED" } });
+    expect((await we("closed")).health.fault).toBe("cut_off");
+    await door({ state: "open" });
+    expect(await check()).toMatchObject({ state: "held", why: "cut_off" });
+  });
+
+  it("an address that is being set again with a red mark: held for the mark at once", async () => {
+    const { g, meta, door, we, check } = await openLine();
+    Object.assign(meta, { look: { ...meta.look, number: false }, mark: "RED" });
+    expect(await check()).toMatchObject({ state: "held", why: "mark_low", health: { fault: "override_lost", mark: "RED" } });
+    expect(g.logs).toContainEqual({ event: "door_held", reason: "mark_low" });
+    expect(meta.mends).toBe(1);
+    expect(await check()).toMatchObject({ state: "held", why: "mark_low", health: { fault: "mark_low" } });
+    await we("closed");
+    await door({ state: "open" });
+    expect(await check()).toMatchObject({ state: "open", health: { fault: null } });
+  });
+
+  it.each<[string, (m: Meta) => void]>([
+    ["a first cut-off", (m) => { m.onApp = false; m.lookFails = "network"; }],
+    ["an address that is being set again", (m) => { m.look.number = false; m.numberFails = "network"; }],
+  ])("%s after two hours without a full answer: held for want of an answer", async (_what, plant) => {
+    const { meta, door, check } = await openLine();
+    await door({ state: "closed" });
+    meta.numberFails = "network";
+    await check();
+    await check(2 * HOUR);
+    await door({ state: "open" });
+    meta.numberFails = null;
+    plant(meta);
+    expect(await check()).toMatchObject({ state: "held", why: "no_answer" });
+  });
+
+  it("a red mark that we accepted holds nothing beside them", async () => {
+    const { meta, door, we, check } = await openLine();
+    meta.mark = "RED";
+    await check();
+    await we("closed");
+    await door({ state: "open" });
+    meta.onApp = false;
+    expect(await check()).toMatchObject({ state: "open", health: { fault: "cut_off", mark: "RED" } });
   });
 });
 
@@ -273,7 +344,9 @@ describe("what is no fault", () => {
     const { meta, check } = await openLine();
     meta.blocked = { WABA: [141006] };
     expect(await check()).toMatchObject({ state: "open", health: { fault: null, card_missing: true } });
-    meta.blocked = {};
+    meta.without = "health_status";
+    expect((await check()).health.card_missing).toBe(true);
+    Object.assign(meta, { blocked: {}, without: null });
     expect((await check()).health.card_missing).toBe(false);
   });
 });
@@ -288,6 +361,7 @@ describe("Meta does not answer", () => {
     ["too many calls", (m) => { m.lookFails = refusal(4, 429); }],
     ["a field Meta does not know (100)", (m) => { m.numberFails = refusal(100); }],
     ["an answer without the health", (m) => { m.without = "health_status"; }],
+    ...NO_WORD.map(([what, entities]): [string, (m: Meta) => void] => [`a health whose list ${what}`, (m) => { m.entities = entities; }]),
     ["no question, because our own key does not open", (m) => { m.opens = false; }],
   ];
 
@@ -347,6 +421,16 @@ describe("Meta does not answer", () => {
     expect(JSON.stringify(g.logs)).not.toContain(KEY);
     meta.opens = true;
     expect(await check()).toMatchObject({ state: "open" });
+  });
+
+  it.each(NO_WORD)("a health whose list %s does not open it", async (_what, entities) => {
+    const { g, meta, check } = await silenced();
+    Object.assign(meta, { numberFails: null, entities });
+    const { checked_at } = (await check()).health;
+    expect(checked_at).toBeLessThan(g.clock.now - 2 * HOUR);
+    expect(await check()).toMatchObject({ state: "held", why: "no_answer", health: { fault: "no_answer", checked_at } });
+    meta.entities = null;
+    expect(await check()).toMatchObject({ state: "open", health: { fault: null, checked_at: g.clock.now } });
   });
 
   it("half an answer does not open it", async () => {
@@ -487,6 +571,34 @@ describe("our letting go after a red mark", () => {
     expect(await check()).toMatchObject({ state: "open", health: { mark: "YELLOW" } });
     meta.mark = "RED";
     expect(await check()).toMatchObject({ state: "held", why: "mark_low" });
+  });
+
+  it.each([[undefined], ["NA"], ["UNKNOWN"], ["ORANGE"]])("stands through the mark %s, which is not another one, before and after it", async (mark) => {
+    const { meta, door, we, check } = await openLine();
+    meta.mark = "RED";
+    await check();
+    meta.mark = mark;
+    expect(await check()).toMatchObject({ state: "held", why: "mark_low", health: { fault: "mark_low", mark: "RED" } });
+    await we("closed");
+    await door({ state: "open" });
+    for (const m of ["RED", mark, "RED"]) {
+      meta.mark = m;
+      expect(await check()).toMatchObject({ state: "open", health: { fault: null, mark: "RED" } });
+    }
+  });
+
+  it("ends with a better mark, also one in an answer that is not whole", async () => {
+    const { meta, door, we, check } = await openLine();
+    meta.mark = "RED";
+    await check();
+    await we("closed");
+    await door({ state: "open" });
+    Object.assign(meta, { mark: "GREEN", without: "health_status" });
+    expect(await check()).toMatchObject({ state: "open", health: { mark: "GREEN" } });
+    meta.mark = "RED";
+    expect(await check()).toMatchObject({ state: "held", why: "mark_low", health: { fault: "mark_low" } });
+    meta.mark = "GREEN";
+    expect(await check()).toMatchObject({ state: "held", why: "mark_low", health: { fault: null, mark: "GREEN" } });
   });
 
   it("accepts nothing when it lets go of nothing, or when the mark was not red", async () => {

@@ -762,21 +762,24 @@ checked before the sign-up is done or after its key is wiped. The check asks Met
 key, for the sign-up's own look (our app's subscription, the account's address, the number's) and for
 the number's `quality_rating`, `health_status`, `is_on_biz_app` and `platform_type`.
 
-A fault holds the door. Only an answer that says so is one, or two hours without any.
+A fault holds the door. Only an answer that says so is one, or two hours without any. Each sign counts by
+itself: a `RED` or a cut-off holds also when Meta leaves the rest of the answer out, and a `RED` holds at
+once beside an address that is being set again or a first cut-off.
 
 | `why` | When |
 |---|---|
 | `override_lost` | Meta does not send here: the number's address is not this gateway's, or our app is not subscribed. First the gateway tries to set it again, once in 24 hours and never on a door that is held for a fault or by us. The next check holds the door when that did not help; so does one that finds the address lost again within the 24 hours. The account's address is set again in the same way and is no fault: Meta asks for it only when the number has none. |
 | `key_refused` | Meta answers 401, or one of the codes 0, 3, 10, 33, 190, 200 to 299, 803, 131005, 133010. |
 | `cut_off` | `is_on_biz_app` is false, or `platform_type` is another than `CLOUD_API`: Meta took the number off the app or off the platform, while the key, the subscription and the addresses may all stand. An answer without these fields says nothing. The second check in a row that finds it holds the door: after a change of phone Meta mostly brings the number back by itself within minutes. |
-| `mark_low` | `quality_rating` is `RED`. `YELLOW` and no rating yet are no fault. |
+| `mark_low` | `quality_rating` is `RED`. `YELLOW` is no fault. A missing mark, or one that is none of `GREEN`, `YELLOW` and `RED`, changes nothing. |
 | `account_blocked` | Codes 368 and 131031, or `health_status` says `BLOCKED` on sending for the number, its account, its business or our app. An account that is blocked for want of a card alone (code 141006) is no fault: the box is told `card_missing`. |
-| `no_answer` | Two hours of checks that Meta left without a full answer, or that the gateway could not ask, because the sealed key does not open. This holds an open door only, and ends by itself: at the first check that Meta answers in full and that finds nothing, the door is open as before. "Close the door" by its owner works meanwhile, and then it stays closed; opened before Meta answers, it is held again at the next check. |
-| `us` | Our own stop. It takes the place of any other reason, and the check never undoes it. |
+| `no_answer` | Two hours of checks that Meta left without a full answer (one whose `health_status` has no list, an empty one, or an entry without a word on sending is not full), or that the gateway could not ask, because the sealed key does not open. This holds an open door only, and ends by itself: at the first check that Meta answers in full and that finds nothing, the door is open as before. "Close the door" by its owner works meanwhile, and then it stays closed; opened before Meta answers, it is held again at the next check. |
+| `us` | Our own stop. It takes the place of any other reason, and the check never undoes it. It is also the first step of the way out (gp-2drmu), which asks for a held door. |
 
 The first reason stands until we let go; the check changes only `no_answer`. After that the door is
 `closed` with `why` = `let_go`, and its box may open it. Letting go of a door held for `mark_low` accepts
-that `RED`: the door is held for it again only after Meta has given another mark in between.
+that `RED`: the door is held for it again only after Meta has given `GREEN` or `YELLOW` in between. A line
+that is signed up again after the way out is still held by our stop: we let go, and its owner opens the door.
 
 | Route (the operator's bearer) | What |
 |---|---|
@@ -785,8 +788,8 @@ that `RED`: the door is held for it again only after Meta has given another mark
 | `POST /v1/admin/door {state}` | `held` stops the line at once, from any state. `closed` lets go of a held door and changes nothing on another. Answers as the GET does. |
 
 `health` is `{checked_at, fault, mark, card_missing, last_notice_at}`: the last check that Meta answered in full, what the
-last check found (null: nothing; after one without an answer, what stood before it), Meta's mark (`GREEN`,
-`YELLOW`, `RED`, null: not rated), whether a card is missing, and when a notice of Meta's last
+last check found (null: nothing; after one without an answer, what stood before it), the last mark
+Meta gave (`GREEN`, `YELLOW`, `RED`, null: none yet), whether a card is missing, and when a notice of Meta's last
 reached this gateway: a message, a report on one of our own sends, or a notice for another number of the
 same account. (Meta sends its notices about the account itself elsewhere.) A `checked_at` older than an
 hour on a signed-up line says that the check does not run, or gets no answer. Hours without a notice hold
