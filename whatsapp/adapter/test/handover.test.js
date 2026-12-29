@@ -75,6 +75,27 @@ test('the day\'s answers are used up in the middle of a turn: who was read is ha
   assert.deepEqual((await r.run('people')).out, ['p-aB9z: 1 unread, waits 2 hours', 'done 1 people wait; nothing was opened. Next: gc whatsapp read --chat p-aB9z']);
 });
 
+test('who writes after the day\'s answers are used up wakes nobody, and the team hears within 16 minutes that somebody waits; on the Dynasty number nobody hears it', async (t) => {
+  for (const road of ['team', 'dynasty']) {
+    const r = await handoverLine(t);
+    r.owned(road === 'dynasty' ? { road } : {});
+    if (road === 'team') await r.team();
+    r.refused.set(BEN.id, 'day_spent');
+    r.says(BEN, 'My son does not wake up');
+    let heard = null;
+    for (let minute = 1; minute <= 60 && heard === null; minute += 1) {
+      r.later(MINUTE);
+      await r.line.pass();
+      await r.turn();
+      if (r.runs().length) heard = minute;
+    }
+    assert.deepEqual(r.wakes(), [], 'no wake, so no session reads it');
+    assert.equal(heard, road === 'team' ? 16 : null);
+    if (heard) assert.equal(r.runs()[0].text, HANDOVER.en.team.waited_one);
+    assert.deepEqual([r.published, r.line.owed().count], [[], 1], 'the row of the doctor counts them on both');
+  }
+});
+
 test('after the one line to "who is this" nothing more goes to them, and the chat goes over', async (t) => {
   const r = await handoverLine(t);
   r.owned();

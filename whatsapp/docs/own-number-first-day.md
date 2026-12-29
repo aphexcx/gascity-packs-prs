@@ -39,9 +39,9 @@ Facebook que administra a empresa, o CNPJ e um cartão Visa ou Mastercard.
 Se no passo 4 vier um código para copiar, toque em Conectar (Connect) na mensagem do
 Facebook e digite o código lá.
 
-Entre os passos 8 e 9, a equipe escreve uma linha em cada conversa que já estava em
-andamento, ou você manda ao assistente **fico com** e o número inteiro do cliente,
-com + e o código do país (no Brasil, +55 e o DDD). Nessas conversas ele não entra.
+Entre os passos 8 e 9, a equipe escreve uma linha em cada conversa já em curso, ou você
+manda ao assistente **fico com** e o número inteiro do cliente, com + e o código do país
+(no Brasil, +55 e o DDD). Nessas conversas ele não entra.
 
 Se o assistente já respondia neste número como aparelho conectado, com o seu sim, ele
 pode começar na hora, se você quiser. Combine antes com a gente.
@@ -57,6 +57,8 @@ ninguém, nem para a gente.
   não finge ser uma pessoa.
 - Por enquanto ele só lê texto. Áudio, foto, arquivo e o que ele não souber
   responder ficam com a equipe.
+- Não é número de emergência: no limite do dia, com a porta fechada ou a equipe na
+  conversa, ele não vê o que chega.
 - Quando o cliente escreve pelo WhatsApp para Windows ou por um relógio, só a
   equipe recebe a mensagem.
 - As listas de transmissão param. Nas conversas individuais, acabam as mensagens
@@ -147,6 +149,8 @@ Send them to nobody, not even to us.
   pretends to be a person.
 - For now it reads text only. Voice notes, photos, files and anything it cannot
   answer stay with your team.
+- This number is no emergency line. When the day's answers are used up, the door is
+  shut or your team has the chat, the assistant does not see what comes in.
 - When a client writes from WhatsApp for Windows or from a watch, only your team
   gets the message.
 - Broadcast lists stop. In chats with one person, disappearing messages,

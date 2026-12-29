@@ -182,6 +182,15 @@ def test_the_session_can_do_its_own_work_under_its_own_name(fake, tmp_path):
         assert (done.returncode, done.stderr) == (0, ''), command
 
 
+def test_what_wants_a_hand_over_says_so_in_the_same_breath():
+    skill = SESSION_SKILL.read_text()
+    limit, = re.findall(r'^- A limit is reached.*?(?=^- )', skill, re.M | re.S)
+    assert 'hand this person over' in ' '.join(limit.split())
+    danger, = re.findall(r'^\| danger to .*$', skill, re.M)
+    assert re.search(r'`gc whatsapp handover p-1234 [^`]*--urgent`', danger)
+    assert "team's already" not in danger # nothing of such a chat is read
+
+
 def test_the_door_skill_names_only_verbs_of_the_door_and_which_of_them_need_the_owners_line():
     page = help_of('door')
     usage = page.split('```')[1]

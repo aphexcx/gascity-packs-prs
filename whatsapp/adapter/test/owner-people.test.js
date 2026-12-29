@@ -685,7 +685,6 @@ test('a back or an allow whose answer got lost still makes their last line wait,
     r.people.settled(ANA.id);
     r.later(60);
     r.owner(word === 'back' ? 'give back 1234' : 'allow 1234');
-    const said = r.now();
     r.later(60);
     const real = r.line.gateway[call];
     r.line.gateway[call] = async (change) => { const answer = await real(change); if (change) throw Object.assign(new Error('cut off'), { noAnswer: true }); return answer; };
@@ -695,27 +694,50 @@ test('a back or an allow whose answer got lost still makes their last line wait,
     assert.equal((await r.run(word, { who: 'p-1234' })).code, 0);
     assert.equal(r.people.find('p-1234').unread, 1, word);
     // From when on, for a read tells what stands before it from what is new.
-    assert.deepEqual(r.people.find('p-1234').given, { [word]: said }, word);
+    assert.deepEqual(r.people.find('p-1234').given, { [word]: 1 }, word);
     r.people.settled(ANA.id);
     await r.run(word, { who: 'p-1234' });
     assert.equal(r.people.find('p-1234').unread, 0, word);
   }
 });
 
-test('the hour of the owner\'s line stands with the person, and not that of the command', async (t) => {
+test('the owner\'s word stands behind the lines that were there when it was written, not when the command ran', async (t) => {
   const r = await doorRig(t);
   await r.opened();
   r.writes(ANA);
-  const said = {};
+  const stands = {};
+  let lines = 1;
   for (const [first, word, line] of [['stop', 'allow', 'allow 1234'], ['keep', 'back', 'give back 1234'], ['stop', 'allow', 'allow 1234']]) {
     await r.run(first, { who: 'p-1234' });
     r.later(60);
+    r.writes(ANA); // also what came in while they were stopped, or kept
+    lines += 1;
     r.owner(line);
-    said[word] = r.now();
+    stands[word] = lines;
     r.later(60);
+    r.writes(ANA);
+    lines += 1;
     assert.equal((await r.run(word, { who: 'p-1234' })).code, 0);
-    assert.deepEqual(r.people.find('p-1234').given, said, 'the newest of each');
+    r.people.heard([{ conversation_id: ANA.id, refused: null }]);
+    assert.deepEqual(r.people.find('p-1234').given, stands, 'the newest of each, and the gateway\'s answer moves none');
   }
+});
+
+test('somebody whose number Meta hides, allowed by the four digits of the phone: their next line comes with the owner\'s word', async (t) => {
+  const r = await doorRig(t);
+  await r.opened();
+  r.writes(NIL);
+  r.s.hides[NIL.id] = '15550107777';
+  await r.run('stop', { who: 'p-aB9z' });
+  r.later(60);
+  r.owner('allow 7777');
+  assert.match((await r.run('allow', { who: '7777' })).out, /is off the list/);
+  assert.equal(r.people.find('p-aB9z').given, undefined, 'the list has no name for them');
+  r.writes(NIL);
+  r.people.heard([{ conversation_id: NIL.id, refused: null }]);
+  assert.deepEqual(r.people.find('p-aB9z').given, { allow: 1 });
+  r.people.heard([{ conversation_id: NIL.id, refused: null }]);
+  assert.deepEqual(r.people.find('p-aB9z').given, { allow: 1 }, 'once');
 });
 
 test('allow leaves the talk as it was of somebody who never said stop, or whose stop was lifted before', async (t) => {
