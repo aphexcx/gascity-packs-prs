@@ -26,10 +26,12 @@ def test_a_hand_over_gives_the_person_the_language_and_the_matter(fake, city, ma
     result = ask(gc, city, 'handover.sh', 'p-1234', '--lang', 'pt', '--matter', matter)
     assert (result.returncode, result.stdout, result.stderr) == (0, "handed over: p-1234 is the office's chat now\nWrite nothing more to p-1234\n", '')
     ask(gc, city, 'handover.sh', 'p-1234', '--no-answer', '--matter', matter, '--lang', 'en')
+    ask(gc, city, 'handover.sh', 'p-1234', '--lang', 'pt', '--urgent', '--matter', matter)
     text = 'quer "remarcar" $HOME `id`'
     assert [body for *_, body in gc.requests] == [
         {'chat': 'p-1234', 'lang': 'pt', 'matter': text, 'question': False},
-        {'chat': 'p-1234', 'lang': 'en', 'matter': text, 'question': True}]
+        {'chat': 'p-1234', 'lang': 'en', 'matter': text, 'question': True},
+        {'chat': 'p-1234', 'lang': 'pt', 'matter': text, 'question': False, 'urgent': True}]
 
 
 def test_a_refusal_keeps_its_words_and_its_exit_code(fake, city, matter):

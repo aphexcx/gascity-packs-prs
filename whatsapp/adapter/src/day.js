@@ -7,6 +7,8 @@
 // begins there: `next` says how far each talk was counted, and which stops. So a line
 // that Meta stamped before that moment and that came after it is of the next day.
 
+import crypto from 'node:crypto';
+
 import { wants } from './people.js';
 import { addDays, formatHHMM, localDate, localDay, zonedToInstant } from './zoned.js';
 
@@ -21,20 +23,23 @@ export function slotOf(now, hour, tz) {
   return at(today) <= now ? at(today) : at(addDays(today, -1));
 }
 
-// What happened from the last count to `until`; without one, in the 24 hours before.
+// What happened from the last count to `until`; when there was none, in the 24 hours before.
 //   people   people.js's
 //   fixed    the tool's own lines to a client, which are no answers
 //   door, stops, chats   as the gateway tells them
 //   handed   the chats handed over (handover.js), whose own mark still stands
-//   last     the `next` of the last count: {at, n: {person: line}, stops}
+//   last     the `next` of the last count: {from, at, n: {person: line}, stops}
+// The last one can be long ago: over the Dynasty number nothing goes to an owner who has
+// not written for a day. Then it is the last week, which is how long the questions are kept.
 export function countDay({ people, fixed, door, stops, handed, last, until, tz }) {
   const before = last?.at > until - WEEK ? last : null;
-  const from = before?.at ?? until - DAY;
+  const from = before?.at ?? until - (last ? WEEK : DAY);
   const isNew = (p, l) => (before && p.id in before.n ? l.n > before.n[p.id] : l.at >= (before ? from - WEEK + DAY : from));
   const month = Math.floor(zonedToInstant({ ...localDay(until * 1000, tz), day: 1 }, 0, tz) / 1000);
-  const nameOf = (s) => `${s.key}:${s.since}`;
+  // The key of somebody without a number is their whole id: nothing of it is kept.
+  const nameOf = (s) => crypto.createHash('sha256').update(`${s.key}:${s.since}`).digest('hex').slice(0, 32);
   const said = stops.filter((s) => s.stopped && s.since >= until - WEEK);
-  const next = { at: until, n: {}, stops: said.map(nameOf) };
+  const next = { from, at: until, n: {}, stops: said.map(nameOf) };
   let wrote = 0;
   let answered = 0;
   let sent = 0;

@@ -510,7 +510,7 @@ Operator mail contains only city, adapter, cause, times, aggregate counts and ag
 | `gc whatsapp send FILE --chat p-1234 [--reply-to ID] [--again]` | the clients' line: one text to a person who wrote |
 | `gc whatsapp send-file PATH --chat p-1234 [--caption-file FILE] [--again]` | the clients' line: one file out of `.wa-media` |
 | `gc whatsapp react ID EMOJI --chat p-1234` | the clients' line: a reaction on a line of theirs, or `off` |
-| `gc whatsapp handover p-1234 --lang pt --matter FILE [--no-answer]` | the clients' line: the chat goes to the office; they read one fixed line, and the team is told |
+| `gc whatsapp handover p-1234 --lang pt --matter FILE [--no-answer] [--urgent]` | the clients' line: the chat goes to the office; they read one fixed line, and the team is told |
 | `gc whatsapp handover team ...` \| `hours ...` | where the team is told, and in which hours it hears that people wait |
 | `gc whatsapp day` \| `tz <zone>` \| `empty on\|off` | the clients' line: the owner's one line a day, as it would read now |
 | `gc whatsapp forget p-1234` \| `--all [--yes]` | the clients' line, on the owner's word: what is kept of one person, or of everybody, goes at once |
@@ -719,7 +719,9 @@ model's turn.
   the matter, one notice for all who wait, five minutes apart at least. One that did not
   go out is tried again. When the Dynasty number does not answer, the same words go again
   under the same key, and it sends them once; over the linked road one of which nobody can
-  say goes once more. After half an hour the owner's assistant is told.
+  say goes once more. After half an hour the owner's assistant is told. For somebody in
+  danger (`--urgent`) one goes out at once and by itself, and none a second time within
+  five minutes.
 - **What a client's matter is never goes over the Dynasty number**, whose lines stay in
   gc's record for good: there the notice has the digits alone, and the line of the day
   the number of open questions.
@@ -736,9 +738,10 @@ model's turn.
   the session; one that gc held goes again under the same id.
 - **The line of the day** goes to the owner at their hour (`gc whatsapp door set hour`, in
   the zone of `gc whatsapp day tz`): counted by the tool, never remembered, from the
-  last count to this one, so that nothing is in two of them or in none. One that did
-  not go out is tried again for twelve hours. Another hour or zone counts from its next
-  turn, and two lines are never closer than eleven hours.
+  last count to this one, so that nothing is in two of them or in none; after more than a
+  week without one, from seven days back. One that did not go out is tried again for
+  twelve hours. Another hour or zone counts from its next turn, and two lines are never
+  closer than eleven hours. The command also prints the questions of the last one.
 - `data/handover.json` holds the settings and the chats handed over in the last seven
   days, each with its matter. `forget` takes a person out of it too.
 

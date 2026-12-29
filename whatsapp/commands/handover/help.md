@@ -1,7 +1,7 @@
 # gc whatsapp handover
 
 ```
-gc whatsapp handover p-1234 --lang pt --matter FILE [--no-answer]
+gc whatsapp handover p-1234 --lang pt --matter FILE [--no-answer] [--urgent]
 gc whatsapp handover team --linked /path/to/wa.py [--line NAME] --group KEY
 gc whatsapp handover team off
 gc whatsapp handover hours "Mon-Fri 08:00-18:00" | all-day
@@ -18,9 +18,12 @@ your owner's own list, and when WhatsApp refuses your answer to them.
 - FILE holds one line for the team on what they want, 160 characters at most, in your
   owner's language and in your own words: `quer remarcar a consulta de quinta`. No name
   and no number. A link, and a number of seven digits or more, is taken out;
-  a day and an hour stay.
+  a day and an hour stay. Put a comma between two numbers: `31/12, 12 people`.
 - `--no-answer` puts that line into the owner's line of the day, among the questions
   that had no answer ready.
+- `--urgent` is for somebody who is in danger, and for nothing else. The team reads it at
+  once, in a message of its own that waits for no other. Not for a client who is in a
+  hurry or angry. When the chat is the office's already, run it all the same.
 
 What happens then: the chat is the office's, as after a line that somebody there typed.
 Nothing more is read or sent there until your owner gives it back, and their last message

@@ -12,7 +12,8 @@ about the business's own number. It goes out by itself at the owner's hour
 Without an hour none goes out.
 
 `gc whatsapp day` prints what it would say now, and sends nothing. It covers everything
-since the last one was counted (the first time 24 hours), and says since when.
+since the last one was counted (the first time 24 hours, and seven days at most), and says
+since when. Behind it stand the questions of the last one that went out.
 Run it when your owner asks about that message: they read it, and you did not write it.
 
 What stands in it, all of it counted by the tool:

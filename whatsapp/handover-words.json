@@ -5,6 +5,7 @@
       "again": "Your first message did not arrive complete here. Could you write it again, please?"
     },
     "team": {
+      "urgent": "Urgent.",
       "one": "A chat on the business's WhatsApp is waiting for your team. The number ends in",
       "many": "{n} chats on the business's WhatsApp are waiting for your team. The numbers end in",
       "waited_one": "1 person has waited more than 15 minutes for an answer.",
@@ -32,6 +33,7 @@
       "again": "Sua primeira mensagem não chegou completa aqui. Pode escrever de novo, por favor?"
     },
     "team": {
+      "urgent": "Urgente.",
       "one": "Uma conversa no WhatsApp da empresa está esperando a equipe. O número termina em",
       "many": "{n} conversas no WhatsApp da empresa estão esperando a equipe. Os números terminam em",
       "waited_one": "1 pessoa está esperando uma resposta há mais de 15 minutos.",
@@ -59,6 +61,7 @@
       "again": "Tu primer mensaje no llegó completo aquí. ¿Puedes escribirlo de nuevo, por favor?"
     },
     "team": {
+      "urgent": "Urgente.",
       "one": "Un chat en el WhatsApp del negocio está esperando al equipo. El número termina en",
       "many": "{n} chats en el WhatsApp del negocio están esperando al equipo. Los números terminan en",
       "waited_one": "1 persona lleva más de 15 minutos esperando una respuesta.",
