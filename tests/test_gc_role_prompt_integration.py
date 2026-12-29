@@ -217,7 +217,7 @@ def assert_clean_worker_render(prompt: str, persona_heading: str) -> None:
     # Keep the guard-tested commands intact when the worker role is rendered.
     for block, after, before in (
         (RENDERED_BOUNDARY, "Prove the lane before you write", "After the claim, compare the bead's"),
-        (RENDERED_CAPTURE, "On `action=work`, read", "While you hold the bead"),
+        (RENDERED_CAPTURE, "On `action=work`, read", "The bead's comments are part of its spec"),
     ):
         fenced_block = "```bash\n" + block + "```"
         assert prompt.count(fenced_block) == 1, block
