@@ -1,18 +1,18 @@
 #!/usr/bin/env python3
-"""wa-token: a new Meta token for the Dynasty number's own gateway, and only then the end of an old one.
+"""wa-token.py: a new Meta token for the Dynasty number's own gateway, and only then the end of an old one.
 
-THE TRAP: the button "Revoke tokens" at Meta ends EVERY token of the system user, the one the gateway
-runs on with it, and the Dynasty number falls silent for every customer. Nobody presses it. The way is:
-a new token, set, tested by a message, and then ONE old token ended by this program.
+THE TRAP: the button "Revoke tokens" at Meta ends EVERY token of the system user "dynastywhatsapp", the one
+the gateway runs on with it, and the Dynasty number falls silent for every customer. Nobody presses it. The
+way is: a new token, set, tested by a message, and then ONE old token ended by this program.
 
-  1. At Meta, make a new token for the system user: our app, "Never" as its end, and the permissions
-     whatsapp_business_messaging and whatsapp_business_management.
-  2. wa-token set --way-back NAME     asks for the new token at a hidden prompt, checks it at Meta, keeps
+  1. At Meta, make a new token for that system user: our app, "Never" as its end, and the permissions
+     whatsapp_business_messaging, whatsapp_business_management and business_management.
+  2. wa-token.py set --way-back NAME  asks for the new token at a hidden prompt, checks it at Meta, keeps
                                       a copy in our vault and sets it on the gateway.
   3. A person writes to the Dynasty number and gets an answer. Nothing else proves the token.
-  4. wa-token end NAME                ends the old token for good.
+  4. wa-token.py end NAME             ends the old token for good.
 
-THE WAY BACK, between 2 and 4: wa-token set --held NAME. NAME says where the old value lies:
+THE WAY BACK, between 2 and 4: wa-token.py set --held NAME. NAME says where the old value lies:
   META_ACCESS_TOKEN...   the key file of that name in ~/.config/citadel-mayor/whatsapp
   GATEWAY_TOKEN_...      a copy that an earlier `set` put into our vault
 Nobody can read a token back out of the gateway. When no such file or copy holds an old token that still
@@ -20,7 +20,7 @@ lives, there is no way back: `set` then wants --no-way-back, and says so before 
 
 THE KEYS THIS PROGRAM OPENS, all of them:
   ~/.config/citadel-mayor/cloudflare/api-token      sets META_ACCESS_TOKEN on the gateway whatsapp-gateway,
-                                                    and changes nothing else at Cloudflare
+                                                    asks which version of it answers, and changes nothing else
   ~/.config/citadel-mayor/whatsapp/META_APP_SECRET  Meta wants it for the look at a token and for its end
   the old token that is named                       as above
   INFISICAL_TOKEN, from the environment             the agents' own sign-in at our vault
@@ -37,6 +37,7 @@ import json
 import os
 from pathlib import Path
 import re
+import shlex
 import stat
 import sys
 import tempfile
@@ -61,10 +62,17 @@ SETTINGS = {"cloudflare_account": r"[0-9a-f]{32}", "vault_project": r"\S+", "vau
             "meta_app_id": r"\d+", "phone_number_id": r"\d+", "dynasty_number": r"\+[\d ()-]{8,24}"}
 WORD = "it answered"
 PAUSE = 5   # seconds between two looks
+SETTLED = 60   # for so many seconds after a change the version before may still answer
+ME = shlex.quote(sys.argv[0])   # as it was called, so that a command on the screen can be copied
 
 
 class Stop(Exception):
-    """The act ends here. The words are for the person at the keyboard and hold no key."""
+    """The act ends here. The words are for the person at the keyboard and hold no key; `ways` are the commands that go on
+    from here, each on a line of its own so that it can be copied."""
+
+    def __init__(self, words, *ways):
+        super().__init__(words)
+        self.ways = ways
 
 
 # -- keys, and what is said ---------------------------------------------------------------------------
@@ -196,14 +204,16 @@ class Cloudflare:
         return number
 
     def put(self, value):
-        """The value itself can never be read back; that a new version answers since then can."""
+        """The value itself can never be read back; that a new version answers since then can. Gives back which one."""
         before = self.newest()
         self.ask("PUT", "/secrets", {"name": SECRET, "text": value, "type": "secret_text"})
 
         def changed():
-            if self.newest() == before:
+            now = self.newest()
+            if now == before:
                 raise Stop("Cloudflare said yes, and shows no new version of the gateway")
-        until(changed)
+            return now
+        return until(changed)
 
 
 class Vault:
@@ -263,15 +273,15 @@ class Meta:
             raise Stop("Meta gave no clear answer about the token")
         return about
 
-    def fit(self, name, token):
-        """The gateway can live on this token: it is good, ours, without an end, and reaches the Dynasty number."""
+    def fit(self, name, token, new=False):
+        """The gateway can live on this token: it is good, ours, may send, and reaches the Dynasty number. A new one has no end."""
         try:
             about = self.look(token)
             if not about["is_valid"]:
                 raise Stop("Meta says that this token is dead")
             if str(about.get("app_id")) != self.app:
                 raise Stop("this token is not of our app")
-            if about.get("expires_at"):
+            if new and about.get("expires_at"):
                 raise Stop(f"this token ends on {a_day(about['expires_at'])}, and the gateway renews none: choose Never at Meta")
             granted = about.get("scopes")
             lacks = [need for need in NEEDS if not isinstance(granted, list) or need not in granted]
@@ -310,7 +320,13 @@ def a_day(seconds):
 
 
 def described(about):
-    return f"made on {a_day(about.get('issued_at'))} for the system user {foreign(about.get('user_id'))}"
+    ends = f", ends by itself on {a_day(about['expires_at'])}" if about.get("expires_at") else ""
+    return f"made on {a_day(about.get('issued_at'))} for the system user {foreign(about.get('user_id'))}{ends}"
+
+
+def clock(seconds):
+    """A time as this Mac shows it: a person compares it with the time beside a message on a phone."""
+    return datetime.fromtimestamp(seconds).strftime("%Y-%m-%d %H:%M:%S")
 
 
 # -- settings, and what the gateway has ------------------------------------------------------------------
@@ -341,21 +357,22 @@ def read_settings():
     return settings
 
 
-def summed(value):
-    return hashlib.sha256(value.encode()).hexdigest()
+def summed(name, value):
+    return hashlib.pbkdf2_hmac("sha256", value.encode(), name.encode(), 600_000).hex()
 
 
 def read_state():
-    """Which token the gateway has, by its name and its sum; `sure` is false from before the call until it is read back."""
+    """Which token the gateway has, by its name and its sum, and since which version of the gateway. That version is null from
+    before the call until it is read back: so long it is not sure."""
     state = private_json(FOLDER / "state.json")
     if state is not None and not (isinstance(state.get("name"), str) and isinstance(state.get("sum"), str)
-                                  and isinstance(state.get("sure"), bool) and isinstance(state.get("at"), str)):
+                                  and isinstance(state.get("version", 0), (str, type(None))) and isinstance(state.get("at"), int)):
         raise Stop("state.json is not as this program writes it")
     return state
 
 
-def write_state(name, value, sure):
-    state = {"name": name, "sum": summed(value), "sure": sure, "at": datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%MZ")}
+def write_state(name, total, version):
+    state = {"name": name, "sum": total, "version": version, "at": int(time.time())}
     number, new = tempfile.mkstemp(dir=FOLDER, prefix="state.")   # mkstemp makes it 600
     with os.fdopen(number, "w") as file:
         file.write(json.dumps(state) + "\n")
@@ -374,92 +391,115 @@ def alone():
         yield
 
 
-def held(vault, name):
-    """The value of a token that we hold, by its name."""
+def held(settings, name):
+    """The value of a token that we hold, by its name. The vault is opened only for a copy that lies there."""
     if re.fullmatch(IN_A_FILE, name):
         return open_key(KEYS / "whatsapp" / name)
-    value = vault.all().get(name) if re.fullmatch(IN_THE_VAULT, name) else None
+    if not re.fullmatch(IN_THE_VAULT, name):
+        raise Stop("that is no name of a token: it begins with META_ACCESS_TOKEN (a key file) or GATEWAY_TOKEN_ (a copy in the vault)")
+    value = Vault(settings).all().get(name)
     if not value:
-        raise Stop("neither a key file nor the vault holds a token of that name")
+        raise Stop(f"the vault holds no {name}")
     return value
+
+
+def well(meta, name, token):
+    """The token the gateway runs on, looked at once more. When it is not well, that comes before everything else."""
+    try:
+        return until(lambda: meta.fit(name, token))
+    except Stop as stop:
+        raise Stop(f"{stop}. {meta.phone} MAY BE SILENT NOW. Write to it at once",
+                   f"No answer, and an old token still lives: {ME} set --held NAME",
+                   f"No answer, and none lives: make a new token at Meta, then {ME} set --no-way-back") from None
 
 
 # -- the two acts ------------------------------------------------------------------------------------------
 
 
 def set_one(args, settings):
-    cloudflare, vault, meta = Cloudflare(settings), Vault(settings), Meta(settings)
+    cloudflare, meta = Cloudflare(settings), Meta(settings)
     cloudflare.is_the_one()
-    vault.all()   # it opens for us, before anybody types a token
-    name = args.held or args.way_back
-    old = held(vault, name) if name else None
-    about = meta.fit(name, old) if name else None
-    if args.held:
-        value = old
+    if args.held is not None:   # the way back may be in a hurry: it asks no side that it does not need
+        name, value = args.held, held(settings, args.held)
+        meta.fit(name, value)
     else:
-        if name:
-            say(f"The way back stands: {name}, {described(about)}, lives and reaches {meta.phone}.")
-        else:
-            say(f"THERE IS NO WAY BACK. Nobody holds the token that the gateway has now. When the new one fails, {meta.phone} is silent "
-                "for every customer until another one is made at Meta. Nothing is set yet: Ctrl-C ends it here.")
-        value = typed_key()
-        if value == old:
-            raise Stop(f"that is {name} itself, not a new token")
-        meta.fit("the new token", value)
-        name = vault.keep(value)
-        say(f"The new token is good, and its copy is in the vault as {name}.")
-    write_state(name, value, sure=False)
+        name, value = a_new_one(args, settings, meta)
+    total = summed(name, value)
+    write_state(name, total, None)
     try:
-        cloudflare.put(value)
-        write_state(name, value, sure=True)
+        write_state(name, total, cloudflare.put(value))
     except (Stop, KeyboardInterrupt) as broken:
-        raise Stop(f"{str(broken) or 'broken off'}. It is not sure which token the gateway has now, and until it is, none can be ended. "
-                   f"Once more: wa-token set --held {name}" + (f". Back: wa-token set --held {args.way_back}" if args.way_back else "")) from None
+        raise Stop(f"{str(broken) or 'broken off'}. It is not sure which token the gateway has now, and until it is, none can be ended",
+                   f"Once more: {ME} set --held {name}", *([f"Back: {ME} set --held {args.way_back}"] if args.way_back else [])) from None
     say(f"SET: {GATEWAY} has {name}.")
     say(f"TEST NOW: wait one minute, then write to {meta.phone} from a phone that is connected to it, and see that an answer comes.")
     if args.way_back:
-        say(f"No answer in five minutes: wa-token set --held {args.way_back}")
-    elif not args.held:
-        say("No answer in five minutes: there is no way back, so make another token at Meta and set that.")
-    say(f"An answer came: wa-token end {args.way_back or 'NAME'} ends that old token, for good.")
+        say(f"No answer in five minutes, the way back: {ME} set --held {args.way_back}")
+        say(f"An answer came, the end of the old one, for good: {ME} end {args.way_back}")
+    else:
+        say(f"No answer in five minutes: make another token at Meta, then {ME} set --no-way-back")
+        if args.held is not None:
+            say(f"An answer came: {ME} end NAME ends the token that is not needed any more, for good.")
+
+
+def a_new_one(args, settings, meta):
+    """The new token, typed, looked at and kept. Everything that can be wrong before that is found before anybody types."""
+    vault, old = Vault(settings), None
+    vault.all()
+    if args.no_way_back:
+        say(f"THERE IS NO WAY BACK. Nobody holds the token that the gateway has now. When the new one fails, {meta.phone} is silent "
+            "for every customer until another one is made at Meta. Nothing is set yet: Ctrl-C ends it here.")
+    else:
+        old = held(settings, args.way_back)
+        say(f"The way back stands: {args.way_back}, {described(meta.fit(args.way_back, old))}, lives and reaches {meta.phone}.")
+    value = typed_key()
+    if value == old:
+        raise Stop(f"that is {args.way_back} itself, not a new token")
+    meta.fit("the new token, which is not set", value, new=True)
+    name = vault.keep(value)
+    say(f"The new token is good, and its copy is in the vault as {name}.")
+    return name, value
 
 
 def end_one(args, settings):
     state = read_state()
     if state is None:
         raise Stop("no token was set by this program yet, so none is ended")
-    if not state["sure"]:
-        raise Stop(f"the last `set` was broken off, so it is not sure which token the gateway has. First: wa-token set --held {state['name']}")
-    vault, meta = Vault(settings), Meta(settings)
-    live, old = held(vault, state["name"]), held(vault, args.name)
-    if summed(live) != state["sum"]:
-        raise Stop(f"{state['name']} no longer holds the token that was set")
+    name = state["name"]
+    if state["version"] is None:
+        raise Stop("the last `set` was broken off, so it is not sure which token the gateway has", f"First: {ME} set --held {name}")
+    cloudflare, meta = Cloudflare(settings), Meta(settings)
+    live, old = held(settings, name), held(settings, args.name)
+    if summed(name, live) != state["sum"]:
+        raise Stop(f"{name} no longer holds the token that was set")
     if old == live:
         raise Stop(f"{args.name} is the token that the gateway runs on. It is not ended")
-    about = meta.look(old)
+    if cloudflare.newest() != state["version"]:
+        raise Stop(f"the gateway got another version since {name} was set. A rollback brings back the token of its time, so {args.name} may be "
+                   "the one it runs on", f"First, and then the test message again: {ME} set --held {name}")
+    runs_on, about = well(meta, name, live), meta.look(old)
     if not about["is_valid"]:
-        say(f"{args.name} is dead already.")
+        say(f"{args.name} is dead already, and {name} lives and reaches {meta.phone}.")
         return
     if str(about.get("app_id")) != meta.app:
         raise Stop(f"{args.name} is not of our app")
-    runs_on = meta.fit(state["name"], live)
     say(f"To be ended:         {args.name}, {described(about)}")
-    say(f"The gateway runs on: {state['name']}, {described(runs_on)}, set {state['at']}")
+    say(f"The gateway runs on: {name}, {described(runs_on)}, set {clock(state['at'])}")
     if about.get("user_id") != runs_on.get("user_id"):
         say("These two are of DIFFERENT system users. Is it the right one?")
     say(f"This cannot be taken back, and afterwards {args.name} is no way back any more.")
     if not sys.stdin.isatty():
         raise Stop("a person says the word for this: run it in a terminal")
-    say(f"Did {meta.phone} answer a message that was written more than a minute after {state['at'].split()[1]}? Then type: {WORD}")
+    say(f"Did {meta.phone} answer a message that was written after {clock(state['at'] + SETTLED)} by this Mac's clock? Then type: {WORD}")
     try:
         if input("> ").strip().lower() != WORD:
             raise Stop("that was not the word. Nothing was ended")
     except (EOFError, UnicodeError):
         raise Stop("that was not the word. Nothing was ended") from None
     try:
-        after_the_call(args.name, old, state["name"], live, meta)
+        after_the_call(args.name, old, name, live, meta)
     except KeyboardInterrupt:
-        raise Stop(f"broken off. Whether {args.name} is dead: wa-token end {args.name} says it") from None
+        raise Stop(f"broken off. It is not known here whether {args.name} is dead now", f"This says it: {ME} end {args.name}") from None
 
 
 def after_the_call(name, old, live_name, live, meta):
@@ -469,11 +509,7 @@ def after_the_call(name, old, live_name, live, meta):
         meta.end(old, live)
     except Stop as stop:
         fault = stop
-    try:
-        until(lambda: meta.fit(live_name, live))
-    except Stop as stop:
-        raise Stop(f"{stop}. {meta.phone} MAY BE SILENT NOW. Write to it at once. No answer: make a new token at Meta, "
-                   "then wa-token set --no-way-back") from None
+    well(meta, live_name, live)
 
     def dead():
         if meta.look(old)["is_valid"]:
@@ -485,8 +521,15 @@ def after_the_call(name, old, live_name, live, meta):
 # -- the words at the keyboard -----------------------------------------------------------------------------------
 
 
+class Words(argparse.ArgumentParser):
+    def error(self, message):   # it repeats what was typed, and that may be a token
+        self.print_usage(sys.stderr)
+        say(f"STOP: {foreign(message)}", sys.stderr)
+        sys.exit(2)
+
+
 def words():
-    parser = argparse.ArgumentParser(prog="wa-token", description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser = Words(prog="wa-token.py", description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     acts = parser.add_subparsers(required=True, metavar="ACT")
     one = acts.add_parser("set", help="a new token for the gateway, or the way back to an old one")
     one.set_defaults(does=set_one)
@@ -510,6 +553,8 @@ def main(argv=None):
         return 0
     except Stop as stop:
         say(f"STOP: {stop}.", sys.stderr)
+        for way in stop.ways:
+            say(f"  {way}", sys.stderr)
     except KeyboardInterrupt:
         say("STOP: broken off. The gateway and every token are as they were.", sys.stderr)
     except Exception as fault:   # its words may hold anything, so only its kind and place are shown

@@ -3,7 +3,8 @@ all on 127.0.0.1, and a terminal of its own to type at. Nothing here reaches the
 id and number is made up.
 
 Run as a program (`python3 wa_token_world.py PORT PROGRAM OPENED ARGS...`) it starts the real wa-token.py
-with each outside address turned to the stand-in, and writes down every file it opens under a key folder.
+with each outside address turned to the stand-in, and writes down every file it opens under a key folder
+and every other program it starts.
 """
 import importlib.util
 import json
@@ -23,14 +24,14 @@ from urllib.parse import parse_qs, urlsplit
 
 REPO = Path(__file__).resolve().parents[2]
 PROGRAM = REPO / "whatsapp" / "ops" / "wa-token.py"
-ACCOUNT, APP, NUMBER, PHONE = "0" * 31 + "a", "100000000000001", "106540352242922", "+1 555-010-0199"
+ACCOUNT, APP, NUMBER, PHONE = "0" * 31 + "a", "100000000000001", "100000000000002", "+1 555-010-0199"
 KEYS = {
     "cloudflare": "cf-made-up-key-0123456789abcdefghijkl",
     "app": "app0made0up0secret00123456789abc",
     "vault": "vault.made-up.sign-in-0123456789abcdefghijklmnop",
 }
 # Tokens as Meta knows them. OLD is what the gateway has at the start; ELSE is another one of the same system user.
-OLD, NEW, ELSE = "EAAold" + "o1d" * 40, "EAAnew" + "n3w" * 40, "EAAelse" + "e1s" * 40
+OLD, NEW, ELSE = "made0up0old0" + "o1d" * 40, "made0up0new0" + "n3w" * 40, "made0up0else" + "e1s" * 40
 OLD_NAME, ELSE_NAME = "META_ACCESS_TOKEN_first", "META_ACCESS_TOKEN"
 HIDDEN, WORD = ("nothing is shown): ", None), ("> ", "it answered\n")
 
@@ -82,6 +83,16 @@ class World:
     def alive(self):
         return {name for name, value in (("old", OLD), ("new", NEW), ("else", ELSE)) if self.tokens[value]["valid"]}
 
+    def left_behind(self):
+        """All that lies in this home outside the key folder, as one text."""
+        return "\n".join(path.read_text(errors="replace") for path in self.home.rglob("*") if path.is_file() and self.keys not in path.parents)
+
+    def ctrl_c(self):
+        """Ctrl-C while the program waits for an answer, which it then never gets."""
+        os.kill(self.running.pid, signal.SIGINT)
+        time.sleep(0.2)
+        return 0, ""
+
     def called(self, pattern):
         return [call for call in self.calls if re.search(pattern, " ".join(call))]
 
@@ -99,7 +110,7 @@ class World:
             done = subprocess.run(command, env=env, stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=timeout, start_new_session=True)
             return result(done.returncode, done.stdout + done.stderr)
         ours, theirs = pty.openpty()
-        running = subprocess.Popen(command, env=env, stdin=theirs, stdout=theirs, stderr=theirs, start_new_session=True)
+        running = self.running = subprocess.Popen(command, env=env, stdin=theirs, stdout=theirs, stderr=theirs, start_new_session=True)
         os.close(theirs)
         shown, waits, seen, end = b"", list(typed), 0, time.monotonic() + timeout
         try:
@@ -248,7 +259,11 @@ def main():
         if event == "open" and isinstance(details[0], (str, os.PathLike)) and "/.config/citadel-mayor/" in os.fspath(details[0]):
             with os.fdopen(os.open(opened, os.O_WRONLY | os.O_APPEND), "w") as out:
                 out.write(os.fspath(details[0]).split("/.config/citadel-mayor/")[1] + "\n")
+        if event in ("subprocess.Popen", "os.exec", "os.posix_spawn", "os.system", "os.fork"):
+            with os.fdopen(os.open(opened, os.O_WRONLY | os.O_APPEND), "w") as out:
+                out.write(f"another-program:{event}\n")
     sys.addaudithook(watch)
+    sys.argv = [program, *args]
     spec = importlib.util.spec_from_file_location("wa_token", program)
     wa_token = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(wa_token)

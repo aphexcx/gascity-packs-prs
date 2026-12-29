@@ -740,7 +740,9 @@ in place. The deployment commands below are operator steps, not actions taken by
 4. If the checks fail, stop file publishes and restore each affected city's
    previous pack pin and adapter env, then restart its adapter. From
    `whatsapp/gateway/`, run `$PNPM exec wrangler rollback <previous-version-id>`
-   using the recorded Worker version and repeat the text check. Leave 0004
+   using the recorded Worker version and repeat the text check. A version from
+   before a change of the Meta token brings the old token back: go on with
+   [`ops/wa-token.md`](../ops/wa-token.md), "A rollback of the gateway". Leave 0004
    and its upload rows in place: the previous Worker ignores the additive
    table. Preserve adapter journals and retry keys for recovery when files
    out is restored; do not resend an uncertain file under a fresh key.

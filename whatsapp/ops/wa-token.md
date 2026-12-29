@@ -70,7 +70,8 @@ goes wrong at step 4, a new token is one minute away.
 3. **The test.** Wait one minute, then write to the Dynasty number from a phone that
    is connected to it. The answer is the only proof: nobody can read a token back out
    of the gateway, and for some seconds the version before may still answer.
-   No answer in five minutes: `wa-token.py set --held NAME`.
+   No answer in five minutes: `wa-token.py set --held NAME`, which for a key file
+   does not need the vault.
 4. **`wa-token.py end NAME`**, once the answer came. It shows which token it is about
    to end and which one the gateway runs on, and wants the words typed. It cannot be
    taken back. Then it looks at Meta whether the new one lives and the old one is
@@ -78,14 +79,22 @@ goes wrong at step 4, a new token is one minute away.
 
 | It stops with | What stands | What to do |
 |---|---|---|
-| any `STOP` of `set` before "The new token is good" | nothing was changed | what the line says |
-| "It is not sure which token the gateway has now" | the call to Cloudflare had no clear answer. Every token lives, and none can be ended | one of the two commands in the line |
+| any `STOP` of `set` before "The new token is good" | nothing was changed. A new token that was refused lives on at Meta | what the line says |
+| "It is not sure which token the gateway has now" | Cloudflare refused the call or gave no clear answer. Every token lives, and none can be ended | one of the commands under the line. Should "Once more" stop with "shows no new version" each time: `set --held` with the old token, then `set --held` with the new one |
+| "the gateway got another version" | something was deployed or rolled back since `set`, and a rollback brings an old token back | `set --held` with the token that belongs there, the test again, then `end` |
 | "NAME still lives" | the old one was not ended, the new one is well | `end NAME` again |
-| "MAY BE SILENT NOW" | the new one no longer answers as it should | write to the number; no answer: a new token at Meta, then `set --no-way-back` |
+| "MAY BE SILENT NOW" | the token the gateway runs on no longer answers as it should | write to the number at once; no answer: one of the commands under the line |
 
-`~/.config/wa-token/state.json` remembers by name and sum which token was set last.
-No key is in it. A token that somebody puts into the gateway by hand is not in it:
-after `wrangler secret put META_ACCESS_TOKEN`, run `set` before any `end`.
+**A rollback of the gateway brings back the token of its time.** Cloudflare keeps a
+secret with the version it was set in. After `end`, a rollback to a version from
+before the `set` puts a dead token back and the number is silent, until
+`wa-token.py set --held NAME` with the token that lives, right after the rollback.
+
+**Whatever else uses the old token stops with it**, calls that are made by hand
+with it too. They take the new one from its copy in the vault.
+
+`~/.config/wa-token/state.json` remembers which token was set last, by its name and
+a salted sum, and which version of the gateway that made. No key is in it.
 
 No copy in the vault is ever written over or deleted, because only a token that we
 hold can be ended alone. The copy or the key file of a dead token is of no use and

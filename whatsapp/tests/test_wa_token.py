@@ -2,7 +2,9 @@
 import importlib.util
 import json
 import re
+import shlex
 import stat
+import time
 
 import pytest
 
@@ -12,6 +14,8 @@ PUT = r"PUT /client/v4/.*/secrets"
 DEPLOYMENTS = r"GET /client/v4/.*/deployments"
 REVOKE, LOOK, READ = r"GET /v26.0/oauth/revoke", r"GET /v26.0/debug_token", rf"GET /v26.0/{NUMBER}"
 HAS = "META_ACCESS_TOKEN"
+KEY_FILES = {"cloudflare/api-token", "whatsapp/META_APP_SECRET"}
+UNSURE = "It is not sure which token the gateway has now, and until it is, none can be ended."
 
 
 @pytest.fixture
@@ -34,6 +38,13 @@ def no_key_on(*screens):
             assert key not in screen and key[:20] not in screen and key[-20:] not in screen
 
 
+def command(ran, before):
+    """The command that the screen gives after these words, as one would copy it: the program, and what it is told."""
+    program, *args = shlex.split(re.search(rf"^ *{re.escape(before)}: (.*)$", ran.screen, re.M)[1])
+    assert program == str(PROGRAM)
+    return args
+
+
 def nothing_set(world, ran, why):
     assert ran.code == 1 and "STOP: " in ran.screen and why in ran.screen, ran.screen
     assert world.secrets[HAS] == OLD and not world.called("^PUT") and not world.copies() and world.state() is None
@@ -53,22 +64,23 @@ def test_the_new_token_is_set_copied_and_the_test_is_named(world):
     assert f"The way back stands: {OLD_NAME}, made on 2026-11-10 for the system user 61550000000001, lives and reaches {PHONE}." in ran.screen
     test, = [line for line in ran.screen.splitlines() if line.startswith("TEST NOW: ")]
     assert "wait one minute" in test and PHONE in test
-    assert f"wa-token set --held {OLD_NAME}" in ran.screen and f"wa-token end {OLD_NAME}" in ran.screen
+    assert command(ran, "No answer in five minutes, the way back") == ["set", "--held", OLD_NAME]
+    assert command(ran, "An answer came, the end of the old one, for good") == ["end", OLD_NAME]
     state = world.state()
-    assert state["name"] == copy and state["sure"] is True
+    assert state["name"] == copy and state["version"] == world.deployments[0] != "first"
 
 
 def test_no_key_is_shown_written_down_or_put_on_a_command_line(world):
     first = world.set_new()
     second = world.run("end", OLD_NAME, typed=[WORD])
     assert first.code == second.code == 0, first.screen + second.screen
-    no_key_on(first.screen, second.screen, " ".join(first.argv + second.argv))
-    assert first.opened == second.opened | {"cloudflare/api-token"} == {"cloudflare/api-token", "whatsapp/META_APP_SECRET", f"whatsapp/{OLD_NAME}"}
+    # No other program is started, so no key can be on a command line but our own, and that one is refused below.
+    assert first.opened == second.opened == KEY_FILES | {f"whatsapp/{OLD_NAME}"}
+    no_key_on(first.screen, second.screen, world.left_behind())
     files = {path.name: path for path in world.folder.iterdir()}
     assert set(files) == {"settings.json", "state.json", "lock"}
     for path in files.values():
         assert stat.S_IMODE(path.stat().st_mode) == 0o600
-        no_key_on(path.read_text())
 
 
 def test_the_vault_has_the_copy_before_the_gateway_has_the_token(world):
@@ -94,17 +106,17 @@ def test_a_token_the_gateway_cannot_live_on_is_not_set(world, change, why):
 def test_a_token_that_names_another_app_is_not_set(world):
     about = {"app_id": "100000000000009", "is_valid": True, "expires_at": 0, "scopes": token()["scopes"]}
     world.faults[LOOK] = lambda query, body: (200, {"data": about}) if query["input_token"] == [NEW] else None
-    nothing_set(world, world.set_new(), "the new token: this token is not of our app")
+    nothing_set(world, world.set_new(), "the new token, which is not set: this token is not of our app")
 
 
 @pytest.mark.parametrize("answer", [(200, {}), (200, {"data": {}}), (200, {"data": {"is_valid": "yes"}}), (200, "no object"), (500, "no"), (0, "")])
 def test_no_clear_word_of_metas_sets_nothing(world, answer):
     world.faults[LOOK] = lambda query, body: answer if query["input_token"] == [NEW] else None
-    nothing_set(world, world.set_new(), "the new token: Meta ")
+    nothing_set(world, world.set_new(), "the new token, which is not set: Meta ")
 
 
 @pytest.mark.parametrize("typed, why", [("", "not one key"), ("too short", "not one key"), (NEW + " " + NEW, "not one key"),
-                                        ("EAA" + "x" * 60, "is dead"), (OLD, f"that is {OLD_NAME} itself, not a new token")])
+                                        ("made0up" + "x" * 60, "is dead"), (OLD, f"that is {OLD_NAME} itself, not a new token")])
 def test_what_is_no_new_token_is_not_set(world, typed, why):
     ran = world.set_new(typed)
     nothing_set(world, ran, why)
@@ -114,12 +126,14 @@ def test_what_is_no_new_token_is_not_set(world, typed, why):
 def test_the_new_token_comes_from_a_prompt_and_from_nowhere_else(world):
     ran = world.run("set", "--way-back", OLD_NAME, terminal=False)
     nothing_set(world, ran, "typed at a hidden prompt")
-    ran = world.run("set", "--way-back", OLD_NAME, NEW)
-    assert ran.code == 2 and world.secrets[HAS] == OLD
+    for words in (["set", "--way-back", OLD_NAME, NEW], [NEW], ["set", f"--new={NEW}"]):
+        ran = world.run(*words)
+        assert ran.code == 2 and "STOP: " in ran.screen and world.secrets[HAS] == OLD
+        no_key_on(ran.screen)
 
 
 def test_a_word_of_metas_or_cloudflares_that_repeats_a_key_is_not_shown(world):
-    somebody = "EAA" + "z9" * 40
+    somebody = "made0up" + "z9" * 40
     world.faults[READ] = (400, {"error": {"code": 1, "message": f"bad {OLD} and {somebody} and {KEYS['app']}\n\x1b[2J"}})
     ran = world.run("set", "--way-back", OLD_NAME)
     nothing_set(world, ran, "bad ")
@@ -180,15 +194,17 @@ def test_an_old_token_that_is_no_way_back_stops_it_before_the_prompt(world, chan
 def test_only_a_token_that_we_hold_can_be_named(world, name):
     for act in (["set", "--way-back", name], ["set", "--held", name]):
         ran = world.run(*act)
-        nothing_set(world, ran, "cannot read " if name == "META_ACCESS_TOKEN_nobody" else "neither a key file nor the vault holds a token of that name")
-        assert ran.opened <= {"cloudflare/api-token", "whatsapp/META_APP_SECRET", "whatsapp/META_ACCESS_TOKEN_nobody"}
+        nothing_set(world, ran, {"META_ACCESS_TOKEN_nobody": "cannot read ", "GATEWAY_TOKEN_20260101_000000": f"the vault holds no {name}"}.get(
+            name, "that is no name of a token"))
+        assert ran.opened <= KEY_FILES | {"whatsapp/META_ACCESS_TOKEN_nobody"}
 
 
 def test_no_way_back_is_said_before_the_prompt(world):
     ran = world.set_new(NEW, "--no-way-back")
     assert ran.code == 0 and world.secrets[HAS] == NEW
     assert -1 < ran.screen.find("THERE IS NO WAY BACK") < ran.screen.find(HIDDEN[0])
-    assert "set --held" not in ran.screen and f"whatsapp/{OLD_NAME}" not in ran.opened
+    assert "set --held" not in ran.screen and " end " not in ran.screen and f"whatsapp/{OLD_NAME}" not in ran.opened
+    assert "make another token at Meta" in ran.screen
 
 
 def test_the_way_back_sets_the_old_one_and_the_new_one_can_then_be_ended(world):
@@ -203,6 +219,28 @@ def test_the_way_back_sets_the_old_one_and_the_new_one_can_then_be_ended(world):
     assert ran.code == 0 and world.alive() == {"old", "else"}, ran.screen
 
 
+def test_the_way_back_to_a_key_file_needs_no_vault(world):
+    done(world)
+    world.faults[r"\w+ /api/v3/.*"] = (401, {"message": "Token expired"})
+    ran = world.run("set", "--held", OLD_NAME, vault=None)
+    assert ran.code == 0 and world.secrets[HAS] == OLD, ran.screen
+
+
+def test_a_dead_token_is_no_way_back(world):
+    copy = done(world)
+    assert world.run("end", OLD_NAME, typed=[WORD]).code == 0
+    ran = world.run("set", "--held", OLD_NAME)
+    assert ran.code == 1 and f"{OLD_NAME}: Meta says that this token is dead" in ran.screen
+    assert world.secrets[HAS] == NEW and world.state()["name"] == copy and len(world.called("^PUT")) == 1
+
+
+def test_an_old_token_that_ends_some_day_is_a_way_back_until_then(world):
+    world.tokens[OLD]["expires"] = 1803744000
+    ran = world.set_new()
+    assert ran.code == 0 and f"{OLD_NAME}, made on 2026-11-10 for the system user 61550000000001, ends by itself on 2027-02-27, lives" in ran.screen
+    assert world.run("set", "--held", OLD_NAME).code == 0 and world.secrets[HAS] == OLD
+
+
 # -- a broken-off act ---------------------------------------------------------------------------------------
 
 
@@ -215,20 +253,28 @@ def test_a_call_without_a_clear_answer_leaves_every_token_alive(world, fault, to
     world.faults[PUT] = put
     ran = world.set_new()
     copy, = world.copies()
-    assert ran.code == 1 and "It is not sure which token the gateway has now" in ran.screen and "TEST NOW" not in ran.screen
-    assert f"wa-token set --held {copy}" in ran.screen and f"wa-token set --held {OLD_NAME}" in ran.screen
+    assert ran.code == 1 and UNSURE in ran.screen and "TEST NOW" not in ran.screen
+    assert command(ran, "Back") == ["set", "--held", OLD_NAME]
+    again = command(ran, "Once more")
     for name in (OLD_NAME, copy, ELSE_NAME):
         ran = world.run("end", name)
-        assert ran.code == 1 and "broken off" in ran.screen and f"wa-token set --held {copy}" in ran.screen and not world.called("revoke")
+        assert ran.code == 1 and "broken off" in ran.screen and command(ran, "First") == again and not world.called("revoke")
     world.faults.clear()
-    ran = world.run("set", "--held", copy)
-    assert ran.code == 0 and world.secrets[HAS] == NEW and world.state()["sure"] is True and world.copies() == {copy: NEW}
+    ran = world.run(*again)
+    assert ran.code == 0 and world.secrets[HAS] == NEW and world.state()["version"] == world.deployments[0] and world.copies() == {copy: NEW}
+
+
+def test_ctrl_c_during_the_call_is_not_told_as_nothing_done(world):
+    world.faults[PUT] = lambda query, body: world.secrets.update({HAS: body["text"]}) or world.ctrl_c()
+    ran = world.set_new()
+    assert ran.code == 1 and f"STOP: broken off. {UNSURE}" in ran.screen and world.state()["version"] is None
+    assert "as they were" not in ran.screen
 
 
 def test_a_yes_without_a_new_version_is_not_believed(world):
     world.faults[PUT] = (200, {"success": True, "errors": [], "result": {"name": HAS, "type": "secret_text"}})
     ran = world.set_new()
-    assert ran.code == 1 and "shows no new version of the gateway" in ran.screen and world.state()["sure"] is False
+    assert ran.code == 1 and "shows no new version of the gateway" in ran.screen and world.state()["version"] is None
 
 
 def test_a_new_version_may_take_a_moment(world):
@@ -242,7 +288,7 @@ def test_an_act_that_is_killed_in_the_middle_of_the_call_is_not_sure(world):
     seen = []
     world.faults[PUT] = lambda query, body: seen.append(world.state()) or (0, "")
     world.set_new()
-    assert seen[0]["sure"] is False and seen[0]["name"] in world.copies()
+    assert seen[0]["version"] is None and seen[0]["name"] in world.copies()
 
 
 def test_the_same_token_typed_again_makes_no_second_copy(world):
@@ -256,6 +302,7 @@ def test_two_at_once_are_refused(world):
     with open(world.folder / "lock", "w") as file:
         fcntl.flock(file, fcntl.LOCK_EX)
         nothing_set(world, world.run("set", "--way-back", OLD_NAME), "another wa-token is running")
+        nothing_set(world, world.run("end", OLD_NAME), "another wa-token is running")
 
 
 # -- the second act ------------------------------------------------------------------------------------------
@@ -271,6 +318,26 @@ def test_the_end_of_one_old_token_leaves_the_others_alive(world):
     assert "DIFFERENT" not in ran.screen
     assert world.run("end", ELSE_NAME, typed=[WORD]).code == 0 and world.alive() == {"new"}
     assert world.secrets[HAS] == NEW
+
+
+def test_a_message_from_before_the_new_version_does_not_count(world):
+    done(world)
+    since = world.state()["at"] + 60
+    ran = world.run("end", OLD_NAME, typed=[(WORD[0], "no\n")])
+    shown = time.mktime(time.strptime(re.search(r"written after (.{19}) by this Mac's clock", ran.screen)[1], "%Y-%m-%d %H:%M:%S"))
+    assert shown == since
+
+
+@pytest.mark.parametrize("back_to", [OLD, NEW])
+def test_after_another_version_of_the_gateway_nothing_is_ended(world, back_to):
+    """A rollback brings back the token of its time; an ordinary deploy does not. From here the two look alike."""
+    copy = done(world)
+    world.secrets[HAS] = back_to
+    world.deployments.insert(0, "another")
+    ran = world.run("end", OLD_NAME)
+    assert ran.code == 1 and f"the gateway got another version since {copy} was set" in ran.screen and not world.called("revoke")
+    assert world.run(*command(ran, "First, and then the test message again")).code == 0 and world.secrets[HAS] == NEW
+    assert world.run("end", OLD_NAME, typed=[WORD]).code == 0 and world.alive() == {"new", "else"}
 
 
 def test_the_token_that_was_set_is_never_ended(world):
@@ -305,7 +372,7 @@ def test_nothing_is_ended_while_the_new_one_is_not_well(world, change, why):
     done(world)
     world.tokens[NEW].update(change)
     ran = world.run("end", OLD_NAME)
-    assert ran.code == 1 and why in ran.screen and not world.called("revoke") and "old" in world.alive()
+    assert ran.code == 1 and why in ran.screen and f"{PHONE} MAY BE SILENT NOW" in ran.screen and not world.called("revoke") and "old" in world.alive()
 
 
 def test_nothing_is_ended_when_the_copy_is_not_what_was_set(world):
@@ -322,7 +389,7 @@ def test_a_token_of_another_app_or_a_dead_one_is_not_ended(world):
     assert ran.code == 1 and "STOP: Meta refused debug_token" in ran.screen
     world.tokens[ELSE] = token(valid=False)
     ran = world.run("end", ELSE_NAME)
-    assert ran.code == 0 and f"{ELSE_NAME} is dead already" in ran.screen
+    assert ran.code == 0 and f"{ELSE_NAME} is dead already, and GATEWAY_TOKEN_" in ran.screen
     about = {"app_id": "100000000000009", "is_valid": True}
     world.faults[LOOK] = lambda query, body: (200, {"data": about}) if query["input_token"] == [ELSE] else None
     ran = world.run("end", ELSE_NAME)
@@ -359,12 +426,26 @@ def test_a_call_that_was_done_without_an_answer_counts_by_what_meta_shows(world)
     assert ran.code == 0 and f"ENDED: {OLD_NAME} is dead" in ran.screen
 
 
-def test_when_the_new_one_dies_with_the_old_one_it_says_so_loudly(world):
-    copy = done(world)
-    world.faults[REVOKE] = lambda query, body: [known.update(valid=False) for known in world.tokens.values()] and (200, {"success": "true"})
+def test_ctrl_c_during_the_end_is_not_told_as_nothing_done(world):
+    done(world)
+    world.faults[REVOKE] = lambda query, body: world.tokens[OLD].update(valid=False) or world.ctrl_c()
     ran = world.run("end", OLD_NAME, typed=[WORD])
+    assert ran.code == 1 and f"It is not known here whether {OLD_NAME} is dead now" in ran.screen and "as they were" not in ran.screen
+    ran = world.run(*command(ran, "This says it"))
+    assert ran.code == 0 and f"{OLD_NAME} is dead already" in ran.screen
+
+
+@pytest.mark.parametrize("broken_off", [False, True])
+def test_when_the_new_one_dies_with_the_old_one_it_says_so_loudly(world, broken_off):
+    copy = done(world)
+    world.faults[REVOKE] = lambda query, body: [known.update(valid=False) for known in world.tokens.values()] and (
+        world.ctrl_c() if broken_off else (200, {"success": "true"}))
+    ran = world.run("end", OLD_NAME, typed=[WORD])
+    if broken_off:   # then the next look has to say it
+        ran = world.run("end", OLD_NAME)
     assert ran.code == 1 and f"STOP: {copy}: Meta says that this token is dead. {PHONE} MAY BE SILENT NOW." in ran.screen
-    assert "wa-token set --no-way-back" in ran.screen and "ENDED" not in ran.screen
+    assert command(ran, "No answer, and an old token still lives") == ["set", "--held", "NAME"]
+    assert "set --no-way-back" in ran.screen and "ENDED" not in ran.screen and "dead already" not in ran.screen
 
 
 def test_the_call_ends_the_one_that_was_named_and_the_live_one_makes_it(world):
@@ -396,7 +477,7 @@ def test_files_that_are_not_as_they_should_be_stop_it(world, break_it, why):
     nothing_set(world, world.run("set", "--way-back", OLD_NAME), why)
 
 
-@pytest.mark.parametrize("text", ["{}", "[]", '{"name": "x", "sum": "y", "sure": "yes", "at": "z"}'])
+@pytest.mark.parametrize("text", ["{}", "[]", '{"name": "x", "sum": "y", "at": 1}', '{"name": "x", "sum": "y", "version": true, "at": 1}'])
 def test_a_damaged_state_ends_nothing(world, text):
     done(world)
     world.write(world.folder / "state.json", text)
