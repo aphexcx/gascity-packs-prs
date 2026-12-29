@@ -257,7 +257,7 @@ async function moving(t) {
   const server = http.createServer((req, res) => {
     way.asked.push(`${req.method} ${new URL(req.url, 'http://way').pathname}`);
     if (!way.open) { res.writeHead(503).end('{}'); return; }
-    req.pipe(http.request(city.clients.url + req.url, { method: req.method, headers: req.headers }, (r) => { r.pipe(res.writeHead(r.statusCode, r.headers)); }));
+    req.pipe(http.request(city.clients.url + req.url, { method: req.method, headers: req.headers }, (r) => { r.pipe(res.writeHead(r.statusCode, r.headers)); }).on('error', () => res.destroy()));
   });
   await new Promise((resolve) => { server.listen(0, '127.0.0.1', resolve); });
   t.after(() => { server.closeAllConnections(); server.close(); });
@@ -335,12 +335,14 @@ test('a command that came while the line waited is answered in its turn, refused
   assert.deepEqual(await adapterRequest(socket, 'POST', '/did', { n: 1 }).then(({ status, json }) => [status, json]), [503, { error: `service unavailable: ${WAITING}` }]);
   hold = 'long';
   const kept = adapterRequest(socket, 'POST', '/did', { n: 2 });
-  const gone = http.request({ socketPath: socket, method: 'POST', path: '/did', headers: { 'Content-Type': 'application/json' } }).on('error', () => {});
-  gone.end(JSON.stringify({ n: 3 }));
+  const gone = ['POST', 'GET'].map((method) => http.request({ socketPath: socket, method, path: '/did', headers: { 'Content-Type': 'application/json' } }).on('error', () => {}));
+  gone[0].end(JSON.stringify({ n: 3 }));
+  gone[1].end();
   await sleep(200);
-  gone.destroy();
+  for (const request of gone) request.destroy();
   await sleep(100);
-  run(createListener({ 'POST /did': async ({ n }) => { did.push(n); return { status: 200, json: { n } }; } }));
+  const doIt = async ({ n } = {}) => { did.push(n); return { status: 200, json: { n } }; };
+  run(createListener({ 'POST /did': doIt, 'GET /did': doIt }));
   assert.deepEqual((await kept).json, { n: 2 });
   await sleep(100);
   assert.deepEqual(did, [2]);

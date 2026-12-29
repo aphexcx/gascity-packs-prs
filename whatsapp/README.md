@@ -636,6 +636,7 @@ What it does with a message (`adapter/src/people.js`, `wake.js`):
   ("One adapter at a time"); the two lines never wait for each other. While the process
   before it runs, a new one asks the gateway for nothing. A command that reaches it is
   kept until its turn, and refused with HTTP 503 after 15 seconds; then nothing was done.
+  A process of a version from before the lock is not seen.
 
 Is it in order? The pack `whatsapp-clients` brings seven rows to `gc doctor`, and
 `gc whatsapp status --line clients` prints the same words (one judge for both,

@@ -105,8 +105,6 @@ export function createListener(routes) {
 // a 2xx with gc's advisory header, so gc sees no failed start and sends the commands
 // here. A command is kept until this process has the files; after holdMs it gets the
 // 503 that gc itself gives for a service that is not ready, and nothing was done.
-// Nor is it done late for a caller who has gone: what a closed request sent cannot
-// be read.
 export function createWaitingListener({ running, holdMs, city }) {
   return async (req, res) => {
     if (req.method === 'GET' && req.url === '/healthz') {
@@ -115,6 +113,8 @@ export function createWaitingListener({ running, holdMs, city }) {
       return;
     }
     const listener = await Promise.race([running, sleep(holdMs, undefined, { ref: false })]);
+    // The caller gave up and may have asked again: it must not be done late.
+    if (res.destroyed) return;
     if (listener) await listener(req, res);
     else res.writeHead(503, { 'Content-Type': 'application/json' }).end(JSON.stringify({ error: `service unavailable: ${WAITING}` }));
   };
