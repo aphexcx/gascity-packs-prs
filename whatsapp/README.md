@@ -510,6 +510,9 @@ Operator mail contains only city, adapter, cause, times, aggregate counts and ag
 | `gc whatsapp send FILE --chat p-1234 [--reply-to ID] [--again]` | the clients' line: one text to a person who wrote |
 | `gc whatsapp send-file PATH --chat p-1234 [--caption-file FILE] [--again]` | the clients' line: one file out of `.wa-media` |
 | `gc whatsapp react ID EMOJI --chat p-1234` | the clients' line: a reaction on a line of theirs, or `off` |
+| `gc whatsapp handover p-1234 --lang pt --matter FILE [--no-answer]` | the clients' line: the chat goes to the office; they read one fixed line, and the team is told |
+| `gc whatsapp handover team ...` \| `hours ...` | where the team is told, and in which hours it hears that people wait |
+| `gc whatsapp day` \| `tz <zone>` \| `empty on\|off` | the clients' line: the owner's one line a day, as it would read now |
 | `gc whatsapp forget p-1234` \| `--all [--yes]` | the clients' line, on the owner's word: what is kept of one person, or of everybody, goes at once |
 | `gc whatsapp inbound show [<ref>...]` | the messages the adapter gave up on: the list, or each with its text and the reply command |
 | `gc whatsapp inbound resolve <rid> --delivered\|--dead` | the operator's way out of a terminal hold |
@@ -551,16 +554,15 @@ adapter: the pack [whatsapp-clients](../whatsapp-clients), imported at the same
 commit as this one. A city that does not import it is not changed.
 
 The line keeps who wrote and what, wakes the session `clients`, and has the commands to
-read and to answer. That session and its rules are in the pack `whatsapp-clients`. **`gc
-whatsapp handover`, which it needs, is still to come: do not open a number to it before
-that.**
+read, to answer and to hand over, and those with which the owner opens and closes the door.
+That session and its rules are in the pack `whatsapp-clients`.
 
 | | The Dynasty number | The clients' line |
 | --- | --- | --- |
 | service, and the address of its commands | `whatsapp` | `whatsapp-clients` |
 | account in gc | `dynasty` | `clients` |
 | settings | `.gc/services/whatsapp/secrets/env` | `.gc/services/whatsapp-clients/secrets/env` |
-| state | `.gc/whatsapp`, `.gc/whatsapp-media` | `.gc/services/whatsapp-clients/data` (nothing is kept there yet) |
+| state | `.gc/whatsapp`, `.gc/whatsapp-media` | `.gc/services/whatsapp-clients/data`: `people.json` (who wrote, with their number and Meta's id, and how far each talk is read and answered), `talk/` (what each of them and the business wrote, word for word), `wake.json` (when the last wake went) |
 | process | `adapter/src/index.js` | `adapter/src/clients.js` |
 
 - **The service's name makes it a clients' line**, and gc sets that name. No
@@ -639,13 +641,18 @@ What it does with a message (`adapter/src/people.js`, `wake.js`):
   --line clients --json` counts it (`stuck`).
 - **No client's words, name, number or id go to gc**, whose store cannot give up one
   person's lines again. So 90 days after a person's last line, or on `gc whatsapp
-  forget`, everything that is kept of them here is one file and one entry less.
+  forget`, everything that is kept of them here is one file and one entry less. The
+  90 days are looked at only after the gateway has said what came in, for somebody can
+  have written again while the box was off. A line whose gateway answers no more
+  therefore forgets nobody by itself: `gc whatsapp forget --all`.
 - A person **waits** while a line of theirs has not been shown by a read and the
   gateway would let an answer go. So does somebody whose first message WhatsApp
   did not pass on (Meta's error 131060): it is kept as a line without words, and stands
   on the business's phone. A notice of that kind about nobody who is known here or can
-  be answered is confirmed, said in the log and not kept. Whose chat is the office's, who said stop, and
-  anybody at a closed door does not wait.
+  be answered is confirmed, said in the log and not kept.
+- Whose chat is the office's, who said stop, and anybody at a closed door does not
+  wait, and nothing of their talk is shown. A day after their last line the gateway
+  says nothing more of a person; its last word on them stands until it gives another.
 - **The wake** is one for all who wait: how many and how long, a minute after somebody
   began to wait, never two within five minutes, and only when more people wait. Those
   it told of and whom no read has shown are told of again after ten minutes, then at
@@ -695,6 +702,42 @@ How a person is read and answered (`adapter/src/door.js`): `gc whatsapp people`,
 - What the office types in a chat stays out of the box. A read says how many lines that
   were, and not what they say.
 
+**A chat goes to the office, and who hears of it** (`adapter/src/handover.js`, `day.js`;
+the commands are `gc whatsapp handover` and `gc whatsapp day`). All of it works without a
+model's turn.
+
+- **A hand-over** is written down, then the client reads one fixed line in their
+  language (`handover-words.json`), then the gateway makes the chat the office's, as a
+  line typed there would. The chat stays unread on the business's phone. Where the rules
+  let no line go (three lines, the day's figure, 24 hours), the chat goes over all the
+  same. A restart in the middle is made good within seconds.
+- **The notice** goes into the team's WhatsApp group through the assistant's own number,
+  by the linked road's `wa.py send`, when `gc whatsapp handover team` named one; else into
+  the owner's own chat (`gc whatsapp door owner`). The last four digits and one line on
+  the matter, one notice for all who wait, five minutes apart at least. One that did not
+  go out is tried again. When the Dynasty number does not answer, the same words go again
+  under the same key, and it sends them once; over the linked road one of which nobody can
+  say goes once more. After half an hour the owner's assistant is told.
+- **What a client's matter is never goes over the Dynasty number**, whose lines stay in
+  gc's record for good: there the notice has the digits alone, and the line of the day
+  the number of open questions.
+- **Nobody answers.** The process counts who has a line that no read has shown for more
+  than 15 minutes, in the hours that the owner named (`gc whatsapp handover hours`; all
+  day until then). That count is `owed` in `GET /status`, and once an hour one fixed line
+  goes to the team's group or the owner's chat, over the linked road alone. It does not
+  see a session that ends between a read and its answer while nobody else writes: a line
+  that was read may be a "thank you" that wants none.
+- **The door is looked at every five minutes.** When it is held, or Meta's mark turns
+  yellow or red, or that is over, the owner's assistant (`mayor`) gets one wake with the
+  gateway's own sentence, in the conversation `line-news` of the account `clients`, which
+  the process binds to that session first.
+- **The line of the day** goes to the owner at their hour (`gc whatsapp door set hour`, in
+  the zone of `gc whatsapp day tz`): counted by the tool, never remembered. One that did
+  not go out is tried again for twelve hours. Another hour or zone counts from its next
+  turn, and two lines are never closer than twelve hours.
+- `data/handover.json` holds the settings and the chats handed over in the last seven
+  days, each with its matter. `forget` takes a person out of it too.
+
 Is it in order? The pack `whatsapp-clients` brings seven rows to `gc doctor`, and
 `gc whatsapp status --line clients` prints the same words (one judge for both,
 `doctor/clients.mjs`). Red is a fault; yellow is what somebody has to do, or what
@@ -722,7 +765,9 @@ Set-up:
 4. `gc whatsapp enroll --line clients --gateway <this line's gateway> --code
    <code> --name "<city name>"`. It writes the whole settings file, 0600.
 5. `gc service restart whatsapp-clients`; `gc whatsapp status --line clients`.
-6. The owner's assistant fills `whatsapp-answers` with the owner (its skill `whatsapp-door`).
+6. `gc whatsapp door owner ...`, `gc whatsapp day tz <the owner's zone>`, and where the
+   team has a group `gc whatsapp handover team ...`.
+7. The owner's assistant fills `whatsapp-answers` with the owner (its skill `whatsapp-door`).
 
 ## Tests
 

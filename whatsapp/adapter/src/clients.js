@@ -38,6 +38,7 @@ import { createClock } from './clock.js';
 import { createDoor } from './door.js';
 import { createGatewayClient, readWholeInbox } from './gateway.js';
 import { createGcClient } from './gc.js';
+import { createHandover } from './handover.js';
 import { ladderDelay } from './http.js';
 import { HEAR_MS, openDoor } from './owner.js';
 import { notPassedOn, openPeople } from './people.js';
@@ -104,10 +105,11 @@ function log(...args) {
   console.log(new Date().toISOString(), ...args);
 }
 
-// What a chat is now: the gateway's word on it (w, its entry in GET /v1/window,
-// absent when the last line is a day old), then ours on what is still open.
+// What a chat is now: the gateway's word on it (w, its entry in GET /v1/window),
+// then ours on what is still open. When the last line is a day old the gateway says
+// nothing more: no line may go, and a chat that was not ours is not ours yet.
 function stateOf(person, w) {
-  const refused = w ? w.refused : 'window_closed';
+  const refused = w ? w.refused : NOT_OURS.has(person.word) ? person.word : 'window_closed';
   if (refused === 'office_chat') return { state: 'office', refused };
   if (refused !== null) return { state: 'refused', refused: refused ?? 'not_told' };
   return { state: person.unread ? 'waits' : person.in > person.done ? 'read' : 'quiet', refused };
@@ -160,8 +162,7 @@ export function createLine({ cfg, clock, log: say = log }) {
   // By person, the gateway's word on everybody whose last line is less than a day old.
   async function windows() {
     const { windows: list } = await gateway.window();
-    // A full disk keeps nobody from an answer.
-    try { people.heard(list); } catch (err) { say(`the gateway's word on the people could not be written down: ${err.code ?? err.message}`); }
+    people.heard(list);
     return new Map(list.map((w) => [w.conversation_id, w]));
   }
   const waiting = (word) => people.all().filter((p) => stateOf(p, word.get(p.id)).state === 'waits');
@@ -255,6 +256,10 @@ export function createLine({ cfg, clock, log: say = log }) {
   line.door = openDoor(line, cfg);
   Object.assign(routes, line.door.routes);
 
+  line.handover = createHandover(line, { routes, client: door, gc, city: cfg.city });
+  Object.assign(routes, line.handover.routes);
+  line.owed = line.handover.owed;
+
   Object.assign(routes, statusRoutes(line, routes));
 
   // Whom the gateway refused at the last look, and when that was.
@@ -267,18 +272,23 @@ export function createLine({ cfg, clock, log: say = log }) {
 
     // One turn of the loop.
     async pass() {
+      await take();
+      // Only now: somebody can have written again while the box was off.
       const old = people.forgetOld();
       if (old) say(`forgot ${old} whose last line is 90 days old`);
-      await take();
       // The gateway is asked who may be answered only when a wake would go, and once
       // a minute about those whom it refused. After a day nobody is answered.
       const lately = now() >= notNow.at && now() < notNow.at + MINUTE;
       const open = people.all().filter((p) => p.unread && p.last > now() - DAY);
-      if (!wake.due(open.filter((p) => !(lately && notNow.ids.has(p.id))))) return;
-      const told = waiting(await windows());
-      const may = new Set(told.map((p) => p.id));
-      notNow = { at: now(), ids: new Set(open.map((p) => p.id).filter((id) => !may.has(id))) };
-      if (wake.due(told) && await wake.tell(told)) people.told(told, now());
+      if (wake.due(open.filter((p) => !(lately && notNow.ids.has(p.id))))) {
+        const told = waiting(await windows());
+        const may = new Set(told.map((p) => p.id));
+        notNow = { at: now(), ids: new Set(open.map((p) => p.id).filter((id) => !may.has(id))) };
+        if (wake.due(told) && await wake.tell(told)) people.told(told, now());
+      }
+      // The gateway's word on the people, also what a command was told, is written
+      // down here alone.
+      people.keep();
     },
   };
 }
@@ -308,10 +318,13 @@ export function main() {
     timer = setTimeout(turn, next);
   }
   void turn();
-  const hearing = setInterval(() => void line.door.turn(), HEAR_MS);
+  const hearing = setInterval(() => { void line.door.turn(); void line.handover.turn(); }, HEAR_MS);
 
+  let stopping = false;
   for (const signal of ['SIGTERM', 'SIGINT']) {
     process.on(signal, () => {
+      if (stopping) return;
+      stopping = true;
       log(`${signal}: stopping`);
       clearTimeout(timer);
       clearInterval(hearing);

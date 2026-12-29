@@ -72,13 +72,13 @@ class No extends Error {
   constructor(code, message) { super(message); this.code = code; }
 }
 
-// A program's stdout; what it printed is the reason when it fails.
-function run(program, args, input) {
+// A program's stdout; what it printed is the reason when it fails, and code how it ended.
+export function run(program, args, input, timeout = TOOL_MS) {
   return new Promise((resolve, reject) => {
     const env = Object.fromEntries(Object.entries(process.env).filter(([name]) => !name.startsWith('WHATSAPP_')));
-    const child = execFile(program, args, { timeout: TOOL_MS, maxBuffer: 16 * 1024 * 1024, env }, (err, stdout, stderr) => {
+    const child = execFile(program, args, { timeout, maxBuffer: 16 * 1024 * 1024, env }, (err, stdout, stderr) => {
       if (!err) resolve(stdout);
-      else reject(new Error(`${stdout.trim().split('\n').at(-1) || stderr.trim().split('\n').at(-1) || err.message}`.slice(0, 300)));
+      else reject(Object.assign(new Error(`${stdout.trim().split('\n').at(-1) || stderr.trim().split('\n').at(-1) || err.message}`.slice(0, 300)), { code: err.code }));
     });
     child.stdin.on('error', () => {}); // a program that ended early has not read it
     child.stdin.end(input ?? '');
@@ -287,7 +287,8 @@ export function openDoor(line, { gcAPIBase, city, stopFolder }) {
         body: { session_id: session || 'whatsapp-clients', conversation: conversationRef(city, state.owner.conversation_id), text, idempotency_key: key },
       }));
     } catch (err) { throw Object.assign(new No(3, `the Dynasty number did not answer (${err.message})`), { notSent: err.notSent || err.status < 500 }); }
-    if (!answer.delivered) throw Object.assign(new No(3, String(answer.error)), { notSent: NOT_SENT.has(answer.metadata?.reason) });
+    const reason = answer.metadata?.reason;
+    if (!answer.delivered) throw Object.assign(new No(3, String(answer.error)), { reason, notSent: NOT_SENT.has(reason) });
   }
 
   async function question(session) {
@@ -636,6 +637,8 @@ export function openDoor(line, { gcAPIBase, city, stopFolder }) {
     get hour() { return state.hour; },
     get owner() { return state.owner; },
     get lang() { return state.lang; },
+    // A line of the tool's own into the owner's chat on the Dynasty number (handover.js).
+    publish: (text, key) => publish(text, key),
 
     // Every few seconds: what the owner wrote, and the shared list of stops.
     // Side by side: a long list of stops holds up no close.

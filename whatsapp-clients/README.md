@@ -26,9 +26,6 @@ owner's own words. The owner's assistant keeps them, and a file goes in only aft
 owner said yes to it. The session answers from them and hands over the rest; with no file
 there it greets, takes the question and hands over.
 
-**`gc whatsapp handover` is not here yet**, and the session needs it: until it is, do not
-open a number to it.
-
 `city-fragment.toml` belongs into the city's `include` list.
 
 Import it from the same commit as `whatsapp`. The steps, and what keeps the two

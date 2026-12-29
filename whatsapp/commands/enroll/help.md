@@ -21,11 +21,13 @@ file never causes a fallback to another file.
 `https://whatsapp.dynasty.computer`. Restart the whatsapp service afterwards.
 
 A city already holding a credential is refused: ask the operator to revoke it
-first.
+first. A code is good once, so the new file is made ready before the code is
+sent: when that fails, the code is still good and the old file is untouched.
 
 `--line clients`, as the first words, enrolls the clients' line (the pack
 `whatsapp-clients`) at its own gateway. It writes
 `$GC_CITY_PATH/.gc/services/whatsapp-clients/secrets/env` and no other file,
 whatever the variables above say: the gateway, the credential, `GC_CITY_NAME`
 and `GC_API_BASE_URL`; other lines of the file stay. `--gateway` may be left out
-when that file names one. The Dynasty number's gateway is refused.
+when that file names one; given but empty, it is refused. The address is saved
+as Node reads it, and the Dynasty number's gateway is refused.

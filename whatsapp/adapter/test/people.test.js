@@ -328,6 +328,64 @@ test('nothing is shown of a chat that is the office\'s, of somebody who said sto
   }
 });
 
+test('whose chat it was stands after a day too, when the gateway says nothing more of them, until it gives another word', async (t) => {
+  const learned = [(r) => r.talk('p-1234'), (r) => r.runs(2 * MINUTE)]; // by a command, or by the loop alone
+  for (const [i, code] of ['office_chat', 'stopped', 'door_closed', 'no_line', 'not_bound'].entries()) {
+    const r = await clientsLine(t);
+    r.says(ANA);
+    r.refused.set(ANA.id, code);
+    await learned[i % 2](r);
+    await r.line.pass();
+    r.clock.advance(DAY);
+    r.restart();
+    const { state, refused, unread, lines } = await r.talk('p-1234');
+    assert.deepEqual([state, refused, unread, lines.length], [code === 'office_chat' ? 'office' : 'refused', code, 1, 0], code);
+    r.refused.delete(ANA.id);
+    r.says(ANA, 'one more');
+    const now = await r.talk('p-1234');
+    assert.deepEqual([now.state, now.lines.length], ['waits', 2], code);
+    r.refused.set(ANA.id, 'lines_spent'); // which says nothing of whose chat it is
+    assert.equal((await r.talk('p-1234')).refused, 'lines_spent');
+    r.clock.advance(DAY);
+    const later = await r.talk('p-1234');
+    assert.deepEqual([later.refused, later.lines.length], ['window_closed', 2], code);
+  }
+});
+
+test('who asks writes nothing: the loop alone writes the gateway\'s word down, and after a full disk as soon as it can', async (t) => {
+  const r = await clientsLine(t);
+  r.says(ANA);
+  await r.line.pass();
+  r.refused.set(ANA.id, 'office_chat');
+  const before = r.file('people.json');
+  assert.deepEqual(await r.states(), { 'p-1234': 'office' });
+  await r.talk('p-1234');
+  await r.line.standing(ANA.id);
+  await r.ask('GET /status');
+  assert.equal(r.file('people.json'), before);
+  const disk = fullDisk(t);
+  await assert.rejects(r.line.pass(), /no space/);
+  assert.deepEqual(await r.states(), { 'p-1234': 'office' }, 'a full disk keeps nobody from an answer');
+  disk.restore();
+  await r.line.pass();
+  assert.notEqual(r.file('people.json'), before);
+  r.restart();
+  r.clock.advance(DAY);
+  assert.equal((await r.talk('p-1234')).lines.length, 0);
+});
+
+test('a chat that was given back is no longer the office\'s by an old word, also when their last line is a day old', async (t) => {
+  const r = await clientsLine(t);
+  r.says(ANA);
+  r.refused.set(ANA.id, 'office_chat');
+  await r.talk('p-1234');
+  r.clock.advance(DAY);
+  assert.equal((await r.talk('p-1234')).lines.length, 0);
+  r.line.people.owed(ANA.id);
+  const { refused, unread, lines } = await r.talk('p-1234');
+  assert.deepEqual([refused, unread, lines.length], ['window_closed', 1, 1]);
+});
+
 test('a gateway that does not say whether a send would go lets nobody wait', async (t) => {
   const r = await clientsLine(t);
   r.says(ANA);
@@ -394,6 +452,50 @@ test('90 days after a person\'s last line their file and their entry go, and nob
   assert.equal(r.talks().length, 1);
   assert.ok(!r.file('people.json').includes(ANA.id));
   assert.ok(r.file('people.json').includes(BEN.id));
+});
+
+test('whoever wrote again within the 90 days keeps their talk, also when the box was off over the last of them', async (t) => {
+  const r = await clientsLine(t);
+  r.says(ANA, 'an old one');
+  await r.line.pass();
+  r.clock.advance(90 * DAY - MINUTE);
+  r.says(ANA, 'a new one');
+  r.clock.advance(2 * MINUTE);
+  // Without the gateway's answer nobody can say that they did not.
+  r.gw.inboxFailures = 1;
+  await assert.rejects(r.line.pass());
+  assert.equal(r.talks().length, 1);
+  await r.line.pass();
+  assert.deepEqual((await r.talk('p-1234')).lines.map((l) => l.text), ['an old one', 'a new one']);
+  // Nor does it go while their newest line cannot be written down.
+  r.clock.advance(90 * DAY - MINUTE);
+  fs.appendFileSync(path.join(r.dir, 'talk', r.talks()[0]), 'no line of ours\n');
+  r.says(ANA, 'the newest');
+  r.clock.advance(2 * MINUTE);
+  await r.line.pass();
+  assert.match(r.file(`talk/${r.talks()[0]}`), /an old one/);
+});
+
+test('a talk\'s file is named by nothing but the hash of its person\'s id: no id leads out of the folder', async (t) => {
+  const r = await clientsLine(t);
+  const root = path.dirname(r.dir);
+  const others = [path.join(root, 'other.jsonl'), path.join(r.dir, 'other.jsonl')];
+  await r.line.pass();
+  for (const file of others) fs.writeFileSync(file, 'not of this folder');
+  const ids = ['../../other', '../other', '..', '.', 'a/b', '/a', 'a\0b', 'a'.repeat(5000)];
+  ids.forEach((id) => r.says({ id, number: null }));
+  await r.line.pass();
+  const tree = () => fs.readdirSync(root, { recursive: true }).sort();
+  const own = r.talks();
+  assert.equal(own.length, ids.length);
+  assert.ok(own.every((name) => /^[0-9a-f]{32}\.jsonl$/.test(name)), own.join());
+  assert.deepEqual(tree(), ['other.jsonl', 'data', 'data/other.jsonl', 'data/people.json', 'data/talk', ...own.map((name) => `data/talk/${name}`)].sort());
+  for (const [i, id] of ids.entries()) {
+    assert.equal(r.line.people.forget([id]), 1);
+    assert.equal(r.talks().length, ids.length - i - 1, 'one file for one person');
+  }
+  assert.deepEqual(tree(), ['other.jsonl', 'data', 'data/other.jsonl', 'data/people.json', 'data/talk'].sort());
+  for (const file of others) assert.equal(fs.readFileSync(file, 'utf8'), 'not of this folder');
 });
 
 test('what still lay at the gateway is forgotten too; when it does not answer, that is said', async (t) => {
