@@ -1,7 +1,7 @@
 # gc whatsapp status
 
 ```
-gc whatsapp status [--json]
+gc whatsapp status [--line clients] [--json]
 ```
 
 Shows the WhatsApp door's state without secrets, message text or full phone
@@ -18,3 +18,7 @@ fired, the lapses.
 Also shows never-silent enabled state, health age or unknown reason, open
 outages and their mail sent marks, and the owner-line count for seven days.
 Use `--json` for the same adapter status as structured JSON.
+
+`--line clients`, as the first words, asks the clients' line (the pack
+`whatsapp-clients`) in place of the Dynasty number: whether it is enrolled, and
+whether it takes messages from its gateway.

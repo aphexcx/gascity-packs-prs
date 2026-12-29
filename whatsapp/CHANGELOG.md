@@ -1,5 +1,14 @@
 # Changelog
 
+## Unreleased (gp-3th9g)
+
+- A box can carry a second line of this adapter, for a business's own number to
+  which its clients write: the new pack `whatsapp-clients`, one service with its
+  own folder, settings and gateway. This version is only the ground for it: the
+  line takes no message yet and sends none. `gc whatsapp enroll` and `gc
+  whatsapp status` take `--line clients`. A box that does not import the new
+  pack is not changed.
+
 ## Unreleased (gp-e9hdv)
 
 - When an owner sends several pictures at once, WhatsApp first sends a

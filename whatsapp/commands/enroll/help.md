@@ -2,6 +2,7 @@
 
 ```
 gc whatsapp enroll --code <enrollment code> --name "<city name>"
+gc whatsapp enroll --line clients --gateway <url> --code <enrollment code> --name "<city name>"
 ```
 
 Enrolls this city with the Dynasty WhatsApp gateway once. The operator mints
@@ -21,3 +22,10 @@ file never causes a fallback to another file.
 
 A city already holding a credential is refused: ask the operator to revoke it
 first.
+
+`--line clients`, as the first words, enrolls the clients' line (the pack
+`whatsapp-clients`) at its own gateway. It writes
+`$GC_CITY_PATH/.gc/services/whatsapp-clients/secrets/env` and no other file,
+whatever the variables above say: the gateway, the credential, `GC_CITY_NAME`
+and `GC_API_BASE_URL`. `--gateway` may be left out when that file names one. The
+Dynasty number's gateway is refused.

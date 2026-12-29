@@ -21,7 +21,7 @@
 
 import { requestJSON } from './http.js';
 
-export function createGcClient({ base, city, postTimeoutMs = 30000, readTimeoutMs = 15000, fetchImpl = fetch } = {}) {
+export function createGcClient({ base, city, account = 'dynasty', postTimeoutMs = 30000, readTimeoutMs = 15000, fetchImpl = fetch } = {}) {
   const root = `${String(base || '').replace(/\/+$/, '')}/v0/city/${encodeURIComponent(city || '')}`;
   const headers = { 'X-GC-Request': 'gc-whatsapp-adapter' };
   const get = (path, timeoutMs = readTimeoutMs) => requestJSON(`${root}${path}`, { headers, timeoutMs, fetchImpl });
@@ -35,7 +35,7 @@ export function createGcClient({ base, city, postTimeoutMs = 30000, readTimeoutM
     receipt: (id) => get(`/extmsg/inbound/receipts/${encodeURIComponent(id)}`),
     messageReceipt: (conversationId, providerMessageId, timeoutMs) => {
       const q = new URLSearchParams({
-        ...conversationRef(city, conversationId),
+        ...conversationRef(city, conversationId, account),
         provider_message_id: providerMessageId,
       });
       return get(`/extmsg/inbound/receipts?${q}`, timeoutMs);
@@ -44,7 +44,7 @@ export function createGcClient({ base, city, postTimeoutMs = 30000, readTimeoutM
       const q = new URLSearchParams({
         scope_id: scopeId,
         provider: 'whatsapp',
-        account_id: 'dynasty',
+        account_id: account,
         conversation_id: conversationId,
         kind: 'dm',
         order,
@@ -62,14 +62,15 @@ export function createGcClient({ base, city, postTimeoutMs = 30000, readTimeoutM
 }
 
 // The conversation ref every inbound envelope, keeper event and outbound
-// transcript uses: account id = the stable alias dynasty (design line 13);
+// transcript uses: account id = the stable alias dynasty (design line 13), or
+// clients for what a clients' line posts;
 // conversation id = the owner's key at the gateway (render.js
 // conversationOf), a phone number or a WhatsApp user id.
-export function conversationRef(city, conversationId) {
+export function conversationRef(city, conversationId, account = 'dynasty') {
   return {
     scope_id: city,
     provider: 'whatsapp',
-    account_id: 'dynasty',
+    account_id: account,
     conversation_id: String(conversationId),
     kind: 'dm',
   };

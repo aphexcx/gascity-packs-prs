@@ -31,12 +31,26 @@
 #                                # ~/.local/bin/voice-text (README.md)
 #   GC_CITY_PATH                 # the city root; the state lives under
 #                                # <city>/.gc/whatsapp (supervised: gc sets it)
+#
+# The service whatsapp-clients is a clients' line: the same start, with
+# src/clients.js and the settings file of its own folder.
 
 set -euo pipefail
 
 deps_only=false
 if [[ "${1:-}" == "--deps-only" ]]; then
   deps_only=true
+fi
+
+entry=src/index.js
+enroll="gc whatsapp enroll"
+gateway="https://whatsapp.dynasty.computer"
+if [[ "${GC_SERVICE_NAME:-}" == whatsapp-clients ]]; then
+  entry=src/clients.js
+  enroll="gc whatsapp enroll --line clients --gateway <this line's gateway>"
+  gateway="<this line's gateway>"
+  # What the supervisor's environment holds under these names is the Dynasty number's.
+  unset ${!WHATSAPP_@} ${!NEVER_SILENT@}
 fi
 
 adapter_dir="$(cd "$(dirname "$0")" && pwd)"
@@ -65,11 +79,11 @@ if [[ ! -f "$env_file" ]]; then
 gc-whatsapp-adapter: env file not found at $env_file
 Create it with at minimum:
 
-  WHATSAPP_GATEWAY_URL=https://whatsapp.dynasty.computer
+  WHATSAPP_GATEWAY_URL=$gateway
   GC_CITY_NAME=...
   GC_API_BASE_URL=http://127.0.0.1:8372
 
-then run: gc whatsapp enroll --code <enrollment code> --name <city name>
+then run: $enroll --code <enrollment code> --name <city name>
 (it writes WHATSAPP_GATEWAY_CREDENTIAL into this file, mode 0600).
 EOF
   exit 1
@@ -78,4 +92,4 @@ fi
 # shellcheck disable=SC1090
 set -a; source "$env_file"; set +a
 
-exec node src/index.js
+exec node "$entry"
