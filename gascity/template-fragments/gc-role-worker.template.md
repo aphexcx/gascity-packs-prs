@@ -626,13 +626,14 @@ WORK_BRANCH=$(git branch --show-current) || exit 1
   exit 1
 }
 # STILL YOURS, before each write. Set both to what you kept after your claim.
-: "${KEPT_ASSIGNEE:?}" "${KEPT_SESSION_ID:?}"
+: "${KEPT_ASSIGNEE:?}" "${KEPT_SESSION_ID?}"
 still_yours() {
   gc bd show "$CLAIMED_BEAD_ID" --json |
     jq -e --arg assignee "$KEPT_ASSIGNEE" --arg session "$KEPT_SESSION_ID" \
       '.[0] | .status == "in_progress" and .assignee == $assignee and
-       .metadata["gc.session_id"] == $session' >/dev/null || {
-    printf '%s\n' 'Stopped before the next write: not yours, or not readable. Look again by STILL YOURS.' >&2
+       (.metadata["gc.session_id"] // "") == $session' >/dev/null || {
+    printf '%s\n' 'Stopped before the next write: not yours, or not readable.' \
+      'Look again by STILL YOURS. When it is yours, go on from that write.' >&2
     exit 1
   }
 }

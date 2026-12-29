@@ -546,7 +546,7 @@ def test_a_worker_looks_whose_the_bead_is_before_each_write_others_read() -> Non
 def test_no_look_covers_more_than_one_write() -> None:
     """The bead can move during the first of two writes that follow each other at
     once, so the second takes a look of its own (gp-berde)."""
-    assert not re.search(r"(?i)\b(one|a single|the same) look\b", flat(fragment()))
+    assert not re.search(r"(?i)\b(one|a single|the same) look\b|\blooks?\b[^.]*\bcovers?\b", flat(fragment()))
     rule = still_yours_paragraph()
     assert rule.index("Run it again right before each write that others read") < rule.index(
         "Each of these writes takes a look of its own, also when one follows another at once")
@@ -565,6 +565,11 @@ def test_a_bead_that_stays_unreadable_keeps_its_claim() -> None:
     drains = [s for s in blocked_wait_paragraph().split(". ") if "drain-ack" in s]
     assert len(drains) == 1
     assert drains[0].startswith("If reassigned or already closed, stop")
+    # No other sentence of the prompt sends a bead that cannot be read to a drain.
+    assert [s for s in flat(fragment()).split(". ")
+            if "drain" in s and re.search(r"(?i)unread|\blook", s)] == [
+        "A bead that stays unreadable keeps its claim: a failed look does not show that the bead "
+        "moved, so run no close and no `gc runtime drain-ack` for it"]
 
 
 def shipped_recipe() -> str:
@@ -588,15 +593,18 @@ esac
 """
 
 
-def run_shipped_recipe(folder: Path, start: int = 9, then: str = "") -> tuple[int, list[str]]:
+def run_shipped_recipe(
+    folder: Path, start: int = 9, then: str = "", first: str | None = None, session: str = "s-1",
+) -> tuple[int, list[str]]:
     folder.mkdir()
     for name, body in (("gc", RECIPE_GC), ("git", RECIPE_GIT)):
         (folder / name).write_text(body, encoding="utf-8")
         (folder / name).chmod(0o755)
     log = folder / "log"
     env = {"PATH": f"{folder}{os.pathsep}{os.environ['PATH']}", "LOG": str(log), "FROM": str(start),
-           "FIRST": bead_json(), "THEN": then, "PROVENANCE_PACK_ALIAS": "gc", "GC_DIR": str(folder),
-           "CLAIMED_BEAD_ID": "b-1", "KEPT_ASSIGNEE": "pool/worker", "KEPT_SESSION_ID": "s-1",
+           "FIRST": first or bead_json(), "THEN": then, "PROVENANCE_PACK_ALIAS": "gc",
+           "GC_DIR": str(folder), "CLAIMED_BEAD_ID": "b-1", "KEPT_ASSIGNEE": "pool/worker",
+           "KEPT_SESSION_ID": session,
            "PR_URL": "", "REVIEW_RECORDS": "r", "EVIDENCE_DIR": "e"}
     result = subprocess.run(["sh", "-c", shipped_recipe()], env=env, cwd=folder,
                             capture_output=True, text=True, check=False)
@@ -615,6 +623,10 @@ def test_the_shipped_recipe_looks_before_each_of_its_writes(tmp_path: Path) -> N
     other in one call, and each has a look of its own right before it (gp-berde)."""
     whole = ["look", "record", "look", "update", "look", "close"]
     assert run_shipped_recipe(tmp_path / "held") == (0, whole)
+    # gc stamps the session id by best effort: a bead without one is still held.
+    unstamped = json.dumps([{"id": "b-1", "status": "in_progress", "assignee": "pool/worker"}])
+    assert run_shipped_recipe(tmp_path / "unstamped", first=unstamped, session="") == (0, whole)
+    assert run_shipped_recipe(tmp_path / "stamped-since", session="") == (1, ["look"])
     answers = {
         # Two sessions of one pool share the assignee: only the session id differs.
         "session": bead_json(session="s-2"),
