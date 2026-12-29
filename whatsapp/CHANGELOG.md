@@ -1,5 +1,17 @@
 # Changelog
 
+## Unreleased (gp-gmlvx)
+
+- On a customer's own WhatsApp number (the gateway's clients' mode, below), a
+  person who writes only a stop word ("stop", "pare", "no me escribas") is not
+  answered again until the owner allows them. The gateway hears it, also while
+  the door is shut, and refuses every send to them. It uses the words of the
+  box's own stop list and its key for a number, so that the two can be kept as
+  one (`GET` and `POST /v1/stops`; the gateway README, "Who said stop").
+
+The Dynasty number's gateway does nothing differently. Its store gets one table
+and one column that it never uses (`0008_stops.sql`). No box changes.
+
 ## Unreleased (gp-qet27)
 
 - The gateway has a second mode, for a customer's own WhatsApp number: people

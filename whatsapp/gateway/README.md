@@ -33,9 +33,11 @@ A city box never holds a Meta secret. It holds one gateway credential, minted at
 | `migrations/0003_retries.sql` | Meta's retries (gp-0g2s; re-cut in place by gp-lv49 to the design of record): the deliveries dedup key without the city; `phones.bound_stamp`; `links` (each number change, old user id to new), `unbinds` (the user ids an unbind recorded) and `marks` (each number's newest pairing with a user id); `code_attempt_wamids` (every counted wrong-code text, seeded from `unknown_senders.last_code_wamid`, gp-w376). |
 | `migrations/0005_send_attempt.sql` | Nullable opaque attempt identity on sends, for original activity attribution after a lost answer. |
 | `migrations/0007_clients.sql` | The clients' mode (gp-qet27): `door` (one row: its state and the owner's figures) and `chats` (whose chat it is), and two indexes on sends. Additive; the Dynasty number's gateway never reads the two tables. |
+| `migrations/0008_stops.sql` | Who said stop on a customer's number (gp-gmlvx): `stops`, and `marks.stop_key`. Additive; the Dynasty number's gateway never writes or reads them. |
 | `src/index.ts` | The Worker entry: env to gateway, the cron to `maintain()`. |
 | `src/gateway.ts` | The routes, the webhook plan and its one D1 transaction, enrollment, the inbox and ack, send, read, window, media, the operator routes, the cron. |
 | `src/clients.ts` | The clients' mode ("The clients' mode"): the door, whose chat it is, and the one expression that holds back a send. |
+| `src/stops.ts` | Who said stop on a customer's number ("Who said stop"): the words, and the list that is one with the box's own. |
 | `src/meta.ts` | The Cloud API wire: the signature, the payload parse, the send bodies, the Graph calls. |
 | `src/window.ts` | The 24-hour window: its arithmetic and which inbound types move it. |
 | `src/wake.ts` | `CityWake`: one hibernating Durable Object per city, holding wake-only sockets without storage, timers or alarms. |
@@ -731,6 +733,46 @@ Brazilian mobile number is the same with and without its ninth digit; every othe
 written as Meta writes it. **Somebody who has not written yet and whom Meta then shows without a number
 is not found by a mark made under their number.**
 
+### Who said stop
+
+A person whose message is only a stop word is not answered again on this number until the owner
+allows them. The rules are in `src/stops.ts`, the table is `stops`.
+
+**The words** are English, Portuguese and Spanish: with "please" or "por favor" beside them, with any
+signs and accents, or as the last line of several. They are those of the box's own stop list, which
+another program of the box keeps. They lie in `../stop-words.json` with lines that are a stop and
+lines that are none; both sides run that file (`test/stops.test.ts` here, `../tests/test_stop_words.py`
+against the other program). They count in a text, in the words under a picture, a video or a file, in a
+tapped button and in an edited message, **whatever the state of the door**: while it is shut the line
+is dropped as any other, and the stop stays.
+
+**One list with the box's own.** The box keeps a file for each number that said stop, named by a hash
+of the number. The same hash is the `key` here, so the box can hold the two lists together without
+knowing a number. Meta may leave a number out, so a person has a row for the number and one for each
+of Meta's user ids they were seen with, and all of them say the same. A change of number that Meta
+reports takes the stop along; the old number stays on the list too, for whoever has it now. Where a
+number and an id turn out to be one person, a stop that holds under one of them holds under both, also
+when the other was allowed later: that "allow" may have been meant for whoever had the number before.
+`since` then rises to its minute.
+
+| Route (the box's bearer) | What |
+|---|---|
+| `GET /v1/stops` | `{stops: [{key, ends, stopped, since, off, by}]}`, one row a person, the oldest first. `ends` is the last four digits. `since`: when they said stop. `off`: the minute of the owner's last "allow", or 0. `by`: `person` or `box`. Who was allowed stays in the list with `stopped: false`. Where Meta never showed a number, `key` is Meta's user id and `ends` its last four signs; the box's own list has no file for it, and it goes back as `to`, not as `key`. |
+| `POST /v1/stops {to, stop: true, since?}` | Puts a person on the list; `to` as for `/v1/chats`. `since` is now when left out. |
+| `POST /v1/stops {key, ends, stop: true, since?}` | The same by a file of the box's own list. |
+| `POST /v1/stops {to or key, stop: false, since}` | The owner's "allow". `since` is the minute of the owner's own line and has to be there. The gateway cannot see that line: the box proves it. |
+
+Each change answers the person's row as it stands after it. **The newest word wins**, in whatever order
+they arrive, and at the same second the stop: `stopped` is `since >= off`. So the box may say
+everything again at any time. An "allow" from before the stop changes nothing that counts; one for
+somebody who never said stop is kept (`since: 0`) but is not in the list. 400, 403 `other_box` and 404
+are as for the door.
+
+The lines of somebody on the list still reach the box while the door is open; what is refused is every
+send to them and `POST /v1/read`. Meta can deliver a new person's first message without its text
+(`unsupported`, error 131060; its page on business app numbers, "Errors", read 2026-12-28): a stop word
+in it is not heard here.
+
 ### What holds back a send
 
 One SQL expression holds the rules, in this order. It is asked before the send and again inside the
@@ -743,6 +785,7 @@ past. The answer is `{error, words}`, and `words` can be shown as they stand.
 | 403 | `not_bound` | Nobody by that name has written while the door was open. |
 | 422 | `door_closed` (with `state`) | The door is closed or held. |
 | 422 | `no_line` | Their last line is from before the present opening. |
+| 422 | `stopped` | They said stop, and the owner has not allowed them since. |
 | 422 | `office_chat` | The chat is the office's. |
 | 422 | `window_closed` | The 24 hours less two minutes after their last line are over ("The window"), or Meta's own 131047 (without `words`). |
 | 422 | `lines_spent` (with `figure`) | So many sends of ours stand after their last line. |
@@ -752,9 +795,9 @@ A text, a file and a reaction each count as one send. One that Meta refused does
 outcome is unknown does. A repeated `idempotency_key` gets its first answer whatever the rules say now.
 
 `POST /v1/read` needs `to` beside `message_id` and is held back by the rules on who may be answered
-(`not_bound`, `door_closed`, `no_line`, `office_chat`): it shows "typing" and takes the chat's unread
-mark away. A message of another person's chat is 404 `not_found`, until the box has acknowledged it:
-after that no row says whose it was.
+(`not_bound`, `door_closed`, `no_line`, `stopped`, `office_chat`): it shows "typing" and takes the chat's
+unread mark away. A message of another person's chat is 404 `not_found`, until the box has acknowledged
+it: after that no row says whose it was.
 
 `GET /v1/window` lists only the people whose last line is less than 24 hours old, each with `whose` and
 with `refused`: null, or the code a send would get now.
@@ -1081,7 +1124,9 @@ Admin calls carry `Authorization: Bearer $ADMIN_TOKEN`.
 ## Data, retention, logs
 
 - **On a clients' line** a person's row keeps the `conversation_id`, the user id and the times, and no
-  name. It and the marks in `chats` stay until the gateway goes; nothing deletes them yet.
+  name. It and the marks in `chats` stay until the gateway goes; nothing deletes them yet. Whom a stop
+  or an "allow" was about stays for good, and needs no other table: a hash of the number, its last four
+  digits, Meta's user id, the times and who said it. No name, no text, no whole number.
 - **Bodies.** A delivery's body is deleted on the city's ack, or by the daily cron 7 days after
   receipt, and its wa_id, user_id, username, conversation_id and profile name go with it. The
   body-less row keeps its timing fields and deduplication data until the existing
