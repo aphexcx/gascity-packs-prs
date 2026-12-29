@@ -230,10 +230,14 @@ def test_the_owners_skill_asks_who_hears_that_people_wait_before_it_first_opens(
 
 def test_the_words_end_with_a_line_that_no_answer_has_wherever_the_form_is_written():
     places = [*TEXTS, *(PACK / 'commands').rglob('*'), PACK / 'adapter' / 'src' / 'wake.js', PACK / 'README.md', LINE_PACK / 'README.md']
-    ends = {p: found for p in places if p.is_file() and (found := re.findall(r"gc whatsapp (?:send|handover) [^\n]*?<<(\S+)", p.read_text()))}
-    assert len(ends) == 6, ends # the skill, two commands and their pages, the wake
-    for p, found in ends.items():
-        assert all(re.match(r"\\?'END_OF_WORDS\\?'", end) for end in found), (p, found)
+    texts = {p: p.read_text().replace("\\'", "'") for p in places if p.is_file()}
+    forms = {p: text for p, text in texts.items() if re.search(r'gc whatsapp (?:send|handover) [^\n]*<<', text)}
+    assert len(forms) == 6, list(forms) # the skill, two commands and their pages, the wake
+    for p, text in forms.items():
+        begun = re.findall(r'<<(\S+?)[,.]?(?=\s)', text)
+        # The line that ends them: as it stands below the words, or as a refusal names it.
+        ended = re.findall(r"<<'\w+'\n(?:.*\n)+?([A-Z_]+)\n", text) + re.findall(r"<<'\w+', then .* then a line with (\w+)", text)
+        assert set(begun) == {"'END_OF_WORDS'"} and ended == ['END_OF_WORDS'] * (0 if p.name == 'wake.js' else len(begun)), (p, begun, ended)
 
 
 def test_the_owners_skill_first_looks_whether_a_group_is_named_and_never_drops_its_line():
@@ -241,12 +245,17 @@ def test_the_owners_skill_first_looks_whether_a_group_is_named_and_never_drops_i
     opening = ' '.join(opening.split())
     look, names = opening.index('`gc whatsapp day`'), opening.index('`gc whatsapp handover team --linked')
     assert look < names < opening.index('`gc whatsapp door open` opens at once')
-    assert 'leave it as it stands' in opening[look:names] # the same command without --line takes the line away
     assert '--group KEY`' in opening[names:] and '`--line NAME`' in opening[names:names + 400]
-    # What it is to look for are the words that the command prints.
+    # What it is to look for are the words that the command prints, and each has its own answer.
     source = (PACK / 'adapter' / 'src' / 'handover.js').read_text()
-    for words in ('The team hears of a hand-over in the group', 'No group of the team is named'):
-        assert words in source and f'"{words}' in opening, words
+    answers = {'over the linked line': 'leave it as it stands', # the same command without --line takes the line away
+               'no linked line is named with it': 'Where it has two, nobody hears: before the door opens, name it again', # wa.py sends nothing then
+               'No group of the team is named': 'ask the owner which WhatsApp group', 'NOBODY hears of a hand-over': 'do not open the door'}
+    states = re.split(r' - (?=")', opening[:opening.index('The first time after the sign-up')])[1:]
+    assert len(states) == len(answers)
+    for state, (words, answer) in zip(states, answers.items()):
+        seen, does = state.split('": ', 1)
+        assert words in source and words in seen and answer in does, state
 
 
 def test_the_answers_folder_has_one_name_in_all_three_texts():

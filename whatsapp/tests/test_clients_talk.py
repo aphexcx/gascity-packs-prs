@@ -98,6 +98,8 @@ def test_the_words_come_on_standard_input_as_they_are_and_within_the_limit(fake,
     for words in ('$HOME `id` $(id) "a" \'b\' \\n %s', 'Olá, às 9h \U0001F44D\n\n- um', 'x' * most, '\u00e9' * (most // 2), '-', 'Your code is\nEND', 'A' + '\n' * (most - 2) + 'B', 'x'):
         result = ask(gc, city, *command, stdin=words + '\n')
         assert (result.returncode, gc.requests[-1][2][field]) == (0, words), result.stderr
+    result = ask(gc, city, *command, stdin='A\0B') # the shell would drop it
+    assert (result.returncode, gc.requests[-1][2][field]) == (0, 'A B'), result.stderr
     n = len(gc.requests)
     for words, says in (('', 'no words'), ('\n\n', 'no words'), ('x' * (most + 1), 'too long'), ('\u00e9' * (most // 2 + 1), 'too long'), ('x' * 3_000_000, 'too long'),
                         # The shell takes the last newlines off what it was given: words behind them are never lost in silence.
@@ -121,6 +123,17 @@ def test_without_words_it_says_the_form_at_once_and_waits_for_no_keyboard(fake, 
     finally:
         os.close(keyboard)
         os.close(terminal)
+    assert gc.requests == []
+
+
+@pytest.mark.parametrize('command', [w[0] for w in WORDS], ids=['send', 'handover'])
+def test_words_that_could_not_be_read_to_their_end_do_not_go_out(fake, city, tmp_path, command):
+    gc = fake({})
+    (tmp_path / 'bin').mkdir()
+    (tmp_path / 'bin' / 'head').write_text('#!/bin/sh\nprintf "Total 1"\nexit 1\n')
+    (tmp_path / 'bin' / 'head').chmod(0o755)
+    result = ask(gc, city, *command, stdin='Total 100', PATH=f"{tmp_path / 'bin'}:{os.environ['PATH']}")
+    assert (result.returncode, result.stdout) == (2, '') and 'could not be read to their end' in result.stderr, result
     assert gc.requests == []
 
 

@@ -45,7 +45,8 @@ wa_line() {
 wa_words() {
   # A keyboard, or an input that is closed: neither ends by itself.
   if [ -t 0 ] || ! (: 3<&0) 2>/dev/null; then wa_usage_error "there are no words on standard input: $3"; fi
-  WA_WORDS=$(head -c "$(($1 + 2))" | LC_ALL=C tr '\000' ' '; printf x)
+  WA_WORDS=$({ head -c "$(($1 + 2))" && printf x; } | LC_ALL=C tr '\000' ' ')
+  [ "${WA_WORDS%x}" != "$WA_WORDS" ] || wa_usage_error "the words could not be read to their end: $3"
   WA_WORDS=${WA_WORDS%x}
   WA_WORDS=${WA_WORDS%"
 "}

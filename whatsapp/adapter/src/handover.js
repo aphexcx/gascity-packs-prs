@@ -482,9 +482,15 @@ export function createHandover(line, { routes, client, gc, city }) {
   // group: naming it again without its line drops the line.
   function hearing() {
     const to = whereTo();
-    if (to?.team) return `The team hears of a hand-over in the group ${to.group}${to.line ? `, over the linked line ${to.line}` : ''}`;
+    if (to?.tool) {
+      try { linkedTool(to.tool, line.noTools); } catch (err) {
+        return `NOBODY hears of a hand-over: the linked tool of ${to.team ? 'the team\'s group' : 'your owner\'s chat'} is refused (${err.message})`;
+      }
+    }
+    // A box with two linked lines sends nothing without the name, and this process does not know how many there are.
+    if (to?.team) return `The team hears of a hand-over in the group ${to.group}${to.line ? `, over the linked line ${to.line}` : '; no linked line is named with it'}`;
     if (!to) return 'No group of the team is named, and your owner\'s chat is not either (gc whatsapp door owner): NOBODY hears of a hand-over';
-    return `No group of the team is named: your owner hears of a hand-over in their own chat with you${to.gc ? ', by the last four digits alone. Nobody hears that people wait for an answer' : ''}`;
+    return `No group of the team is named: your owner hears of a hand-over in their own chat with you${to.gc ? ', by the last four signs of a number or name alone. Nobody hears that people wait for an answer' : ''}`;
   }
 
   async function printDay() {

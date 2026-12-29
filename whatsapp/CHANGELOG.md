@@ -6,7 +6,8 @@
   on standard input alone (`-`). A file's name is refused, and so is more than the limit:
   nothing is cut off in silence.
 - The owner's commands and the set-up of that line refuse the session `clients`.
-- `gc whatsapp day` says in which group the team hears of a hand-over, and over which line.
+- `gc whatsapp day` says in which group the team hears of a hand-over and over which line, and
+  when nobody does.
 - The linked road's tool is judged where it is named and before each run: after all links it
   is a file outside the sessions' folders, the line's own data, `.wa-media` and the
   temporary folders.

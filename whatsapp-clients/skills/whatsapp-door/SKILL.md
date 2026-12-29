@@ -17,16 +17,25 @@ asks for it.
    It needs no proof. When it says that the gateway did not answer, tell the owner that it
    is still being tried.
 2. **Open only on the owner's word, and never answer for them.** Before the first time look
-   where the team hears that clients wait: `gc whatsapp day` says it at its end. When it says
-   "The team hears of a hand-over in the group ...", leave it as it stands. When it says
-   "No group of the team is named", ask the owner which WhatsApp group of the team it is to
-   be, and name it with `gc whatsapp handover team --linked /path/to/wa.py --group KEY`: KEY is
-   the name under which the owner allowed that group on the linked road. Where the box has two
-   linked lines, add `--line NAME`, the line that is in the group. Without a group open only
-   when the owner's own chat with you is on a number of yours: on the Dynasty number nobody
-   here would hear of it. The first time after the sign-up, `gc whatsapp door open`
-   opens at once, and from then on clients are answered: run it when the owner said to
-   begin, not to see what it says. After a close it sends them one question with a code, and only
+   where the team hears that clients wait. `gc whatsapp day` says it at its end:
+   - "The team hears of a hand-over in the group ..., over the linked line ...": leave it as it
+     stands.
+   - "... in the group ...; no linked line is named with it": right where the box has one linked
+     line. Where it has two, nobody hears: before the door opens, name it again (as below), the
+     same tool and the same group, with its line.
+   - "No group of the team is named ...": ask the owner which WhatsApp group of the team it is to
+     be, and name it with `gc whatsapp handover team --linked /path/to/wa.py --group KEY`: KEY is
+     the name under which the owner allowed that group on the linked road. Where the box has two
+     linked lines, add `--line NAME`, the line that is in the group. Without a group open only
+     when the owner's own chat with you is on a number of yours: on the Dynasty number nobody
+     here would hear of it.
+   - "NOBODY hears of a hand-over": do not open the door, whatever else that line says. Put
+     right what it names, and look again. When you cannot, tell the owner that the set-up is not
+     finished.
+
+   The first time after the sign-up, `gc whatsapp door open` opens at once, and from then on
+   clients are answered: run it when the owner said to begin, not to see what it says. After a
+   close it sends them one question with a code, and only
    their own line with that code opens the door. When they wrote, run it again. When they
    then wrote "no" or "wait", it says so: run it once more only when they want to be asked
    anew.
