@@ -286,11 +286,34 @@ describe("a line of ours that Meta reports as if typed in the app", () => {
     const { g, box, who } = await talking();
     onTheWay(g, async () => {
       await officeTypes(g, who);
-      g.clock.now += 1;
+      g.clock.now += 6;
       await db.prepare(`INSERT INTO sends (city_id, idempotency_key, wamid, state, type, created_at, conversation_id)
         VALUES (?1, 'later', NULL, 'claimed', 'text', ?2, ?3)`).bind(box.id, g.clock.now, who.user).run();
     });
     expect(await answered(g, box, who)).toBe("sent");
+    expect(await answered(g, box, who)).toBe("office_chat");
+  });
+
+  it("is not the office's when the clock of the report's Worker is a second behind the send's", async () => {
+    const { g, box, who } = await talking();
+    let during: unknown;
+    g.graph.hooks.onSend = async (wamid) => {
+      g.graph.hooks.onSend = null;
+      g.clock.now -= 1;
+      await officeTypes(g, who, { wamid });
+      g.clock.now += 1;
+      during = await answered(g, box, who);
+    };
+    expect([await answered(g, box, who), during, await marks("office")]).toEqual(["sent", "sent", 0]);
+  });
+
+  it("a quote Meta refuses is not sent again plain when the office typed meanwhile: nothing of ours was sent, so the line is theirs", async () => {
+    const { g, box, who } = await talking();
+    const { wamid } = await g.sayAs(who, "and tomorrow?");
+    onTheWay(g, () => officeTypes(g, who));
+    g.graph.failNext({ status: 400, body: { error: { code: 100 } } });
+    expect((await g.send(box, { ...text(who.user), context: { message_id: wamid } })).body.error).toBe("meta_error");
+    expect(g.graph.sends()).toHaveLength(1);
     expect(await answered(g, box, who)).toBe("office_chat");
   });
 
@@ -556,6 +579,20 @@ describe("one person, whichever id a mark was made under", () => {
     g.clock.now += 9 * DAY;
     await g.gateway.maintain();
     expect((await db.prepare("SELECT * FROM marks").all()).results).toEqual([]);
+  });
+
+  it("a Brazilian mobile number is one person in either spelling, before Meta names them too", async () => {
+    const { g, box } = await newLine();
+    const [long, short] = ["5531987654321", "553187654321"];
+    await chat(g, box, { to: short, whose: "office" });
+    await chat(g, box, { to: long, whose: "office", keep: true });
+    expect(await list(g, box)).toEqual([{ to: long, ends: "4321", kept: true, since: T0 }]);
+    const who = { wa: short, user: bsuid() };
+    await officeTypes(g, who);
+    expect(await list(g, box)).toEqual([{ to: who.user, ends: "4321", kept: true, since: T0 }]);
+    g.clock.now += 1;
+    expect((await chat(g, box, { to: long, whose: "assistant" })).body).toEqual({ whose: "assistant", since: T0 + 1 });
+    expect([await list(g, box), await marks("kept")]).toEqual([[], 0]);
   });
 
   it("a keep made under the number holds when the person changes the number", async () => {

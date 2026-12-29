@@ -16,11 +16,13 @@ import { type AppNotice, arr, epochSeconds, isObj, str } from "./meta.js";
 const DAY = 86_400;
 /** How long a send counts as under way: gateway.ts's SEND_CLAIM_STALE_SECONDS (a test holds the two equal). */
 const UNDER_WAY_SECONDS = 60;
+/** The send and the report of a line run in two Workers, whose clocks need not agree to the second. */
+const CLOCKS_APART = 5;
 
 /** The row `c` of chats says whose the chat of `row` is, at `now`: a client's own hour does not, nor a line that may yet be ours. */
 export const counts = (row: string, now: string) =>
   `(c.whose <> 'client' AND (c.wamid = '' OR NOT EXISTS (SELECT 1 FROM sends s
-     WHERE s.conversation_id = ${row}.conversation_id AND s.state = 'claimed' AND s.created_at > ${now} - ${UNDER_WAY_SECONDS} AND s.created_at <= c.heard)))`;
+     WHERE s.conversation_id = ${row}.conversation_id AND s.state = 'claimed' AND s.created_at > ${now} - ${UNDER_WAY_SECONDS} AND s.created_at <= c.heard + ${CLOCKS_APART})))`;
 
 /** A line somebody typed: Meta's id of it, and when we heard of it. */
 export interface TypedLine {
@@ -31,34 +33,14 @@ export interface TypedLine {
 /** What clients.ts knows of a chat. The strings are SQL; `row` has a conversation_id and a user_id. */
 interface Chats {
   markChat(id: string, to: "office" | "client", since: number, line?: TypedLine): D1PreparedStatement;
+  bringMarks(id: string): D1PreparedStatement[];
   markOf(row: string): string;
-  chatId(id: string): string;
   person(id: string): string;
   whose(row: string, now: string): string;
   kept(row: string): string;
 }
 
-export function officeLines(db: D1Database, { markChat, markOf, chatId, person, whose, kept }: Chats) {
-  /**
-   * What is noted under `alias` is the person's whom Meta names `user`, from the moment Meta says so:
-   * a number paired with a user id, or a user id and the one that replaced it. It moves to the id
-   * their chat goes by, so that no later change of number loses it. Without that word of Meta's (a
-   * row in marks or links) nothing moves.
-   */
-  function sameChat(alias: string, user: string): D1PreparedStatement[] {
-    const same = `(EXISTS (SELECT 1 FROM marks k WHERE k.number = ?1 AND k.user_id = ?2) OR EXISTS (SELECT 1 FROM links l WHERE l.old_id = ?1 AND l.new_id = ?2))
-      AND ${chatId("?2")} <> ?1`;
-    return [
-      db
-        .prepare(
-          `INSERT INTO chats (id, whose, since, wamid, heard) SELECT ${chatId("?2")}, c.whose, c.since, c.wamid, c.heard FROM chats c WHERE c.id = ?1 AND ${same}
-           ON CONFLICT (id, whose, wamid) DO UPDATE SET since = MAX(chats.since, excluded.since)`,
-        )
-        .bind(alias, user),
-      db.prepare(`DELETE FROM chats WHERE id = ?1 AND ${same}`).bind(alias, user),
-    ];
-  }
-
+export function officeLines(db: D1Database, { markChat, bringMarks, markOf, person, whose, kept }: Chats) {
   /** A keep from before the owner's give back is over: no later clearing of old marks may bring it back to life. */
   const endedKeeps = () =>
     db.prepare(
@@ -83,7 +65,7 @@ export function officeLines(db: D1Database, { markChat, markOf, chatId, person, 
                  ON CONFLICT (number) DO UPDATE SET user_id = excluded.user_id, stamp = excluded.stamp WHERE excluded.stamp >= marks.stamp`,
               )
               .bind(number, user, stamp ?? 0),
-            ...sameChat(number, user),
+            ...bringMarks(user),
           ]
         : []),
       // At Meta's hour of the line, never ahead of now: a word of the owner's after it holds.
@@ -92,7 +74,6 @@ export function officeLines(db: D1Database, { markChat, markOf, chatId, person, 
   }
 
   return {
-    sameChat,
     endedKeeps,
     /** What Meta sends only for a number that lives in the app too. */
     appFields: ["smb_message_echoes", "smb_app_state_sync", "history"] as const,
@@ -139,6 +120,9 @@ export function officeLines(db: D1Database, { markChat, markOf, chatId, person, 
 
     /** Goes with the record of a send's id: a line Meta reported under it was ours. */
     notTheOffices: (wamid: string) => db.prepare("DELETE FROM chats WHERE wamid = ?1 AND wamid <> ''").bind(wamid),
+
+    /** Meta refused a send that is not over yet: nothing of ours went out, so what was reported to this person until now was typed. */
+    nothingSent: (conversation: string) => db.prepare("UPDATE chats SET heard = 0 WHERE id = ?1 AND wamid <> ''").bind(conversation),
 
     /** Behind the daily cleaning of `marks`: the number of somebody the office or the owner has a mark on stays, so that the owner can name them by it. */
     andNotMarked: " AND NOT EXISTS (SELECT 1 FROM chats c WHERE c.id = marks.user_id AND c.whose IN ('office', 'kept'))",
