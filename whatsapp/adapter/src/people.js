@@ -14,9 +14,9 @@
 // Every line of a talk has a number n. A person's entry says how far each side
 // is: `in` is their last line that wants an answer, `seen` how far a read has
 // shown, `done` how far it is answered. Whoever has a line behind `seen` waits.
-// `word` is what the gateway last said of a send to them.
 // `names` are those under which the last read showed this person: a name is the end
 // of a number, and a number can pass to somebody else.
+// `word` is what the gateway last said of a send to them.
 // Times are Unix seconds, as at the gateway.
 
 import crypto from 'node:crypto';
