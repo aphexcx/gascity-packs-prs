@@ -14,23 +14,23 @@ line. Take the rows in order. A row that does not pass stops the ones after it.
 | # | Check | It passes when | Who |
 |---|---|---|---|
 | 1 | The assistant's AI account does not train on what it reads. Meta forbids using a business's WhatsApp data to train AI models. | The account's own status command shows a business plan, or the account runs by key. A personal plan passes only when its training switch is off and you saw that on the owner's screen. Write down the day and who saw it. | The desk; the owner shows the switch |
-| 2 | The number lives in the WhatsApp Business app. | The app is version 2.24.17 or newer, on a phone in everyday use. A number in the ordinary WhatsApp moves to the Business app first. | The owner looks, the desk asks |
+| 2 | The number lives in the WhatsApp Business app. | The app is version 2.24.17 or newer, and the number has been in everyday use in it for some weeks. A number in the ordinary WhatsApp moves to the Business app first, and the sitting waits some weeks: Meta can refuse a number little used there, and names no figure. | The owner looks, the desk asks |
 | 3 | No business broadcasts. | The owner has never used them on this number. If they have, stop and tell the build desk: Meta refuses the number and names no way round. Ordinary broadcast lists do not stop the sitting, but they end with it, so say so now. | The owner looks, the desk asks |
 | 4 | Automatic messages are off. | The greeting message and the away message are both off. Meta may report them to us as lines typed by the team; then every new chat would count as the team's, and the assistant would answer nobody. | The owner switches, the desk sees it |
 | 5 | Meta's own AI and automatic lists are off. | Meta Business Agent, Response settings: disconnected. Business Tools, Lists: Auto lists off. Meta refuses the number with either one on. | The owner switches, the desk sees it |
 | 6 | No other product holds the number. | Settings, Account, Business Platform (on some phones "Business apps and services") shows no connected product. If it shows one, the owner decides whether to disconnect it. Meta can need from minutes to more than a day to let the number go. | The owner |
 | 7 | No WhatsApp program for Windows. | Each person who answers on a computer uses WhatsApp in the browser. Count the computers: four at most can be linked. | The owner asks the team, the desk writes it down |
-| 8 | The login and the card are there. | The owner has full control of the business's account at Meta, and the Facebook login was not made that day. The card is Visa or Mastercard; Meta takes no American Express and no PayPal. | The owner |
+| 8 | The login and the card are there. | The owner has full control of the business's account at Meta, or has none yet and creates it in step 3 of the sheet. The Facebook login was not made that day. The card is Visa or Mastercard; Meta takes no American Express and no PayPal, and may ask for the business's tax number. | The owner |
 
-## Ours, without the owner
+## Ours, before the sitting
 
 | # | Check | It passes when | Who |
 |---|---|---|---|
 | 9 | The answers are ready. | The owner approved a folder of answers: hours, address, what is offered. What is not in it goes to the team. | The owner's assistant, with the owner |
-| 10 | The team hears of a chat that waits. | The team's WhatsApp group has the assistant's own number in it. Without such a group, the assistant tells the owner in their own chat. | The desk asks, the assistant sets it up |
-| 11 | A number that the assistant already answers through a linked browser brings its lists along. | Who said stop, whose chat is whose, and the owner's figures are copied to the new line. Meta unlinks that browser at the sign-up. Do not link it to this number again. | The build desk |
-| 12 | The line's gateway stands. | It answers Meta's check of its address. | The build desk, by the installed command |
-| 13 | The sign-up link is made, last. | It works once. The command makes none without the mark of row 1. | The build desk makes it; the desk sends it with the sheet |
+| 10 | Where the team hears of a chat that waits. | You wrote down which of the two it is: the team's WhatsApp group, with the assistant's own number in it, or the owner's own chat with the assistant. | The desk asks, the assistant sets it up |
+| 11 | The line's gateway stands. | It answers Meta's check of its address. | The build desk, by the installed command |
+| 12 | Only for a number that the assistant already answers through a linked browser: its lists come along. | Who said stop, whose chat is whose, and the owner's figures are copied to the new line. You told the owner two things. Their earlier yes carries over, so the assistant answers from the minute of the sign-up, and step 9 of the sheet is not for them. And Meta unlinks that browser at the sign-up; nobody links it to this number again. | The build desk copies, the desk tells the owner |
+| 13 | The sign-up link is made, last. | It is good for one sign-up. A try that Meta refuses does not use it up; a newer link ends it. The command makes none when the mark of row 1 is missing or older than a month. | The build desk makes it; the desk sends it with the sheet |
 
 ## On the day
 
@@ -39,8 +39,11 @@ line. Take the rows in order. A row that does not pass stops the ones after it.
   team's computers drop when the number connects. One of Meta's pages says that
   nothing goes out before a card is there.
 - Where Meta's window shows a code to copy in place of the square code: a
-  message arrives on the phone, the owner taps **Connect** in it, then
-  **Connect to the Business Platform**, and pastes the code on the computer.
+  message from the official Facebook Business Account arrives on the phone. The
+  owner taps **Connect** in it, then **Connect to the Business Platform**, then
+  **Confirm**, chooses not to share the old chats, and pastes the code.
+- On the last screen of Meta's window the owner presses **Finish**. Closed before
+  that, nothing is connected, and the owner presses the button on our page again.
 - When Meta's window refuses, write down its number and its sentence, stop, and
   send both to the build desk.
 - With the yes the assistant asks three things: which clients stay with the team
@@ -48,8 +51,8 @@ line. Take the rows in order. A row that does not pass stops the ones after it.
   the team's returns to the assistant after some quiet days. That last one is
   off until the owner wants it.
 - Never take a password, a code of WhatsApp's or a card number, by message or
-  in a picture. Meta's key goes from its window straight to the line's gateway,
-  and nobody at a desk sees it.
+  in a picture. What Meta's window gives at the end goes straight to the line's
+  gateway, which trades it for the line's key. Nobody at a desk sees either.
 
 ## After the day
 
@@ -58,7 +61,9 @@ line. Take the rows in order. A row that does not pass stops the ones after it.
   check once a month.
 - On a new phone, or after a fresh install, Meta cuts the assistant off and
   shows a box that is already ticked. The owner leaves it ticked, and the
-  assistant is back within minutes.
+  assistant is back within minutes. The team's computers are linked again by hand.
+- The line's key has no copy. When the build desk says that it is lost, the owner
+  does the sitting again, with a new link.
 - To stop: the owner writes **close the door** to the assistant. It needs no
   proof and no desk.
 
@@ -66,6 +71,8 @@ line. Take the rows in order. A row that does not pass stops the ones after it.
 
 Promise the owner none of these:
 
+- Whether Meta accepts a number from the owner's country. It refuses some
+  regions and publishes no list.
 - Whether Meta takes a card from the owner's country, in which currency it
   bills, and what tax comes on top.
 - Whether the free answers go out before a card is there. Two of Meta's pages
