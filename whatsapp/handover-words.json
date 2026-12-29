@@ -11,7 +11,7 @@
       "waited_many": "{n} people have waited more than 15 minutes for an answer."
     },
     "day": {
-      "title": "The business's WhatsApp, the last 24 hours",
+      "title": "The business's WhatsApp since {since}",
       "people": "People who wrote: {wrote}. Answered by me: {answered}.",
       "office": "Waiting for your team, the numbers ending in: {list}",
       "stops": "Asked us to stop, the numbers ending in: {list}",
@@ -20,9 +20,10 @@
       "held": "The assistant is stopped on this number and answers nobody. Messages that came in meanwhile: {n}. They are all on the phone.",
       "closed": "The door is closed, so I answer nobody. Messages that came in meanwhile: {n}. They are all on the phone.",
       "questions": "Questions I had no answer for:",
+      "more": "And {n} more.",
       "questions_count": "Questions I had no answer for: {n}. Ask me for them.",
       "training": "On {date} we checked that the AI account does not train on your clients' messages. Is it still the same account?",
-      "empty": "Nobody wrote to the business's WhatsApp in the last 24 hours."
+      "empty": "Nobody has written to the business's WhatsApp since {since}."
     }
   },
   "pt": {
@@ -37,7 +38,7 @@
       "waited_many": "{n} pessoas estão esperando uma resposta há mais de 15 minutos."
     },
     "day": {
-      "title": "WhatsApp da empresa, últimas 24 horas",
+      "title": "WhatsApp da empresa desde {since}",
       "people": "Pessoas que escreveram: {wrote}. Respondidas por mim: {answered}.",
       "office": "Esperando a equipe, números com final: {list}",
       "stops": "Pediram para parar, números com final: {list}",
@@ -46,9 +47,10 @@
       "held": "O assistente está parado neste número e não responde a ninguém. Mensagens que chegaram enquanto isso: {n}. Todas estão no celular.",
       "closed": "A porta está fechada, então não respondo a ninguém. Mensagens que chegaram enquanto isso: {n}. Todas estão no celular.",
       "questions": "Perguntas para as quais eu não tinha resposta:",
+      "more": "E mais {n}.",
       "questions_count": "Perguntas para as quais eu não tinha resposta: {n}. Peça que eu mostro.",
       "training": "Em {date} conferimos que a conta de IA não treina com as mensagens dos seus clientes. Ainda é a mesma conta?",
-      "empty": "Ninguém escreveu para o WhatsApp da empresa nas últimas 24 horas."
+      "empty": "Ninguém escreveu para o WhatsApp da empresa desde {since}."
     }
   },
   "es": {
@@ -63,7 +65,7 @@
       "waited_many": "{n} personas llevan más de 15 minutos esperando una respuesta."
     },
     "day": {
-      "title": "WhatsApp del negocio, últimas 24 horas",
+      "title": "WhatsApp del negocio desde {since}",
       "people": "Personas que escribieron: {wrote}. Respondidas por mí: {answered}.",
       "office": "Esperando al equipo, números que terminan en: {list}",
       "stops": "Pidieron que paremos, números que terminan en: {list}",
@@ -72,9 +74,10 @@
       "held": "El asistente está detenido en este número y no responde a nadie. Mensajes que llegaron mientras tanto: {n}. Todos están en el teléfono.",
       "closed": "La puerta está cerrada, así que no respondo a nadie. Mensajes que llegaron mientras tanto: {n}. Todos están en el teléfono.",
       "questions": "Preguntas para las que no tenía respuesta:",
+      "more": "Y {n} más.",
       "questions_count": "Preguntas para las que no tenía respuesta: {n}. Pídeme que te las muestre.",
       "training": "El {date} comprobamos que la cuenta de IA no entrena con los mensajes de tus clientes. ¿Sigue siendo la misma cuenta?",
-      "empty": "Nadie escribió al WhatsApp del negocio en las últimas 24 horas."
+      "empty": "Nadie ha escrito al WhatsApp del negocio desde {since}."
     }
   }
 }

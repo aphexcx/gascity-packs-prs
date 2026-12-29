@@ -732,9 +732,11 @@ model's turn.
 - **The door is looked at every five minutes.** When it is held, or Meta's mark turns
   yellow or red, or that is over, the owner's assistant (`mayor`) gets one wake with the
   gateway's own sentence, in the conversation `line-news` of the account `clients`, which
-  the process binds to that session first.
+  the process binds to that session first. It is told when gc's receipt says that it is in
+  the session; one that gc held goes again under the same id.
 - **The line of the day** goes to the owner at their hour (`gc whatsapp door set hour`, in
-  the zone of `gc whatsapp day tz`): counted by the tool, never remembered. One that did
+  the zone of `gc whatsapp day tz`): counted by the tool, never remembered, from the
+  last count to this one, so that nothing is in two of them or in none. One that did
   not go out is tried again for twelve hours. Another hour or zone counts from its next
   turn, and two lines are never closer than eleven hours.
 - `data/handover.json` holds the settings and the chats handed over in the last seven

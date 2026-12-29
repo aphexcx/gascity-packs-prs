@@ -32,7 +32,11 @@ sys.exit(int(code))
 `;
 
 export async function handoverLine(t) {
-  const r = await doorLine(t);
+  // A hand-over tells the team behind the command's back: a test that is over waits for
+  // that before its folder goes.
+  let r;
+  const after = (clean) => t.after(async () => { await r?.line.handover.turn(); await clean(); });
+  r = await doorLine({ mock: t.mock, after });
   const sec = () => Math.floor(r.clock.now() / 1000);
   const door = {
     state: 'open', opened_at: sec() - 5 * 86400, changed_at: sec() - 5 * 86400, why: 'owner', words: null, dropped: 0, answers_last_day: 0,

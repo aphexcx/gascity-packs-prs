@@ -37,8 +37,9 @@ import path from 'node:path';
 
 import { countDay, dayText, monthOf, slotOf } from './day.js';
 import { stop, withoutLinks } from './door.js';
+import { verdictOf } from './inbound.js';
 import { run } from './owner.js';
-import { loadJSON, saveJSON } from './people.js';
+import { changes, loadJSON, saveJSON } from './people.js';
 import { wakeSession } from './wake.js';
 import { assertZone, parseHours, spanIntervals } from './zoned.js';
 
@@ -74,8 +75,10 @@ const OWED = new Set(['window_closed', 'lines_spent', 'day_spent']);
 const iso = (at) => `${new Date(at * 1000).toISOString().slice(0, 16)}Z`;
 const count = (n, one, many) => (n === 1 ? one : many.replace('{n}', n));
 
-// One line without a link, and without the signs that the linked road's tool refuses.
-const oneLine = (text) => withoutLinks(text).text.replace(/[@*~`_]/g, ' ').replace(/[\s\p{C}]+/gu, ' ').trim();
+// One line without a link and without a phone number (seven digits or more, with gaps
+// or not), and without the signs that the linked road's tool refuses.
+const PHONE = /\+?\(?\p{Nd}(?:[^\p{L}\p{N}]*\p{Nd}){6,}/gu;
+const oneLine = (text) => withoutLinks(text).text.replace(PHONE, '[a number, not shown]').replace(/[@*~`_]/g, ' ').replace(/[\s\p{C}]+/gu, ' ').trim();
 
 // line: clients.js createLine's, with its door (owner.js). client: what createDoor
 // gave (door.js). gc: this line's own client.
@@ -89,8 +92,10 @@ export function createHandover(line, { routes, client, gc, city }) {
     // {id, at, lang, matter, question, said, since: the mark's second, over, told, unsure}
     chats: [],
     notice: { tried: 0, why: null, letter: null }, waited: { tried: 0, last: 0 },
-    door: { why: null, mark: 'GREEN', looked: 0, untold: false },
-    day: { hour: null, tz: null, slot: 0, tried: 0, went: 0, why: null, letter: null, month: null },
+    // wake: the news on its way to the owner's assistant, {at, why, mark, untold, text, receipt}
+    door: { why: null, mark: 'GREEN', looked: 0, untold: false, wake: null },
+    // last: how far everything was counted for the last one (day.js)
+    day: { hour: null, tz: null, slot: 0, tried: 0, went: 0, why: null, letter: null, month: null, last: null },
     ...loadJSON(file, {}),
   };
   const save = () => saveJSON(file, state);
@@ -108,11 +113,20 @@ export function createHandover(line, { routes, client, gc, city }) {
 
   const drop = (c) => { state.chats = state.chats.filter((x) => x !== c); save(); };
 
+  // Whether something of theirs, a line, a new wording or a deletion, was shown by no read.
+  function unseen(id) {
+    const p = people.all().find((x) => x.id === id);
+    return p.unread > 0 || people.talk(id).some((l) => l.n > p.seen && changes(l));
+  }
+
   // From wherever it stands to its end. An error with `why` in STAYS, or one that
   // says that nobody answered, leaves the chat where it was.
   async function finish(c) {
     let unsaid = null;
     if (!c.said) {
+      // Asked by itself: a fixed line that may not go, for whatever reason, asks for no read.
+      await twice(() => line.take()).catch(() => { throw stop(3, 'ERR the gateway did not answer, so nobody can say whether they wrote once more: run it again in a minute (nothing handed over)'); });
+      if (unseen(c.id)) throw stop(4, `ERR they wrote something that no read has shown you: run gc whatsapp read --chat ${people.nameOf(c.id)} first (nothing handed over)`, 'unread');
       try { await client.say(people.nameOf(c.id), WORDS[c.lang].client.handover, { read: false }); } catch (err) {
         if (!err.exit || err.exit === 3 || STAYS.has(err.why)) throw err;
         unsaid = err.exit === 5 ? 'Nobody can say whether the fixed line reached them' : err.why === 'twice' ? 'They read the fixed line a few minutes ago already'
@@ -123,7 +137,8 @@ export function createHandover(line, { routes, client, gc, city }) {
     }
     c.since = (await twice(() => gateway.chats({ to: c.id, whose: 'office' }))).since;
     save();
-    people.settled(c.id);
+    // A line that came meanwhile stays unread: the office sees it on the phone.
+    if (!unseen(c.id)) people.settled(c.id);
     return unsaid;
   }
 
@@ -310,6 +325,16 @@ export function createHandover(line, { routes, client, gc, city }) {
 
   // --- the door, and the owner's assistant --------------------------------------------------
 
+  // How that wake ended: 'there', in the session; 'pending'; or 'gone', when gc put
+  // nothing there or has forgotten it. (Concluded as pending: it is in the session, and
+  // only its turn was not seen.)
+  async function endOf({ receipt }) {
+    if (!receipt) return 'gone';
+    const { state: at, delivery } = await gc.receipt(receipt);
+    if (at === 'pending') return at;
+    return at === 'concluded' && ['delivered', 'pending'].includes(verdictOf(delivery).verdict) ? 'there' : 'gone';
+  }
+
   async function look() {
     if (within(state.door.looked, PACE)) return;
     state.door.looked = now();
@@ -322,6 +347,17 @@ export function createHandover(line, { routes, client, gc, city }) {
     const late = (at) => at <= now() - UNTOLD;
     const old = untold().filter((c) => late(c.since)).length;
     const stuck = state.chats.filter((c) => !c.since && late(c.at)).length;
+    const next = { why, mark, untold: old + stuck > 0 };
+    // What went last is known when it is in the session. Until then the next news wait
+    // for it, an hour at most.
+    const { wake } = was;
+    const same = wake && Object.keys(next).every((k) => wake[k] === next[k]);
+    const end = wake && await endOf(wake);
+    if (end === 'pending' && (same || within(wake.at, HOUR))) {
+      if (fault) throw fault;
+      return;
+    }
+    if (wake && end !== 'gone') Object.assign(was, { why: wake.why, mark: wake.mark, untold: wake.untold, wake: null });
     const news = [];
     if (why && why !== was.why) news.push(`The door of the business's own number is held, and nobody is answered there. ${door.words ?? why}`);
     if (!why && was.why) news.push(door.words ?? `The door of the business's own number is not held any more. It is ${door.state}.`);
@@ -331,21 +367,27 @@ export function createHandover(line, { routes, client, gc, city }) {
     } else if (old && !was.untold) {
       news.push(`${count(old, '1 chat was', '{n} chats were')} handed over to the office more than 30 minutes ago, and nobody could be told: ${whereTo() ? state.notice.why ?? 'the notice did not go out' : 'this box knows neither the team\'s group nor your owner\'s chat (gc whatsapp handover team, gc whatsapp door owner)'}. gc whatsapp day says which.`);
     }
-    if (news.length) await wakeSession({ gc, city, agent: OWNERS_SESSION, name: NEWS, at: now(), text: `${news.join(' ')} ${TAIL}` });
-    // Only what was told is known: a wake that gc did not take goes again.
-    Object.assign(was, { why, mark, untold: old + stuck > 0 });
+    if (news.length) {
+      // The same news go again as they were, under the same id.
+      was.wake = same && end === 'gone' ? wake : { at: now(), ...next, text: `${news.join(' ')} ${TAIL}`, receipt: null };
+      save();
+      const { verdict, receipt } = await wakeSession({ gc, city, agent: OWNERS_SESSION, name: NEWS, at: was.wake.at, text: was.wake.text });
+      log(`handover: told ${OWNERS_SESSION} how things stand (${verdict})`);
+      was.wake.receipt = receipt ?? null;
+      if (verdict === 'delivered' || !receipt) Object.assign(was, next, { wake: null });
+    } else Object.assign(was, next, { wake: null });
     save();
-    if (news.length) log(`handover: told ${OWNERS_SESSION} how things stand`);
     if (fault) throw fault;
   }
 
   // --- the line of the day ---------------------------------------------------------------------
 
   async function today(until, to) {
+    await twice(() => line.take()); // what lies at the gateway is of this day
     await refresh();
     const [door, { stops }] = await Promise.all([twice(() => gateway.door()), twice(() => gateway.stops())]);
     const handed = state.chats.filter((c) => c.since).map((c) => ({ ...c, name: signsOf(c.id, to), waits: !c.over }));
-    return countDay({ people, fixed: FIXED, door, stops, handed, to: until, tz: zone() });
+    return countDay({ people, fixed: FIXED, door, stops, handed, last: state.day.last, until, tz: zone() });
   }
   const trainingOf = ({ door }) => (state.day.month === monthOf(now(), zone()) ? null : door.no_training ?? null);
 
@@ -376,14 +418,14 @@ export function createHandover(line, { routes, client, gc, city }) {
     try {
       if (!to) throw new Error('nobody has said where your owner\'s own chat is: gc whatsapp door owner');
       if (day.letter?.slot !== slot || day.letter.gc !== Boolean(to.gc)) {
-        const counted = await today(slot, to);
+        const counted = await today(now(), to);
         const training = trainingOf(counted);
         const text = dayText(counted, words().day, { matters: !to.gc, training, empty: state.empty });
-        day.letter = { slot, gc: Boolean(to.gc), key: `day-${now()}`, text, month: training ? monthOf(now(), zone()) : null };
+        day.letter = { slot, gc: Boolean(to.gc), key: `day-${now()}`, text, month: training ? monthOf(now(), zone()) : null, next: counted.next };
       }
-      const { text, month } = day.letter;
+      const { text, month, next: last = day.last } = day.letter;
       if (text) await post(to, day.letter).catch((err) => { if (!err.gone) throw err; });
-      Object.assign(day, { slot, why: null, letter: null, ...(text ? { went: now() } : {}), ...(text && month ? { month } : {}) });
+      Object.assign(day, { slot, last, why: null, letter: null, ...(text ? { went: now() } : {}), ...(text && month ? { month } : {}) });
       log(`day: ${text ? 'the line of the day went out' : 'nothing happened, and nothing goes out'}`);
     } catch (err) {
       if (!err.again) day.letter = null;
@@ -440,11 +482,16 @@ export function createHandover(line, { routes, client, gc, city }) {
   function prune() {
     const here = new Set(people.all().map((p) => p.id));
     const kept = state.chats.filter((c) => here.has(c.id) && c.at > now() - KEPT);
-    if (kept.length === state.chats.length) return;
-    state.chats = kept;
-    // Their digits, and what they wanted, may stand in one that has not gone out yet.
-    state.notice.letter = null;
-    state.day.letter = null;
+    const counted = [state.day.last?.n, state.day.letter?.next?.n].filter(Boolean);
+    const over = kept.length < state.chats.length;
+    if (!over && !counted.some((n) => Object.keys(n).some((id) => !here.has(id)))) return;
+    for (const n of counted) for (const id of Object.keys(n)) if (!here.has(id)) delete n[id];
+    if (over) {
+      state.chats = kept;
+      // Their digits, and what they wanted, may stand in one that has not gone out yet.
+      state.notice.letter = null;
+      state.day.letter = null;
+    }
     save();
   }
 

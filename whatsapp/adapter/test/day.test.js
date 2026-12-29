@@ -10,6 +10,7 @@ import { ANA, BEN, DAY, HOUR, MINUTE, NIL } from './clients-rig.js';
 import { HANDOVER, handoverLine } from './handover-rig.js';
 
 const EN = HANDOVER.en.day;
+const since = (text, at = '2026-11-03 18:00') => text.replace('{since}', at);
 const at = (text) => Date.parse(text) / 1000;
 
 test('the hour is that of the owner\'s zone, on the days when the clocks change too', () => {
@@ -42,7 +43,7 @@ async function busy(t, more) {
   await r.turn();
   return r;
 }
-const FULL = [EN.title, 'People who wrote: 3. Answered by me: 1.', `${EN.office.replace('{list}', '5678')}`, `${EN.stops.replace('{list}', 'aB9z')}`];
+const FULL = [since(EN.title), 'People who wrote: 3. Answered by me: 1.', `${EN.office.replace('{list}', '5678')}`, `${EN.stops.replace('{list}', 'aB9z')}`];
 
 test('at the owner\'s hour one message goes out, with what the tool has counted', async (t) => {
   const r = await busy(t);
@@ -130,7 +131,7 @@ test('the owner\'s chat is another one since the last try: nothing that was writ
   fs.writeFileSync(`${r.dir}/handover.json`, JSON.stringify(state));
   r.owned({ road: 'dynasty', hour: 18 });
   await r.turn();
-  assert.deepEqual(r.published.map((p) => p.text.split('\n')[0]), [EN.title]);
+  assert.deepEqual(r.published.map((p) => p.text.split('\n')[0]), [since(EN.title)]);
   assert.ok(!JSON.stringify(r.asked).includes('island'));
 });
 
@@ -205,6 +206,112 @@ test('a thumb is no answer', async (t) => {
   assert.match((await r.day()).text, /People who wrote: 1\. Answered by me: 0\./);
 });
 
+// The hour is 18:00, and the line of that day goes over the linked road.
+async function evening(t, more) {
+  const r = await handoverLine(t);
+  r.owned({ hour: 18, ...more });
+  await r.set('tz', { value: 'UTC' });
+  await r.turn();
+  return Object.assign(r, {
+    last: () => (more?.road === 'dynasty' ? r.published.at(-1) : r.runs().at(-1)).text,
+    counts: () => r.last().match(/wrote: (\d+)\. Answered by me: (\d+)/)?.slice(1).map(Number) ?? [0, 0],
+  });
+}
+
+test('what lies at the gateway at the hour is of this day, what comes later is of the next, and nothing is of two', async (t) => {
+  const r = await evening(t);
+  r.later(3 * HOUR - 5000);
+  r.says(ANA, 'hello');
+  const stamp = r.sec();
+  r.later(5000);
+  await r.turn();
+  assert.deepEqual([r.runs().length, r.counts()], [1, [1, 0]]);
+  // Meta gives these the hour before, and they come after it.
+  r.says(BEN, 'hello', { timestamp: String(stamp) });
+  r.says(ANA, 'and on Sunday?', { timestamp: String(stamp) });
+  await r.line.pass();
+  r.stops.push({ key: 'k', ends: '9999', stopped: true, since: stamp, off: 0, by: 'person' });
+  await r.read('p-1234');
+  await r.send('Hello! How can I help?');
+  r.later(DAY);
+  await r.turn();
+  assert.deepEqual([r.counts(), /Asked us to stop.*: 9999$/m.test(r.last())], [[2, 1], true]);
+  assert.match(r.last(), /^The business's WhatsApp since 2026-11-04 18:00\n/);
+  r.later(DAY);
+  await r.turn();
+  assert.equal(r.last(), since(EN.empty, '2026-11-05 18:00'));
+});
+
+test('an answer to a line of the day before is of the day on which it went', async (t) => {
+  const r = await evening(t);
+  r.says(ANA, 'hello');
+  r.later(3 * HOUR);
+  await r.turn();
+  await r.read('p-1234');
+  await r.send('Hello! How can I help?');
+  r.later(DAY);
+  await r.turn();
+  assert.deepEqual(r.counts(), [0, 1]);
+});
+
+test('a hand-over in the very second of the count is of one day', async (t) => {
+  const r = await evening(t);
+  await r.ready('Do you deliver?');
+  r.later(3 * HOUR);
+  await r.hand('p-1234', { question: true, matter: 'asks for delivery' });
+  await r.turn();
+  r.later(DAY);
+  await r.turn();
+  assert.equal(r.runs().filter((x) => x.text.includes(EN.questions)).length, 1);
+});
+
+test('a gateway that does not say what came in moves the line to the next look', async (t) => {
+  const r = await evening(t);
+  r.later(3 * HOUR);
+  r.says(ANA, 'hello');
+  r.gw.inboxFailures = 1;
+  await r.turn();
+  assert.deepEqual(r.runs(), []);
+  r.later(15 * MINUTE);
+  await r.turn();
+  assert.deepEqual([r.runs().length, r.counts()], [1, [1, 0]]);
+});
+
+test('a question between two tries stands in one day: in this one when it is counted anew, in the next when the words are kept', async (t) => {
+  for (const [refusal, days] of [['window_closed', [1, 0]], [503, [0, 1]]]) {
+    const r = await evening(t, { road: 'dynasty' });
+    r.publishing.push(refusal);
+    r.later(3 * HOUR);
+    r.says(ANA, 'hello');
+    await r.turn();
+    r.later(5 * MINUTE);
+    await r.read('p-1234');
+    await r.hand('p-1234', { question: true });
+    r.mark(ANA.id, 'office', r.sec() + 1); // and the office was there at once
+    r.later(10 * MINUTE);
+    await r.turn();
+    const asked = () => Number(r.last().match(/no answer for: (\d+)/)?.[1] ?? 0);
+    const first = asked();
+    r.later(DAY - 15 * MINUTE);
+    await r.turn();
+    assert.deepEqual([first, asked()], days, String(refusal));
+  }
+});
+
+test('whoever is forgotten stands in no list of what was counted', async (t) => {
+  const r = await evening(t);
+  r.says(ANA, 'hello');
+  r.later(3 * HOUR);
+  await r.turn();
+  assert.ok(r.file('handover.json').includes(ANA.id));
+  await r.ask('POST /forget', { chat: 'p-1234' });
+  assert.ok(!r.file('handover.json').includes(ANA.id));
+  r.says(ANA, 'hello again');
+  r.later(DAY);
+  await r.turn();
+  assert.deepEqual(r.counts(), [1, 0]);
+});
+
 test('an hour that is said just now begins with the next one; without an hour nothing goes out', async (t) => {
   const r = await handoverLine(t);
   r.owned();
@@ -227,7 +334,7 @@ test('a day on which nothing happened: one line, or none when the owner said so'
   await r.turn();
   r.later(3 * HOUR);
   await r.turn();
-  assert.deepEqual(r.runs().map((x) => x.text), [HANDOVER.pt.day.empty]);
+  assert.deepEqual(r.runs().map((x) => x.text), [since(HANDOVER.pt.day.empty)]);
   await r.set('empty', { value: 'off' });
   r.later(DAY);
   await r.turn();
@@ -240,17 +347,17 @@ test('a day on which nothing happened: one line, or none when the owner said so'
   assert.match(r.runs().at(-1).text, /Pessoas que escreveram: 1\. Respondidas por mim: 0\./);
 });
 
-const NOTHING = { wrote: 0, answered: 0, month: 7, office: [], questions: [], stops: [], door: { state: 'open', opened_at: 1, dropped: 0, health: { mark: 'GREEN' } } };
+const NOTHING = { from: '2026-11-03 18:00', wrote: 0, answered: 0, month: 7, office: [], questions: [], stops: [], door: { state: 'open', opened_at: 1, dropped: 0, health: { mark: 'GREEN' } } };
 const text = (more, how) => dayText({ ...NOTHING, ...more, door: { ...NOTHING.door, ...more?.door } }, EN, { matters: true, ...how });
 
 test('a door that is not open is said, and never as "nobody wrote"', () => {
   const held = text({ door: { state: 'held', dropped: 4 } });
-  assert.deepEqual(held.split('\n').slice(0, 2), [EN.title, EN.held.replace('{n}', 4)]);
+  assert.deepEqual(held.split('\n').slice(0, 2), [since(EN.title), EN.held.replace('{n}', 4)]);
   assert.match(text({ wrote: 1, door: { state: 'closed', dropped: 4 } }), /The door is closed, so I answer nobody\. Messages that came in meanwhile: 4\./);
   assert.equal(text({ door: { state: 'closed', dropped: 4 } }), null, 'the owner closed it and knows');
   assert.equal(text({ door: { opened_at: null, state: 'closed' } }), null);
   assert.equal(text({ door: { opened_at: null, state: 'held' } }), null);
-  assert.equal(text(), EN.empty);
+  assert.equal(text(), since(EN.empty));
   assert.equal(text({}, { empty: false }), null);
   for (const more of [{ office: ['1'] }, { stops: ['1'] }, { questions: [{ name: '1', matter: 'x' }] }, { door: { health: { mark: 'RED' } } }]) assert.notEqual(text(more, { empty: false }), null);
 });
@@ -258,6 +365,9 @@ test('a door that is not open is said, and never as "nobody wrote"', () => {
 test('a long list is cut and says how many more there are', () => {
   const office = Array.from({ length: 23 }, (_, i) => String(1000 + i));
   assert.match(text({ office }), /1000, .*, 1019 \+3$/m);
+  const questions = office.slice(0, 21).map((name) => ({ name, matter: 'x' }));
+  assert.match(text({ questions }), /\n1019: x\nAnd 1 more\.\n/);
+  assert.doesNotMatch(text({ questions: questions.slice(1) }), /more/);
 });
 
 test('the day of the no-training mark stands in the first line of each month, and in no other', async (t) => {
