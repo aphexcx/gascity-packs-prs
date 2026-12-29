@@ -1,11 +1,8 @@
 package main
 
 import (
-	"encoding/json"
-	"fmt"
-	"io"
+	"errors"
 	"log"
-	"net/http"
 	"net/url"
 	"slices"
 	"sort"
@@ -249,146 +246,71 @@ func roomBoundToAgent(cfg config, identifiers []string, conversationID string) b
 	if cfg.provider == "" || cfg.accountID == "" {
 		return false
 	}
-	q := url.Values{
-		"scope_id":        {cfg.cityName},
-		"provider":        {cfg.provider},
-		"account_id":      {cfg.accountID},
-		"conversation_id": {conversationID},
-		"kind":            {"room"},
-	}
-	target := fmt.Sprintf("%s/v0/city/%s/extmsg/bindings?%s", strings.TrimRight(cfg.gcAPIBase, "/"), url.PathEscape(cfg.cityName), q.Encode())
-	client := &http.Client{Timeout: seatSessionLookupTimeout}
-	resp, err := client.Get(target)
-	if err != nil {
-		return false
-	}
-	defer resp.Body.Close()
-	body, err := io.ReadAll(io.LimitReader(resp.Body, 256<<10))
-	if err != nil || resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return false
-	}
-	var listing struct {
-		Items []struct{ Status, AgentName string }
-	}
-	if json.Unmarshal(body, &listing) != nil {
-		return false
-	}
-	for _, item := range listing.Items {
-		if item.Status != "active" || item.AgentName == "" {
-			continue
-		}
-		for _, id := range identifiers {
-			if canonicalSessionKey(id) == canonicalSessionKey(item.AgentName) {
-				return true
-			}
-		}
-	}
-	return false
+	bound, err := gcRoomBindings(cfg, conversationID, seatSessionLookupTimeout)
+	return err == nil && slices.ContainsFunc(bound, func(b gcRoomBinding) bool {
+		return b.AgentName != "" && slices.ContainsFunc(identifiers, func(id string) bool { return canonicalSessionKey(id) == canonicalSessionKey(b.AgentName) })
+	})
 }
 
 func sessionInGCExtmsgGroup(cfg config, identifiers []string, conversationID string) bool {
-	if cfg.provider == "" || cfg.accountID == "" {
-		return false
-	}
-	q := url.Values{
-		"scope_id":        {cfg.cityName},
-		"provider":        {cfg.provider},
-		"account_id":      {cfg.accountID},
-		"conversation_id": {conversationID},
-		"kind":            {"room"},
-	}
-	target := fmt.Sprintf("%s/v0/city/%s/extmsg/groups?%s", strings.TrimRight(cfg.gcAPIBase, "/"), url.PathEscape(cfg.cityName), q.Encode())
-	client := &http.Client{Timeout: seatSessionLookupTimeout}
-	resp, err := client.Get(target)
-	if err != nil {
-		return false
-	}
-	body, readErr := io.ReadAll(io.LimitReader(resp.Body, 256<<10))
-	_ = resp.Body.Close()
-	if readErr != nil || resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return false
-	}
-	var group struct {
-		ID      string `json:"ID"`
-		IDLower string `json:"id"`
-	}
-	if err := json.Unmarshal(body, &group); err != nil {
-		return false
-	}
-	groupID := group.ID
-	if groupID == "" {
-		groupID = group.IDLower
-	}
-	if groupID == "" {
-		return false
-	}
+	_, inIt, _ := gcRoomGroup(cfg, identifiers, conversationID, seatSessionLookupTimeout)
+	return inIt
+}
 
+// gcRoomGroup reports whether gc keeps a conversation group for the room, and whether
+// one of identifiers takes part in it. said is false when gc gave no answer.
+func gcRoomGroup(cfg config, identifiers []string, conversationID string, wait time.Duration) (group, inIt, said bool) {
+	if cfg.provider == "" || cfg.accountID == "" {
+		return false, false, true
+	}
+	var record struct{ ID string }
+	switch err := getGCRoom(cfg, "/extmsg/groups?"+gcRoomQuery(cfg, conversationID), wait, &record); {
+	case errors.Is(err, errGCHasNone) || (err == nil && record.ID == ""):
+		return false, false, true
+	case err != nil:
+		return false, false, false
+	}
 	want := make(map[string]bool, len(identifiers)*2)
 	for _, id := range identifiers {
 		want[id] = true
 		want[canonicalSessionKey(id)] = true
 	}
-
-	// A page that did not come leaves the ones before it.
-	participants, _, _ := listGCBeads(cfg, "extmsg:group:participant:v1:"+groupID, seatSessionLookupTimeout)
-	for _, p := range participants {
-		if p.Status == "closed" || !slices.Contains(p.Labels, gcParticipantLabel) || p.Metadata["group_id"] != groupID {
-			continue
-		}
-		for _, field := range []string{p.Metadata["session_id"], p.Metadata["session_name"]} {
-			field = strings.TrimSpace(field)
-			if field != "" && (want[field] || want[canonicalSessionKey(field)]) {
-				return true
-			}
-		}
-	}
-	return false
-}
-
-const gcParticipantLabel = "gc:extmsg-participant"
-
-type gcBead struct {
-	ID       string            `json:"id"`
-	Status   string            `json:"status"`
-	Labels   []string          `json:"labels"`
-	Metadata map[string]string `json:"metadata"`
-}
-
-// listGCBeads reads gc's records that have label, page by page. With an error it gives
-// those it has. incomplete says that there may be more: gc could not read one of its
-// stores, or the pages do not end.
-func listGCBeads(cfg config, label string, timeout time.Duration) (rows []gcBead, incomplete bool, err error) {
-	client := &http.Client{Timeout: timeout}
-	base := fmt.Sprintf("%s/v0/city/%s/beads?", strings.TrimRight(cfg.gcAPIBase, "/"), url.PathEscape(cfg.cityName))
-	query := url.Values{"label": {label}, "limit": {"200"}}
-	for range 32 {
-		resp, err := client.Get(base + query.Encode())
-		if err != nil {
-			return rows, true, err
-		}
-		body, err := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
-		_ = resp.Body.Close()
-		if err != nil {
-			return rows, true, err
-		}
-		if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-			return rows, true, fmt.Errorf("gc answered %s to its list of %s", resp.Status, label)
+	seenCursors := map[string]bool{}
+	cursor := ""
+	for pageNum := 0; pageNum < 32; pageNum++ {
+		bq := url.Values{"label": {"extmsg:group:participant:v1:" + record.ID}}
+		if cursor != "" {
+			bq.Set("cursor", cursor)
 		}
 		var page struct {
-			Items      []gcBead `json:"items"`
-			NextCursor string   `json:"next_cursor"`
-			Partial    bool     `json:"partial"`
+			Items []struct {
+				Status   string            `json:"status"`
+				Labels   []string          `json:"labels"`
+				Metadata map[string]string `json:"metadata"`
+			} `json:"items"`
+			NextCursor string `json:"next_cursor"`
 		}
-		if err := json.Unmarshal(body, &page); err != nil {
-			return rows, true, fmt.Errorf("gc's list of %s: %w", label, err)
+		if err := getGCRoom(cfg, "/beads?"+bq.Encode(), wait, &page); err != nil {
+			return true, false, errors.Is(err, errGCHasNone)
 		}
-		rows, incomplete = append(rows, page.Items...), incomplete || page.Partial
-		if page.NextCursor == "" {
-			return rows, incomplete, nil
+		for _, item := range page.Items {
+			if item.Status == "closed" || !slices.Contains(item.Labels, "gc:extmsg-participant") || item.Metadata["group_id"] != record.ID {
+				continue
+			}
+			for _, field := range []string{item.Metadata["session_id"], item.Metadata["session_name"]} {
+				field = strings.TrimSpace(field)
+				if field != "" && (want[field] || want[canonicalSessionKey(field)]) {
+					return true, true, true
+				}
+			}
 		}
-		query.Set("cursor", page.NextCursor)
+		if page.NextCursor == "" || seenCursors[page.NextCursor] {
+			break
+		}
+		seenCursors[page.NextCursor] = true
+		cursor = page.NextCursor
 	}
-	return rows, true, nil
+	return true, false, true
 }
 
 // bindingMatchesAnyIdentifier reports whether b names the same session as any

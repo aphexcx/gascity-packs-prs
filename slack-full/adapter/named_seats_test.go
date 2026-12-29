@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -34,11 +35,12 @@ type namedLine struct {
 	channel     string // "" means namedRoom
 	channelType string
 	thread      string
-	posters     []string // sessions that posted in the thread
-	roomAgent   string   // the agent gc gives the room to, "" means mayor
-	silentGC    bool     // gc answers no question about a session
-	cityDown    bool     // gc is up and the city is not yet
-	dmCity      string   // the city of the front desk's direct messages, "" means this one
+	posters     []string     // sessions that posted in the thread
+	roomAgent   string       // the agent gc gives the room to, "" means mayor
+	silentGC    bool         // gc answers no question about a session
+	silent      *atomic.Bool // the same, for as long as it is set
+	cityDown    bool         // gc is up and the city is not yet
+	dmCity      string       // the city of the front desk's direct messages, "" means this one
 	subtype     string
 	handles     []namedHandle // what gc keeps of "gc slack bind-room"
 	tune        func(*config)
@@ -91,7 +93,7 @@ func namedTestConfig(t *testing.T, line *namedLine) (config, *mentionOnlyGCStub)
 			_, _ = fmt.Fprint(w, gcBeadPage(line.handles, r))
 		case strings.HasSuffix(r.URL.Path, "/extmsg/groups") && slices.ContainsFunc(line.handles, func(h namedHandle) bool { return h.room == r.URL.Query().Get("conversation_id") }):
 			_, _ = fmt.Fprintf(w, `{"ID":%q}`, "grp-"+r.URL.Query().Get("conversation_id"))
-		case line.silentGC:
+		case line.silentGC || (line.silent != nil && line.silent.Load()):
 			w.WriteHeader(http.StatusBadGateway)
 		case strings.Contains(r.URL.Path, namedLookupPath):
 			names, ok := namedCity[last]
@@ -279,10 +281,6 @@ func TestNamedSeat_OneRuleForEveryName(t *testing.T) {
 			_ = c.identities.Set("ci-mayor", identityRecord{Username: "Quill, City Mayor"})
 		}}, []string{"ci-mayor", "ci-planner"}},
 		"this city takes no handles": {namedLine{text: "@ops look at this", tune: func(c *config) { c.handlePrefix = "" }}, nil},
-		"gc silent, the seat's lasting name known": {namedLine{text: "@Robin look at this", silentGC: true, tune: func(c *config) {
-			c.identities.remember(gcSessionIdentityRecord{ID: "ci-front", Alias: "boxes-intake", Name: "front-desk"})
-		}}, front},
-		"gc silent, no lasting name known": {namedLine{text: "@Quill look at this", silentGC: true}, nil},
 		"the seat's session was replaced and has not registered its name": {namedLine{text: "@Quill look at this", tune: func(c *config) {
 			_, _ = c.identities.Delete("ci-planner")
 			_ = c.identities.Set("ci-planner-gone", identityRecord{Username: namedPlanner, Alias: "planner", SessionName: "planner"})
@@ -304,11 +302,14 @@ func TestNamedSeat_OneRuleForEveryName(t *testing.T) {
 // was mentioned. Neither order, nor a gc that answers for one copy alone, wakes the
 // seat twice.
 func TestNamedSeat_TwoCopiesOfAMentionWakeItOnce(t *testing.T) {
+	prev := companyMentionOnlyRetryBackoff
+	companyMentionOnlyRetryBackoff = []time.Duration{20 * time.Millisecond}
+	t.Cleanup(func() { companyMentionOnlyRetryBackoff = prev })
 	for _, order := range [][2]string{{"message", "app_mention"}, {"app_mention", "message"}} {
 		for _, silent := range []int{-1, 0, 1} {
 			for _, listens := range []bool{false, true} {
 				t.Run(fmt.Sprintf("%s first, gc silent for copy %d, listens %v", order[0], silent, listens), func(t *testing.T) {
-					line := namedLine{text: "<@" + seatTestBoxesBotUser + "> Robin," + namedRequest}
+					line := namedLine{text: "<@" + seatTestBoxesBotUser + "> Robin," + namedRequest, silent: &atomic.Bool{}}
 					cfg, gc := namedTestConfig(t, &line)
 					if listens {
 						if err := cfg.mentionOnly.Set(namedRoom, mentionOnlyBinding{SessionID: "ci-front", SessionName: "front-desk"}); err != nil {
@@ -316,10 +317,16 @@ func TestNamedSeat_TwoCopiesOfAMentionWakeItOnce(t *testing.T) {
 						}
 					}
 					for i, kind := range order {
-						line.silentGC = i == silent
+						line.silent.Store(i == silent)
 						line.eventType = kind
 						processSlackEvent(cfg, cfg.handleAliases, nil, nil, nil, nil, line.envelope(t, "Ev-"+kind), func() {})
-						awaitWaitGroup(&dispatchInflightWG, 10*time.Second)
+						if i == 0 && i != silent {
+							awaitWaitGroup(&dispatchInflightWG, 10*time.Second)
+						}
+					}
+					line.silent.Store(false)
+					if !awaitWaitGroup(&dispatchInflightWG, 10*time.Second) {
+						t.Fatal("a lane did not end")
 					}
 					if got := namedSessions(gc); !slices.Equal(got, []string{"ci-front"}) {
 						t.Fatalf("direct copies = %v, want one", got)
@@ -405,11 +412,11 @@ func TestNamedSeat_AnEndedSessionIsAskedAboutOnce(t *testing.T) {
 		line := namedLine{cityDown: true}
 		cfg, _ := namedTestConfig(t, &line)
 		knows := func() bool {
-			return slices.ContainsFunc(namesOfSeats(cfg, nil), func(n seatName) bool { return n.ref.session == id })
+			return slices.ContainsFunc(namesOfSeats(cfg, nil, nil), func(n seatName) bool { return n.ref.session == id })
 		}
 		ask := map[string]func(){
 			"a line": func() {
-				liveSeats(cfg, nil, seatsNamed(cfg, nil, slackMessageEvent{User: "U1", Text: "@" + name}, true))
+				liveSeats(cfg, nil, seatsNamed(cfg, nil, nil, slackMessageEvent{User: "U1", Text: "@" + name}, true))
 			},
 			"the start": func() { learnSeats(cfg) },
 		}
@@ -479,7 +486,7 @@ func TestLastingName(t *testing.T) {
 // The room lists ollie, who hears every line, and riley, who hears what mentions
 // it. The planner and the back office are no members.
 
-func namedRoomHarness(t *testing.T, tune func(*companyDirectoryFile, *companyBindingsFile)) (*companyHarness, *fakeGC) {
+func namedRoomHarness(t *testing.T, tune func(*companyDirectoryFile, *companyBindingsFile)) (*companyHarness, *fakeGC, *seatCity) {
 	t.Helper()
 	gc := newFakeGC(t)
 	df, bf := baseDirectoryFile(), baseBindingsFile()
@@ -487,7 +494,9 @@ func namedRoomHarness(t *testing.T, tune func(*companyDirectoryFile, *companyBin
 	if tune != nil {
 		tune(&df, &bf)
 	}
-	h := newCompanyHarness(t, gc.server.URL, &df, &bf, 4)
+	city := newSeatCity(t, gc.server.Config.Handler, map[string]citySession{"ci-ollie": {alias: "ollie", name: "ollie-main"}, "ci-riley": {alias: "riley", name: "riley-main"},
+		"ci-back": {alias: "back", name: "back-office"}, "ci-planner": {alias: "planner", name: "planner-desk"}})
+	h := newCompanyHarness(t, city.url, &df, &bf, 4)
 	h.openBarrier()
 	withMentionOnlyLane(t, h)
 	ids, err := newIdentityRegistry("")
@@ -505,7 +514,7 @@ func namedRoomHarness(t *testing.T, tune func(*companyDirectoryFile, *companyBin
 		}
 	}
 	h.gw.cfg.identities = ids
-	return h, gc
+	return h, gc, city
 }
 
 // roomOutcome says how the room's members were woken, and which sessions got a
@@ -551,7 +560,7 @@ func TestNamedSeat_InADirectoryRoom(t *testing.T) {
 		"a member's namesake in another city": {text: "@Robin, Front Desk Lead look", tune: elsewhere, wakes: []string{"ollie ambient"}, copies: []string{"riley"}},
 	} {
 		t.Run(name, func(t *testing.T) {
-			h, gc := namedRoomHarness(t, c.tune)
+			h, gc, _ := namedRoomHarness(t, c.tune)
 			ev := humanMessage("1700000000.009100", c.text)
 			admitCompanyRoomMessage(t, h, ev)
 			h.wait()
@@ -566,11 +575,12 @@ func TestNamedSeat_InADirectoryRoom(t *testing.T) {
 // The agent's direct messages go to one session and the room's lines to another. A
 // line of the room is the second one's.
 func TestNamedSeat_AMembersOtherSessionGetsNoCopy(t *testing.T) {
-	h, gc := namedRoomHarness(t, func(_ *companyDirectoryFile, bf *companyBindingsFile) { bf.Bindings[1].Session = "teams.riley" })
+	h, gc, city := namedRoomHarness(t, func(_ *companyDirectoryFile, bf *companyBindingsFile) { bf.Bindings[1].Session = "teams.riley" })
 	h.gw.dmBindStore = loadDMBindingsStore(t, h, dmBindingsFile{SchemaVersion: 1, DMBindings: []DMBinding{{Agent: "riley", Session: "riley-dm"}}})
 	if err := h.gw.cfg.identities.Set("ci-riley", identityRecord{Username: namedFrontName, Alias: "riley", SessionName: "teams__riley"}); err != nil {
 		t.Fatal(err)
 	}
+	city.sessions["ci-riley"] = citySession{alias: "riley", name: "teams__riley"}
 	for i, text := range []string{"@riley look at this", "@Robin look at this"} {
 		ev := humanMessage(fmt.Sprintf("1700000000.00930%d", i), text)
 		admitCompanyRoomMessage(t, h, ev)
@@ -592,7 +602,7 @@ func TestNamedSeat_BesideAMentionThatTheRowOmits(t *testing.T) {
 	}{
 		{true, true, []string{"quinn targeted", "riley targeted"}}, {false, true, []string{"riley targeted"}}, {true, false, []string{"riley targeted"}},
 	} {
-		h, gc := namedRoomHarness(t, func(df *companyDirectoryFile, _ *companyBindingsFile) {
+		h, gc, _ := namedRoomHarness(t, func(df *companyDirectoryFile, _ *companyBindingsFile) {
 			df.Agents = append(df.Agents, CompanyAgent{Name: "quinn", AppID: "A0AAAAAA3", BotUserID: "U0AAAAAA3"})
 		})
 		h.gw.dmBindStore = loadDMBindingsStore(t, h, dmBindingsFile{SchemaVersion: 1, DMBindings: []DMBinding{{Agent: "quinn", Session: "quinn-dm"}}})
@@ -612,7 +622,7 @@ func TestNamedSeat_BesideAMentionThatTheRowOmits(t *testing.T) {
 func TestNamedSeat_OutsideTheDirectoryRoomSurvivesARestart(t *testing.T) {
 	for _, chosen := range []bool{false, true} {
 		t.Run(fmt.Sprintf("chosen %v", chosen), func(t *testing.T) {
-			h, gc := namedRoomHarness(t, nil)
+			h, gc, _ := namedRoomHarness(t, nil)
 			ev := humanMessage("1700000000.009200", "@Quill look at this")
 			h.gw.mentionOnlyLaneStart = func() bool { return false }
 			admitCompanyRoomMessage(t, h, ev)

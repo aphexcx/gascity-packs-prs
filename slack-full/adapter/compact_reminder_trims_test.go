@@ -494,7 +494,11 @@ func TestRedriveMovingSeatToAnotherCityDropsView(t *testing.T) {
 		t.Fatalf("applyRedrive: %v", err)
 	}
 	got, _ := h.gw.store().Get(r.Origin)
-	td := got.Targets[key]
+	moved, _ := companyTargetIdentity("", "team-b", "ollie-main")
+	td := got.Targets[moved]
+	if _, there := got.Targets[key]; there {
+		t.Error("the target still stands under this city too")
+	}
 	if td.City != "team-b" || td.View != nil {
 		t.Errorf("target after the city move = city %q view %+v, want team-b with no view", td.City, td.View)
 	}
@@ -575,6 +579,9 @@ func TestRedriveMovingCityKeepsFailedAttemptsView(t *testing.T) {
 	}
 
 	b := redriveTo("team-b")
+	// Another city's target stands under that city.
+	ollie, _ = companyTargetIdentity("", "team-b", "ollie-main")
+	riley, _ = companyTargetIdentity("", "team-b", "riley-main")
 	if b[ollie].City != "team-b" || b[ollie].Status != companyTargetFailed || b[ollie].View == nil {
 		t.Fatalf("target after the first move = %+v, want failed in team-b with a view of its own", b[ollie])
 	}
@@ -587,10 +594,12 @@ func TestRedriveMovingCityKeepsFailedAttemptsView(t *testing.T) {
 	}
 
 	c := redriveTo("team-c")
+	inB := b[ollie].View
+	ollie, _ = companyTargetIdentity("", "team-c", "ollie-main")
 	if c[ollie].City != "team-c" || c[ollie].Status != companyTargetDelivered {
 		t.Fatalf("target after the second move = %+v, want delivered in team-c", c[ollie])
 	}
-	want = append(want, pastView{City: "team-b", View: b[ollie].View})
+	want = append(want, pastView{City: "team-b", View: inB})
 	if !reflect.DeepEqual(c[ollie].PastViews, want) {
 		t.Errorf("past views after the second move and its delivery = %+v, want both failed attempts' views", c[ollie].PastViews)
 	}

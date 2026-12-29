@@ -97,10 +97,6 @@ func TestNamedSeat_HandleOfAnotherRoom(t *testing.T) {
 			_ = c.handleAliases.Set("lead", "ci-planner-gone")
 			forMentions("C_B", "ci-planner-gone", "planner")(c)
 		}}, planner},
-		"it is an alias too, and gc is silent": {namedLine{text: "ask @lead", silentGC: true, tune: func(c *config) {
-			_ = c.handleAliases.Set("lead", "ci-planner")
-			forMentions("C_B", "ci-planner", "planner")(c)
-		}}, planner},
 		"the line's own room gave it too": {namedLine{text: "ask @lead",
 			handles: []namedHandle{lead(namedRoom, "ci-planner", "planner"), lead("C_B", "ci-front", "front-desk")}}, nil},
 		"the line's own room gave it for mentions alone": {namedLine{text: "ask @lead",
@@ -112,9 +108,8 @@ func TestNamedSeat_HandleOfAnotherRoom(t *testing.T) {
 
 		"the session was replaced": {namedLine{text: "ask @planning",
 			handles: []namedHandle{{room: "C_PLANS", handle: "planning", session: "ci-planner-gone", name: "planner"}}}, planner},
-		"a worker that has ended": {namedLine{text: "ask @lead", handles: []namedHandle{lead("C_A", "ci-pool-old", "worker-ci-pool-old")}}, nil},
-		"given to a session by its name, and gc is silent about it": {namedLine{text: "ask @lead", silentGC: true,
-			handles: []namedHandle{lead("C_A", "lead-desk", "lead-desk")}}, []string{"lead-desk"}},
+		"a worker that has ended":        {namedLine{text: "ask @lead", handles: []namedHandle{lead("C_A", "ci-pool-old", "worker-ci-pool-old")}}, nil},
+		"given to a session by its name": {namedLine{text: "ask @lead", handles: []namedHandle{lead("C_A", "planner", "planner")}}, planner},
 		"a room of another chat program, workspace or city, or a handle taken away": {namedLine{text: "ask @lead", handles: []namedHandle{
 			{room: "C_A", handle: "lead", session: "ci-front", name: "front-desk", program: "gchat"},
 			{room: "C_A", handle: "lead", session: "ci-front", name: "front-desk", workspace: "T2"},
@@ -130,13 +125,42 @@ func TestNamedSeat_HandleOfAnotherRoom(t *testing.T) {
 	}
 }
 
+// gc's group of a room routes a line by the handle that opens it. The seat reads the
+// room's own copy there, and gc still hears whom the line is for. Where the seat sits
+// under another handle, gc hears of none: it would drop the line.
+func TestNamedSeat_TheRoomsOwnHandleStaysTheTarget(t *testing.T) {
+	in := func(room, handle, session, name string) namedHandle {
+		return namedHandle{room: room, handle: handle, session: session, name: name}
+	}
+	for name, c := range map[string]struct {
+		text   string
+		sits   string // the seat's handle in the line's room
+		target string
+	}{
+		"by the room's own handle":             {"@planning: look at this", "planning", "planning"},
+		"by it, and by the display name":       {"@planning: Quill, look at this", "planning", "planning"},
+		"by it, where it is a display name":    {"@Quill: look at this", "quill", "Quill"},
+		"by the handle that another room gave": {"@planning: look at this", "lead", ""},
+	} {
+		line := namedLine{text: c.text, handles: []namedHandle{in(namedRoom, "desk", "ci-front", "front-desk"), in(namedRoom, c.sits, "ci-planner", "planner"),
+			in("C_PLANS", "planning", "ci-planner", "planner")}}
+		cfg, gc := namedTestConfig(t, &line)
+		processSlackEvent(cfg, cfg.handleAliases, nil, nil, nil, nil, line.envelope(t, "Ev-named"), func() {})
+		awaitWaitGroup(&dispatchInflightWG, 10*time.Second)
+		room, _ := gc.snapshot()
+		if len(room) != 1 || room[0].ExplicitTarget != c.target || !strings.Contains(room[0].Text, "look at this") || len(namedSessions(gc)) != 0 {
+			t.Errorf("%s: the room got %+v and direct copies went to %v; want one with the target %q, and none", name, room, namedSessions(gc), c.target)
+		}
+	}
+}
+
 // A session has the same handle in most of its rooms. gc is asked about it once.
 func TestNamedSeat_OneHandleOfManyRoomsIsOneQuestion(t *testing.T) {
 	cfg := config{handlePrefix: "@", roomHandles: &roomHandles{}}
 	for _, room := range []string{"C_A", "C_B", "C_C"} {
 		cfg.roomHandles.list = append(cfg.roomHandles.list, roomHandle{Room: room, Handle: "planning", SessionID: "ci-planner", SessionName: "planner"})
 	}
-	if refs := seatsNamed(cfg, nil, slackMessageEvent{User: "U1", Channel: "C_OTHER", Text: "ask @planning"}, true); len(refs) != 1 {
+	if refs := seatsNamed(cfg, nil, nil, slackMessageEvent{User: "U1", Channel: "C_OTHER", Text: "ask @planning"}, true); len(refs) != 1 {
 		t.Fatalf("%d refs, want one: %+v", len(refs), refs)
 	}
 }
@@ -255,7 +279,7 @@ func TestNamedSeat_HandleOfAnotherRoomInADirectoryRoom(t *testing.T) {
 		"ask @night":    {{"ollie ambient", "riley targeted"}, nil},
 		"ask @planning": {{"ollie ambient"}, {"planner"}},
 	} {
-		h, gc := namedRoomHarness(t, nil)
+		h, gc, _ := namedRoomHarness(t, nil)
 		h.gw.cfg.roomHandles = &roomHandles{list: []roomHandle{
 			{Room: "C_PLANS", Handle: "night", SessionID: "ci-riley", SessionName: "riley-main"},
 			{Room: "C_PLANS", Handle: "planning", SessionID: "ci-planner", SessionName: "planner-desk"},
@@ -283,6 +307,8 @@ func TestRoomHandles_TheAdapterAsItRuns(t *testing.T) {
 			w.WriteHeader(http.StatusServiceUnavailable)
 		case strings.HasSuffix(r.URL.Path, "/beads"):
 			_, _ = fmt.Fprint(w, strings.ReplaceAll(gcBeadPage(handles, r), `"T1"`, `"T01234567"`))
+		case strings.HasSuffix(r.URL.Path, "/extmsg/bindings"):
+			_, _ = fmt.Fprint(w, `{"items":[]}`)
 		case r.Method == http.MethodPost && strings.HasSuffix(r.URL.Path, "/messages"):
 			body, _ := io.ReadAll(r.Body)
 			select {
@@ -309,7 +335,7 @@ func TestRoomHandles_TheAdapterAsItRuns(t *testing.T) {
 			for {
 				select {
 				case post := <-told:
-					if strings.Contains(post, "/session/mayor-example/messages") && strings.Contains(post, text+"\\n") {
+					if strings.Contains(post, "/session/mayor/messages") && strings.Contains(post, text+"\\n") {
 						return true
 					}
 				default:

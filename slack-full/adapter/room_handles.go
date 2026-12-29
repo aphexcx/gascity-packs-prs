@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io/fs"
 	"log"
+	"net/url"
 	"os"
 	"slices"
 	"strings"
@@ -59,11 +60,22 @@ func (h *roomHandles) all() []roomHandle {
 	return h.list
 }
 
+// in lists the handles of one room.
+func (h *roomHandles) in(room string) (handles []string) {
+	for _, r := range h.all() {
+		if r.Room == room {
+			handles = append(handles, r.Handle)
+		}
+	}
+	return handles
+}
+
 const (
 	// roomHandlesEvery is how long a change in gc can take to reach the adapter.
 	roomHandlesEvery = time.Minute
 	// roomHandlesRetry is the wait after a miss as long as gc never answered.
-	roomHandlesRetry   = 5 * time.Second
+	roomHandlesRetry = 5 * time.Second
+	// roomHandlesTimeout is for one page. No line waits for it.
 	roomHandlesTimeout = 30 * time.Second
 )
 
@@ -91,7 +103,7 @@ func followRoomHandles(ctx context.Context, look func() error) {
 // refresh takes gc's list. Without an answer the last one stays, and one that gc calls
 // incomplete takes nothing away.
 func (h *roomHandles) refresh(cfg config) error {
-	groups, incomplete, err := listGCBeads(cfg, "gc:extmsg-group", roomHandlesTimeout)
+	groups, incomplete, err := listGCBeads(cfg, "gc:extmsg-group")
 	if err != nil {
 		return err
 	}
@@ -104,7 +116,7 @@ func (h *roomHandles) refresh(cfg config) error {
 	}
 	var list []roomHandle
 	if len(rooms) > 0 {
-		participants, cut, err := listGCBeads(cfg, gcParticipantLabel, roomHandlesTimeout)
+		participants, cut, err := listGCBeads(cfg, gcParticipantLabel)
 		if err != nil {
 			return err
 		}
@@ -156,14 +168,32 @@ func (h *roomHandles) save(list []roomHandle) error {
 	return writeFile0600(h.path, data)
 }
 
-// seat is the session that has the handle.
-func (r roomHandle) seat(cfg config) seatRef {
-	durable := lastingName(r.SessionID, "", r.SessionName)
-	if r.SessionName == r.SessionID {
-		durable = r.SessionName // bind-room got the session's name, and gc knew it
+const gcParticipantLabel = "gc:extmsg-participant"
+
+type gcBead struct {
+	ID       string            `json:"id"`
+	Status   string            `json:"status"`
+	Metadata map[string]string `json:"metadata"`
+}
+
+// listGCBeads reads gc's records that have label, page by page. incomplete says that
+// there may be more: gc could not read one of its stores, or the pages do not end.
+func listGCBeads(cfg config, label string) (rows []gcBead, incomplete bool, err error) {
+	query := url.Values{"label": {label}, "limit": {"200"}}
+	for range 32 {
+		var page struct {
+			Items      []gcBead `json:"items"`
+			NextCursor string   `json:"next_cursor"`
+			Partial    bool     `json:"partial"`
+		}
+		if err := getGCRoom(cfg, "/beads?"+query.Encode(), roomHandlesTimeout, &page); err != nil {
+			return nil, true, fmt.Errorf("the list of %s: %w", label, err)
+		}
+		rows, incomplete = append(rows, page.Items...), incomplete || page.Partial
+		if page.NextCursor == "" {
+			return rows, incomplete, nil
+		}
+		query.Set("cursor", page.NextCursor)
 	}
-	// gc puts the id in place of a name that bind-room got, and moves it on when the
-	// session is replaced. The claim stays.
-	return knownSeat(cfg, seatRef{claim: cmp.Or(r.SessionName, r.SessionID), session: r.SessionID, durable: durable,
-		others: []string{r.SessionName}, room: r.Room, fromGC: true})
+	return rows, true, nil
 }
