@@ -430,7 +430,8 @@ handle; the gateway also durably deduplicates uploads, covering a crash
 before the box records that handle. A retry with the same file, caption and
 key resumes without repeating either successful operation. A changed file
 conflicts. A failed upload sends nothing; an uncertain Meta outcome stays
-spent under that key and requires an operator check before any new key.
+spent under that key, and the assistant asks the person whether the file came
+before it sends it again with a new key.
 The transcript names the file and its byte count/SHA256, never its bytes.
 File recovery records remain in the journal for 30 days after their last
 update, covering the gateway's idempotency horizon; text's seven-day/1,024
