@@ -154,8 +154,7 @@ export function createLine({ cfg, clock, log: say = log }) {
   // By person, the gateway's word on everybody whose last line is less than a day old.
   async function windows() {
     const { windows: list } = await gateway.window();
-    // A full disk keeps nobody from an answer.
-    try { people.heard(list); } catch (err) { say(`the gateway's word on the people could not be written down: ${err.code ?? err.message}`); }
+    people.heard(list);
     return new Map(list.map((w) => [w.conversation_id, w]));
   }
   const waiting = (word) => people.all().filter((p) => stateOf(p, word.get(p.id)).state === 'waits');
@@ -260,11 +259,15 @@ export function createLine({ cfg, clock, log: say = log }) {
       // a minute about those whom it refused. After a day nobody is answered.
       const lately = now() >= notNow.at && now() < notNow.at + MINUTE;
       const open = people.all().filter((p) => p.unread && p.last > now() - DAY);
-      if (!wake.due(open.filter((p) => !(lately && notNow.ids.has(p.id))))) return;
-      const told = waiting(await windows());
-      const may = new Set(told.map((p) => p.id));
-      notNow = { at: now(), ids: new Set(open.map((p) => p.id).filter((id) => !may.has(id))) };
-      if (wake.due(told) && await wake.tell(told)) people.told(told, now());
+      if (wake.due(open.filter((p) => !(lately && notNow.ids.has(p.id))))) {
+        const told = waiting(await windows());
+        const may = new Set(told.map((p) => p.id));
+        notNow = { at: now(), ids: new Set(open.map((p) => p.id).filter((id) => !may.has(id))) };
+        if (wake.due(told) && await wake.tell(told)) people.told(told, now());
+      }
+      // The gateway's word on the people, also what a command was told, is written
+      // down here alone.
+      people.keep();
     },
   };
 }

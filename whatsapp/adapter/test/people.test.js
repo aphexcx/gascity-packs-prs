@@ -335,6 +335,7 @@ test('whose chat it was stands after a day too, when the gateway says nothing mo
     r.says(ANA);
     r.refused.set(ANA.id, code);
     await learned[i % 2](r);
+    await r.line.pass();
     r.clock.advance(DAY);
     r.restart();
     const { state, refused, unread, lines } = await r.talk('p-1234');
@@ -351,19 +352,38 @@ test('whose chat it was stands after a day too, when the gateway says nothing mo
   }
 });
 
-test('a full disk keeps nobody from an answer, and the gateway\'s word is written down as soon as it can be', async (t) => {
+test('who asks writes nothing: the loop alone writes the gateway\'s word down, and after a full disk as soon as it can', async (t) => {
   const r = await clientsLine(t);
   r.says(ANA);
   await r.line.pass();
   r.refused.set(ANA.id, 'office_chat');
-  const disk = fullDisk(t);
+  const before = r.file('people.json');
   assert.deepEqual(await r.states(), { 'p-1234': 'office' });
-  assert.match(r.logs.join('\n'), /could not be written down: ENOSPC/);
+  await r.talk('p-1234');
+  await r.line.standing(ANA.id);
+  await r.ask('GET /status');
+  assert.equal(r.file('people.json'), before);
+  const disk = fullDisk(t);
+  await assert.rejects(r.line.pass(), /no space/);
+  assert.deepEqual(await r.states(), { 'p-1234': 'office' }, 'a full disk keeps nobody from an answer');
   disk.restore();
-  await r.people();
+  await r.line.pass();
+  assert.notEqual(r.file('people.json'), before);
   r.restart();
   r.clock.advance(DAY);
   assert.equal((await r.talk('p-1234')).lines.length, 0);
+});
+
+test('a chat that was given back is no longer the office\'s by an old word, also when their last line is a day old', async (t) => {
+  const r = await clientsLine(t);
+  r.says(ANA);
+  r.refused.set(ANA.id, 'office_chat');
+  await r.talk('p-1234');
+  r.clock.advance(DAY);
+  assert.equal((await r.talk('p-1234')).lines.length, 0);
+  r.line.people.owed(ANA.id);
+  const { refused, unread, lines } = await r.talk('p-1234');
+  assert.deepEqual([refused, unread, lines.length], ['window_closed', 1, 1]);
 });
 
 test('a gateway that does not say whether a send would go lets nobody wait', async (t) => {

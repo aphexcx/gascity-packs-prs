@@ -101,7 +101,7 @@ export function openPeople({ dir, now }) {
   const talks = path.join(dir, 'talk');
   fs.mkdirSync(talks, { recursive: true, mode: 0o700 });
   const people = new Map(Object.entries(loadJSON(file, { people: {} }).people));
-  let unsaid = false; // a word of the gateway's that is not in the file yet
+  let unkept = false; // a word of the gateway's that is not in the file yet
 
   const save = () => saveJSON(file, { form: 1, people: Object.fromEntries(people) });
   const talkFile = (id) => path.join(talks, `${crypto.createHash('sha256').update(id).digest('hex').slice(0, 32)}.jsonl`);
@@ -273,10 +273,11 @@ export function openPeople({ dir, now }) {
     // Nobody waits there any more: the chat was handed over.
     settled: (id) => change(id, (p) => Object.assign(p, { seen: p.n, done: p.n, told: null })),
 
-    // Their last line waits again, to be looked at: the chat was given back.
+    // Their last line waits again, to be looked at: the chat was given back, and
+    // what the gateway had said of it before holds no more.
     owed: (id) => change(id, (p) => {
       const before = Math.max(p.in - 1, 0);
-      Object.assign(p, { seen: Math.min(p.seen, before), done: Math.min(p.done, before), told: null });
+      Object.assign(p, { seen: Math.min(p.seen, before), done: Math.min(p.done, before), told: null, word: null });
     }),
 
     // A wake told of these people, as all() gave them when it went. Whoever was
@@ -291,16 +292,19 @@ export function openPeople({ dir, now }) {
 
     // The gateway's word on whoever wrote in the last 24 hours (GET /v1/window): the
     // code a send would be refused with, or null. After that it says nothing more of
-    // them, and the last word still tells whose chat it was.
+    // them, and the last word still tells whose chat it was. It is only remembered
+    // here, for a command that asks must write nothing; the loop calls keep().
     heard(windows) {
       for (const { conversation_id: id, refused = null } of windows) {
         const person = people.get(id);
         if (!person || person.word === refused) continue;
         person.word = refused;
-        unsaid = true;
+        unkept = true;
       }
-      if (unsaid) save();
-      unsaid = false;
+    },
+    keep() {
+      if (unkept) save();
+      unkept = false;
     },
 
     forget,
