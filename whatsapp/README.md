@@ -94,6 +94,7 @@ points at all of them.
 | `doctor/` | nine rows: env, dependencies, runtime, gateway, deadletters, held, restore, probes, keeper |
 | `tests/test_pack.py` | discovery, every doctor row failing closed, the verbs against a fake adapter |
 | `gateway/` | the Cloudflare Worker that holds the Meta keys (bead A's; not part of this pack's box side) |
+| `ops/wa-token.py` | the operator's program for a new Meta token on that gateway and the end of an old one. It runs on no box. [`ops/wa-token.md`](ops/wa-token.md) says how |
 
 The box talks ONLY to the gateway at `whatsapp.dynasty.computer`, over HTTPS
 with the per-city credential `gc whatsapp enroll` writes. It never holds a
