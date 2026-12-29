@@ -184,8 +184,14 @@ test('a move that was cut off is made whole by the next one; a file that is none
 
 const TOOL = `import json, pathlib, sys
 here = pathlib.Path(__file__).parent
+if (here / 'lines').exists():  # a box with two linked lines: it does nothing without the name
+    if sys.argv[1:3] != ['--line', (here / 'lines').read_text()]:
+        print('ERR this box has two lines: say --line NAME'); sys.exit(2)
+    del sys.argv[1:3]
 if sys.argv[1] == 'ask':
     (here / 'asked.txt').write_text(pathlib.Path(sys.argv[2]).read_text())
+    if (here / 'ends').exists():
+        print('ERR as the test says'); sys.exit(int((here / 'ends').read_text()))
     print('a line of its own first'); print(json.dumps({'id': 'q', 'utc': '2026-11-04T15:00:00Z'}))
 elif (here / 'broken').exists():
     print('ERR the page did not answer'); sys.exit(3)
@@ -225,6 +231,39 @@ test('on the linked road its own tool asks, and hands over the owner\'s lines', 
   const { code, out } = await r.run('open');
   assert.equal(code, 0, out);
   assert.equal(r.s.door.state, 'open');
+});
+
+test('a box with two linked lines: the tool is called with the name of the one where the owner writes', async (t) => {
+  const { r, lines, at } = await linked(t);
+  const tool = path.join(at, 'wa.py');
+  fs.writeFileSync(path.join(at, 'lines'), 'office-2');
+  const without = await r.run('open');
+  assert.equal(without.code, 3);
+  assert.match(without.out, /was not sent, so none stands.*say --line NAME/);
+  for (const bad of [{ line: '--x' }, { line: 'a b' }, { line: 7 }]) assert.equal((await r.run('owner', { linked: tool, lang: 'es', ...bad })).code, 2);
+  r.owner('hello');
+  assert.equal((await r.run('owner', { to: 'US.1000000000000001', line: 'office-2', lang: 'es' })).code, 2, 'a name belongs to the linked road');
+  const named = await r.run('owner', { linked: tool, line: 'office-2', lang: 'es' });
+  assert.equal(named.code, 0, named.out);
+  assert.deepEqual(r.door.owner, { road: 'linked', tool, line: 'office-2' });
+  r.restart();
+  assert.equal((await r.run('open')).code, 0);
+  r.later(60);
+  lines(r.code());
+  assert.equal((await r.run('open')).code, 0);
+  assert.equal(r.s.door.state, 'open');
+});
+
+test('how the linked road\'s ask ends says whether the question stands', async (t) => {
+  const { r, at } = await linked(t);
+  for (const [ends, stands] of [[2, false], [3, false], [4, false], [8, false], [9, false], [5, true], [1, true], [7, true]]) {
+    fs.writeFileSync(path.join(at, 'ends'), String(ends));
+    const { code, out } = await r.run('open');
+    assert.equal(code, 3, out);
+    assert.equal(Boolean(r.file().ask), stands, `it ended with ${ends}`);
+    assert.match(out, stands ? /nobody can tell whether the question went out/ : /the question was not sent, so none stands/);
+    await r.run('close');
+  }
 });
 
 test('on the linked road a close after the sitting is heard before the sitting opens anything', async (t) => {

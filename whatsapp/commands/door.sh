@@ -1,6 +1,6 @@
 #!/bin/sh
 # gc whatsapp door owner --to CONVERSATION --lang en|pt|es
-# gc whatsapp door owner --linked /path/to/wa.py --lang en|pt|es
+# gc whatsapp door owner --linked /path/to/wa.py [--line NAME] --lang en|pt|es
 # gc whatsapp door open | close | list
 # gc whatsapp door keep | back | stop | allow WHO
 # gc whatsapp door set lines N | day N|none | quiet-days N|off | hour H
@@ -39,18 +39,19 @@ case "$verb" in
     WA_MAX_TIME=600
     body=$(jq -n --arg file "$file" '{file: $file}') ;;
   owner)
-    to="" linked="" lang=""
+    to="" linked="" line="" lang=""
     while [ "$#" -gt 0 ]; do
       [ "$#" -ge 2 ] || usage
       case "$1" in
         --to) to="${2#whatsapp/}" ;;
         --linked) linked="$2" ;;
+        --line) line="$2" ;;
         --lang) lang="$2" ;;
         *) usage ;;
       esac
       shift 2
     done
-    body=$(jq -n --arg to "$to" --arg linked "$linked" --arg lang "$lang" '{to: $to, linked: $linked, lang: $lang}') ;;
+    body=$(jq -n --arg to "$to" --arg linked "$linked" --arg line "$line" --arg lang "$lang" '{to: $to, linked: $linked, line: $line, lang: $lang}') ;;
   *) usage ;;
 esac
 

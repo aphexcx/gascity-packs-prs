@@ -2,7 +2,7 @@
 
 ```
 gc whatsapp door owner --to CONVERSATION --lang pt
-gc whatsapp door owner --linked /path/to/wa.py --lang pt
+gc whatsapp door owner --linked /path/to/wa.py [--line NAME] --lang pt
 gc whatsapp door open | close | list
 gc whatsapp door keep | back | stop | allow p-1234
 gc whatsapp door set lines 5
@@ -18,7 +18,8 @@ people who write to the business's own number are answered.
 - **`owner`** once, at the set-up: where the owner's own chat with you is, and the
   language in which they are asked. `--to` names it on the Dynasty number, as gc
   shows it (`whatsapp/CONVERSATION`); `--linked` is the linked road's tool, when
-  they write to you on your own number. It is changed only while the door is closed.
+  they write to you on your own number, and `--line` the name of that line when the
+  tool has two on this box. It is changed only while the door is closed.
 - **`open`** The first time, after the sign-up sitting, it opens at once: run it on
   your owner's word. Every later time it sends one question with a code into the
   owner's own chat. They say yes by answering with that code alone. When they wrote,

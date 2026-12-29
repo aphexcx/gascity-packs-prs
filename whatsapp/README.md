@@ -604,10 +604,12 @@ whatsapp door`, its help has each word):
   message of theirs is held there, a close behind it waits too. That number's adapter
   is only asked to send the question (`/publish`, as `gc whatsapp publish` does, so it
   stands in gc's record of that chat). On the assistant's own number the linked road's
-  tool does both, when a command asks: `wa.py ask FILE` types the question, `wa.py asked
-  --after UTC` answers with the owner's lines since then, `{"lines": [{"id", "utc",
-  "text"}]}`, the oldest first. There a "close the door" that was written after the
-  sitting is looked for before the first opening.
+  tool does both, when a command asks: `wa.py ask FILE` types the question (it ends with
+  0: the question stands; 2, 3, 4, 8 or 9: nothing was typed; anything else: nobody can
+  tell), `wa.py asked --after UTC` answers with the owner's lines since then, `{"lines":
+  [{"id", "utc", "text"}]}`, the oldest first. `door owner --line NAME` goes before both
+  as `wa.py --line NAME`, for a box with two linked lines. There a "close the door" that
+  was written after the sitting is looked for before the first opening.
 - **A close is written down before the gateway is asked**, and is tried every five
   seconds until the gateway has it. Until then this process lets no send and no read
   out, whichever command asks: they are refused as at a closed door.

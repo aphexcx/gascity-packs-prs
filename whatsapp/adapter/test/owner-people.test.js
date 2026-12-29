@@ -557,6 +557,7 @@ test('the owner\'s lines count by their own time, not by the order in which they
   r.later(600);
   const old = { at: r.now() - 300 };
   for (const text of ['500 answers a day', 'no, 1234 and 5678 stay as they are']) r.owner(text);
+  r.owner('thanks', { at: r.now() - 400 });
   for (const text of ['no limit of answers', 'give back 1234', 'allow 5678']) r.owner(text, old);
   assert.equal((await r.run('set', { name: 'day', value: 'none' })).code, 4);
   assert.equal((await r.run('back', { who: 'p-1234' })).code, 4);

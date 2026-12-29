@@ -51,6 +51,9 @@ const CODE = ['ABCDEFGHJKMNPQRSTUVWXYZ', '23456789', 'ABCDEFGHJKMNPQRSTUVWXYZ', 
 const LAST_CODES = 50; // none of these is asked with again
 // The Dynasty number's adapter did not send, or nobody can tell (outbound.js failure).
 const NOT_SENT = new Set(['window_closed', 'not_bound', 'not_enrolled', 'rate_limited', 'not_configured', 'gateway_refused']);
+// How the linked road's `ask` ends when it surely typed nothing. 0: the question stands
+// in the chat. Any other end, and nobody can tell.
+const NOT_TYPED = new Set([2, 3, 4, 8, 9]);
 const FIGURES = {
   lines: { key: 'lines', takes: (n) => n >= 1 && n <= 99, range: 'a number from 1 to 99' },
   day: { key: 'day', none: 'none', takes: (n) => n <= 99999, range: 'a number from 0 to 99999, or none for no limit' },
@@ -82,7 +85,7 @@ function run(program, args, input) {
     const env = Object.fromEntries(Object.entries(process.env).filter(([name]) => !name.startsWith('WHATSAPP_')));
     const child = execFile(program, args, { timeout: TOOL_MS, maxBuffer: 16 * 1024 * 1024, env }, (err, stdout, stderr) => {
       if (!err) resolve(stdout);
-      else reject(new Error(`${stdout.trim().split('\n').at(-1) || stderr.trim().split('\n').at(-1) || err.message}`.slice(0, 300)));
+      else reject(Object.assign(new Error(`${stdout.trim().split('\n').at(-1) || stderr.trim().split('\n').at(-1) || err.message}`.slice(0, 300)), { exit: err.code }));
     });
     child.stdin.on('error', () => {}); // a program that ended early has not read it
     child.stdin.end(input ?? '');
@@ -197,7 +200,10 @@ export function openDoor(line, { gcAPIBase, city, stopFolder, random = crypto.ra
   // The linked road's tool; its answer is the last line it prints.
   async function tool(...args) {
     let said;
-    try { said = await run('python3', ['-I', state.owner.tool, ...args]); } catch (err) { throw new No(3, `the linked road's tool said: ${err.message}`); }
+    const line = state.owner.line ? ['--line', state.owner.line] : []; // a box can have two linked lines
+    try { said = await run('python3', ['-I', state.owner.tool, ...line, ...args]); } catch (err) {
+      throw Object.assign(new No(3, `the linked road's tool said: ${err.message}`), { notSent: NOT_TYPED.has(err.exit) });
+    }
     try { return JSON.parse(said.trim().split('\n').at(-1)); } catch { throw new No(3, 'the linked road\'s tool gave no answer that can be read'); }
   }
   const toolLines = async (since) => {
@@ -499,11 +505,12 @@ export function openDoor(line, { gcAPIBase, city, stopFolder, random = crypto.ra
   const isOpen = (d) => [`the door of this number is open since ${utc(d.opened_at)}: gc whatsapp people says who waits`, ...meta(d)];
 
   const commands = {
-    async owner({ to, linked, lang }) {
+    async owner({ to, linked, line: name, lang }) {
       if (Boolean(to) === Boolean(linked)) throw new No(2, 'say one of the two: --to CONVERSATION, or --linked /path/to/wa.py');
       if (!Object.hasOwn(WORDS, String(lang))) throw new No(2, '--lang is the language in which your owner is asked: en, pt or es');
       if (linked && !(path.isAbsolute(linked) && fs.existsSync(linked))) throw new No(2, '--linked takes the whole path of the linked road\'s wa.py, and there is no such file');
-      const next = to ? { road: 'dynasty', conversation_id: String(to) } : { road: 'linked', tool: linked };
+      if (name && (to || typeof name !== 'string' || !/^[^\s-]\S*$/.test(name))) throw new No(2, '--line is the name of one of the linked road\'s lines, and goes with --linked');
+      const next = to ? { road: 'dynasty', conversation_id: String(to) } : { road: 'linked', tool: linked, ...(name ? { line: name } : {}) };
       if (JSON.stringify(state.owner) === JSON.stringify(next)) {
         state.lang = lang;
         save();
@@ -657,11 +664,11 @@ export function openDoor(line, { gcAPIBase, city, stopFolder, random = crypto.ra
       };
       const { since: said } = await release(p, async () => {
         const row = await ask(() => gateway.stops({ ...(p.stop && /^[0-9a-f]{32}$/.test(p.stop.key) ? { key: p.stop.key } : { to: p.stop?.key ?? p.to }), stop: false, since: l.at }));
-        freed(row);
         try { await shareNow(); } catch (err) {
           throw new No(3, `your owner's line of ${utc(l.at)} was taken on this number, but the list of this box's other numbers could not be written yet (${err.message}): ${name} is not off it there. It is tried again every minute; run this again then`);
         }
-        // A stop that was said on another number meanwhile came in with that.
+        // Judged by what stands now: a newer stop keeps them on the list, also one that was
+        // said on another number meanwhile and came in with that.
         freed((await ask(() => gateway.stops())).stops.find((other) => other.key === row.key));
         return row;
       });

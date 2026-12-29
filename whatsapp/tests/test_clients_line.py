@@ -370,8 +370,9 @@ DONE = (200, {'code': 0, 'say': ['one line', 'and one more']})
     (('allow', 'p-1234'), 'allow', {'who': 'p-1234'}),
     (('set', 'day', 'none'), 'set', {'name': 'day', 'value': 'none'}),
     (('move', '/tmp/lists.json'), 'move', {'file': '/tmp/lists.json'}),
-    (('owner', '--to', 'whatsapp/US.1', '--lang', 'pt'), 'owner', {'to': 'US.1', 'linked': '', 'lang': 'pt'}),
-    (('owner', '--lang', 'es', '--linked', '/kit/wa.py'), 'owner', {'to': '', 'linked': '/kit/wa.py', 'lang': 'es'}),
+    (('owner', '--to', 'whatsapp/US.1', '--lang', 'pt'), 'owner', {'to': 'US.1', 'linked': '', 'line': '', 'lang': 'pt'}),
+    (('owner', '--lang', 'es', '--linked', '/kit/wa.py'), 'owner', {'to': '', 'linked': '/kit/wa.py', 'line': '', 'lang': 'es'}),
+    (('owner', '--linked', '/kit/wa.py', '--line', 'office-2', '--lang', 'es'), 'owner', {'to': '', 'linked': '/kit/wa.py', 'line': 'office-2', 'lang': 'es'}),
 ])
 def test_door_asks_the_clients_line_and_prints_its_lines(fake, city, args, path, body):
     gc = fake({f'POST {SVC}/door/{path}': DONE})
