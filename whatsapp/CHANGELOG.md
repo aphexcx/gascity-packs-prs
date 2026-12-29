@@ -1,5 +1,22 @@
 # Changelog
 
+## Unreleased (gp-tbnkv)
+
+- The gateway of a customer's own number checks every 15 minutes whether Meta
+  still sends that number's messages here, whether its key works, what mark Meta
+  gives the number and whether the account may send. When not, it closes the door
+  itself, and `GET /v1/door` has the reason and a sentence for the owner. An
+  address that got lost is set again once a day. After two hours without an
+  answer from Meta the door closes too, and opens again when Meta answers.
+- Our own switch: `POST /v1/admin/door` stops one line at once and lets go of
+  it; `GET /v1/admin/line` shows it. The box cannot open a door that we hold.
+- `POST /v1/admin/line` keeps the day on which we last saw that the box's AI
+  account does not train; the box reads it in `GET /v1/door`.
+
+The Dynasty number's gateway does nothing differently: its timed job, its routes
+and its answers are as they were. Its store gets one table that it never reads
+(`0010_health.sql`). No box changes.
+
 ## Unreleased (gp-qet27)
 
 - The gateway has a second mode, for a customer's own WhatsApp number: people

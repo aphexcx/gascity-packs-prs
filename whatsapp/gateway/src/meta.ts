@@ -167,8 +167,8 @@ export async function verifySignature(raw: Uint8Array, header: string | null, se
 }
 
 type Obj = Record<string, unknown>;
-const isObj = (v: unknown): v is Obj => typeof v === "object" && v !== null && !Array.isArray(v);
-const arr = (v: unknown): unknown[] => (Array.isArray(v) ? v : []);
+export const isObj = (v: unknown): v is Obj => typeof v === "object" && v !== null && !Array.isArray(v);
+export const arr = (v: unknown): unknown[] => (Array.isArray(v) ? v : []);
 const str = (v: unknown): string | null => (typeof v === "string" && v.length > 0 ? v : null);
 
 const MEDIA_TYPES = ["image", "audio", "video", "document", "sticker"] as const;
@@ -347,6 +347,17 @@ async function graphFailure(res: Response): Promise<GraphError> {
     // An answer that is not JSON carries no code.
   }
   return new GraphError(res.status, code);
+}
+
+/** Reads one node of the Graph (`path`: its id and its query) as JSON. */
+export async function graphGet(g: GraphClient, path: string): Promise<unknown> {
+  const res = await graphCall(g, `${g.base}/${g.version}/${path}`, { method: "GET" });
+  if (!res.ok) throw await graphFailure(res);
+  try {
+    return await res.json();
+  } catch {
+    throw new GraphError(res.status, null);
+  }
 }
 
 async function postMessages(g: GraphClient, body: Record<string, unknown>): Promise<Response> {

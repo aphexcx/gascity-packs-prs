@@ -33,9 +33,11 @@ A city box never holds a Meta secret. It holds one gateway credential, minted at
 | `migrations/0003_retries.sql` | Meta's retries (gp-0g2s; re-cut in place by gp-lv49 to the design of record): the deliveries dedup key without the city; `phones.bound_stamp`; `links` (each number change, old user id to new), `unbinds` (the user ids an unbind recorded) and `marks` (each number's newest pairing with a user id); `code_attempt_wamids` (every counted wrong-code text, seeded from `unknown_senders.last_code_wamid`, gp-w376). |
 | `migrations/0005_send_attempt.sql` | Nullable opaque attempt identity on sends, for original activity attribution after a lost answer. |
 | `migrations/0007_clients.sql` | The clients' mode (gp-qet27): `door` (one row: its state and the owner's figures) and `chats` (whose chat it is), and two indexes on sends. Additive; the Dynasty number's gateway never reads the two tables. |
+| `migrations/0010_health.sql` | The check of a clients' line (gp-tbnkv): `health`, one row with what the last check found. Additive; the Dynasty number's gateway never reads it. |
 | `src/index.ts` | The Worker entry: env to gateway, the cron to `maintain()`. |
 | `src/gateway.ts` | The routes, the webhook plan and its one D1 transaction, enrollment, the inbox and ack, send, read, window, media, the operator routes, the cron. |
 | `src/clients.ts` | The clients' mode ("The clients' mode"): the door, whose chat it is, and the one expression that holds back a send. |
+| `src/health.ts` | The check of a clients' line every 15 minutes, and our own switch ("The check and the switch"). |
 | `src/meta.ts` | The Cloud API wire: the signature, the payload parse, the send bodies, the Graph calls. |
 | `src/window.ts` | The 24-hour window: its arithmetic and which inbound types move it. |
 | `src/wake.ts` | `CityWake`: one hibernating Durable Object per city, holding wake-only sockets without storage, timers or alarms. |
@@ -663,7 +665,7 @@ One row (`door`), with three states: `closed` (at birth, and by the owner's word
 
 | Route (the box's bearer) | What |
 |---|---|
-| `GET /v1/door` | `{state, opened_at, changed_at, why, dropped, answers_last_day, figures: {lines, day}}`. `why` is `never_opened` or `owner`, or what held it. `dropped` counts the lines not taken since the last close. |
+| `GET /v1/door` | `{state, opened_at, changed_at, why, words, dropped, answers_last_day, figures: {lines, day}, health, no_training}`. `why` is `never_opened`, `owner` or `let_go`, or what held it; `words` says a hold, or its end, in a sentence for the owner, else null. `health` and `no_training`: "The check and the switch". `dropped` counts the lines not taken since the last close. |
 | `POST /v1/door {state?, lines?, day?}` | `state` is `open` or `closed`; `lines` 1 to 99 (starts at 3); `day` 0 to 99999, or null for no limit (starts at 500). At least one. Answers as GET does. Opening an open door changes nothing. 409 `door_held` when it is held, 403 `other_box` for any box but the first that opened it. |
 
 Whoever holds the box's credential can open the door. The owner's yes is asked and proven on the box.
@@ -687,6 +689,49 @@ the word was given (now when left out, never ahead of now). It answers the mark 
 `{whose, since}`: **the newest wins**, whatever order they arrive in, and at the same second the
 office's. A mark made under a number holds only while Meta names that person with exactly that number;
 some Brazilian numbers have a ninth digit that Meta leaves out.
+
+### The check and the switch
+
+`src/health.ts` (gp-tbnkv). The gateway of a customer's number runs its one timed job every 15 minutes:
+
+```toml
+[triggers]
+crons = ["2,17,32,47 * * * *"]
+```
+
+Every run checks the line; the run between 04:15 and 04:30 UTC also does the daily cleaning. Nothing is
+checked before the sign-up is done or after its key is wiped. The check asks Meta, with the customer's
+key, for the sign-up's own look (our app's subscription, the account's address, the number's) and for
+the number's `quality_rating` and `health_status`.
+
+A fault holds the door. Only an answer that says so is one, or two hours without any.
+
+| `why` | When |
+|---|---|
+| `override_lost` | Meta does not send here: one of the two addresses is another, or our app is not subscribed. First the gateway sets it again by itself, once in 24 hours and never on a door that is held for a fault or by us. It holds the door when Meta refuses that, or when the address is lost again within the 24 hours. |
+| `key_refused` | Meta answers 401, or one of the codes 0, 3, 10, 190, 200 to 299, 803. |
+| `mark_low` | `quality_rating` is `RED`. `YELLOW` and no rating yet are no fault. |
+| `account_blocked` | Codes 368 and 131031, or `health_status` says `BLOCKED` on sending for the number, its account, its business or our app. An account that is blocked for want of a card alone (code 141006) is no fault: the box is told `card_missing`. |
+| `no_answer` | Two hours of checks that Meta left without a full answer. This holds an open door only, and ends by itself: at the first check that Meta answers in full and that finds nothing, the door is open as before. "Close the door" by its owner works meanwhile, and then it stays closed. |
+| `us` | Our own stop. It takes the place of any other reason, and the check never undoes it. |
+
+The first reason stands until we let go; the check changes only `no_answer`. After that the door is
+`closed` with `why` = `let_go`, and its box may open it. Letting go accepts a `RED` as it stands: the
+door is held for it again only after Meta has given another mark in between.
+
+| Route (the operator's bearer) | What |
+|---|---|
+| `GET /v1/admin/line` | `{door: {state, why, changed_at}, health, no_training, key, waba_id, joined_at, overrides, subscribed}`. The last five are the sign-up's. |
+| `POST /v1/admin/line {no_training}` | Keeps the day (`YYYY-MM-DD`) on which we last saw that the AI account of the line's box does not train on what it reads. The box reads it in `GET /v1/door` and cannot set it. Answers as the GET does. |
+| `POST /v1/admin/door {state}` | `held` stops the line at once, from any state. `closed` lets go of a held door and changes nothing on another. Answers as the GET does. |
+
+`health` is `{checked_at, fault, mark, card_missing}`: the last check that Meta answered in full, what the
+last check found (null: nothing), Meta's mark (`GREEN`, `YELLOW`, `RED`, null: not rated), and whether a
+card is missing. A `checked_at` older than an hour on a signed-up line says that the check does not run,
+or gets no answer.
+
+There is no alarm to us. The box reads `GET /v1/door` and its assistant tells the owner. The log has
+`door_held` with the reason, `door_resumed`, `door_let_go`, `override_reset`, and `line_check` for each run.
 
 ### What holds back a send
 

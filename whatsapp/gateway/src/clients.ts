@@ -198,9 +198,10 @@ export function clientsMode(db: D1Database, { holder, stranger }: Identity) {
     /**
      * One change of the door by its box. Opening an open door, or closing a closed one, changes
      * nothing; a held door stays held and is not opened (false). Another box's changes nothing (false).
+     * A door held for want of an answer (health.ts) opens by itself, so the owner's close counts there.
      */
     async setDoor(cityId: string, c: DoorChange, now: number): Promise<boolean> {
-      const turns = "(?1 <> state AND state <> 'held')";
+      const turns = "(?1 <> state AND (state <> 'held' OR (why = 'no_answer' AND ?1 = 'closed')))";
       const r = await db
         .prepare(
           `UPDATE door SET

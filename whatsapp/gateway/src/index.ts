@@ -1,9 +1,10 @@
 /**
  * The Worker entry for whatsapp.dynasty.computer: binds the environment to the gateway
- * (src/gateway.ts) and runs the daily maintenance on the cron. Logs carry counts and fixed event
- * names only: never a body, a phone number, a token or a secret.
+ * (src/gateway.ts) and runs the daily maintenance on the cron (on a customer's own line, its check
+ * too). Logs carry counts and fixed event names only: never a body, a phone number, a token or a secret.
  */
 import { createGateway } from "./gateway.js";
+import { cleaningRun } from "./health.js";
 import { createWake } from "./wake-client.js";
 import type { CityWake } from "./wake.js";
 export { CityWake } from "./wake.js";
@@ -47,8 +48,15 @@ export default {
   fetch(request: Request, env: Env): Promise<Response> {
     return gateway(env).handle(request);
   },
-  async scheduled(_controller: ScheduledController, env: Env): Promise<void> {
-    const report = await gateway(env).maintain();
+  async scheduled(controller: ScheduledController, env: Env): Promise<void> {
+    const g = gateway(env);
+    // A clients' line runs this every 15 minutes: its check each time, the cleaning once a day.
+    const checked = await g.check();
+    if (checked) {
+      console.log(JSON.stringify({ event: "line_check", ...checked }));
+      if (!cleaningRun(controller.scheduledTime)) return;
+    }
+    const report = await g.maintain();
     console.log(JSON.stringify({ event: "maintenance", ...report }));
   },
 } satisfies ExportedHandler<Env>;
