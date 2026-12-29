@@ -340,7 +340,7 @@ export function createHandover(line, { routes, client, gc, city }) {
   // --- the commands --------------------------------------------------------------------------------
 
   async function printDay() {
-    const counted = await today(now() + 1);
+    const counted = await today(now() + 1).catch((err) => { throw stop(3, `ERR the gateway did not answer, so nobody can count the day: run it again in a minute (${err.message})`); });
     const { hour } = line.door;
     const text = dayText(counted, words().day, { matters: true, training: trainingOf(counted), empty: state.empty });
     return { out: [
@@ -395,12 +395,14 @@ export function createHandover(line, { routes, client, gc, city }) {
 
   // What a restart or a gateway that was away has left in the middle.
   const rest = () => inTurn(async () => {
+    prune();
+    let fault;
     for (const c of state.chats.filter((x) => !x.since)) {
       try { await finish(c); } catch (err) {
-        if (!STAYS.has(err.why)) throw err;
-        drop(c);
+        if (STAYS.has(err.why)) drop(c); else fault = err;
       }
     }
+    if (fault) throw fault;
   });
   // One message after the other: they go through one browser.
   async function messages() {
@@ -416,7 +418,7 @@ export function createHandover(line, { routes, client, gc, city }) {
   };
   // Every few seconds. Side by side: a browser that is slow holds up no look at the door.
   async function turn() {
-    await part('a hand-over', async () => { prune(); await rest(); });
+    await once('hand-overs', () => part('a hand-over', rest));
     await Promise.all([once('door', () => part('the door', look)), once('messages', messages)]);
   }
 
