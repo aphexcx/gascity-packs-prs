@@ -116,7 +116,8 @@ own words and in the language of the answers folder, with the weekday and the da
 sexta, 14/3, às 10h". Put a comma between a date and another number: "31/12, 12 pessoas". No
 name, no phone number and no link. When you sent them something before the hand-over, their
 chat shows as read on the team's phone, and this line alone tells the team that somebody
-waits: so say what is still open. The same when your answer was refused just before.
+waits: so say what is still open. The same when an answer of yours was refused just before:
+it may have marked the chat as read.
 
 Did they name a day or an hour? Look at the opening hours before you hand over, and when the
 business is closed then, tell them that first.

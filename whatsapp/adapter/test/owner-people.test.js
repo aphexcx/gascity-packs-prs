@@ -723,21 +723,69 @@ test('the owner\'s word stands behind the lines that were there when it was writ
   }
 });
 
-test('somebody whose number Meta hides, allowed by the four digits of the phone: their next line comes with the owner\'s word', async (t) => {
+// Two people whose numbers Meta hides, both stopped; the gateway alone knows whose digits are whose.
+async function hiddenStops(t) {
   const r = await doorRig(t);
   await r.opened();
-  r.writes(NIL);
-  r.s.hides[NIL.id] = '15550107777';
-  await r.run('stop', { who: 'p-aB9z' });
+  const OLE = { id: 'US.100000000000cD8y', number: null };
+  for (const [who, name, number] of [[NIL, 'p-aB9z', '15550107777'], [OLE, 'p-cD8y', '15550108888']]) {
+    r.writes(who);
+    r.s.hides[who.id] = number;
+    await r.run('stop', { who: name });
+  }
+  const looks = async () => r.people.heard((await r.line.gateway.window()).windows);
+  await looks();
   r.later(60);
-  r.owner('allow 7777');
-  assert.match((await r.run('allow', { who: '7777' })).out, /is off the list/);
-  assert.equal(r.people.find('p-aB9z').given, undefined, 'the list has no name for them');
-  r.writes(NIL);
-  r.people.heard([{ conversation_id: NIL.id, refused: null }]);
-  assert.deepEqual(r.people.find('p-aB9z').given, { allow: 1 });
-  r.people.heard([{ conversation_id: NIL.id, refused: null }]);
-  assert.deepEqual(r.people.find('p-aB9z').given, { allow: 1 }, 'once');
+  return { r, OLE, looks };
+}
+
+test('allowed by the four digits of a hidden number: the second of the owner\'s line decides, and a wish that is newer stays one', async (t) => {
+  for (const earlier of [false, true]) {
+    const { r, OLE, looks } = await hiddenStops(t);
+    r.writes(NIL); // before the owner's line: that settles it too
+    r.owner('allow 7777');
+    r.later(60);
+    r.writes(NIL); // a wish after it
+    await looks(); // and the gateway still says stopped
+    // Somebody else was allowed by another road a moment ago, and nobody has looked since.
+    if (earlier) await r.line.gateway.stops({ to: OLE.id, stop: false, since: r.now() });
+    assert.match((await r.run('allow', { who: '7777' })).out, /is off the list/);
+    assert.deepEqual([r.people.find('p-aB9z').given, r.people.find('p-aB9z').stopped], [{ allow: 2 }, undefined]);
+    assert.deepEqual([r.people.find('p-cD8y').given, r.people.find('p-cD8y').stopped], earlier ? [{ allow: 1 }, undefined] : [undefined, 1]);
+    await looks();
+    assert.deepEqual(r.people.find('p-aB9z').given, { allow: 2 }, 'the gateway\'s next answer moves nothing');
+  }
+});
+
+test('allowed by four digits, and nobody can tell who that is: the first sight of the stop decides', async (t) => {
+  for (const what of ['another is allowed in the same moment', 'the gateway does not say who', 'the gateway falls silent after it', 'they wrote more than a day ago']) {
+    const { r, OLE, looks } = await hiddenStops(t);
+    r.writes(NIL);
+    await r.run('stop', { who: 'p-aB9z' }); // stopped once more, for the new wish
+    r.later(60);
+    r.owner('allow 7777');
+    r.later(60);
+    const { stops, window } = r.line.gateway;
+    let looked = 0;
+    if (what.startsWith('another')) {
+      r.line.gateway.stops = async (change) => {
+        const answer = await stops(change);
+        if (change?.stop === false) await stops({ to: OLE.id, stop: false, since: change.since });
+        return answer;
+      };
+    } else if (what.startsWith('the gateway')) {
+      r.line.gateway.window = async () => {
+        looked += 1;
+        if (what.endsWith('after it') && looked === 1) return window();
+        throw Object.assign(new Error('no answer'), { noAnswer: true });
+      };
+    }
+    if (what.startsWith('they')) r.line.gateway.window = async () => ({ windows: [] });
+    assert.match((await r.run('allow', { who: '7777' })).out, /is off the list/, what);
+    Object.assign(r.line.gateway, { stops, window });
+    await looks();
+    assert.deepEqual(r.people.find('p-aB9z').given, { allow: 1 }, what);
+  }
 });
 
 test('allow leaves the talk as it was of somebody who never said stop, or whose stop was lifted before', async (t) => {

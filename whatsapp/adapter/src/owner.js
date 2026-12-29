@@ -729,6 +729,10 @@ export function openDoor(line, { gcAPIBase, city, stopFolder, random = crypto.ra
       const freed = (row) => {
         if (row?.stopped) throw new No(4, `${stays}: they said stop at ${utc(row.since)} (${row.by === 'person' ? 'by their own word' : 'put there by the assistant'}), and your owner's line of ${utc(l.at)} is not newer. Never ask your owner to write it again`);
       };
+      // The list has no name for somebody whose number Meta hides. Who that was shows in
+      // the gateway's own list of people: the one who is stopped until now, and then not.
+      const freedNow = async () => people.heard((await twice(() => gateway.window())).windows);
+      const nameless = !p.id && await freedNow().then(() => true, () => false);
       const lifted = await release('allow', l.at, p, async () => {
         const row = await ask(() => gateway.stops({ ...(p.stop && /^[0-9a-f]{32}$/.test(p.stop.key) ? { key: p.stop.key } : { to: p.stop?.key ?? p.to }), stop: false, since: l.at }));
         try { await shareNow(); } catch (err) {
@@ -741,6 +745,10 @@ export function openDoor(line, { gcAPIBase, city, stopFolder, random = crypto.ra
         return row.since > 0 && (brokeOff || p.stop?.stopped || known.stopped(row.key));
       });
       if (!lifted) return none;
+      if (nameless) {
+        const [one, ...others] = await freedNow().catch(() => []);
+        if (one && !others.length) people.counts(one, 'allow', l.at);
+      }
       return [`${name} is off the list of those who said stop, by your owner's line of ${utc(l.at)}, on every number of this box. A stop word from then on counts again.${p.id ? ` Next: gc whatsapp read --chat ${name}` : ''}`];
     },
 
