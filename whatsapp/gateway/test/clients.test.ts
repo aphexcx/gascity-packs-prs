@@ -852,6 +852,80 @@ describe("whose chat it is", () => {
       expect((await g.send(box, text(next.user))).body.error).toBe("office_chat");
     });
 
+  it.each([["553187654321", "5531987654321"], ["5531987654321", "553187654321"]])(
+    "their stop goes along with such a notice too, and the old number is its next holder's in both spellings: %s, then %s", async (wa, spelled) => {
+      const { g, box } = await openLine();
+      const [who, next, heir] = [{ wa, user: bsuid() }, person(), { wa: spelled, user: bsuid() }];
+      await g.sayAs(who, "stop");
+      g.clock.now += 1;
+      await movesUnnamed(g, { ...who, wa: spelled }, next);
+      g.clock.now += 1;
+      await g.sayAs(next, "me again");
+      expect((await g.send(box, text(next.user))).body.error).toBe("stopped");
+      await g.sayAs(heir, "hello");
+      await chat(g, box, { to: wa, whose: "office" });
+      const { windows } = (await g.window(box)).body;
+      expect(windows.find((w: any) => w.user_id === heir.user).whose).toBe("office");
+    });
+
+  it.each(["known", "seen at the shut door alone", "known, whose line under the new id came first"])("a word on a number is not for who had it before Meta replaced their id: somebody %s", async (kind) => {
+    const { g, box } = await newLine();
+    const [who, next] = [person(), { wa: null, user: bsuid() }];
+    const heir = { wa: who.wa, user: bsuid() };
+    if (kind.startsWith("known")) await door(g, box, { state: "open" });
+    g.clock.now += 1;
+    await g.sayAs(who, "hello");
+    if (kind.endsWith("first")) await g.sayAs(next, "me again");
+    await g.webhook(changeAs("user_changed_user_id", { previousUser: who.user, newUser: next.user }, { wamid: `wamid.IN${uniq()}`, ts: g.clock.now }));
+    await door(g, box, { state: "open" });
+    g.clock.now += 1;
+    await chat(g, box, { to: who.wa, whose: "office" });
+    for (const p of [next, heir]) await g.sayAs(p, "hello");
+    const answers = async () => [(await g.send(box, text(next.user))).body.error ?? "sent", (await g.send(box, text(heir.user))).body.error ?? "sent"];
+    expect(await answers()).toEqual(["sent", "office_chat"]);
+    // Nor does the word that gives the number's chat back end a keep of theirs.
+    await chat(g, box, { to: next.user, whose: "office", keep: true });
+    g.clock.now += 1;
+    await chat(g, box, { to: who.wa, whose: "assistant" });
+    expect(await answers()).toEqual(["office_chat", "sent"]);
+  });
+
+  it.each([["553187654321", "5531987654321"], ["5531987654321", "553187654321"]])(
+    "nor does somebody who had the number before them, in its other spelling, keep their stop from going along: %s, then %s", async (first, wa) => {
+      const { g, box } = await openLine();
+      const [who, next] = [{ wa, user: bsuid() }, person()];
+      await g.sayAs({ wa: first, user: bsuid() }, "hello");
+      g.clock.now += 1;
+      await g.sayAs(who, "stop");
+      g.clock.now += 1;
+      await movesUnnamed(g, who, next);
+      g.clock.now += 1;
+      await g.sayAs(next, "me again");
+      expect((await g.send(box, text(next.user))).body.error).toBe("stopped");
+    });
+
+  it("a line from before Meta replaced their id, delivered after that notice, does not make the number theirs again", async () => {
+    const { g, box } = await openLine();
+    const [who, next] = [person(), { wa: null, user: bsuid() }];
+    const heir = { wa: who.wa, user: bsuid() };
+    const wrote = g.clock.now;
+    g.clock.now += 10;
+    await g.webhook(changeAs("user_changed_user_id", { previousUser: who.user, newUser: next.user }, { wamid: `wamid.IN${uniq()}`, ts: g.clock.now }));
+    await g.webhook(textAs(who, "hello", { wamid: `wamid.IN${uniq()}`, ts: wrote }));
+    g.clock.now += 1;
+    await g.sayAs(next, "me again");
+    await chat(g, box, { to: who.wa, whose: "office" });
+    await g.sayAs(heir, "hello, this number is mine now");
+    expect([(await g.send(box, text(next.user))).status, (await g.send(box, text(heir.user))).body.error]).toEqual([200, "office_chat"]);
+  });
+
+  it("a notice that names the id they have already takes no number from them", async () => {
+    const { g, box, who } = await talking();
+    await g.webhook(changeAs("user_changed_user_id", { previousUser: who.user, newUser: who.user }, { wamid: `wamid.IN${uniq()}`, ts: g.clock.now }));
+    await chat(g, box, { to: who.wa, whose: "office" });
+    expect((await g.send(box, text(who.user))).body.error).toBe("office_chat");
+  });
+
   it("a late notice without the old user id takes no mark from the number's next holder", async () => {
     const { g, box, who } = await talking();
     const next = person();

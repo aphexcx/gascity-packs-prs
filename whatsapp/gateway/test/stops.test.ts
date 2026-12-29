@@ -6,7 +6,8 @@ import { applyD1Migrations, env } from "cloudflare:test";
 import { beforeAll, beforeEach, describe, expect, it } from "vitest";
 import words from "../../stop-words.json";
 import { numberKey, saysStop } from "../src/stops.js";
-import { bsuid, changeAs, type City, DAY, emptyLine, HOUR, joinLine, LINE_CONFIG, numberOnly, phone, reactionPayload, setup, T0, textAs, uniq } from "./harness.js";
+import { bsuid, changeAs, type City, DAY, emptyLine, HOUR, joinLine, LINE_CONFIG, numberOnly, phone, PNID, reactionPayload, setup, T0, textAs, uniq } from "./harness.js";
+import echoFixture from "./fixtures/echo-text.json";
 
 const db = env.CLIENTS_DB;
 
@@ -384,6 +385,21 @@ describe("who it is", () => {
     await l.g.webhook(notice);
     await l.g.sayAs(next, "Hello, it is me");
     expect(await answer(l, next)).toBe(old === "free" ? "stopped" : "sent");
+  });
+
+  it("a stop of the box's own list holds for somebody whose number only the office's line showed", async () => {
+    const l = await openLine();
+    const who = person();
+    await change(l, { key: await numberKey(who.wa!), ends: who.wa!.slice(-4), stop: true, since: T0 });
+    const p = JSON.parse(JSON.stringify(echoFixture)) as any;
+    const value = p.entry[0].changes[0].value;
+    value.metadata.phone_number_id = PNID;
+    Object.assign(value.message_echoes[0], { id: `wamid.APP${uniq()}`, timestamp: String(l.g.clock.now), to: who.wa, to_user_id: who.user });
+    await l.g.webhook(p);
+    later(l);
+    await l.g.sayAs({ ...who, wa: null }, "Hello");
+    await l.g.call("POST", "/v1/chats", { token: l.box.token, body: { to: who.user, whose: "assistant" } });
+    expect(await answer(l, who)).toBe("stopped");
   });
 
   it("a number that Meta shows only after the stop is the one the list has them by", async () => {

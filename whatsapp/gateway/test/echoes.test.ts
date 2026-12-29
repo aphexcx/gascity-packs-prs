@@ -224,6 +224,18 @@ describe("a line the office types", () => {
     expect(await answered(g, box, next)).toBe("office_chat");
   });
 
+  it("to a number alone is not for who had it before Meta replaced their id, but for its next holder", async () => {
+    const { g, box, who } = await talking();
+    const [next, heir] = [bsuid(), { wa: who.wa, user: bsuid() }];
+    await g.webhook(changeAs("user_changed_user_id", { previousUser: who.user, newUser: next }, { wamid: `wamid.IN${uniq()}`, ts: g.clock.now }));
+    g.clock.now += 1;
+    expect((await g.webhook(echo({ wa: who.wa }, { ts: g.clock.now }, numberFixture))).status).toBe(200);
+    g.clock.now += 1;
+    await g.sayAs({ user: next }, "me again");
+    await g.sayAs(heir, "hello, this number is mine now");
+    expect([await answered(g, box, { ...who, user: next }), await answered(g, box, heir)]).toEqual(["sent", "office_chat"]);
+  });
+
   it("is written down although the box has 5,000 waiting", async () => {
     const { g, box, who } = await talking();
     await db.prepare(`WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 5000)

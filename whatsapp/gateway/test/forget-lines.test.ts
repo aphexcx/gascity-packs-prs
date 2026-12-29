@@ -139,6 +139,20 @@ describe("whom the owner keeps", () => {
     expect([await answered(g, box, again), await answered(g, box, over)]).toEqual(["office_chat", "sent"]);
   });
 
+  it("a keep on a number holds for its next holder, also when Meta had replaced the id of who had it before", async () => {
+    const { g, box, word } = await openLine();
+    const [who, next] = [person(), bsuid()];
+    const heir = { wa: who.wa, user: bsuid() };
+    await writes(g, who);
+    await g.webhook(changeAs("user_changed_user_id", { previousUser: who.user, newUser: next }, { wamid: `wamid.IN${uniq()}`, ts: g.clock.now }));
+    g.clock.now += 1;
+    await word({ to: who.wa, whose: "office" });
+    await word({ to: who.wa, whose: "office", keep: true });
+    await days(g, 100);
+    await writes(g, heir);
+    expect(await answered(g, box, heir)).toBe("office_chat");
+  });
+
   it("who got another number before they were forgotten stands in the owner's list once, and can be given back", async () => {
     const { g, box, word } = await openLine();
     const [before, now] = [person(), person()];

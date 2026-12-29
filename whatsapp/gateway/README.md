@@ -754,7 +754,8 @@ Two limits, because Meta does not say who the person is:
   made under their number.
 - When Meta's notice of a new number leaves out the old user id, the person is somebody new to the
   gateway. The mark that stands at the notice goes with them. One made later under the old chat does
-  not. The same holds for a mark made under the old number after any change of number.
+  not. The same holds for a mark made under the old number after any change of number or of user id:
+  a number is the person's whom Meta pairs with it today, and after such a change its next holder's.
 
 `keep: true` beside `whose: "office"` is the owner's own word that this person is left alone. The answer
 then has `kept: true`. A keep ends when the chat is given back (`whose: "assistant"`), and by nothing else.
@@ -1104,10 +1105,11 @@ then the migrations (step 3), then the deploy (step 4).
    $PNPM exec wrangler d1 migrations apply whatsapp-gateway --remote
    ```
 
+   **A migration that has run on any gateway is never changed: a correction is a new one behind it.**
    On a gateway that is already deployed, the same command applies only the migrations it has not
-   yet seen. 0002 (business-scoped user ids) keeps every bound owner, and that owner's wa_id
-   becomes its conversation id. Run the deploy (step 4) right after it. Between the two commands,
-   the Worker still running behaves like this:
+   yet seen, by their names, so it would miss the change. 0002 (business-scoped user ids) keeps
+   every bound owner, and that owner's wa_id becomes its conversation id. Run the deploy (step 4)
+   right after it. Between the two commands, the Worker still running behaves like this:
    - **It serves** bound owners' messages, sends, statuses and the window.
    - **It answers 500 to** a payload that holds a stranger's text or an invite text, because that
      code knows neither the new key nor `sender_key`. The owners' messages in the same payload
