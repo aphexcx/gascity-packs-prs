@@ -1,0 +1,231 @@
+// The door of a clients' line (src/owner.js), third part: the list, the stops that
+// both roads share, the move, and the owner's chat on the assistant's own number.
+
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
+import { test } from 'node:test';
+import { ANA, BEN, BIA, T0, doorRig, stopKey } from './door-rig.js';
+
+const words = JSON.parse(fs.readFileSync(new URL('../../door-words.json', import.meta.url), 'utf8'));
+
+// --- the list -----------------------------------------------------------------------------
+
+test('the list: the door, the figures, who said stop and whose chats, by four digits', async (t) => {
+  const r = await doorRig(t);
+  await r.opened();
+  for (const who of [ANA, BEN]) r.writes(who);
+  r.s.chats.set(ANA.id, { whose: 'office', since: r.now(), kept: false });
+  r.s.chats.set(BEN.id, { whose: 'office', since: r.now(), kept: true });
+  r.s.chats.set('12025550199', { whose: 'office', since: r.now(), kept: true });
+  r.s.stops.set('a'.repeat(32), { key: 'a'.repeat(32), ends: '7777', since: r.now(), off: 0, stopped: true, by: 'person' });
+  r.s.stops.set('b'.repeat(32), { key: 'b'.repeat(32), ends: '8888', since: 1, off: 2, stopped: false, by: 'person' });
+  Object.assign(r.s.door.health, { mark: 'YELLOW', card_missing: true });
+  const { code, out } = await r.run('list');
+  assert.equal(code, 0, out);
+  for (const want of [/is open since 2026-11-04T15:00:05Z/, /3 lines.*500 answers a day/, /YELLOW/, /no card/, /said stop: 7777, on 2026-11-04 \(by their own word\)/,
+    /the office's chat: 1234, since 2026-11-04/, /your owner keeps: 5678, since 2026-11-04/, /your owner keeps: 0199, since 2026-11-04.*as soon as they write/, /1 said stop.*3 chat/]) assert.match(out, want);
+  assert.doesNotMatch(out, /8888/);
+  assert.doesNotMatch(out, /\d{8}/, 'no whole number');
+  r.s.noChats = true; // a gateway without that list yet
+  const part = await r.run('list');
+  assert.match(part.out, /not whole/);
+  assert.match(part.out, /the office's chat: 1234/);
+});
+
+// --- the shared stop list -------------------------------------------------------------------
+
+test('a stop on one road holds on the other, both ways, and so does the owner\'s allow', async (t) => {
+  const r = await doorRig(t);
+  fs.mkdirSync(r.stopFolder, { recursive: true });
+  const at = (s) => new Date(s * 1000).toISOString().replace('.000', '');
+  // As the linked road writes: under another name, then renamed into place.
+  const put = (number, note) => { fs.writeFileSync(path.join(r.dir, 'new'), JSON.stringify(note)); fs.renameSync(path.join(r.dir, 'new'), r.stopFile(number)); };
+  const has = (number) => JSON.parse(fs.readFileSync(r.stopFile(number), 'utf8'));
+  put(ANA.number, { ends: '1234', utc: at(T0 - 100), by: 'their word' });
+  put(BIA.number, { ends: '0123', utc: at(T0 - 100), by: 'their word', off: at(T0 - 50) });
+  fs.writeFileSync(path.join(r.stopFolder, `${'c'.repeat(32)}.json`), 'not JSON');
+  const row = (number, more) => r.s.stops.set(stopKey(number), { key: stopKey(number), ends: number.slice(-4), off: 0, stopped: true, by: 'person', ...more });
+  row(BEN.number, { since: T0 - 30 });
+  row(BIA.number, { since: T0 - 100 });
+  r.s.stops.set('US.x.y', { key: 'US.x.y', ends: 'x9zz', since: T0, off: 0, stopped: true, by: 'person' }); // no number, so no file
+  await r.turn();
+  assert.deepEqual([r.s.stops.get(stopKey(ANA.number)).stopped, r.s.stops.get(stopKey(ANA.number)).since], [true, T0 - 100]);
+  assert.equal(r.s.stops.get(stopKey(BIA.number)).stopped, false);
+  assert.deepEqual(has(BEN.number), { ends: '5678', utc: at(T0 - 30), by: 'their word' });
+  assert.equal(fs.statSync(r.stopFile(BEN.number)).mode & 0o777, 0o600);
+  assert.equal(fs.readFileSync(path.join(r.stopFolder, `${'c'.repeat(32)}.json`), 'utf8'), 'not JSON');
+  assert.equal(fs.readdirSync(r.stopFolder).length, 4);
+
+  // The gateway hears an allow, and then a new stop: the folder follows within a minute.
+  Object.assign(r.s.stops.get(stopKey(ANA.number)), { off: T0 + 10, stopped: false });
+  r.later(61);
+  await r.turn();
+  assert.equal(has(ANA.number).off, at(T0 + 10));
+  Object.assign(r.s.stops.get(stopKey(ANA.number)), { since: T0 + 50, stopped: true, by: 'person' });
+  r.later(61);
+  await r.turn();
+  assert.deepEqual(has(ANA.number), { ends: '1234', utc: at(T0 + 50), by: 'their word' });
+
+  // What stands equal on both sides is written nowhere again.
+  const calls = r.posts('/v1/stops').length;
+  const stamp = fs.statSync(r.stopFolder).mtimeMs;
+  r.later(61);
+  await r.turn();
+  assert.deepEqual([r.posts('/v1/stops').length, fs.statSync(r.stopFolder).mtimeMs], [calls, stamp]);
+
+  // A stop that the linked road writes is taken along at the next turn, not at the next minute.
+  put(BEN.number, { ends: '5678', utc: at(r.now()), by: 'the assistant' });
+  await r.turn();
+  assert.equal(r.s.stops.get(stopKey(BEN.number)).since, r.now());
+});
+
+test('a stop that the linked road wrote a moment ago is taken also by a gateway whose clock is behind', async (t) => {
+  const r = await doorRig(t);
+  fs.mkdirSync(r.stopFolder, { recursive: true });
+  r.s.behind = 2;
+  fs.writeFileSync(r.stopFile(ANA.number), JSON.stringify({ ends: '1234', utc: new Date(r.now() * 1000).toISOString().replace('.000', ''), by: 'their word' }));
+  await r.turn();
+  assert.equal(r.s.stops.get(stopKey(ANA.number))?.stopped, true);
+});
+
+test('a box without a linked road has no such folder, and none is made', async (t) => {
+  const r = await doorRig(t);
+  await r.opened();
+  r.writes(ANA);
+  assert.equal((await r.run('stop', { who: 'p-1234' })).code, 0);
+  await r.turn();
+  assert.equal(fs.existsSync(r.stopFolder), false);
+});
+
+// --- the move from the linked road ------------------------------------------------------------
+
+const MOVE = {
+  form: 1, written: '2026-11-04T14:59:00Z', number_ends: '4321', yes: { utc: '2026-11-01T10:00:00Z' }, figures: { lines: 5 },
+  chats: [{ number: ANA.number, kept: true, since: '2026-11-02T10:00:00Z' }, { number: BIA.number, kept: false, since: '2026-11-03T10:00:00Z' }],
+  kept: [{ digits: '12025550199', since: '2026-11-02T10:00:00Z' }, { digits: '7788', since: '2026-11-02T10:00:00Z' }],
+  stops: [{ key: stopKey(BEN.number), ends: '5678', utc: '2026-11-02T10:00:00Z', off: null, by: 'their word' }],
+};
+
+test('the move takes the linked road\'s lists once, says what it took, and opens nothing', async (t) => {
+  const r = await doorRig(t, { joined: null });
+  const file = path.join(r.dir, 'move.json');
+  fs.writeFileSync(file, JSON.stringify(MOVE));
+  const { code, out } = await r.run('move', { file });
+  assert.equal(code, 0, out);
+  assert.equal(r.s.chats.get(ANA.number).kept, true);
+  assert.equal(r.s.chats.get(BIA.number).kept, false);
+  assert.equal(r.s.chats.get('12025550199').kept, true);
+  assert.equal(r.s.stops.get(stopKey(BEN.number)).stopped, true);
+  assert.equal(r.s.door.figures.lines, 5);
+  for (const want of [/1 who said stop/, /2 chat/, /1 .*not written yet/, /5 lines/, /7788/, /number ending in 4321/, /gc whatsapp door open/]) assert.match(out, want);
+  assert.equal(r.s.door.state, 'closed');
+  const calls = r.s.calls.length;
+  assert.match((await r.run('move', { file })).out, /taken already at 2026-11-04T15:00:00Z/);
+  assert.equal(r.s.calls.length, calls);
+  // The yes belongs to the number: it counts as the first one, also before the sitting.
+  assert.equal((await r.run('open')).code, 0);
+  assert.deepEqual([r.s.door.state, r.s.published.length], ['open', 0]);
+  await r.run('close');
+  assert.equal((await r.run('open')).code, 2, 'and only as the first one');
+});
+
+test('a move that was cut off is made whole by the next one; a file that is none is refused', async (t) => {
+  const r = await doorRig(t, { joined: null });
+  const file = path.join(r.dir, 'move.json');
+  fs.writeFileSync(file, JSON.stringify({ ...MOVE, yes: null }));
+  r.s.down = true;
+  assert.equal((await r.run('move', { file })).code, 3);
+  r.s.down = false;
+  assert.equal((await r.run('move', { file })).code, 0);
+  await r.named();
+  assert.match((await r.run('open')).out, /NOTHING IS OPEN YET/, 'a closed door there is no yes here');
+  const bad = await doorRig(t);
+  for (const text of ['no JSON', '{}', '{"form":2}', JSON.stringify({ ...MOVE, chats: [{ number: 'zebra' }] }), JSON.stringify({ ...MOVE, stops: [{ key: '../x' }] })]) {
+    fs.writeFileSync(file, text);
+    const { code, out } = await bad.run('move', { file });
+    assert.equal(code, 2, out);
+    assert.ok(!out.includes('zebra'));
+  }
+  assert.equal((await bad.run('move', { file: '/nowhere' })).code, 2);
+  assert.equal(bad.s.calls.length, 0);
+});
+
+// --- the owner's chat on the assistant's own number ----------------------------------------------
+
+const TOOL = `import json, pathlib, sys
+here = pathlib.Path(__file__).parent
+if sys.argv[1] == 'ask':
+    (here / 'asked.txt').write_text(pathlib.Path(sys.argv[2]).read_text())
+    print('a line of its own first'); print(json.dumps({'id': 'q', 'utc': '2026-11-04T15:00:00Z'}))
+elif (here / 'broken').exists():
+    print('ERR the page did not answer'); sys.exit(3)
+else:
+    assert sys.argv[2] == '--after' and sys.argv[3].endswith('Z')
+    print((here / 'lines.json').read_text())
+`;
+
+async function linked(t) {
+  const r = await doorRig(t, { joined: null });
+  const at = path.join(r.dir, 'linked');
+  fs.mkdirSync(at);
+  fs.writeFileSync(path.join(at, 'wa.py'), TOOL);
+  const lines = (...texts) => fs.writeFileSync(path.join(at, 'lines.json'), JSON.stringify({ lines: texts.map((text, i) => ({ id: `l${i}`, utc: new Date((r.now() + i) * 1000).toISOString().slice(0, 19) + 'Z', text })) }));
+  lines();
+  const { code, out } = await r.run('owner', { linked: path.join(at, 'wa.py'), lang: 'es' });
+  assert.equal(code, 0, out);
+  assert.match(out, /gc whatsapp door close/, 'nothing listens there by itself');
+  return { r, lines, at };
+}
+
+test('on the linked road its own tool asks, and hands over the owner\'s lines', async (t) => {
+  const { r, lines, at } = await linked(t);
+  assert.equal((await r.run('open')).code, 0);
+  assert.equal(fs.readFileSync(path.join(at, 'asked.txt'), 'utf8'), words.es.question.replace('{code}', r.code()));
+  assert.equal(r.s.published.length, 0);
+  assert.deepEqual(fs.readdirSync(path.join(r.dir, 'data')).filter((f) => f.includes('question')), [], 'the question is not left behind');
+  r.later(60);
+  assert.equal((await r.run('open')).code, 4);
+  fs.writeFileSync(path.join(at, 'broken'), '');
+  const broken = await r.run('open');
+  assert.equal(broken.code, 3);
+  assert.match(broken.out, /the page did not answer/);
+  fs.rmSync(path.join(at, 'broken'));
+  lines('hello', r.code());
+  const { code, out } = await r.run('open');
+  assert.equal(code, 0, out);
+  assert.equal(r.s.door.state, 'open');
+});
+
+test('on the linked road the newest line wins too, and the figures and words come from the same lines', async (t) => {
+  const { r, lines } = await linked(t);
+  await r.run('open');
+  r.later(60);
+  lines(r.code(), 'close the door');
+  assert.notEqual((await r.run('open')).code, 0);
+  assert.equal(r.s.door.state, 'closed');
+  r.writes(ANA);
+  await r.run('keep', { who: '1234' });
+  r.later(60);
+  lines('give back 1234', '5 lines');
+  assert.equal((await r.run('back', { who: '1234' })).code, 0);
+  assert.equal((await r.run('set', { name: 'lines', value: '5' })).code, 0);
+});
+
+// --- its file ------------------------------------------------------------------------------------
+
+test('door.json is for this user alone and holds no client\'s number or word', async (t) => {
+  const r = await doorRig(t);
+  await r.opened();
+  r.writes(ANA);
+  await r.run('keep', { who: 'p-1234' });
+  await r.run('keep', { who: BEN.number });
+  await r.run('stop', { who: 'p-1234' });
+  r.owner('close the door');
+  await r.turn();
+  const file = path.join(r.dir, 'data', 'door.json');
+  assert.equal(fs.statSync(file).mode & 0o777, 0o600);
+  const text = fs.readFileSync(file, 'utf8');
+  for (const never of [ANA.number, BEN.number, ANA.id, 'zebrawords']) assert.ok(!text.includes(never));
+  assert.ok(!r.logs.join('\n').includes('zebrawords') && !r.logs.join('\n').match(/\d{8}/));
+});

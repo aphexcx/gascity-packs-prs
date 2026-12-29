@@ -68,6 +68,11 @@ export function createGatewayClient({ url, credential, timeoutMs = 15000, fetchI
     } }),
     read: (messageId) => call('POST', '/v1/read', { body: { message_id: messageId } }),
     window: () => call('GET', '/v1/window'),
+    // A clients' line alone (gateway/README.md, "The clients' mode"): without an
+    // argument each one reads, with one it makes that change.
+    door: (change) => (change ? call('POST', '/v1/door', { body: change }) : call('GET', '/v1/door')),
+    chats: (mark) => (mark ? call('POST', '/v1/chats', { body: mark }) : call('GET', '/v1/chats')),
+    stops: (stop) => (stop ? call('POST', '/v1/stops', { body: stop }) : call('GET', '/v1/stops')),
     media: (mediaId) => call('GET', `/v1/media/${encodeURIComponent(mediaId)}`, { expect: 'bytes' }),
     healthz: () => call('GET', '/healthz', { auth: false }),
   };

@@ -227,3 +227,59 @@ def test_forget_asks_for_one_person_or_all_and_does_nothing_else(fake, city, arg
     result = verb('forget.sh', *args, **dict(city, GC_API_BASE_URL=gc.url))
     assert result.returncode == 2, result.stdout + result.stderr
     assert gc.requests == []
+
+
+# --- the owner's door ----------------------------------------------------------
+
+DONE = (200, {'code': 0, 'say': ['one line', 'and one more']})
+
+
+@pytest.mark.parametrize('args, path, body', [
+    (('open',), 'open', {'session_id': 's-7'}),
+    (('close',), 'close', {'session_id': 's-7'}),
+    (('list',), 'list', {'session_id': 's-7'}),
+    (('keep', 'p-1234'), 'keep', {'who': 'p-1234'}),
+    (('keep', '+1', '202', '555-0123'), 'keep', {'who': '+1 202 555-0123'}),
+    (('back', '1234'), 'back', {'who': '1234'}),
+    (('stop', 'p-1234'), 'stop', {'who': 'p-1234'}),
+    (('allow', 'p-1234'), 'allow', {'who': 'p-1234'}),
+    (('set', 'day', 'none'), 'set', {'name': 'day', 'value': 'none'}),
+    (('move', '/tmp/lists.json'), 'move', {'file': '/tmp/lists.json'}),
+    (('owner', '--to', 'whatsapp/US.1', '--lang', 'pt'), 'owner', {'to': 'US.1', 'linked': '', 'lang': 'pt'}),
+    (('owner', '--lang', 'es', '--linked', '/kit/wa.py'), 'owner', {'to': '', 'linked': '/kit/wa.py', 'lang': 'es'}),
+])
+def test_door_asks_the_clients_line_and_prints_its_lines(fake, city, args, path, body):
+    gc = fake({f'POST {SVC}/door/{path}': DONE})
+    result = verb('door.sh', *args, **dict(city, GC_API_BASE_URL=gc.url, GC_SESSION_ID='s-7'))
+    assert (result.returncode, result.stdout, result.stderr) == (0, 'one line\nand one more\n', '')
+    assert [(method, asked, sent) for method, asked, sent in gc.requests] == [('POST', f'{SVC}/door/{path}', body)]
+
+
+def test_door_names_a_file_by_its_whole_path(fake, city, tmp_path):
+    gc = fake({f'POST {SVC}/door/move': DONE})
+    subprocess.run([str(PACK / 'commands/door.sh'), 'move', 'lists.json'], cwd=tmp_path, check=True, capture_output=True,
+                   timeout=20, env=clean_env(**dict(city, GC_API_BASE_URL=gc.url)))
+    assert os.path.realpath(os.path.dirname(gc.requests[0][2]['file'])) == os.path.realpath(tmp_path)
+
+
+@pytest.mark.parametrize('code', [2, 3, 4])
+def test_door_ends_with_the_lines_own_code_and_says_why(fake, city, code):
+    gc = fake({f'POST {SVC}/door/close': (200, {'code': code, 'say': ['ERR the door is not closed yet']})})
+    result = verb('door.sh', 'close', **dict(city, GC_API_BASE_URL=gc.url))
+    assert (result.returncode, result.stdout, result.stderr) == (code, '', 'ERR the door is not closed yet\n')
+
+
+@pytest.mark.parametrize('answer', [(500, {'error': 'the disk is full'}), (404, {'error': 'not found'}), (200, {}), (200, {'code': 'x', 'say': []})])
+def test_door_never_takes_an_odd_answer_for_done(fake, city, answer):
+    gc = fake({f'POST {SVC}/door/close': answer})
+    result = verb('door.sh', 'close', **dict(city, GC_API_BASE_URL=gc.url))
+    assert result.returncode == 1 and result.stdout == '' and result.stderr
+
+
+@pytest.mark.parametrize('args', [(), ('opened',), ('open', 'everybody'), ('close', 'now'), ('keep',), ('set', 'day'), ('set', 'day', '1', '2'),
+                                  ('move',), ('owner', '--to'), ('owner', '--for', 'x'), ('since', '2026-11-01')])
+def test_door_does_nothing_with_words_it_does_not_know(fake, city, args):
+    gc = fake({})
+    result = verb('door.sh', *args, **dict(city, GC_API_BASE_URL=gc.url))
+    assert result.returncode == 2 and 'gc whatsapp door open | close | list' in result.stderr
+    assert gc.requests == []
