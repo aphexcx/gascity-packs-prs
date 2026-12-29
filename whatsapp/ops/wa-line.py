@@ -1124,9 +1124,12 @@ def leave(settings, cloudflare, vault, line, row, without_meta):
         try:
             answer = patient(lambda: gateway.ask("POST", "/v1/admin/leave", {"step": step}, timeout=90))   # it asks Meta several times
         except Stop as stop:
-            # Only Meta's silence can be passed over. The steps after it are then out of order, and the key goes with the gateway and its store.
-            if not isinstance(stop, Refused) or stop.code not in ("meta_error", "out_of_order"):
-                way = f". When its version has no way out yet: roll {line} --commit ..., then again" if isinstance(stop, Refused) and stop.code != "busy" else ""
+            # Only Meta's silence can be passed over. The steps after it are then out of order, and with the operator's word the key goes
+            # with the gateway and its store. Without that word a key that was not wiped stops it.
+            silent = isinstance(stop, Refused) and stop.code in ("meta_error", "out_of_order")
+            if not silent or step == "key" and not without_meta:
+                way = f". When its version has no way out yet: roll {line} --commit ..., then again" \
+                    if isinstance(stop, Refused) and not silent and stop.code != "busy" else ""
                 raise Stop(f"{stop}{way}") from None
             answer = {"result": "no_answer"}
         result = answer.get("result")
