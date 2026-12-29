@@ -692,8 +692,8 @@ write first and the customer's assistant answers. One such gateway serves one nu
 has a store and keys of its own. The rules are in `src/clients.ts`.
 
 **The switch** is the var `LINE_MODE`. Not set, or empty: the Dynasty number's mode, as everywhere
-else in this file. `clients`: this mode. Any other value answers 503 `not_configured` on every route
-but `/healthz`, so that a slip of the pen never runs a customer's number in the Dynasty number's mode.
+else in this file. `clients`: this mode. Any other value, `false` and `0` without quotes too, answers
+503 `not_configured` on every route but `/healthz`, so that a slip of the pen never runs a customer's number in the Dynasty number's mode.
 
 In this mode the gateway writes no line of its own (no welcome, no canned line, no answer to a code).
 `/v1/invites` is 404, and six digits are a line like any other.
@@ -705,7 +705,7 @@ One row (`door`), with three states: `closed` (at birth, and by the owner's word
 
 | Route (the box's bearer) | What |
 |---|---|
-| `GET /v1/door` | `{state, opened_at, changed_at, why, dropped, answers_last_day, figures: {lines, day}, joined_at}`. `joined_at` is the second the sign-up was finished, null before it and after the way out. `why` is `never_opened` or `owner`, or what held it. `dropped` counts the lines not taken since the last close. |
+| `GET /v1/door` | `{state, opened_at, changed_at, why, dropped, answers_last_day, figures: {lines, day}, joined_at}`. `joined_at` is the second the sign-up was finished, null before it and after the way out. `why` is `never_opened` or `owner`, or what held it. `dropped` counts the lines not taken since the last close, by delivery: one that Meta sends twice counts twice, and it is no number of people. |
 | `POST /v1/door {state?, lines?, day?}` | `state` is `open` or `closed`; `lines` 1 to 99 (starts at 3); `day` 0 to 99999, or null for no limit (starts at 500). At least one. Answers as GET does. Opening an open door changes nothing. 409 `door_held` when it is held, 403 `other_box` for any box but the first that opened it. |
 
 Whoever holds the box's credential can open the door. The owner's yes is asked and proven on the box.

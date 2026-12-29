@@ -486,8 +486,11 @@ export function createGateway(deps: Deps) {
   const { db, config: cfg } = deps;
   const log = (e: LogEvent) => deps.log(e);
   const clients = cfg.lineMode === "clients" ? clientsMode(db, { holder, newestId, stranger }) : null;
-  /** A LINE_MODE that is no mode answers 503: a slip of the pen must not run a customer's number as the Dynasty number. */
-  const noSuchMode = Boolean(cfg.lineMode) && !clients;
+  /**
+   * A LINE_MODE that is no mode answers 503: a slip of the pen must not run a customer's number as the
+   * Dynasty number. A false or 0 without quotes in wrangler.toml is such a slip, and comes as it is.
+   */
+  const noSuchMode = !clients && cfg.lineMode !== undefined && cfg.lineMode !== "";
   /** On a customer's own number the key and the number come from its sign-up, never from the settings. */
   const signup = clients ? createSignup(deps) : null;
 
