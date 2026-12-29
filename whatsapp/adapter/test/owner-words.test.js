@@ -1,0 +1,110 @@
+// What a line of the owner's says (src/owner-words.js). The cases on closing, on
+// names and on a sentence that stands alone are the linked road's own
+// (whatsapp-web-kit, wwk/tests/test_door_words.py), so that one owner writes the
+// same words on both roads.
+
+import assert from 'node:assert/strict';
+import { test } from 'node:test';
+
+import { accountKey, alone, aboutFigure, closes, exampleOf, figureSaid, named, numbers, spellings, withCountry } from '../src/owner-words.js';
+
+const WHOLE = '12025550123';
+const said = (line) => figureSaid(alone(line));
+
+test('what closes the door: the words anywhere in a line, or "stop everything" alone in one', () => {
+  for (const text of ['Close the door', 'please close the door now!', 'FECHE A PORTA', 'cierra la puerta por favor', 'close the door\nI\'ll answer them myself',
+    'Enough for today\nclose the door', 'please close\nthe door', 'stop everything', 'Pare tudo!', 'pare com tudo, por favor', 'thanks\nplease stop everything', 'clo​se the door']) {
+    assert.equal(closes(text), true, text);
+  }
+});
+
+test('what does not close it', () => {
+  for (const text of ['is the door still open?', 'para tudo', 'stop everything?', 'stop everything you do on the report', 'open the door', 'the door', '']) {
+    assert.equal(closes(text), false, text);
+  }
+});
+
+test('whom a line names', () => {
+  for (const [word, line, want] of [
+    ['keep', 'keep 1234', ['1234']], ['keep', 'Please keep p-1234!', ['1234']], ['keep', 'Keep the chats 1234, 5678 and 91011 please', ['1234', '5678', '91011']],
+    ['keep', 'I\'ll keep 1234 myself', ['1234']], ['keep', 'fico com o 1234', ['1234']], ['keep', 'Me quedo con el 1234.', ['1234']],
+    ['keep', 'keep 1234 5678', ['1234', '5678', '12345678']], ['keep', 'keep +1 202 555-0123', [WHOLE]],
+    ['allow', 'permite 1234', ['1234']], ['allow', 'allow 1234', ['1234']], ['allow', 'allow +55 11 98765-0123', ['5511987650123']],
+    ['back', 'give back p-1234 and p-5678', ['1234', '5678']], ['back', 'Devolvo o 1234', ['1234']], ['back', 'devuelvo 1234 y 5678', ['1234', '5678']],
+    ['back', 'give back 98765 0123', ['987650123']],
+    // Somebody whose number Meta does not give is named by signs of Meta's id.
+    ['keep', 'keep p-aB9z', ['ab9z']], ['back', 'give back p-aB9z', ['ab9z']],
+  ]) assert.deepEqual([...named(word, line)].sort(), [...want].sort(), line);
+});
+
+test('what names nobody', () => {
+  for (const line of ['keep', 'keep 123', 'keep it up 1234', 'do not keep 1234', 'keep 1234 or not?', 'what is give back 1234', 'give back 1234 when I say so',
+    'give 1234 back', 'allow 1234 never', '1234', '', 'keep the change', 'keep calm', 'keep the door']) {
+    for (const word of ['keep', 'back', 'allow']) assert.deepEqual([...named(word, line)], [], `${word}: ${line}`);
+  }
+});
+
+test('a sentence that stands alone', () => {
+  for (const line of ['give back 0123', 'Give back 0123.', ' please give back 0123 ', 'Hi Clara, give back 0123, please.', '“Give back 0123”', 'ok give back 0123',
+    'Ok. Give back 0123', 'Bom dia. Give back 0123', 'gi​ve back 0123']) assert.equal(alone(line), 'give back 0123', line);
+  for (const line of ['give back 0123?', 'give back 0123 \u{1F44E}', '❌ give back 0123', 'give back 0123!', 'never\ngive back 0123', 'give back 0123\n?', '', 'give back\n0123']) {
+    assert.equal(alone(line), '', line);
+  }
+  for (const line of ['ok no, give back 0123', 'Ok stop, give back 0123', 'okay nope, give back 0123', 'Hi no, give back 0123', 'Hello wait, give back 0123']) {
+    assert.notEqual(alone(line), 'give back 0123', line);
+  }
+});
+
+test('a number is what stands together', () => {
+  for (const [text, want] of [
+    ['no, I\'ll call 0123 at 3pm', ['0123']], ['no, leave 0123 with me. I\'ll call 5678.', ['0123', '5678']], ['0123\n5678', ['0123', '5678']],
+    ['0123, 5678; 9012', ['0123', '5678', '9012']], ['0123. 5678', ['0123', '5678']], ['+1 202 555-0123.', [WHOLE]], ['+1 (202) 555.0123 at 3pm', [WHOLE]],
+    ['+1 202 555‑0123', [WHOLE]], ['at 10:05 or 123', []],
+  ]) {
+    assert.deepEqual([...numbers(text)].sort(), [...want].sort(), text);
+  }
+});
+
+test('a number with its country code is one with a + before it', () => {
+  for (const [text, want] of [['keep +1 202 555-0123', [WHOLE]], ['keep 202 555-0123', []], ['fico com +55 (11) 98765-0123 e 1234', ['5511987650123']], ['keep +12025550123 5678', [WHOLE]], ['keep +55 11 98765 0123', ['5511987650123']], ['keep +5511987650 123', ['5511987650123']], ['keep +1234', []]]) {
+    assert.deepEqual([...withCountry(text)], want, text);
+  }
+});
+
+test('one person in every spelling of a number', () => {
+  assert.equal(accountKey('5511987650123'), '551187650123');
+  assert.equal(accountKey('551187650123'), '551187650123');
+  for (const other of ['551133330123', '5511933330123', '12025550123', '4915112345678']) assert.equal(accountKey(other), other);
+  assert.deepEqual(spellings('5511987650123').sort(), ['551187650123', '5511987650123'].sort());
+  assert.deepEqual(spellings('551187650123').sort(), ['551187650123', '5511987650123'].sort());
+  assert.deepEqual(spellings('12025550123'), ['12025550123']);
+});
+
+test('a figure is a whole sentence, in three languages', () => {
+  for (const [line, name, n] of [
+    ['5 lines', 'lines', 5], ['send 5 lines', 'lines', 5], ['1 message', 'lines', 1], ['5 lines per person', 'lines', 5], ['no máximo 4 mensagens', 'lines', 4], ['hasta 4 mensajes', 'lines', 4],
+    ['800 answers a day', 'day', 800], ['Please make it 1,000 answers a day.', 'day', 1000], ['Hi Clara, 60 replies per day, please.', 'day', 60], ['“60 answers a day”', 'day', 60],
+    ['no more than 60 answers a day', 'day', 60], ['1.000 respostas por dia', 'day', 1000], ['não mais de 60 respostas por dia', 'day', 60], ['hasta 60 respuestas al día', 'day', 60], ['0 answers a day', 'day', 0],
+    ['no limit of answers', 'day', null], ['No limit of answers a day.', 'day', null], ['sem limite de respostas', 'day', null], ['sin límite de respuestas al día', 'day', null],
+    ['give back after 3 quiet days', 'quiet-days', 3], ['3 quiet days', 'quiet-days', 3], ['devolva depois de 3 dias sem mensagens', 'quiet-days', 3], ['devuelve después de 5 días sin mensajes', 'quiet-days', 5],
+    ['no quiet days', 'quiet-days', null], ['sem dias quietos', 'quiet-days', null], ['sin días tranquilos', 'quiet-days', null],
+  ]) assert.deepEqual(said(line), { name, n }, line);
+});
+
+test('what is no word for a figure', () => {
+  for (const line of ['60', 'can you do 60 answers a day?', 'do not send 60 answers a day', '60 answers a day\nno, leave it', 'no, 60 answers a day is too many', 'can\'t do 60 answers a day',
+    '60 answers a day? \u{1F914}', '$60 a day', 'At 10:05 messages arrived', 'no limit', 'answer everybody', '60 answers a day, 5 lines', '60 answers a day \u{1F44E}', '60 a day', '1.5 answers a day', '3 days', 'quiet days']) {
+    assert.equal(said(line), null, line);
+  }
+});
+
+test('the sentence that is printed for a figure is one that counts', () => {
+  for (const [name, n] of [['lines', 5], ['day', 800], ['day', null], ['quiet-days', 3], ['quiet-days', null]]) assert.deepEqual(said(exampleOf(name, n)), { name, n });
+});
+
+test('a line that speaks of a figure in other words', () => {
+  for (const [name, text] of [['day', 'no, 60 answers a day is too many'], ['day', 'fewer answers, 5 at most'], ['day', 'no limit then'], ['lines', '2 lines are enough, I think'], ['quiet-days', 'make it 4 days'], ['quiet-days', 'no quiet days please, or maybe']]) {
+    assert.equal(aboutFigure(name, text), true, text);
+  }
+  for (const [name, text] of [['day', 'thanks'], ['day', '5 lines'], ['lines', '60 answers a day'], ['lines', 'which lines?'], ['quiet-days', '5 lines']]) assert.equal(aboutFigure(name, text), false, text);
+});

@@ -8,6 +8,17 @@
   over a restart; the next command says what became of one that was cut off. `gc
   whatsapp react --to` is the Dynasty number's as before.
 
+## Unreleased (gp-vpaqv)
+
+- The owner's door of a clients' line: the new command `gc whatsapp door`. The first
+  yes is the sign-up sitting; a yes after a close is one question with a code, in
+  English, Portuguese or Spanish, and only the owner's own line with that code opens
+  the door. "Close the door" in the owner's chat on the Dynasty number closes it
+  within seconds, and needs no proof. The owner keeps a chat or gives it back, allows
+  somebody who said stop, and sets the figures. Who said stop on one road is not
+  answered on the other. The linked road's lists are taken along once. The Dynasty
+  number's adapter is not changed.
+
 ## Unreleased (gp-wfr7i)
 
 - The clients' line takes messages from its gateway. Each goes into the file of the

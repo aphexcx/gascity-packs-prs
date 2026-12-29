@@ -1,0 +1,14 @@
+{
+  "en": {
+    "question": "May I answer everyone who writes to your business's WhatsApp number? I never write first, I only answer people who have written.\n\nWith your yes I answer everyone, with no limit of people a day. If someone asks me to stop, I don't answer them again. When somebody from your office writes in a chat, I leave that chat to them. If you write \"close the door\" here, I stop answering everyone.\n\nTo say yes, send me only the code below.\n\n{code}",
+    "caution": "WhatsApp charges for each answer after the first 1,000 of a month. More answers a day can make that bill larger."
+  },
+  "pt": {
+    "question": "Posso responder a todas as pessoas que escreverem para o número de WhatsApp da sua empresa? Nunca escrevo primeiro, só respondo a quem já escreveu.\n\nCom o seu sim, respondo a todos, sem limite de pessoas por dia. Se alguém pedir para eu parar, não respondo mais a essa pessoa. Quando alguém da sua equipe escrever em uma conversa, deixo essa conversa com a equipe. Se você escrever \"pare tudo\" aqui, paro de responder a todos.\n\nPara dizer que sim, envie apenas o código abaixo.\n\n{code}",
+    "caution": "O WhatsApp cobra por cada resposta depois das primeiras 1.000 do mês. Mais respostas por dia podem aumentar essa conta."
+  },
+  "es": {
+    "question": "¿Puedo responder a todas las personas que escriban al número de WhatsApp de tu negocio? Nunca escribo primero, solo respondo a quien ya ha escrito.\n\nCon tu sí, respondo a todos, sin límite de personas por día. Si alguien me pide que pare, no le respondo más. Cuando alguien de tu equipo escriba en un chat, dejo ese chat al equipo. Si escribes \"cierra la puerta\" aquí, dejo de responder a todos.\n\nPara decir que sí, envía solo el código de abajo.\n\n{code}",
+    "caution": "WhatsApp cobra por cada respuesta después de las primeras 1.000 del mes. Más respuestas por día pueden aumentar esa cuenta."
+  }
+}
