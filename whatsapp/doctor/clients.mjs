@@ -44,21 +44,28 @@ const ofTheCity = {
   },
   // A route finds a named session, and never an agent alone. And the mark that an
   // AI account does not train on what it reads is that of the owner's assistant.
-  session({ NamedSessions, Agents, ExtMsg, Workspace, AgentDefaults }) {
-    const session = NamedSessions?.find((s) => same(s.Name || s.Template, 'clients') && !s.Dir);
+  session({ NamedSessions, Agents, ExtMsg, Workspace, AgentDefaults, Providers }) {
+    const leaf = (name) => String(name).split('.').at(-1);
+    const sessionOf = (name) => NamedSessions?.find((s) => same(s.Name || s.Template, name) && !s.Dir);
+    const agentOf = (template) => Agents?.find((a) => same(a.Name, leaf(template)) && !a.Dir);
+    const session = sessionOf('clients');
     if (!session) return [2, 'there is no session clients in this city ([[named_session]]), so nobody answers'];
-    const agent = Agents?.find((a) => same(a.Name, session.Template.split('.').at(-1)) && !a.Dir);
+    const agent = agentOf(session.Template);
     if (!agent) return [2, 'the session clients has no agent behind it, so nobody answers'];
     if (agent.Suspended) return [2, 'the agent of the session clients is suspended, so nobody answers'];
-    const wide = ExtMsg.DefaultRoutes?.find((r) => same(String(r.Provider).toLowerCase(), 'whatsapp') && same(r.AccountID, ''));
-    const owners = Agents.find((a) => same(a.Name, wide?.Agent ?? 'mayor') && !a.Dir);
-    const account = (a) => {
-      const upstream = a.Upstream || AgentDefaults?.Upstream;
-      return plain(a.Provider || AgentDefaults?.Provider || Workspace?.Provider || 'no provider') + (upstream ? ` (${plain(upstream)})` : '');
-    };
-    if (owners && account(owners) !== account(agent)) {
-      return [2, `clients runs on ${account(agent)} and the owner's assistant (${plain(owners.Name)}) on ${account(owners)}: give its agent the same [[patches.agent]], for the mark that an account does not train is the assistant's`];
+    const wide = ExtMsg.DefaultRoutes?.find((r) => same(String(r.Provider).toLowerCase(), 'whatsapp') && same(r.AccountID, ''))?.Agent ?? 'mayor';
+    const owners = agentOf(sessionOf(wide)?.Template ?? wide);
+    if (!owners) return [0, 'clients is there'];
+    const provider = (a) => a.Provider || AgentDefaults?.Provider || Workspace?.Provider || 'no provider';
+    const upstream = (a) => a.Upstream || AgentDefaults?.Upstream;
+    const account = (a) => plain(provider(a)) + (upstream(a) ? ` (${plain(upstream(a))})` : '');
+    const model = (a) => plain(a.OptionDefaults?.model ?? Providers?.[provider(a)]?.OptionDefaults?.model ?? 'the provider\'s own');
+    const assistant = `the owner's assistant (${plain(owners.Name)})`;
+    const mend = 'give its agent the same [[patches.agent]]';
+    if (account(owners) !== account(agent)) {
+      return [2, `clients runs on ${account(agent)} and ${assistant} on ${account(owners)}: ${mend}, for the mark that an account does not train is the assistant's`];
     }
+    if (model(owners) !== model(agent)) return [1, `clients runs on the model ${model(agent)} and ${assistant} on ${model(owners)}: ${mend}`];
     return [0, 'clients is there'];
   },
 };

@@ -6,8 +6,8 @@ each case.
 
 ## Your turn
 
-A line that begins with "N people wait for an answer" wakes you. Begin at once, also
-when you were started and see no such line.
+A line that says how many people wait for an answer on this number wakes you. Begin at
+once, also when you were started and see no such line.
 
 1. `gc whatsapp people` says who waits. Take whoever waits longest first.
 2. `gc whatsapp read --chat p-1234`, then one answer or a hand-over. Then the next one.
@@ -27,6 +27,8 @@ words, and the talk in front of you. Read the files anew each time you are woken
 - A price, a day, an hour, a discount, a booking or any other promise you give only when
   it stands there. You book nothing and confirm nothing.
 - With no file there: greet them, take their question, hand them over.
+- One thing you say without a file: whoever writes that somebody is in danger is told to
+  call the emergency number now, and is then handed over.
 
 ## Who speaks to you
 

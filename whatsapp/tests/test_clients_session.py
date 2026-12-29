@@ -1,13 +1,15 @@
 """The session `clients` of the pack whatsapp-clients and the two skills beside it:
 what its agent may not choose for itself, and that the instructions name only
 commands that are there. What the words themselves do is tried with a model, not here."""
+import json
 import re
+import shlex
 import tomllib
 
 import pytest
 
 from test_clients_doctor import WIDE, city, config  # noqa: F401 (city is a fixture)
-from test_pack import PACK, fake  # noqa: F401 (fake is a fixture)
+from test_pack import PACK, fake, verb  # noqa: F401 (fake is a fixture)
 
 LINE_PACK = PACK.parent / 'whatsapp-clients'
 AGENT = LINE_PACK / 'agents' / 'clients'
@@ -15,8 +17,6 @@ FRAGMENT = LINE_PACK / 'template-fragments' / 'whatsapp-clients-v0.template.md'
 SESSION_SKILL = LINE_PACK / 'skills' / 'whatsapp-clients' / 'SKILL.md'
 OWNER_SKILL = LINE_PACK / 'skills' / 'whatsapp-door' / 'SKILL.md'
 TEXTS = [FRAGMENT, SESSION_SKILL, OWNER_SKILL]
-# Named before it is built (gp-vy8jq). Once its folder is there it is held like the others.
-TO_COME = {'handover'}
 
 
 def agent():
@@ -68,11 +68,28 @@ def test_the_texts_name_only_commands_that_are_there(text):
     assert commands
     for words in commands:
         page = help_of(words[0])
-        if page is None:
-            assert words[0] in TO_COME, f'gc whatsapp {words[0]} is not there'
-            continue
+        assert page, f'gc whatsapp {words[0]} is not there'
         for flag in (w for w in words if w.startswith('--')):
             assert flag in page, f'{" ".join(words)}: {flag} is not in its help'
+
+
+class Everything(dict):
+    """Answers of the line's process: done, whatever is asked."""
+    def get(self, key, default=None):
+        return 200, {'exit': 0, 'out': ['done'], 'code': 0, 'say': ['done'], 'chat': 'p-1234', 'upto': 1, 'unread': 0}
+
+
+@pytest.mark.parametrize('text', TEXTS, ids=lambda t: t.parent.name)
+def test_each_command_is_named_in_a_form_that_its_script_takes(text, fake, tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    for name in ('answer.txt', 'matter.txt'):
+        (tmp_path / name).write_text('words')
+    gc = fake(Everything())
+    for words in {' '.join(w) for w in named(text.read_text())}:
+        command, *args = shlex.split(words)
+        done = verb(f'{command}.sh', *args, GC_API_BASE_URL=gc.url, GC_CITY_NAME='fixture-city', HOME=str(tmp_path))
+        assert (done.returncode, done.stderr) == (0, ''), words
+    assert gc.requests
 
 
 def test_the_door_skill_names_only_verbs_of_the_door_and_which_of_them_need_the_owners_line():
@@ -100,20 +117,21 @@ def test_the_door_skill_names_only_verbs_of_the_door_and_which_of_them_need_the_
 def test_the_session_itself_runs_no_command_of_the_owners():
     for text in (FRAGMENT, SESSION_SKILL):
         for words in named(text.read_text()):
-            assert words[0] in {'people', 'read', 'send', 'react', 'handover'} or words[:2] == ['door', 'stop'], words
+            person = words[0] == 'handover' and words[1].startswith('p-') # the other forms are set-up
+            assert words[0] in {'people', 'read', 'send', 'react'} or person or words[:2] == ['door', 'stop'], words
 
 
-def test_the_answers_have_one_place_in_all_three_texts():
+def test_the_answers_folder_has_one_name_in_all_three_texts():
     for text in TEXTS:
         assert set(re.findall(r'[\w./{} -]*(whatsapp-\w*answers\w*)', text.read_text())) == {'whatsapp-answers'}, text
 
 
-def test_a_first_message_that_never_came_has_its_one_line_in_three_languages():
+def test_a_first_message_that_never_came_has_the_tools_own_line_in_each_language():
     text = SESSION_SKILL.read_text()
-    for line in ('Sua primeira mensagem não chegou completa aqui. Pode escrever de novo, por favor?',
-                 'Your first message did not come through here in full. Could you write it again, please?',
-                 'Su primer mensaje no llegó completo aquí. ¿Puede escribirlo de nuevo, por favor?'):
-        assert text.count(line) == 1
+    words = json.loads((PACK / 'handover-words.json').read_text())
+    for lang in words:
+        assert text.count(f"- {words[lang]['client']['again']}\n") == 1, lang
+    assert all(f'`{lang}`' in text for lang in words)
     # The words by which the skill knows such a message are those that a read prints.
     assert 'a first message that WhatsApp did not pass on' in text
     assert "'a first message that WhatsApp did not pass on" in (PACK / 'adapter' / 'src' / 'door.js').read_text()
@@ -127,15 +145,24 @@ def test_a_first_message_that_never_came_has_its_one_line_in_three_languages():
     ('claude', '', {'Provider': 'codex'}, {}, 2, 'runs on claude and the owner\'s assistant (mayor) on codex'),
     ('claude', '', {'Provider': 'codex'}, {'Provider': 'codex'}, 0, 'is there'),
     ('claude', '', {'Upstream': 'the-owners'}, {}, 2, 'on claude (the-owners)'),
+    # The same account and another model: it runs, and not as the owner knows it.
+    ('claude', '', {'OptionDefaults': {'model': 'big'}}, {}, 1, 'on the model small and the owner\'s assistant (mayor) on big'),
+    ('claude', '', {'OptionDefaults': {'model': 'small'}}, {'OptionDefaults': {'effort': 'low'}}, 0, 'is there'),
 ])
 def test_the_doctor_says_when_the_session_runs_on_another_account(city, workspace, default, mayor, clients, code, words):
     agents = [{'Name': 'mayor', 'Dir': '', **mayor}, {'Name': 'clients', 'Dir': '', **clients}]
-    got, said = city.runs(config(Agents=agents, Workspace={'Provider': workspace}, AgentDefaults={'Provider': default})).doctor('session')
+    got, said = city.runs(config(Agents=agents, Workspace={'Provider': workspace}, AgentDefaults={'Provider': default},
+                                     Providers={'claude': {'OptionDefaults': {'model': 'small'}}, 'codex': {'OptionDefaults': None}})).doctor('session')
     assert got == code and words in said and len(said.splitlines()) == 1, said
 
 
-def test_the_owners_assistant_is_whom_the_wide_route_names(city):
+@pytest.mark.parametrize('route,sessions', [
+    ('front', []),
+    ('gastown.front', []),
+    ('reception', [{'Name': 'reception', 'Template': 'gastown.front', 'Dir': ''}])])
+def test_the_owners_assistant_is_whom_the_wide_route_names(city, route, sessions):
     agents = [{'Name': 'mayor', 'Dir': ''}, {'Name': 'front', 'Dir': '', 'Provider': 'codex'}, {'Name': 'clients', 'Dir': ''}]
-    routes = [dict(WIDE, Agent='front'), {'Provider': 'whatsapp', 'AccountID': 'clients', 'Agent': 'clients'}]
-    got, said = city.runs(config(Agents=agents, Workspace={'Provider': 'claude'}, ExtMsg={'DefaultRoutes': routes})).doctor('session')
+    routes = [dict(WIDE, Agent=route), {'Provider': 'whatsapp', 'AccountID': 'clients', 'Agent': 'clients'}]
+    got, said = city.runs(config(Agents=agents, Workspace={'Provider': 'claude'}, ExtMsg={'DefaultRoutes': routes},
+                                 NamedSessions=[{'Name': '', 'Template': 'clients', 'Dir': ''}, *sessions])).doctor('session')
     assert got == 2 and '(front)' in said, said

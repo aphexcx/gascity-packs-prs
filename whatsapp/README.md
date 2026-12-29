@@ -670,8 +670,10 @@ city, started by the wake and never a pool.
   an account that nobody looked at. The row `session` is red then.
 - **It knows nothing of the owner's other work.** It starts in a folder of its own,
   `.gc/worktrees/whatsapp-clients.clients`, and Claude Code's two switches for the city's
-  `CLAUDE.md` and for notes of its own are off for it. (In a city that is a git repository
-  Codex still reads that repository's `AGENTS.md`.)
+  `CLAUDE.md` and for notes of its own are off for it. Two things still reach it: the
+  `AGENTS.md` of a city that is a git repository, on Codex, and whatever a city gives to
+  every agent with `[agent_defaults] append_fragments`. gc has no way out of the second for
+  one agent, so do not set it in a city with a clients' line.
 - **Each wake is a new conversation.** Two minutes after its start gc puts it to sleep as
   soon as a turn ends. What it read stands in the AI program's own record of that
   conversation too, for as long as that program keeps those: `forget` does not reach it.

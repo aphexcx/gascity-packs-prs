@@ -18,9 +18,9 @@ max_active_sessions = 1
 # its own about clients.
 work_dir = ".gc/worktrees/{{.AgentBase}}"
 
-# A new conversation for each wake, so that one client's words do not stand
-# beside the next one's: two wakes are five minutes apart at least. gc counts the
-# two minutes from the start of the session and then waits for the end of a turn.
+# A new conversation for each wake, so that the talks of one do not stand beside
+# those of the next: two wakes are five minutes apart at least. gc counts the two
+# minutes from the start of the session and then waits for the end of a turn.
 wake_mode = "fresh"
 sleep_after_idle = "2m"
 
