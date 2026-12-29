@@ -357,10 +357,14 @@ for (const [who, there] of [
       assert.match(out, /more than one person.*whole number, with \+ and its country code/);
     }
     assert.deepEqual([[...r.s.chats], [...r.s.stops]], before);
+    // Where the other's number is known, one digit more tells the two apart.
+    const longer = r.s.chats.has(TWIN.number) || r.people.all().length === 2;
+    assert.equal(/ or p-01234/.test((await r.run('keep', { who: 'p-1234' })).out), longer);
+    assert.equal((await r.run('keep', { who: 'p-01234' })).code, longer ? 0 : 2);
     // The whole number names one, and the owner's line has to name that one too.
     const two = await r.run('back', { who: `+${ANA.number}` });
     assert.equal(two.code, 4, two.out);
-    assert.match(two.out, /"give back (?:THE WHOLE NUMBER|01234)/);
+    assert.match(two.out, longer ? /"give back 01234"/ : /"give back THE WHOLE NUMBER/);
     r.later(60);
     r.owner(`give back +${ANA.number}`);
     assert.equal((await r.run('back', { who: `+${ANA.number}` })).code, 0);

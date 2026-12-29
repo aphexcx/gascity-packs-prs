@@ -381,11 +381,19 @@ export function openDoor(line, { gcAPIBase, city, stopFolder, random = crypto.ra
     if (/^[0-9A-Za-z]{4,}$/.test(key)) return { key, whole: text.startsWith('+') };
     throw new No(2, `say whom: p- and the last four digits, as gc whatsapp people prints them. For somebody who has not written yet, ${NEEDS}`);
   }
+  // The last signs that name this person alone among all: four, or some more, but never
+  // so many that a number is printed. '' when there are none.
+  function ownSigns(p, known) {
+    const here = p.id ? people.nameOf(p.id).slice(2) : '';
+    const full = p.number?.endsWith(here) ? p.number : p.signs || p.ends || '';
+    for (let n = Math.max(4, here.length); n <= Math.min(full.length, 7); n += 1) if (known.fits(full.slice(-n)).length === 1) return full.slice(-n);
+    return '';
+  }
   // The one person whom a key names. When it fits two nobody is touched.
   function whom({ key, whole }, known) {
     const those = known.fits(key, whole);
     if (those.length > 1) {
-      const names = those.filter((p) => p.id).map((p) => people.nameOf(p.id)).filter((name) => known.fits(name.slice(2)).length === 1);
+      const names = those.filter((p) => p.id).map((p) => ownSigns(p, known)).filter(Boolean).map((signs) => `p-${signs}`);
       throw new No(2, `more than one person ${whole ? 'has this number' : 'has these last digits'}, so nothing was done: ${[...(whole && names.length ? [] : [NEEDS]), ...(names.length ? [`${whole ? 'say ' : ''}${names.join(' or ')}`] : [])].join(', or ')}`);
     }
     // Of a stop on another number only its file's name is known: the whole number fills it in.
@@ -435,10 +443,8 @@ export function openDoor(line, { gcAPIBase, city, stopFolder, random = crypto.ra
   }
   // The line that would say it: by the signs that name nobody else.
   function sentenceFor(word, p, known) {
-    const four = nameOf(p).slice(-4);
-    const signs = p.id ? people.nameOf(p.id).slice(2) : four;
-    const one = known.fits(signs).length === 1;
-    return `${word === 'back' ? 'give back' : 'allow'} ${!one ? 'THE WHOLE NUMBER, with + and its country code' : /^\d+$/.test(signs) ? signs : `p-${signs}`}`;
+    const signs = ownSigns(p, known);
+    return `${word === 'back' ? 'give back' : 'allow'} ${!signs ? 'THE WHOLE NUMBER, with + and its country code' : /^\d+$/.test(signs) ? signs : `p-${signs}`}`;
   }
   // What gives somebody back to the assistant: their last line waits again, once for
   // each time, also when the gateway did it and its answer got lost.
