@@ -17,8 +17,9 @@
 // `names` are those under which the last read showed this person: a name is the end
 // of a number, and a number can pass to somebody else.
 // `word` is what the gateway last said of a send to them.
-// `given` is the second of the owner's newest line that gave their chat back, and of
-// the one that allowed them again: what they wrote before it is no new wish.
+// `given` says how far their talk was when the owner's word counted: `back` gave the
+// chat back, `allow` allowed them again, each with the number of the last line that was
+// there. `stopped` is how far it was when a stop was last known to stand.
 // Times are Unix seconds, as at the gateway.
 
 import crypto from 'node:crypto';
@@ -289,12 +290,18 @@ export function openPeople({ dir, now }) {
     // Their last line waits again, to be looked at: the chat was given back, and
     // what the gateway had said of it before holds no more. owing (back or allow, what
     // is under way) is written down before the gateway is asked for that, and holds
-    // until owed is said. given: {back} or {allow}, the second of the owner's line.
+    // until owed is said. at: the second of the owner's line. The word stands behind the
+    // lines that were there and are not newer; what comes in later stands below it,
+    // whatever its hour, for to stop once too often is the safe side.
     owing: (id, word) => change(id, (p) => { p.owing = word; }),
-    owed: (id, given) => change(id, (p) => {
+    owed: (id, word, at) => change(id, (p) => {
+      const newer = word && talk(id).find((l) => l.at > at);
       const before = Math.max(p.in - 1, 0);
-      Object.assign(p, { seen: Math.min(p.seen, before), done: Math.min(p.done, before), told: null, word: null, given: { ...p.given, ...given }, owing: undefined });
+      Object.assign(p, { seen: Math.min(p.seen, before), done: Math.min(p.done, before), told: null, word: null, owing: undefined });
+      if (word) p.given = { ...p.given, [word]: newer ? newer.n - 1 : p.n };
+      if (word === 'allow') delete p.stopped;
     }),
+    stopped: (id) => change(id, (p) => { p.stopped = p.n; }),
 
     // A wake told of these people, as all() gave them when it went. Whoever was
     // read or forgotten while it was on its way was not told of.
@@ -309,13 +316,21 @@ export function openPeople({ dir, now }) {
     // The gateway's word on whoever wrote in the last 24 hours (GET /v1/window): the
     // code a send would be refused with, or null. After that it says nothing more of
     // them, and the last word still tells whose chat it was. It is only remembered
-    // here, for a command that asks must write nothing; the loop calls keep().
+    // here, for a command that asks must write nothing; the loop calls keep(). Whoever
+    // was stopped and is not any more was allowed again, by whatever road. (Behind a shut
+    // door it says nothing of a stop. The word then stands early, where nobody reads it.)
     heard(windows) {
       for (const { conversation_id: id, refused = null } of windows) {
         const person = people.get(id);
-        if (!person || person.word === refused) continue;
+        if (!person) continue;
+        const { word, stopped, given } = person;
         person.word = refused;
-        unkept.add(id);
+        if (refused === 'stopped') person.stopped = person.n;
+        else if (stopped !== undefined) {
+          person.given = { ...given, allow: stopped };
+          delete person.stopped;
+        }
+        if (word !== refused || stopped !== person.stopped) unkept.add(id);
       }
     },
     // Only these words go in, beside what the file holds now: while the pack moves to
@@ -323,7 +338,10 @@ export function openPeople({ dir, now }) {
     keep() {
       if (!unkept.size) return;
       const { people: kept } = loadJSON(file, { people: {} });
-      for (const id of unkept) if (people.has(id) && Object.hasOwn(kept, id)) kept[id].word = people.get(id).word;
+      for (const id of unkept) if (people.has(id) && Object.hasOwn(kept, id)) {
+        const { word, stopped, given } = people.get(id);
+        Object.assign(kept[id], { word, stopped, given });
+      }
       saveJSON(file, { form: 1, people: kept });
       unkept.clear();
     },

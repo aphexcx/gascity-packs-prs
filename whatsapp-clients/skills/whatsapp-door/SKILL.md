@@ -87,6 +87,9 @@ On the first day ask the owner, one question at a time, and make a file of each 
 
 An empty folder is no fault: then every client is greeted, asked and handed over.
 
+Say this too, once: the number is no emergency line. When the day's answers are used up, the
+door is shut or the team has the chat, nobody but the business's phone sees what comes in.
+
 With their yes to the door ask three things more, one at a time. Which clients stay with the
 team comes first, before you run `gc whatsapp door open`, or they would be answered too. Then
 at what hour they want the line of the day, and whether a chat of the team's comes back to

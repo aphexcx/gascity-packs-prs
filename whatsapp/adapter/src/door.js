@@ -72,10 +72,11 @@ const QUICK_NAMES = { like: 0, thumbsup: 0, '+1': 0, love: 1, heart: 1, laugh: 2
 
 const HOLDS = { image: 'picture', audio: 'voice note', video: 'video', document: 'document', sticker: 'sticker', contacts: 'contact card', order: 'order' };
 const PLAIN = new Set(['text', 'button', 'interactive']);
-// The owner's word on a chat, printed in its place between the lines (people.js given).
+// The owner's word on a chat, printed behind the last line that it speaks of (people.js
+// given). Each settles its own matter alone.
 const GIVEN = {
-  allow: 'they may be written to again. A wish for no more messages that stands above this line is settled, and no new one',
-  back: 'this chat is yours again. What stands above this line has been with the office',
+  allow: 'they may be written to again. That settles a wish for no more messages above this line, and nothing else',
+  back: 'this chat is yours again. That settles a hand-over above this line, and nothing else',
 };
 const ABOUT = { reaction: 'reaction', edit: 'a new wording of a line', revoke: 'they deleted a line' };
 
@@ -190,9 +191,9 @@ function rowOf(l) {
 // goes in first, so that it moves no place; none where every line is newer.
 function rowsOf(lines, given = {}) {
   const rows = lines.map(rowOf);
-  for (const [word, at] of Object.entries(given).sort(([, a], [, b]) => b - a)) {
-    const next = lines.findIndex((l) => l.at > at);
-    if (next !== 0) rows.splice(next < 0 ? lines.length : next, 0, { who: 'your owner\'s word', when: minute(at), text: GIVEN[word] });
+  for (const [word, n] of Object.entries(given).sort(([, a], [, b]) => b - a)) {
+    const next = lines.findIndex((l) => l.n > n);
+    if (next !== 0) rows.splice(next < 0 ? lines.length : next, 0, { who: 'your owner\'s word', text: GIVEN[word] });
   }
   return rows;
 }

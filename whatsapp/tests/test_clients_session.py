@@ -134,6 +134,15 @@ def test_the_session_knows_the_programs_own_words_by_which_it_is_to_act():
         assert words in source and f'"{words}"'.replace('\\', '') in skill, words
 
 
+def test_what_wants_a_hand_over_says_so_in_the_same_breath():
+    skill = SESSION_SKILL.read_text()
+    limit, = re.findall(r'^- A limit is reached.*?(?=^- )', skill, re.M | re.S)
+    assert 'hand this person over' in ' '.join(limit.split())
+    danger, = re.findall(r'^\| danger to .*$', skill, re.M)
+    assert re.search(r'`gc whatsapp handover p-1234 [^`]*--urgent`', danger)
+    assert "team's already" not in danger # nothing of such a chat is read
+
+
 def test_the_door_skill_names_only_verbs_of_the_door_and_which_of_them_need_the_owners_line():
     page = help_of('door')
     usage = page.split('```')[1]

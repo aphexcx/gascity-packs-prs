@@ -499,7 +499,7 @@ export function openDoor(line, { gcAPIBase, city, stopFolder, random = crypto.ra
     if (p.id) people.owing(p.id, word);
     try {
       const did = await act();
-      if (!did) asBefore(); else if (p.id) people.owed(p.id, { [word]: at });
+      if (!did) asBefore(); else if (p.id) people.owed(p.id, word, at);
       return did;
     } catch (err) {
       if (err.code === 4 || final(err)) asBefore();
@@ -690,6 +690,7 @@ export function openDoor(line, { gcAPIBase, city, stopFolder, random = crypto.ra
       const p = read ?? whom(keyOf(who), known, { named: true });
       const name = read ? String(who).trim() : nameOf(p);
       for (const change of p.to ? given(p).map((to) => ({ to })) : [{ key: p.stop.key, ends: p.stop.ends }]) await ask(() => gateway.stops({ ...change, stop: true }));
+      if (p.id) people.stopped(p.id);
       try { await shareNow(); } catch (err) {
         throw new No(3, `${name} said stop, and nothing is sent there on this number any more. But the list of this box's other numbers could not be written yet (${err.message}): it is tried again every minute`);
       }
@@ -712,7 +713,7 @@ export function openDoor(line, { gcAPIBase, city, stopFolder, random = crypto.ra
       const hidden = Boolean(p.id) && !p.number && !p.stop;
       const brokeOff = owing(p) === 'allow'; // the last try
       if (!hidden && !p.stop?.stopped) {
-        if (p.stop && brokeOff) people.owed(p.id, { allow: p.stop.off });
+        if (p.stop && brokeOff) people.owed(p.id, 'allow', p.stop.off);
         return none;
       }
       const stays = `${name} stays on the list of those who said stop`;
