@@ -410,6 +410,27 @@ test('who is forgotten leaves nothing in sent.json either, an open send least of
   assert.deepEqual(r.kept().sends, {});
 });
 
+test('an entry of sent.json goes after its day on a quiet line too, and with its person whoever forgot them', async (t) => {
+  const r = await doorLine(t);
+  const cut = async () => { r.gw.sendBehaviour = ['unknown', 'ok']; await r.ready('And now?'); await r.send('Ten euros.'); assert.equal(Object.keys(r.kept().sends).length, 1); };
+  await cut();
+  await r.runs(DAY - 60 * MINUTE, 60 * MINUTE);
+  assert.equal(Object.keys(r.kept().sends).length, 1);
+  await r.runs(60 * MINUTE, 10 * MINUTE);
+  assert.deepEqual(r.kept().sends, {}, 'in the loop');
+  await cut();
+  r.clock.advance(DAY + MINUTE); // the box was off
+  r.restart();
+  r.gw.revoked = true;
+  await assert.rejects(r.line.pass());
+  assert.deepEqual(r.kept().sends, {}, 'at the start, before the gateway answers');
+  r.gw.revoked = false;
+  await cut();
+  r.line.people.forget([ANA.id]); // as the 90 days do
+  await r.line.pass();
+  assert.deepEqual(r.kept().sends, {}, 'with the person');
+});
+
 test('sent.json holds no word, no number and no id once the end is known, and nothing after a day', async (t) => {
   const r = await doorLine(t);
   await r.ready();

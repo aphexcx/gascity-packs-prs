@@ -37,7 +37,7 @@ import { createDoor } from './door.js';
 import { createGatewayClient, readWholeInbox } from './gateway.js';
 import { createGcClient } from './gc.js';
 import { ladderDelay } from './http.js';
-import { notPassedOn, openPeople } from './people.js';
+import { changes, notPassedOn, openPeople } from './people.js';
 import { ACCOUNT, createWake } from './wake.js';
 
 const MAX_BODY_BYTES = 1024 * 1024;
@@ -211,23 +211,27 @@ export function createLine({ cfg, clock, log: say = log }) {
       const standing = stateOf(person, word.get(person.id));
       const all = NOT_OURS.has(standing.refused) ? [] : people.talk(person.id);
       // The newest lines, and always from the first one on that no read has shown.
-      const unread = person.unread ? all.findIndex((l) => l.n > person.seen) : all.length;
+      const news = person.unread || all.some((l) => l.n > person.seen && changes(l));
+      const unread = news ? all.findIndex((l) => l.n > person.seen) : all.length;
       const from = Math.max(0, Math.min(all.length - most, unread));
       const lines = all.slice(from, from + 200);
       return {
         status: 200,
         json: {
-          chat: person.chat, ...standing, since: person.since, unread: person.unread,
+          chat: person.chat, who: person.who, ...standing, since: person.since, unread: person.unread,
           lines, earlier: from, later: all.length - from - lines.length, upto: lines.at(-1)?.n ?? 0,
           // What the office typed there never comes to the box: how much, and when.
           office: { lines: word.get(person.id)?.office_lines ?? 0, last: word.get(person.id)?.office_last ?? null },
         },
       };
     },
-    'POST /seen': async ({ chat, upto }) => {
+    // who: as the talk came with it; called: the name it was asked for by. Without
+    // `who` the lines count as read, and no name counts as shown.
+    'POST /seen': async ({ chat, called = chat, who, upto }) => {
       if (!Number.isInteger(upto) || upto < 0) return { status: 400, json: { error: 'upto is the number that the talk came with' } };
       const person = people.find(chat);
-      return { status: 200, json: { chat: person.chat, unread: people.seen(person.id, upto).unread } };
+      if (who && who !== person.who) return { status: 409, json: { error: `${person.chat} is somebody else now` } };
+      return { status: 200, json: { chat: person.chat, unread: people.seen(person.id, upto, who ? [...new Set([chat, called])] : []).unread } };
     },
     'POST /forget': async ({ chat, all }) => {
       if (all && chat) return { status: 400, json: { error: 'one person or everybody, not both' } };
@@ -252,6 +256,7 @@ export function createLine({ cfg, clock, log: say = log }) {
 
     // One turn of the loop.
     async pass() {
+      await door.tidy();
       const old = people.forgetOld();
       if (old) say(`forgot ${old} whose last line is 90 days old`);
       await take();

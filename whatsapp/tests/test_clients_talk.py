@@ -34,11 +34,11 @@ def test_people_prints_the_adapters_lines_and_ends_with_its_code(fake, city):
 
 
 def test_read_prints_a_persons_words_as_they_are_and_only_then_counts_them_as_read(fake, city):
-    gc = fake({f'POST {SVC}/verb/read': answer(ROW, FENCE, chat='p-1234', upto=7), f'POST {SVC}/seen': (200, {'unread': 0})})
+    gc = fake({f'POST {SVC}/verb/read': answer(ROW, FENCE, chat='p-1234', called='p-01234', who='a1b2', upto=7), f'POST {SVC}/seen': (200, {'unread': 0})})
     result = ask(gc, city, 'read.sh', '--chat', 'p-1234')
     assert (result.returncode, result.stdout.splitlines(), result.stderr) == (0, [ROW, FENCE], '')
     assert [(path, body) for _, path, body in gc.requests] == [
-        (f'{SVC}/verb/read', {'chat': 'p-1234', 'lines': 30}), (f'{SVC}/seen', {'chat': 'p-1234', 'upto': 7})]
+        (f'{SVC}/verb/read', {'chat': 'p-1234', 'lines': 30}), (f'{SVC}/seen', {'chat': 'p-1234', 'called': 'p-01234', 'who': 'a1b2', 'upto': 7})]
     ask(gc, city, 'read.sh', '012', '--chat=p-1234')
     assert gc.requests[2][2] == {'chat': 'p-1234', 'lines': 12}
 
@@ -121,6 +121,10 @@ def test_react_is_the_clients_lines_with_chat_and_the_dynasty_numbers_with_to(fa
         {'chat': 'p-1234', 'id': 'wamid.in.1', 'emoji': '👍'}, {'chat': 'p-1234', 'id': 'wamid.in.1', 'emoji': 'off'}]
     assert ask(gc, city, 'react.sh', '--to', '1', '--message', 'm', '--emoji', '👍', '--session', 's').returncode == 0
     assert gc.requests[-1][1] == '/v0/city/fixture-city/svc/whatsapp/react'
+    # The value of another option is no --chat.
+    for key in (('--idempotency-key', '--chat=retry'), ('--idempotency-key=--chat',)):
+        result = ask(gc, city, 'react.sh', *key, '--to', '1', '--message', 'm', '--emoji', '👍', '--session', 's')
+        assert (result.returncode, gc.requests[-1][2]['idempotency_key']) == (0, key[-1].removeprefix('--idempotency-key=')), result.stderr
 
 
 def test_a_wrong_word_on_the_line_asks_nothing(fake, city, tmp_path):

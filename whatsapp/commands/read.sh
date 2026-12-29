@@ -29,5 +29,5 @@ done
 wa_verb POST /verb/read "$(jq -n --arg chat "$chat" --arg lines "$lines" '{chat: $chat, lines: ($lines | tonumber)}')"
 [ "$WA_DONE" -eq 0 ] || exit "$WA_DONE"
 # Only now, when the lines stand in front of the reader, do they count as read.
-wa_call POST /seen "$(printf '%s' "$WA_BODY" | jq '{chat, upto}')"
+wa_call POST /seen "$(printf '%s' "$WA_BODY" | jq '{chat, called, who, upto}')"
 [ "$WA_STATUS" = 200 ] || wa_die "the lines above could not be marked as read, so this person waits on: $(wa_error_of "$WA_BODY") (HTTP $WA_STATUS)"

@@ -14,6 +14,8 @@
 // Every line of a talk has a number n. A person's entry says how far each side
 // is: `in` is their last line that wants an answer, `seen` how far a read has
 // shown, `done` how far it is answered. Whoever has a line behind `seen` waits.
+// `names` are those under which the last read showed this person: a name is the end
+// of a number, and a number can pass to somebody else.
 // Times are Unix seconds, as at the gateway.
 
 import crypto from 'node:crypto';
@@ -46,6 +48,8 @@ const SAYS = {
 };
 
 export const wants = (line) => line.by === 'them' && (WANTS.has(line.type) || line.first === true);
+// Makes nobody wait, and an answer may not hold any more.
+export const changes = (line) => line.by === 'them' && (line.type === 'edit' || line.type === 'revoke');
 const refuse = (status, message) => Object.assign(new Error(message), { status });
 
 // One delivery as a line of a talk; null for a report that says nothing new.
@@ -102,7 +106,8 @@ export function openPeople({ dir, now }) {
   const people = new Map(Object.entries(loadJSON(file, { people: {} }).people));
 
   const save = () => saveJSON(file, { form: 1, people: Object.fromEntries(people) });
-  const talkFile = (id) => path.join(talks, `${crypto.createHash('sha256').update(id).digest('hex').slice(0, 32)}.jsonl`);
+  const hash = (id) => crypto.createHash('sha256').update(id).digest('hex').slice(0, 32);
+  const talkFile = (id) => path.join(talks, `${hash(id)}.jsonl`);
 
   function talk(id) {
     let text;
@@ -246,18 +251,23 @@ export function openPeople({ dir, now }) {
       return safe;
     },
 
-    // The one person a name means, or why there is none.
+    // The one person a name means, or why there is none. `who` tells them from
+    // somebody else who has the name later, without their id.
     find(chat) {
       const end = /^p-([0-9A-Za-z]{4,})$/.exec(String(chat ?? ''))?.[1];
       if (!end) throw refuse(400, 'a person is named p- and the last four signs or more, as gc whatsapp people prints them');
       const [one, two] = ending(end).map(({ id }) => id);
       if (!one) throw refuse(404, 'nobody with these last signs is kept here (gc whatsapp people lists who wrote in the last 24 hours). Nobody is written to who did not write first');
       if (two) throw refuse(409, `more than one person has these last signs: say ${ending(end).map(({ id }) => nameOf(id)).join(' or ')}`);
-      return { id: one, chat: nameOf(one), ...entry(one) };
+      return { id: one, who: hash(one), chat: nameOf(one), ...entry(one) };
     },
 
-    // A read has shown the talk as far as line n.
-    seen: (id, n) => change(id, (p) => Object.assign(p, { seen: Math.max(p.seen, Math.min(n, p.n)), told: null })),
+    // A read has shown the talk as far as line n, to somebody who calls the person by
+    // these names. Each of them means this person now and nobody else.
+    seen: (id, n, names = []) => change(id, (p) => {
+      for (const other of people.values()) if (other.names) other.names = other.names.filter((name) => !names.includes(name));
+      Object.assign(p, { seen: Math.max(p.seen, Math.min(n, p.n)), told: null, names: [...(p.names ?? []), ...names] });
+    }),
 
     // A line of ours that the gateway took. It answers what a read had shown, or
     // their lines up to `after` when it says so (door.js); a line that came in
