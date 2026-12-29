@@ -48,7 +48,8 @@ if [ "$WA_SERVICE" = whatsapp-clients ]; then
       door: {state: 0, opened_at: 0, changed_at: 0, joined_at: 0, why: 0, words: 0, dropped: 0, answers_last_day: 0,
         figures: {lines: 0, day: 0, quiet_days: 0}, no_training: 0,
         health: {checked_at: 0, fault: 0, mark: 0, card_missing: 0, last_notice_at: 0}},
-      door_error: 0, waiting: {count: 0, since: 0, spent: 0, unwoken: 0, missed: 0}, owed: {count: 0, since: 0}
+      door_error: 0, waiting: {count: 0, since: 0, spent: 0, unwoken: 0, missed: 0}, owed: {count: 0, since: 0},
+      owner: {road: 0, agent: 0}
     }) // {}'
   exit
 fi

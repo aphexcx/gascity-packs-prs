@@ -96,7 +96,7 @@ def test_each_command_is_named_in_a_form_that_its_script_takes(text, fake, tmp_p
 
 # What a flag that stands alone in the text puts into the request, and what the adapter
 # takes there (handover.js: a language of handover-words.json, and true).
-FLAGS = {'--lang': 'lang', '--no-answer': 'question'}
+FLAGS = {'--lang': 'lang', '--no-answer': 'question', '--urgent': 'urgent'}
 
 
 @pytest.mark.parametrize('text', TEXTS, ids=lambda t: t.parent.name)
@@ -253,6 +253,13 @@ def test_the_owners_assistant_is_whom_the_wide_route_names(city, route, sessions
 def test_the_owners_assistant_is_whom_gc_gives_the_owners_own_chat_to(city, routes, owner, code, words):
     got, said = city.runs(front(routes), (200, status(owner=owner))).doctor('session')
     assert got == code and words in said and len(said.splitlines()) == 1, said
+
+
+def test_a_process_that_says_nothing_of_the_owners_chat_is_not_taken_for_an_answer(city):
+    said_nothing = status()
+    del said_nothing['owner']
+    got, said = city.runs(answer=(200, said_nothing)).doctor('session')
+    assert got == 1 and 'does not say whom' in said, said
 
 
 def test_without_the_lines_process_nobody_can_say_whose_account_it_is(city):

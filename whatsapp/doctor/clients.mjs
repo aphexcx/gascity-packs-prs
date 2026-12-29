@@ -41,9 +41,9 @@ const GATEWAY = {
 function whoseOwner(routes, said) {
   if (!said) return ['the service whatsapp-clients does not answer'];
   const { owner } = said;
-  if (!owner) return ["nobody has said where the owner's own chat is (gc whatsapp door owner)"];
-  if (owner.road === 'linked') return 'mayor';
-  if (owner.agent === undefined) return ["gc does not say whom the owner's own chat goes to"];
+  if (owner === null) return ["nobody has said where the owner's own chat is (gc whatsapp door owner)"];
+  if (owner?.road === 'linked') return 'mayor';
+  if (owner?.agent === undefined) return ["gc does not say whom the owner's own chat goes to"];
   const ours = (routes ?? []).filter((r) => same(String(r.Provider).toLowerCase(), 'whatsapp'));
   return owner.agent ?? ours.find((r) => same(r.AccountID, 'dynasty'))?.Agent ?? ours.findLast((r) => same(r.AccountID, ''))?.Agent
     ?? ["gc gives the owner's own chat to nobody ([[extmsg.default_route]])"];
