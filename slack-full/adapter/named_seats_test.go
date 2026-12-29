@@ -22,7 +22,7 @@ const (
 	namedFrontName  = "Robin, Front Desk Lead"
 	namedBackName   = "Robin, Back Office Lead"
 	namedPlanner    = "Quill, City Planner"
-	namedDefault    = "Sterling, City Mayor"
+	namedDefault    = "Morgan, City Mayor"
 	namedRequest    = " give me a status update on the first batch"
 	namedMessageTS  = "100.000901"
 	namedLookupPath = "/bead/"
@@ -231,7 +231,7 @@ func TestNamedSeat_OneRuleForEveryName(t *testing.T) {
 		"a group direct message with a sign":      {namedLine{text: "@Robin look at this", channelType: "mpim"}, front},
 		"a private channel":                       {namedLine{text: "Robin, look at this", channelType: "group"}, front},
 		"a thread the seat posted in":             {namedLine{text: "Robin, look at this", thread: "100.000100", posters: []string{"ci-front"}}, front},
-		"the seat that gc gives the room to":      {namedLine{text: "@Sterling, City Mayor look at this"}, nil},
+		"the seat that gc gives the room to":      {namedLine{text: "@Morgan, City Mayor look at this"}, nil},
 		"gc gives the room to the mentioned seat": {namedLine{text: bot + " look at this", roomAgent: "boxes-intake"}, nil},
 		"nobody is named":                         {namedLine{text: "look at this"}, nil},
 		"a longer word":                           {namedLine{text: "Robinson looked at this"}, nil},
