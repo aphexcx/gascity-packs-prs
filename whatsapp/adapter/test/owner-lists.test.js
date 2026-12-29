@@ -80,6 +80,28 @@ test('a stop on one road holds on the other, both ways, and so does the owner\'s
   assert.equal(r.s.stops.get(stopKey(BEN.number)).since, r.now());
 });
 
+test('a stop that is said while the lists are being held equal is on the linked road when the command ends', async (t) => {
+  const r = await doorRig(t);
+  fs.mkdirSync(r.stopFolder, { recursive: true });
+  await r.opened();
+  r.writes(ANA);
+  const real = r.line.gateway.stops;
+  let go;
+  const slow = new Promise((resolve) => { go = resolve; });
+  r.line.gateway.stops = async (change) => { const answer = await real(change); if (!change) await slow; return answer; };
+  r.later(61);
+  const turn = r.turn();
+  await new Promise((resolve) => { setTimeout(resolve, 100); });
+  const stop = r.run('stop', { who: 'p-1234' });
+  await new Promise((resolve) => { setTimeout(resolve, 100); });
+  // The stand-in files it under the number's hash, as the gateway does.
+  r.s.stops.set(stopKey(ANA.number), { ...r.s.stops.get(ANA.id), key: stopKey(ANA.number) });
+  go();
+  await turn;
+  assert.equal((await stop).code, 0);
+  assert.ok(fs.existsSync(r.stopFile(ANA.number)));
+});
+
 test('a stop that the linked road wrote a moment ago is taken also by a gateway whose clock is behind', async (t) => {
   const r = await doorRig(t);
   fs.mkdirSync(r.stopFolder, { recursive: true });
@@ -162,7 +184,8 @@ elif (here / 'broken').exists():
     print('ERR the page did not answer'); sys.exit(3)
 else:
     assert sys.argv[2] == '--after' and sys.argv[3].endswith('Z')
-    print((here / 'lines.json').read_text())
+    lines = json.loads((here / 'lines.json').read_text())['lines']
+    print(json.dumps({'lines': [x for x in lines if x['utc'] >= sys.argv[3]]}))
 `;
 
 async function linked(t) {
@@ -200,10 +223,11 @@ test('on the linked road its own tool asks, and hands over the owner\'s lines', 
 test('on the linked road a close after the move is heard before the yes of that road opens anything', async (t) => {
   const { r, lines } = await linked(t);
   const file = path.join(r.dir, 'move.json');
-  fs.writeFileSync(file, JSON.stringify(MOVE));
+  fs.writeFileSync(file, JSON.stringify(MOVE)); // written a minute before the move
+  lines('close the door');
+  r.later(30);
   assert.equal((await r.run('move', { file })).code, 0);
   r.later(60);
-  lines('close the door');
   assert.match((await r.run('open')).out, /NOTHING IS OPEN YET/);
   assert.equal(r.s.door.state, 'closed');
 });

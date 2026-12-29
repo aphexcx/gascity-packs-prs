@@ -404,6 +404,19 @@ test('a yes that waits for the gateway is written into the history once', async 
   assert.equal(r.file().history.filter((h) => h.what === 'yes').length, 2, 'the sitting and this one');
 });
 
+test('after a restored record of exactly one page a new line counts, whatever its hour', async (t) => {
+  const r = await doorRig(t);
+  await r.opened();
+  while (r.s.records.length < 200) r.record('outbound', 'x');
+  r.owner('one');
+  await r.turn();
+  r.gcRestored(200);
+  await r.turn();
+  r.owner('close the door', { at: r.now() - 600 });
+  await r.turn();
+  assert.equal(r.s.door.state, 'closed');
+});
+
 test('an old "close the door" that gc\'s older copy brings back closes nothing a second time', async (t) => {
   const r = await doorRig(t);
   await r.opened();

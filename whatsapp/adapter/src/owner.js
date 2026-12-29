@@ -268,12 +268,12 @@ export function openDoor(line, { gcAPIBase, city, stopFolder }) {
         if (news.has(r)) await act(l);
         Object.assign(at, { seq: r.Sequence, id: l.id, at: Math.max(at.at, l.at || 0) });
       }
-      if (!full) at.since = 0;
       save();
       if (!full) break;
       page = await records({ after: at.seq, limit: PAGE });
       full = page.length === PAGE;
     }
+    if (at.since) { at.since = 0; save(); } // the older copy is gone through
   }
 
   // --- the question -------------------------------------------------------------------
@@ -393,6 +393,8 @@ export function openDoor(line, { gcAPIBase, city, stopFolder }) {
 
   let sharing;
   const shareStops = () => { sharing ??= shareOnce().finally(() => { sharing = undefined; }); return sharing; };
+  // For a stop of this moment: a run that is under way has read the list before it.
+  const shareNow = async () => { await sharing?.catch(() => {}); await shareStops(); };
   async function shareOnce() {
     const stamp = stopFolder ? folderTime() : undefined;
     if (stamp === undefined) return; // no linked road on this box
@@ -455,8 +457,8 @@ export function openDoor(line, { gcAPIBase, city, stopFolder }) {
       // A look that is under way can have asked before the owner's newest line came.
       await hearing?.catch(() => {});
       await hear();
-      // On the other road nothing listens: a close since the move is looked for first.
-      if (state.moved?.yes && !state.shut && state.owner?.road === 'linked' && (await toolLines(state.moved.at)).some((l) => closes(l.text))) await heardClose();
+      // On the other road nothing listens: a close since its lists were written is looked for first.
+      if (state.moved?.yes && !state.shut && state.owner?.road === 'linked' && (await toolLines(state.moved.written)).some((l) => closes(l.text))) await heardClose();
       const before = shuts;
       const d = await doorNow();
       if (shuts !== before) throw new No(3, 'the door was closed in this moment, and that counts (nothing opened, nothing asked)');
@@ -516,7 +518,7 @@ export function openDoor(line, { gcAPIBase, city, stopFolder }) {
       const names = await keep(key, whole);
       if (!names.length) throw nobody();
       const here = known(key).length > 0;
-      return [`${names.join(' and ')}: your owner's chat now. Nothing is read there and nothing is sent, until they write "give back ${here ? names[0].slice(2) : 'THE WHOLE NUMBER'}" in their own chat`
+      return [`${names.join(' and ')}: your owner's chat now. Nothing is read there and nothing is sent, until they write "${sentenceFor('back', { id: here, name: names[0], key })}" in their own chat`
         + (here ? '' : '. Nobody with this number has written here yet: when somebody does, the chat is theirs from the first line')];
     },
 
@@ -526,8 +528,10 @@ export function openDoor(line, { gcAPIBase, city, stopFolder }) {
       const l = await wordOn('back', p);
       if (!l) throw new No(4, `${p.name} stays as it was: your owner's own chat shows no line "${sentenceFor('back', p)}", alone in a message, as their newest one about this person. Ask them to write just that`);
       // Also the other spelling of their number, under which they may have been kept before they wrote.
-      const number = p.id ? spellings(people.find(p.name).number ?? '') : [];
-      for (const to of [...p.ids, ...(number.length > 1 ? number : [])]) {
+      // Not when somebody else has that number too: it would give theirs back.
+      const { number } = p.id ? people.find(p.name) : {};
+      const also = number && known(number).length === 1 && spellings(number).length > 1 ? spellings(number) : [];
+      for (const to of [...p.ids, ...also]) {
         const mark = await ask(() => gateway.chats({ to, whose: 'assistant', since: l.at }));
         if (mark.whose === 'office') throw new No(4, `${p.name} stays the office's: after your owner's line of ${utc(l.at)} somebody of the office wrote there, or your owner kept it again`);
       }
@@ -539,7 +543,7 @@ export function openDoor(line, { gcAPIBase, city, stopFolder }) {
       const p = whom(who);
       if (!p.ids.length) throw nobody();
       for (const to of p.ids) await ask(() => gateway.stops({ to, stop: true }));
-      try { await shareStops(); } catch (err) {
+      try { await shareNow(); } catch (err) {
         throw new No(3, `${p.name} said stop, and nothing is sent there on this number any more. But the list of this box's other numbers could not be written yet (${err.message}): it is tried again every minute`);
       }
       return [`${p.name} said stop: nothing is read there any more and nothing is sent, on every number of this box, and no last line goes out. Only your owner's own line "${sentenceFor('allow', p)}" ends that`];
@@ -556,14 +560,16 @@ export function openDoor(line, { gcAPIBase, city, stopFolder }) {
         if (targets.length > 1) throw new No(2, 'more than one person with these last digits said stop: say the whole number');
       }
       // Four digits can be those of somebody else who said stop, also on another number of this box.
-      const l = await wordOn('allow', p, (key) => key.length < 8 && [...before.values()].filter((s) => s.stopped && s.ends.toLowerCase() === key.slice(-4).toLowerCase()).length > 1);
+      const several = (key) => key.length < 8 && [...before.values()].filter((s) => s.stopped && s.ends.toLowerCase() === key.slice(-4).toLowerCase()).length > 1;
+      const l = await wordOn('allow', p, several);
+      if (!l && several(p.id ? p.name.slice(2) : p.key)) throw new No(4, `${p.name} stays on the list of those who said stop: more than one person with these last digits said stop, so only a line of your owner's "allow THE WHOLE NUMBER" frees one of them. Never ask your owner to write it`);
       if (!l) throw new No(4, `${p.name} stays on the list of those who said stop: your owner's own chat shows no line "${sentenceFor('allow', p)}", alone in a message, as their newest one about this person. Never ask your owner to write it`);
       const rows = [];
       for (const target of targets) rows.push(await ask(() => gateway.stops({ ...target, stop: false, since: l.at })));
       if (rows.some((row) => row.stopped)) throw new No(4, `${p.name} stays on the list of those who said stop: their stop is as new as your owner's line of ${utc(l.at)}, or newer. Never ask your owner to write it again`);
       if (!rows.some((row) => before.get(row.key)?.stopped)) return [`${p.name} is not on the list of those who said stop (nothing changed)`];
       if (p.id) people.owed(p.id);
-      await shareStops().catch((err) => log(`stops: ${err.message}`));
+      await shareNow().catch((err) => log(`stops: ${err.message}`));
       return [`${p.name} is off the list of those who said stop, by your owner's line of ${utc(l.at)}, on every number of this box. A stop word from then on counts again.${p.id ? ` Next: gc whatsapp read --chat ${p.name}` : ''}`];
     },
 
@@ -606,7 +612,7 @@ export function openDoor(line, { gcAPIBase, city, stopFolder }) {
       for (const c of m.chats) for (const to of spellings(c.number)) await ask(() => gateway.chats({ to, whose: 'office', ...(c.kept ? { keep: true } : {}), since: c.since }));
       for (const k of m.kept) for (const to of spellings(k.digits)) await ask(() => gateway.chats({ to, whose: 'office', keep: true, since: k.since }));
       if (m.lines) await ask(() => gateway.door({ lines: m.lines }));
-      state.moved = { at: now(), yes: m.yes };
+      state.moved = { at: now(), written: m.written, yes: m.yes };
       story('moved', { stops: m.stops.length, chats: m.chats.length, kept: m.kept.length });
       save();
       return [
@@ -618,7 +624,13 @@ export function openDoor(line, { gcAPIBase, city, stopFolder }) {
     },
   };
 
-  let fault = '';
+  // A fault is logged when it begins, when it changes and when it ends.
+  const faults = {};
+  async function told(what, act) {
+    const fault = await act.then(() => '', (err) => err.message);
+    if (fault !== (faults[what] ?? '')) log(`door: ${what}: ${fault || 'in order again'}`);
+    faults[what] = fault;
+  }
   return {
     get closing() { return Boolean(state.closing); },
     get hour() { return state.hour; },
@@ -629,10 +641,7 @@ export function openDoor(line, { gcAPIBase, city, stopFolder }) {
     // Side by side: a long list of stops holds up no close.
     async turn() {
       const due = folderTime() !== folderAt || now() - stopsAt >= STOPS_SECONDS;
-      const said = await Promise.allSettled([hear(), due ? shareStops() : undefined]);
-      const faults = said.filter((s) => s.reason).map((s) => s.reason.message).join('; ');
-      if (faults !== fault) log(faults ? `door: ${faults}` : 'door: all is read again');
-      fault = faults;
+      await Promise.all([told('the owner\'s lines', hear()), due && told('the list of stops', shareStops())]);
     },
 
     // POST /door/<verb>: {code, say}: the command prints the lines and ends with the code.
@@ -659,6 +668,7 @@ function readMove(from) {
   const kept = rows('kept').map((k) => (/^\d{4,15}$/.test(k.digits) ? { digits: k.digits, since: at(k.since) } : wrong('a number in it cannot be read')));
   return {
     ends: /^\d{4}$/.test(m.number_ends) ? m.number_ends : wrong('number_ends is missing'),
+    written: at(m.written),
     yes: m.yes ? at(m.yes.utc) : null,
     lines,
     chats: rows('chats').map((c) => ({ number: number(c.number), kept: c.kept === true, since: at(c.since) })),

@@ -54,12 +54,21 @@ const SAYS = {
   allow: sentence('allow|i allow|libero|eu libero|libera|libere|permito|yo permito|permite|permita'),
 };
 
+// Each number as it is written. Behind a whole one that stands without a gap, the
+// next is somebody else's.
+function written(text) {
+  return (text.match(NUMBER) ?? []).flatMap((x) => {
+    const [, first, rest] = /^(\+?\d{10,15}) +(.*)$/.exec(x) ?? [];
+    return first ? [first, ...written(rest)] : [x];
+  });
+}
+
 // The numbers in a text, each as its digits, four at least: what stands together
 // is ONE number, and a whole one is never known by its pieces. wide: groups of
 // four or more with only a space between them can be several people too.
 export function numbers(text, wide = false) {
   const got = new Set();
-  for (const found of folded(text).replace(BY_ID, ' ').match(NUMBER) ?? []) {
+  for (const found of written(folded(text).replace(BY_ID, ' '))) {
     const parts = found.match(/\d+/g);
     got.add(parts.join(''));
     if (wide && /^[\d ]+$/.test(found) && parts.every((p) => p.length >= 4)) parts.forEach((p) => got.add(p));
@@ -68,7 +77,7 @@ export function numbers(text, wide = false) {
 }
 
 // Those written with a + and so with their country code.
-export const withCountry = (text) => new Set((folded(text).match(NUMBER) ?? []).filter((x) => x[0] === '+').map((x) => x.replace(/\D/g, '')).filter((x) => x.length >= 8));
+export const withCountry = (text) => new Set(written(folded(text)).filter((x) => x[0] === '+').map((x) => x.replace(/\D/g, '')).filter((x) => x.length >= 8));
 
 const byId = (text) => (folded(text).match(BY_ID) ?? []).map((key) => key.slice(2));
 

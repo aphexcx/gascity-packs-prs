@@ -67,7 +67,7 @@ test('somebody who has not written yet is known by + and the country code alone:
   await r.turn();
   assert.deepEqual([r.s.chats.size, r.s.stops.size], [0, 0]);
   assert.equal(r.logs.filter((l) => /country code/.test(l)).length, 2);
-  r.owner('keep +1 202 555-0123');
+  r.owner('keep +12025550123 5678');
   await r.turn();
   assert.deepEqual([...r.s.chats.keys()], ['12025550123']);
   assert.equal((await r.run('stop', { who: '+1 202 555-0123' })).code, 0);
@@ -179,6 +179,31 @@ test('two people with one number: keep holds for both, and only signs of Meta\'s
   assert.deepEqual([r.s.chats.get(ANA.id).whose, r.s.chats.get(now.id).whose], ['office', 'assistant']);
 });
 
+test('a Brazilian mobile that somebody new has: giving one of the two back names no number', async (t) => {
+  const r = await doorRig(t);
+  await r.opened();
+  const now = { id: 'BR.100000000000cD7k', number: BIA.number };
+  for (const who of [BIA, now]) r.writes(who);
+  await r.run('keep', { who: 'p-cD7k' });
+  r.later(60);
+  r.owner('give back p-cD7k');
+  assert.equal((await r.run('back', { who: 'p-cD7k' })).code, 0);
+  assert.deepEqual(r.posts('/v1/chats').filter((b) => b.whose === 'assistant').map((b) => b.to), [now.id]);
+});
+
+test('the sentence that keep prints is one that gives the chat back', async (t) => {
+  const r = await doorRig(t);
+  await r.opened();
+  for (const who of [ANA, NIL]) {
+    r.writes(who);
+    const name = r.people.nameOf(who.id);
+    const { out } = await r.run('keep', { who: name });
+    r.later(60);
+    r.owner(out.match(/"(give back [^"]+)"/)[1]);
+    assert.equal((await r.run('back', { who: name })).code, 0, out);
+  }
+});
+
 test('stop: by the command, on both roads; allow only by the owner\'s own later line', async (t) => {
   const r = await doorRig(t);
   fs.mkdirSync(r.stopFolder, { recursive: true });
@@ -241,7 +266,9 @@ test('two with the same last digits said stop, and one of them is known here: fo
   r.s.stops.set('d'.repeat(32), { key: 'd'.repeat(32), ends: '5678', since: r.now(), off: 0, stopped: true, by: 'person' });
   r.later(60);
   r.owner('allow 5678');
-  assert.equal((await r.run('allow', { who: 'p-5678' })).code, 4);
+  const two = await r.run('allow', { who: 'p-5678' });
+  assert.equal(two.code, 4);
+  assert.match(two.out, /more than one person with these last digits said stop.*THE WHOLE NUMBER/);
   assert.equal(r.s.stops.get(BEN.id).stopped, true);
   r.owner(`allow +${BEN.number}`);
   assert.equal((await r.run('allow', { who: 'p-5678' })).code, 0);
