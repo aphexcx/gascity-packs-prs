@@ -8,8 +8,8 @@ Prints one line of numbers about the window in front, as far as Windows gives it
 The last word of the line:
 
 - `every-field`: each word stands as the value of an edit field, also of one without the cursor.
-- `cursor-only`: the edit field with the cursor shows one of the words, no other edit field shows a value, and another of the words stands nowhere in what the program on the PC passes on. That needs two words.
-- `none`: no edit field shows a value, and none of the words stands anywhere in what the program on the PC passes on.
+- `cursor-only`: the edit field with the cursor shows one of the words, no other edit field shows a value, and another of the words stands in no name and no value of any element. That needs two words.
+- `none`: no edit field shows a value, and none of the words stands in a name or a value of any element.
 - `unclear`: none of these three is surely true, or the look was cut off before the end. Read the numbers.
 - `not-asked`: there was no `--field`.
 
