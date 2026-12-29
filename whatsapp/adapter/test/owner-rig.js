@@ -1,18 +1,18 @@
-// owner-rig.js — the door of a clients' line (src/owner.js) inside the test's own
-// process, over real HTTP against one stand-in for both sides: the line's gateway
-// (its door, marks and stops, by the rules of gateway/README.md) and gc (its record
-// of the owner's chat on the Dynasty number, and that adapter's /publish). The
-// clock moves only when a test moves it. Nothing leaves this machine.
+// owner-rig.js — the door of a clients' line (src/owner.js) in the real line
+// (src/clients.js, with its people and its read) inside the test's own process, over
+// real HTTP against one stand-in for both sides: the line's gateway (its inbox, door,
+// marks and stops, by the rules of gateway/README.md) and gc (its record of the
+// owner's chat on the Dynasty number, and that adapter's /publish). The clock moves
+// only when a test moves it. Nothing leaves this machine.
 
+import assert from 'node:assert/strict';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import http from 'node:http';
 import path from 'node:path';
 
-import { createGatewayClient } from '../src/gateway.js';
-import { openDoor } from '../src/owner.js';
+import { createLine } from '../src/clients.js';
 import { accountKey } from '../src/owner-words.js';
-import { openPeople } from '../src/people.js';
 import { adapterRequest, tempDir } from './fakes.js';
 
 export const CITY = 'fixture-city';
@@ -54,7 +54,7 @@ export async function doorRig(t, { joined = T0 - 3600 } = {}) {
     return [200, { whose: w, since: at, ...(kept ? { kept } : {}) }];
   };
   // By the number where the person has one, under the name of the linked road's file.
-  const numberOf = (to) => s.hides[to] ?? people.all().find((p) => p.id === to)?.number ?? (/^\d+$/.test(to) ? to : null);
+  const numberOf = (to) => s.hides[to] ?? r.people.all().find((p) => p.id === to)?.number ?? (/^\d+$/.test(to) ? to : null);
   const markStop = ({ to, key = numberOf(to) ? stopKey(numberOf(to)) : to, ends = (numberOf(to) ?? String(to)).slice(-4), stop, since }) => {
     if ((stop === false && since === undefined) || since > now - s.behind || (to === undefined && !/^[0-9a-f]{32}$/.test(key))) return [400, { error: 'bad_request' }];
     const row = s.stops.get(key) ?? { key, ends, since: 0, off: 0, by: 'box' };
@@ -62,6 +62,11 @@ export async function doorRig(t, { joined = T0 - 3600 } = {}) {
     row.stopped = row.since > 0 && row.since >= row.off;
     if (row.since) s.stops.set(key, row);
     return [200, row];
+  };
+  const refusedOf = (id) => {
+    if (s.door.state !== 'open') return 'door_closed';
+    if (s.stops.get(numberOf(id) ? stopKey(numberOf(id)) : id)?.stopped) return 'stopped';
+    return s.chats.get(id)?.whose === 'office' ? 'office_chat' : null;
   };
   const server = http.createServer(async (req, res) => {
     const chunks = [];
@@ -79,7 +84,12 @@ export async function doorRig(t, { joined = T0 - 3600 } = {}) {
       if (route === 'POST /v1/chats') return send(res, ...markChat(body));
       if (route === 'GET /v1/chats' && s.noChats) return send(res, 405, { error: 'method_not_allowed' });
       if (route === 'GET /v1/chats') return send(res, 200, { chats: [...s.chats].filter(([, m]) => m.whose === 'office').map(([to, m]) => ({ to, ends: m.ends ?? (numberOf(to) ?? to).slice(-4), kept: m.kept, since: m.since })) });
-      if (route === 'GET /v1/window') return send(res, 200, { windows: people.all().map((p) => ({ conversation_id: p.id, last_inbound_at: p.last, whose: s.chats.get(p.id)?.whose ?? 'assistant', refused: s.chats.get(p.id)?.whose === 'office' ? 'office_chat' : null })) });
+      if (route === 'GET /v1/inbox') return send(res, 200, { deliveries: s.inbox });
+      if (route === 'POST /v1/inbox/ack') {
+        s.inbox = s.inbox.filter(({ id }) => !body.ids.includes(id));
+        return send(res, 200, {});
+      }
+      if (route === 'GET /v1/window') return send(res, 200, { windows: r.people.all().map((p) => ({ conversation_id: p.id, last_inbound_at: p.last, refused: refusedOf(p.id) })) });
       if (route === 'POST /v1/send') return send(res, 200, { message_id: 'wamid.sent' });
       if (route === 'POST /v1/read') return send(res, 200, { ok: true });
       if (route === 'GET /v1/stops') return send(res, 200, { stops: [...s.stops.values()] });
@@ -111,25 +121,23 @@ export async function doorRig(t, { joined = T0 - 3600 } = {}) {
   const url = `http://127.0.0.1:${server.address().port}`;
   const data = path.join(dir, 'data');
   fs.mkdirSync(data);
-  const people = openPeople({ dir: data, now: () => now });
   const logs = [];
   const stopFolder = path.join(dir, 'home', '.whatsapp-stopped');
-  const open = () => {
-    const take = async () => {
-      if (s.down) throw Object.assign(new Error('no answer'), { noAnswer: true });
-      people.take(s.inbox.splice(0));
-    };
-    r.line = { gateway: createGatewayClient({ url, credential: 'c' }), people, clock: () => now * 1000, log: (...a) => logs.push(a.join(' ')), dir: data, take };
-    return openDoor(r.line, { gcAPIBase: url, city: CITY, stopFolder, random: (n) => (s.draws.shift() ?? (drawn += 1)) % n });
-  };
   let drawn = 0;
+  const cfg = {
+    city: CITY, gcAPIBase: url, dir: data, files: path.join(dir, '.wa-media'), gatewayURL: url, credential: 'c', stopFolder,
+    random: (n) => (s.draws.shift() ?? (drawn += 1)) % n,
+  };
   let seq = 0;
   let wamid = 0;
   const r = {
-    s, dir, url, people, logs, stopFolder, door: null, socket: null,
+    s, dir, url, logs, stopFolder, line: null, people: null, door: null, socket: null,
     now: () => now,
     later(seconds) { now += seconds; },
-    restart() { r.door = open(); },
+    restart() {
+      r.line = createLine({ cfg, clock: () => now * 1000, log: (...a) => logs.push(a.join(' ')) });
+      Object.assign(r, { people: r.line.people, door: r.line.door });
+    },
     record(kind, text, { conversation = OWNER, actor = conversation, bot = false, at = now, id } = {}) {
       seq += 1;
       wamid += 1;
@@ -140,13 +148,17 @@ export async function doorRig(t, { joined = T0 - 3600 } = {}) {
     // gc's store is put back to an older copy, and counts on from there.
     gcRestored(n) { s.records.length = n; seq = n; },
     // A client writes: the box has it, or (lies) it is still at the gateway.
-    writes(who, text = 'zebrawords of a client') { r.lies(who, text); people.take(s.inbox.splice(0)); },
+    writes(who, text) { r.lies(who, text); r.people.take(s.inbox.splice(0)); },
     lies(who, text = 'zebrawords of a client') {
       wamid += 1;
       s.inbox.push({ id: wamid, kind: 'message', conversation_id: who.id, user_id: who.id, wa_id: who.number, message: { id: `wamid.${wamid}`, timestamp: String(now), type: 'text', text: { body: text } } });
     },
-    // A read has shown this person's lines under these names (people.js seen).
-    showed(who, ...names) { r.people.seen(who.id, 1).names = names; },
+    // `gc whatsapp read`: the lines are printed, and then they count as shown (read.sh).
+    async read(chat) {
+      const got = (await r.line.routes['POST /verb/read']({ chat })).json;
+      assert.equal(got.exit, 0, got.out.join('\n'));
+      assert.equal((await r.line.routes['POST /seen']({ chat: got.chat, called: got.called, who: got.who, upto: got.upto })).status, 200);
+    },
     // Somebody said stop, on this number or on another one of this box.
     saidStop: (number, since = now) => s.stops.set(stopKey(number), { key: stopKey(number), ends: number.slice(-4), since, off: 0, stopped: true, by: 'person' }),
     stopped: (who) => s.stops.get(who.number ? stopKey(who.number) : who.id)?.stopped,

@@ -170,8 +170,7 @@ test('read: the owner\'s word on a chat stands in its place between the lines, f
   const NOTE = 'your owner\'s word';
   await r.ready('Please do not write to me any more');
   r.clock.advance(MINUTE);
-  r.line.people.owing(ANA.id, { allow: sec() });
-  r.line.people.owed(ANA.id);
+  r.line.people.owed(ANA.id, { allow: sec() });
   let got = await r.read();
   assert.deepEqual(texts(got), ['Please do not write to me any more', NOTE]);
   assert.deepEqual(r.rows(got)[1], { who: NOTE, when: '2026-11-04T15:01Z', text: 'they may be written to again. A wish for no more messages that stands above this line is settled, and no new one' });
@@ -183,15 +182,13 @@ test('read: the owner\'s word on a chat stands in its place between the lines, f
   assert.deepEqual(texts(await r.read()), ['Please do not write to me any more', 'Is my bicycle ready?', NOTE, 'And leave me alone then']);
   // Given back too, and later: each has its own place, also over a restart.
   r.clock.advance(MINUTE);
-  r.line.people.owing(ANA.id, { back: sec() });
-  r.line.people.owed(ANA.id);
+  r.line.people.owed(ANA.id, { back: sec() });
   r.restart();
   got = await r.read();
   assert.deepEqual(texts(got), ['Please do not write to me any more', 'Is my bicycle ready?', NOTE, 'And leave me alone then', NOTE]);
   assert.equal(r.rows(got)[4].text, 'this chat is yours again. What stands above this line has been with the office');
   // Two words at one second, and one that is older than every line that is shown.
-  r.line.people.owing(ANA.id, { allow: sec() });
-  r.line.people.owed(ANA.id);
+  r.line.people.owed(ANA.id, { allow: sec() });
   assert.deepEqual(texts(await r.read()).slice(-3), ['And leave me alone then', NOTE, NOTE]);
   r.clock.advance(MINUTE);
   r.says(ANA, 'Hello?');

@@ -121,6 +121,46 @@ test('nothing goes over that is not the assistant\'s to give, or where something
   assert.equal((await r.hand('p-0000')).exit, 2);
 });
 
+test('what no read has shown comes first, whatever becomes of the fixed line', async (t) => {
+  const r = await handoverLine(t);
+  r.owned();
+  await r.ready();
+  await r.hand();
+  r.later(MINUTE);
+  r.mark(ANA.id, 'assistant'); // given back within the ten minutes in which the same line does not go again
+  r.says(ANA, 'It is urgent!');
+  await r.line.pass();
+  const got = await r.hand();
+  assert.equal(got.exit, 4, got.text);
+  assert.match(got.text, /no read has shown you: run gc whatsapp read --chat p-1234 first/);
+  assert.deepEqual([r.marks.get(ANA.id).whose, r.line.people.find('p-1234').unread], ['assistant', 1]);
+  await r.read();
+  r.says(ANA, undefined, { type: 'edit', edit: { original_message_id: 'wamid.in.2', message: { type: 'text', text: { body: 'not urgent' } } } });
+  assert.equal((await r.hand()).exit, 4, 'a new wording too');
+  await r.read();
+  assert.equal((await r.hand()).exit, 0);
+
+  const late = await handoverLine(t);
+  late.owned();
+  late.says(ANA, 'hello');
+  await late.line.pass();
+  late.later(25 * HOUR);
+  assert.match((await late.hand()).text, /no read has shown you/);
+  assert.equal(late.marks.size, 0);
+});
+
+test('a line that came while the chat was on its way stays unread', async (t) => {
+  const r = await handoverLine(t);
+  r.owned();
+  await r.ready();
+  fs.writeFileSync(`${r.dir}/handover.json`, JSON.stringify({ chats: [{ id: ANA.id, at: r.sec(), lang: 'pt', matter: MATTER, question: false, said: true, since: null }] }));
+  r.restart();
+  r.says(ANA, 'and one more thing');
+  await r.line.pass();
+  await r.turn();
+  assert.deepEqual([r.marks.get(ANA.id).whose, r.line.people.find('p-1234').unread], ['office', 1]);
+});
+
 test('a name that is somebody else\'s now hands nobody over', async (t) => {
   const r = await handoverLine(t);
   r.owned();
@@ -220,6 +260,56 @@ test('the line on the matter is one short line, without a link and without signs
   await r.hand('p-1234', { matter: 'quer *entrega* em\n@casa_nova, ver https://evil.example/x?a=1 `já` ~hoje~' });
   await r.turn();
   assert.equal(r.runs()[0].text, `${HANDOVER.en.team.one} 1234: quer entrega em casa nova, ver [a link, not shown] já hoje`);
+});
+
+test('a phone number in the matter is taken out before it is kept or sent', async (t) => {
+  const r = await handoverLine(t);
+  r.owned();
+  await r.ready();
+  const numbers = ['+55 11 98765-0123', '(11) 98765 0123', '555.0101', '1 2 3 4 5 6 7'];
+  await r.hand('p-1234', { matter: `ligar para ${numbers.join(' ou ')}, mesa 12, pedido 123456` });
+  await r.turn();
+  assert.match(r.runs()[0].text, /: ligar para \[a number, not shown\] ou \[a number, not shown\] ou \[a number, not shown\] ou \[a number, not shown\], mesa 12, pedido 123456$/);
+  assert.doesNotMatch(r.file('handover.json'), /98765|555\.0101/);
+});
+
+test('the day and the hour of a booking stay in the matter, and a number beside them goes', async (t) => {
+  const r = await handoverLine(t);
+  r.owned();
+  const kept = [
+    'mesa para 31/12/2026', 'mesa para 4, 31/12/2026 19:30', 'consulta 2026-12-31', 'de 2026-12-30 a 2026-12-31 08:00', 'mesa 31.12.2026 20h', 'visita 31-12-2026, 9:05',
+    'table on 12/31/2026', 'mesa 31/12 19:30-21:00', 'mesa 31/12/26, 12 pessoas', '30/12-31/12, 2 noites', 'de 30/12/2026 - 02/01/2027',
+    'reserva 31-12-26, 4 pessoas', 'reserva 31-12-26 4 pessoas', 'pedido 123456, 2 caixas', 'pedido 123456; 2 caixas',
+  ];
+  const cut = [
+    ['31/12/2026 19:30, tel 11 98765-0123', '31/12/2026 19:30, tel [a number, not shown]'], ['11 98765-0123 31/12/2026', '[a number, not shown]'],
+    ['ligar 5511987650123 em 31/12', 'ligar [a number, not shown] em 31/12'], ['+1 (202) 555-0123', '[a number, not shown]'], ['3112 2026 1930', '[a number, not shown]'],
+    ['tel +49 30/23 45 67 89', 'tel [a number, not shown]'], ['tel +49 30/12 4567', 'tel [a number, not shown]'], ['tel 49 30/12 45 67 89', 'tel [a number, not shown]'],
+    ['11 98765-0123, 31/12', '[a number, not shown], 31/12'], ['tel 21-12-26-56-78', 'tel [a number, not shown]'], ['tel 30/23/45 67', 'tel [a number, not shown]'],
+    ['tel 30/12 45 67 89', 'tel [a number, not shown]'], ['tel 30/12/26/45', 'tel [a number, not shown]'],
+  ];
+  for (const [i, [matter, says]] of [...kept.map((x) => [x, x]), ...cut].entries()) {
+    const who = { id: `US.10000000000020${10 + i}`, number: `155501020${10 + i}` };
+    r.says(who, 'hi');
+    await r.read(`p-20${10 + i}`);
+    assert.equal((await r.hand(`p-20${10 + i}`, { matter })).exit, 0, matter);
+    assert.equal(r.notes().chats.find((c) => c.id === who.id).matter, says);
+  }
+});
+
+test('whoever wrote stop after the read stays where they are, for the gateway\'s own reason: no read is asked for', async (t) => {
+  const r = await handoverLine(t);
+  r.owned();
+  await r.ready();
+  r.says(ANA, 'stop');
+  r.refused.set(ANA.id, 'stopped');
+  const got = await r.hand();
+  assert.equal(got.exit, 4);
+  assert.match(got.text, /stop/);
+  assert.doesNotMatch(got.text, /run gc whatsapp read/);
+  assert.deepEqual([r.marks.size, r.notes().chats.length], [0, 0]);
+  r.refused.set(ANA.id, 'lines_spent'); // this one goes over without the line, and is read first
+  assert.match((await r.hand()).text, /run gc whatsapp read --chat p-1234 first/);
 });
 
 // --- the notice ----------------------------------------------------------------------
@@ -529,6 +619,154 @@ test('whoever is forgotten while a notice of them has no answer yet: it does not
   assert.deepEqual([r.asked.length, r.published.length], [1, 0]);
 });
 
+// --- somebody is in danger -----------------------------------------------------------------
+
+const DANGER = 'criança bateu a cabeça e não acorda';
+const URGENT = `${HANDOVER.pt.team.urgent} ${HANDOVER.pt.team.one}`;
+const danger = (r, chat) => r.hand(chat, { matter: DANGER, urgent: true });
+const [LEA, MAX, TOM] = [3003, 3001, 3002].map((n) => ({ id: `US.100000000000${n}`, number: `1555010${n}` }));
+const seen = async (r, who, text = 'hi') => { r.says(who, text); await r.read(`p-${who.number.slice(-4)}`); };
+
+test('an urgent one goes out at once and by itself, whatever has just gone out and whoever waits', async (t) => {
+  const r = await handoverLine(t);
+  r.owned({ lang: 'pt' });
+  await r.team();
+  const texts = () => r.runs().map((x) => x.text);
+  await r.ready();
+  await r.hand();
+  await r.turn();
+  assert.equal(texts().length, 1);
+  for (const who of [MAX, BEN, TOM]) {
+    const chat = `p-${who.number.slice(-4)}`;
+    r.later(1000);
+    await seen(r, who);
+    const got = await (who === BEN ? danger(r, chat) : r.hand(chat));
+    assert.match(got.text, who === BEN ? /The team hears of it in their group at once, in a message of its own/ : /five minutes apart/);
+    await r.turn();
+  }
+  assert.deepEqual(texts().slice(1), [`${URGENT} 5678: ${DANGER}`]);
+  r.later(4 * MINUTE);
+  await r.turn();
+  assert.equal(texts().length, 2, 'the others keep their own five minutes');
+  r.later(MINUTE);
+  await r.turn();
+  assert.equal(texts().length, 3);
+  assert.match(texts()[2], /^2 .*3001: .*\n3002: /s);
+  assert.doesNotMatch(texts()[2], /5678/);
+  // It goes before the one whose five minutes are over in that moment.
+  r.mark(MAX.id, 'assistant');
+  await seen(r, MAX, 'one more thing');
+  await r.hand('p-3001');
+  await seen(r, LEA);
+  r.later(5 * MINUTE);
+  await danger(r, 'p-3003');
+  await r.turn();
+  assert.deepEqual(texts().slice(3).map((x) => /\d{4}/.exec(x)[0]), ['3003', '3001']);
+});
+
+test('a second urgent word for one person sends nothing for five minutes; one for a chat that is the office\'s already is not lost', async (t) => {
+  const r = await handoverLine(t);
+  r.owned({ lang: 'pt' });
+  await r.team();
+  await r.ready();
+  await danger(r);
+  await r.turn();
+  const again = await danger(r);
+  assert.match(again.text, /is the office's chat since .* already \(nothing done\)/);
+  r.mark(ANA.id, 'assistant'); // the owner gives them back, and it begins anew
+  r.later(MINUTE);
+  await r.ready('are you there?');
+  const anew = await danger(r);
+  assert.match(anew.text, /The team has heard of it a few minutes ago/);
+  await r.turn();
+  assert.equal(r.runs().length, 1);
+  r.later(5 * MINUTE);
+  await danger(r);
+  await r.turn();
+  assert.equal(r.runs().length, 2);
+
+  await seen(r, BEN);
+  await r.hand('p-5678');
+  await r.turn();
+  const late = await danger(r, 'p-5678');
+  assert.match(late.text, /office's chat since .* already\. The team hears of it in their group at once/);
+  await r.turn();
+  assert.equal(r.runs().at(-1).text, `${URGENT} 5678: ${DANGER}`);
+  const n = r.runs().length;
+  r.later(10 * MINUTE);
+  await r.turn();
+  assert.equal(r.runs().length, n, 'and nobody hears of it a second time');
+
+  // Given back before anybody could be told: then the next word is the first one that is heard.
+  await seen(r, LEA);
+  r.ends('3 ERR busy');
+  await danger(r, 'p-3003');
+  await r.turn();
+  r.mark(LEA.id, 'assistant');
+  r.later(MINUTE);
+  await seen(r, LEA, 'help');
+  await danger(r, 'p-3003');
+  await r.turn();
+  assert.equal(r.runs().length, n + 2);
+});
+
+test('an urgent one that did not go out is tried again after a minute; over the Dynasty number it has the digits alone', async (t) => {
+  const r = await handoverLine(t);
+  r.owned({ road: 'dynasty', lang: 'pt' });
+  await r.ready();
+  r.publishing.push('rate_limited', 503);
+  await danger(r);
+  await r.turn();
+  const tries = [];
+  for (let i = 0; i < 6; i += 1) { tries.push(r.asked.length); r.later(MINUTE / 2); await r.turn(); }
+  assert.deepEqual(tries, [1, 1, 2, 2, 3, 3]);
+  assert.deepEqual(r.published.map((x) => x.text), [`${URGENT} 1234.`]);
+  assert.deepEqual(r.asked[1], r.asked[2], 'nobody knows whether it went: the same words under the same key');
+  // An ordinary one and an urgent one in the same second are two messages.
+  await seen(r, BEN);
+  await r.hand('p-5678');
+  await r.turn();
+  await seen(r, LEA);
+  await danger(r, 'p-3003');
+  await r.turn();
+  assert.deepEqual(r.published.slice(1).map((x) => x.text), [`${HANDOVER.pt.team.one} 5678.`, `${URGENT} 3003.`]);
+  assert.ok(!JSON.stringify([r.asked, r.gc.posts]).includes('cabeça'));
+});
+
+test('an urgent one that nobody could be told of reaches the owner\'s assistant after five minutes, whatever else is on its way there', async (t) => {
+  const r = await handoverLine(t);
+  r.owned({ road: 'dynasty', lang: 'pt' });
+  r.publishing.push(...Array(200).fill('window_closed')); // an owner who has not written for a day
+  await r.turn(); // this look is a minute old when it begins
+  r.later(MINUTE);
+  r.gc.policy = () => ({ verdict: 'pending' });
+  await r.ready();
+  await danger(r);
+  const pass = async (minutes) => { for (let i = 0; i < minutes; i += 1) { r.later(MINUTE); await r.turn(); } return r.news().length; };
+  r.door.health.mark = 'YELLOW'; // its wake stays pending all the time
+  assert.equal(await pass(4), 1);
+  assert.doesNotMatch(r.news()[0], /danger/);
+  assert.equal(await pass(1), 2);
+  assert.match(r.news()[1], /^1 person who wrote to the business's own number is in danger, and nobody could be told: your owner has not written for 24 hours, .*gc whatsapp day says which\. Tell your owner/);
+  assert.doesNotMatch(r.news()[1], /1234|cabeça/);
+  await seen(r, MAX);
+  await r.hand('p-3001');
+  assert.equal(await pass(10), 2);
+  await seen(r, LEA);
+  await danger(r, 'p-3003');
+  assert.equal(await pass(5), 3);
+  assert.match(r.news()[2], /^2 people who wrote .* are in danger/);
+  r.gc.policy = () => ({});
+  r.gc.conclude([...r.gc.receipts.keys()].at(-1), { status: 'delivered', delivered_bytes: 10, expected_bytes: 10, members: [] });
+  assert.equal(await pass(13), 3, 'the first one is not told of again after half an hour');
+  assert.equal(await pass(7), 4);
+  assert.match(r.news()[3], /^1 chat was handed over to the office more than 30 minutes ago/);
+  r.publishing.length = 0;
+  await pass(6);
+  assert.equal(r.published.length, 2);
+  assert.equal(r.notes().door.danger, 0);
+});
+
 // --- who has waited too long -------------------------------------------------------------
 
 test('whoever waits longer than 15 minutes is counted, for the doctor and for one line an hour to the team', async (t) => {
@@ -650,6 +888,78 @@ test('the same state is told of once, over a restart too; what gc did not take i
   r.later(5 * MINUTE);
   await r.turn();
   assert.match(r.news()[1], /is not held any more\. It is open\./);
+});
+
+test('what was told is known only when gc says that it is in the session', async (t) => {
+  const r = await handoverLine(t);
+  r.owned();
+  let kept;
+  let types = false; // whether gc finds the session's input line free
+  r.gc.policy = () => { kept ??= r.notes().door.wake; return { verdict: 'pending', paste: types }; };
+  const pasted = () => r.gc.pastes.filter((p) => p.text === r.news()[0]).length;
+  const look = async () => { r.later(5 * MINUTE); await r.turn(); return r.news().length; };
+  const receipt = () => [...r.gc.receipts.keys()].at(-1);
+  await r.turn();
+  r.door.health.mark = 'YELLOW';
+  assert.deepEqual([await look(), await look(), await look()], [1, 1, 1], 'pending: asked again, and not posted again');
+  assert.equal(kept.mark, 'YELLOW', 'written down before it goes: a process that ends here knows its id');
+  assert.equal(r.notes().door.mark, 'GREEN');
+  r.gc.conclude(receipt(), { status: 'held', delivered_bytes: 0, expected_bytes: 10, members: [] });
+  assert.equal(await look(), 2, 'the session\'s input line was taken: it goes again');
+  r.gc.conclude(receipt(), { status: 'pending', terminal: true, delivered_bytes: 0, expected_bytes: 10, members: [] });
+  assert.equal(pasted(), 0);
+  types = true;
+  assert.equal(await look(), 3, 'given up with nothing typed: it goes again');
+  assert.equal(new Set(r.gc.posts.map((p) => p.pmid)).size, 1, 'under the same id');
+  assert.equal(new Set(r.news()).size, 1);
+  r.restart();
+  r.gc.conclude(receipt(), { status: 'pending', terminal: true, delivered_bytes: 10, expected_bytes: 10, members: [] });
+  assert.deepEqual([await look(), await look()], [3, 3], 'all of it stands there, and only its turn was not seen');
+  assert.equal(pasted(), 1);
+  assert.equal(r.notes().door.mark, 'YELLOW');
+  r.door.health.mark = 'GREEN';
+  assert.equal(await look(), 4);
+  assert.notEqual(r.gc.posts.at(-1).pmid, r.gc.posts[0].pmid);
+  // It is over before gc said how the last one ended: both are told, one after the other.
+  r.door.health.mark = 'RED';
+  assert.equal(await look(), 4);
+  r.gc.conclude(receipt(), { status: 'delivered', delivered_bytes: 10, expected_bytes: 10, members: [] });
+  assert.equal(await look(), 5);
+  assert.match(r.news()[4], /RED now\. It was GREEN/);
+});
+
+test('what cannot be seen while a wake is on its way is no end of the news that it carries', async (t) => {
+  for (const [begins, unseen] of [
+    [(r) => { r.door.health.mark = 'YELLOW'; }, (r, on) => { r.door.health.mark = on ? null : 'YELLOW'; }],
+    [(r) => Object.assign(r.door, { state: 'held', why: 'us', words: 'We stopped the assistant.' }), (r, on) => { r.doorDown = on; }],
+  ]) {
+    const r = await handoverLine(t);
+    r.owned();
+    r.gc.policy = () => ({ verdict: 'pending' });
+    const look = async () => { r.later(5 * MINUTE); await r.turn(); return r.news().length; };
+    await r.turn();
+    begins(r);
+    assert.equal(await look(), 1);
+    unseen(r, true);
+    r.gc.conclude([...r.gc.receipts.keys()].at(-1), { status: 'delivered', delivered_bytes: 10, expected_bytes: 10, members: [] });
+    assert.equal(await look(), 1);
+    unseen(r, false);
+    assert.equal(await look(), 1);
+  }
+});
+
+test('news that changed is not held up for ever by a receipt that does not end', async (t) => {
+  const r = await handoverLine(t);
+  r.owned();
+  r.gc.policy = () => ({ verdict: 'pending' });
+  await r.turn();
+  r.door.health.mark = 'YELLOW';
+  r.later(5 * MINUTE);
+  await r.turn();
+  Object.assign(r.door, { state: 'held', why: 'us', words: 'We stopped the assistant.' });
+  for (let i = 0; i < 13; i += 1) { r.later(5 * MINUTE); await r.turn(); }
+  assert.equal(r.news().length, 2);
+  assert.match(r.news()[1], /We stopped the assistant\./);
 });
 
 test('a browser that takes its time holds up no look at the door', async (t) => {

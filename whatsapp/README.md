@@ -510,7 +510,7 @@ Operator mail contains only city, adapter, cause, times, aggregate counts and ag
 | `gc whatsapp send FILE --chat p-1234 [--reply-to ID] [--again]` | the clients' line: one text to a person who wrote |
 | `gc whatsapp send-file PATH --chat p-1234 [--caption-file FILE] [--again]` | the clients' line: one file out of `.wa-media` |
 | `gc whatsapp react ID EMOJI --chat p-1234` | the clients' line: a reaction on a line of theirs, or `off` |
-| `gc whatsapp handover p-1234 --lang pt --matter FILE [--no-answer]` | the clients' line: the chat goes to the office; they read one fixed line, and the team is told |
+| `gc whatsapp handover p-1234 --lang pt --matter FILE [--no-answer] [--urgent]` | the clients' line: the chat goes to the office; they read one fixed line, and the team is told |
 | `gc whatsapp handover team ...` \| `hours ...` | where the team is told, and in which hours it hears that people wait |
 | `gc whatsapp day` \| `tz <zone>` \| `empty on\|off` | the clients' line: the owner's one line a day, as it would read now |
 | `gc whatsapp forget p-1234` \| `--all [--yes]` | the clients' line, on the owner's word: what is kept of one person, or of everybody, goes at once |
@@ -601,11 +601,18 @@ whatsapp door`, its help has each word):
   it itself, in the owner's own chat; no word of the assistant's is taken for one. The
   lines count by their own time, not by their arrival, and at the same second the one
   that shuts. A figure is taken back by any newer line with a number, a limit or a no.
+  The yes to the question is taken back, until the door has opened, by a line that is or
+  begins with one of a short list of words ("no", "wait", "espera") or by a thumb down.
+  The code is used up then. Any other word lets the door open.
 - **Whom four digits mean** is looked up among all whom the box and the gateway know,
   after the inbox was fetched once: who wrote, whose chat is the office's, who was kept
   before they wrote, who said stop on any number of the box. Two that fit, and nobody is
-  touched. A number with its + is that number and no other, a Brazilian mobile in both
-  its spellings; the signs of Meta's id count letter by letter.
+  touched. Somebody of whom only four digits are known is never picked by a longer number
+  that ends in them, and stands in its way; whoever was allowed again and is known by
+  nothing else stands in nobody's way. A number with its + is that number and no other,
+  a Brazilian mobile in both its spellings; one written with a gap ("98765 0123") is one
+  number. The signs of Meta's id count letter by letter. `stop` and `keep` by a name do
+  nothing when a read under it had shown somebody else.
 - **Where that chat is** has to be said once: `gc whatsapp door owner`. On the Dynasty
   number the process reads gc's own record of that one conversation every five
   seconds; "close the door", "keep 1234" and the code act by themselves there, a
@@ -637,9 +644,10 @@ whatsapp door`, its help has each word):
 null, figures: {lines}, chats: [{number, kept, since}], kept: [{digits, since}],
 stops: [{key, ends, utc, off, by}]}`, each time as `2026-01-31T12:00:00Z`. `chats` are
 the office's now, `kept` those whom the owner keeps before they ever wrote: they are
-marked as they stand, and named for the owner to be asked once more, for a number
-without its country code names nobody here. `key` is a stop file's name. `yes` is not
-read: nobody can tell here on which number it was given. The move opens nothing.
+only named, by four digits, for the owner to be asked once more. None is marked, for the
+file does not say which has its country code, and one without it names nobody here. `key`
+is a stop file's name. `yes` is not read: nobody can tell here on which number it was
+given. The move opens nothing.
 
 What it does with a message (`adapter/src/people.js`, `wake.js`):
 
@@ -738,7 +746,9 @@ model's turn.
   the matter, one notice for all who wait, five minutes apart at least. One that did not
   go out is tried again. When the Dynasty number does not answer, the same words go again
   under the same key, and it sends them once; over the linked road one of which nobody can
-  say goes once more. After half an hour the owner's assistant is told.
+  say goes once more. After half an hour the owner's assistant is told. For somebody in
+  danger (`--urgent`) one goes out at once and by itself, and none a second time within
+  five minutes; when it cannot go out, the owner's assistant is told after five minutes.
 - **What a client's matter is never goes over the Dynasty number**, whose lines stay in
   gc's record for good: there the notice has the digits alone, and the line of the day
   the number of open questions.
@@ -751,11 +761,14 @@ model's turn.
 - **The door is looked at every five minutes.** When it is held, or Meta's mark turns
   yellow or red, or that is over, the owner's assistant (`mayor`) gets one wake with the
   gateway's own sentence, in the conversation `line-news` of the account `clients`, which
-  the process binds to that session first.
+  the process binds to that session first. It is told when gc's receipt says that it is in
+  the session; one that gc held goes again under the same id.
 - **The line of the day** goes to the owner at their hour (`gc whatsapp door set hour`, in
-  the zone of `gc whatsapp day tz`): counted by the tool, never remembered. One that did
-  not go out is tried again for twelve hours. Another hour or zone counts from its next
-  turn, and two lines are never closer than eleven hours.
+  the zone of `gc whatsapp day tz`): counted by the tool, never remembered, from the
+  last count to this one, so that nothing is in two of them or in none; after more than a
+  week without one, from seven days back. One that did not go out is tried again for
+  twelve hours. Another hour or zone counts from its next turn, and two lines are never
+  closer than eleven hours. The command also prints the questions of the last one.
 - `data/handover.json` holds the settings and the chats handed over in the last seven
   days, each with its matter. `forget` takes a person out of it too.
 
@@ -775,7 +788,8 @@ cannot be known.
 | `waiting` | a message cannot be written down on this box | somebody has waited longer than ten minutes, or waited until the 24 hours were over; the day's figure is spent; the session was not woken |
 
 A door that the owner closed is green: that is the owner's word. For a program,
-`gc whatsapp status --line clients --json` has the gateway's answer in `door`.
+`gc whatsapp status --line clients --json` has the gateway's answer in `door`. It prints
+only the fields that `commands/status.sh` names: a new one is added there.
 
 Set-up:
 

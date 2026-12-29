@@ -592,6 +592,8 @@ export function createDoor(line, { routes, files }) {
       heard((s) => s === sends.get(told));
       return out[0];
     },
+    // Why the gateway would let no line go to them now: {error, words}, or null.
+    refusal,
     // For the loop: on a quiet line no send does it.
     tidy: async () => { if (over().length) await inTurn(note); },
     routes: {

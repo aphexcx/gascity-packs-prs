@@ -107,7 +107,7 @@ export function openPeople({ dir, now }) {
   const talks = path.join(dir, 'talk');
   fs.mkdirSync(talks, { recursive: true, mode: 0o700 });
   const people = new Map(Object.entries(loadJSON(file, { people: {} }).people));
-  let unkept = false; // a word of the gateway's that is not in the file yet
+  const unkept = new Set(); // of whom the gateway's word is not in the file yet
 
   const save = () => saveJSON(file, { form: 1, people: Object.fromEntries(people) });
   const hash = (id) => crypto.createHash('sha256').update(id).digest('hex').slice(0, 32);
@@ -287,13 +287,13 @@ export function openPeople({ dir, now }) {
     settled: (id) => change(id, (p) => Object.assign(p, { seen: p.n, done: p.n, told: null })),
 
     // Their last line waits again, to be looked at: the chat was given back, and
-    // what the gateway had said of it before holds no more. owing is written down
-    // before the gateway is asked for that, and holds until owed is said. said: {back}
-    // or {allow}, the second of the owner's line.
-    owing: (id, said) => change(id, (p) => { p.owing = said; }),
-    owed: (id) => change(id, (p) => {
+    // what the gateway had said of it before holds no more. owing (back or allow, what
+    // is under way) is written down before the gateway is asked for that, and holds
+    // until owed is said. given: {back} or {allow}, the second of the owner's line.
+    owing: (id, word) => change(id, (p) => { p.owing = word; }),
+    owed: (id, given) => change(id, (p) => {
       const before = Math.max(p.in - 1, 0);
-      Object.assign(p, { seen: Math.min(p.seen, before), done: Math.min(p.done, before), told: null, word: null, given: { ...p.given, ...p.owing }, owing: undefined });
+      Object.assign(p, { seen: Math.min(p.seen, before), done: Math.min(p.done, before), told: null, word: null, given: { ...p.given, ...given }, owing: undefined });
     }),
 
     // A wake told of these people, as all() gave them when it went. Whoever was
@@ -315,12 +315,17 @@ export function openPeople({ dir, now }) {
         const person = people.get(id);
         if (!person || person.word === refused) continue;
         person.word = refused;
-        unkept = true;
+        unkept.add(id);
       }
     },
+    // Only these words go in, beside what the file holds now: while the pack moves to
+    // another commit a second process can have written somebody down, or forgotten them.
     keep() {
-      if (unkept) save();
-      unkept = false;
+      if (!unkept.size) return;
+      const { people: kept } = loadJSON(file, { people: {} });
+      for (const id of unkept) if (people.has(id) && Object.hasOwn(kept, id)) kept[id].word = people.get(id).word;
+      saveJSON(file, { form: 1, people: kept });
+      unkept.clear();
     },
 
     forget,

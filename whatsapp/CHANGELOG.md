@@ -17,11 +17,11 @@
 - A chat of the clients' line can be given to the office: `gc whatsapp handover p-1234
   --lang pt --matter FILE`. The client reads one fixed line, the chat is the office's and
   stays unread on its phone, and the team reads one notice for all who wait, in its own
-  WhatsApp group or else in the owner's chat. `gc whatsapp day` is the owner's one line a
-  day, counted by the tool, at the owner's hour. Without a model's turn the team also hears
-  once an hour that people have waited longer than 15 minutes, and the owner's assistant
-  hears when the door is held or Meta's mark falls. What a client wants never goes over the
-  Dynasty number.
+  WhatsApp group or else in the owner's chat; with `--urgent`, for somebody in danger, one
+  of its own at once. `gc whatsapp day` is the owner's one line a day, counted by the tool,
+  at the owner's hour. Without a model's turn the team also hears once an hour that people
+  have waited longer than 15 minutes, and the owner's assistant hears when the door is held
+  or Meta's mark falls. What a client wants never goes over the Dynasty number.
 
 ## Unreleased (gp-dwqhe)
 
@@ -38,11 +38,12 @@
 - The owner's door of a clients' line: the new command `gc whatsapp door`. The first
   yes is the sign-up sitting; a yes after a close is one question with a code, in
   English, Portuguese or Spanish, and only the owner's own line with that code opens
-  the door. "Close the door" in the owner's chat on the Dynasty number closes it
-  within seconds, and needs no proof. The owner keeps a chat or gives it back, allows
-  somebody who said stop, and sets the figures. Who said stop on one road is not
-  answered on the other. The linked road's lists are taken along once. Last digits that
-  fit two people touch nobody. The Dynasty number's adapter is not changed.
+  the door, unless a line after it takes it back. "Close the door" in the owner's chat
+  on the Dynasty number closes it within seconds, and needs no proof. The owner keeps a
+  chat or gives it back, allows somebody who said stop, and sets the figures. Who said
+  stop on one road is not answered on the other. The linked road's lists are taken along
+  once. Last digits that fit two people touch nobody, and neither does a name that is
+  somebody else's since it was read. The Dynasty number's adapter is not changed.
 
 ## Unreleased (gp-pgynx)
 

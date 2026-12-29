@@ -58,11 +58,13 @@ class City:
         (root / 'bin').mkdir()
         self.runs(config(), (200, status()))
 
-    def runs(self, configuration=None, answer=None):
+    def runs(self, configuration=None, answer=None, own=None):
+        """own: what gc itself prints in place of the line's status."""
         if configuration is not None:
             (self.root / 'config.json').write_text(configuration if isinstance(configuration, str) else json.dumps(configuration))
         if answer is not None:
             self.line = self.fake({STATUS: answer})
+        (self.root / 'own.json').write_text('' if own is None else json.dumps(own))
         gc = self.root / 'bin/gc'
         gc.write_text(f'''#!/bin/sh
 [ "$PWD" = "$(cd "$GC_CITY_PATH" && pwd -P)" ] || exit 9
@@ -70,6 +72,7 @@ echo "$*" >> "{self.root}/asked"
 case "$*" in
   "config show --json") exec cat "{self.root}/config.json" ;;
   "whatsapp status --line clients --json")
+    [ -s "{self.root}/own.json" ] && exec cat "{self.root}/own.json"
     GC_CITY_NAME=fixture-city GC_API_BASE_URL={self.line.url}
     export GC_CITY_NAME GC_API_BASE_URL; shift 2; exec "{PACK}/commands/status.sh" "$@" ;;
 esac
@@ -88,8 +91,8 @@ exit 9
         assert len(done.stdout.splitlines()) == 1, done.stdout  # one line of words, and never a stack trace
         return done.returncode, done.stdout
 
-    def status(self):
-        done = verb('status.sh', '--line', 'clients', **self.env, GC_CITY_NAME='fixture-city', GC_API_BASE_URL=self.line.url)
+    def status(self, *more):
+        done = verb('status.sh', '--line', 'clients', *more, **self.env, GC_CITY_NAME='fixture-city', GC_API_BASE_URL=self.line.url)
         assert not any(word in done.stdout + done.stderr for word in CLIENT)
         return done
 
@@ -177,8 +180,6 @@ def test_gateway_red_and_what_hangs_on_it_not_known(city, answer, words):
 
 
 @pytest.mark.parametrize('answer,words', [
-    # What gc itself prints when it refuses the command, or has none of that name.
-    ({'ok': False, 'error': {'code': 'json_unsupported', 'message': 'no'}}, 'json_unsupported'),
     ({}, 'no answer that can be read'),
     ([], 'no answer that can be read'),
     # A process of an older pack, and a gateway that says nothing.
@@ -186,7 +187,14 @@ def test_gateway_red_and_what_hangs_on_it_not_known(city, answer, words):
     (dict(status(), door=None), 'does not say'),
     (dict(status(), door={}), 'does not say')])
 def test_no_row_is_green_on_an_answer_that_does_not_tell(city, answer, words):
-    city.runs(answer=(200, answer))
+    none_is_green(city.runs(answer=(200, answer)), words)
+
+
+def test_no_row_is_green_when_gc_itself_refuses_the_command_or_has_none_of_that_name(city):
+    none_is_green(city.runs(own={'ok': False, 'error': {'code': 'json_unsupported', 'message': 'no'}}), 'json_unsupported')
+
+
+def none_is_green(city, words):
     for row in ('gateway', 'door', 'meta', 'training'):
         code, said = city.doctor(row)
         assert code == 1 and 'not known' in said and words in said, said
@@ -333,6 +341,25 @@ def test_status_says_the_same_as_the_doctor_in_eight_lines(city):
         assert len(lines) == 8 and lines[0].split() == ['Enrolled:', 'yes'], done.stdout
         for row, line in zip(ROWS, lines[1:]):
             assert line.split(': ', 1)[1].strip() == city.doctor(row)[1].strip()
+
+
+def test_status_for_a_program_has_what_is_known_to_be_no_clients_and_nothing_else(city):
+    whole = dict(status(waiting={'count': 2, 'since': 60, 'spent': 1, 'unwoken': 1, 'missed': 1}, answers_last_day=7, joined_at=LONG_AGO,
+                        health={'last_notice_at': None}, figures={'lines': 3, 'day': 500, 'quiet_days': 2}),
+                 took=60, stuck=0, since=60, wake={'last': 60, 'tried': 60, 'count': 2}, owed={'count': 1, 'since': 60})
+    known = copy.deepcopy(whole)
+    del known['planted'], known['door']['planted']
+    for part in (whole['health'], whole['wake'], whole['waiting'], whole['owed'], whole['door']['health'], whole['door']['figures']):
+        part['planted'] = CLIENT  # one level down too
+    done = city.runs(answer=(200, whole)).status('--json')
+    assert (done.returncode, json.loads(done.stdout)) == (0, known), done.stderr
+    # What is not told stays away: null would be another answer.
+    for less in (status(door_error='no_answer'), {'line': 'clients', 'health': {'gateway_auth': 'ok'}}):
+        less.pop('planted', None)
+        assert json.loads(city.runs(answer=(200, less)).status('--json').stdout) == less
+    # A client's words where a figure belongs.
+    for wrong in (dict(status(), people=CLIENT, waiting=CLIENT, wake=CLIENT[1]), status(mark=CLIENT, figures=CLIENT, health={'mark': CLIENT})):
+        assert city.runs(answer=(200, wrong)).status('--json').returncode == 0
 
 
 def test_status_without_the_lines_process_still_judges_the_city(city):

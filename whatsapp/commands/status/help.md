@@ -25,4 +25,5 @@ the box is enrolled, then what the seven doctor rows of that pack say, in the sa
 words: the route, the session `clients`, the gateway, the door with its reason, the
 gateway's look at Meta, the AI account's no-training mark, and how many wait for how
 long. No client's name, number or text is in it. It ends 1 when the line's process
-does not answer. `--json` prints that process's own answer.
+does not answer. `--json` prints that process's own answer, but only the fields that
+are known to hold nothing of a client.

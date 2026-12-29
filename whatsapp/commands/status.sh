@@ -34,7 +34,24 @@ if [ "$WA_SERVICE" = whatsapp-clients ] && [ "$json" = false ]; then
   exit
 fi
 [ "$WA_STATUS" = 200 ] || wa_die "adapter answered HTTP $WA_STATUS to /status"
-if [ "$WA_SERVICE" = whatsapp-clients ]; then printf '%s' "$WA_BODY" | jq .; exit; fi
+if [ "$WA_SERVICE" = whatsapp-clients ]; then
+  # Only what is named here is printed, for a gateway can send more than we know: 0
+  # is one value. What the process does not tell stays away, and is not null.
+  printf '%s' "$WA_BODY" | jq '
+    def only($named):
+      if $named == 0 then (if type == "object" or type == "array" then null else . end)
+      elif type != "object" then null
+      else with_entries(select(.key | in($named)) | .key as $key | .value |= only($named[$key])) end;
+    only({
+      line: 0, health: {ok: 0, line: 0, city: 0, gateway_auth: 0}, taking: 0, took: 0, stuck: 0,
+      people: 0, unread: 0, since: 0, wake: {last: 0, tried: 0, count: 0},
+      door: {state: 0, opened_at: 0, changed_at: 0, joined_at: 0, why: 0, words: 0, dropped: 0, answers_last_day: 0,
+        figures: {lines: 0, day: 0, quiet_days: 0}, no_training: 0,
+        health: {checked_at: 0, fault: 0, mark: 0, card_missing: 0, last_notice_at: 0}},
+      door_error: 0, waiting: {count: 0, since: 0, spent: 0, unwoken: 0, missed: 0}, owed: {count: 0, since: 0}
+    }) // {}'
+  exit
+fi
 if [ "$json" = true ]; then
   printf '%s\n' "$WA_BODY" | jq '
     def last4: tostring | gsub("[^0-9A-Za-z]"; "") | .[-4:];

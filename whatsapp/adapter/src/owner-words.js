@@ -37,7 +37,7 @@ export const alone = (text, polite) => sentenceOf(text, polite).toLowerCase();
 const CLOSE = /\b(?:close the door|close that door|close this door|shut the door|feche a porta|fecha a porta|fechar a porta|cierra la puerta|cierre la puerta|cerrar la puerta)\b/;
 // Only as a whole line: inside a sentence they speak of other work. "Para tudo"
 // is none, for it means "for everything" too.
-const HALT = new Set(['pare tudo', 'pare com tudo', 'stop everything']);
+const HALT = new Set(['pare tudo', 'pare tudo aqui', 'pare com tudo', 'stop everything', 'stop everything here', 'para todo aqui']);
 const POLITE = /^(?:(?:please|pls|por favor) )+|(?: (?:please|pls|por favor))+$/g;
 
 export const closes = (text) => CLOSE.test(plain(text))
@@ -71,8 +71,9 @@ function written(text) {
 }
 
 // The numbers in a text, each as its digits, four at least: what stands together
-// is ONE number, and a whole one is never known by its pieces. wide: groups of
-// four or more with only a space between them can be several people too.
+// is ONE number, and never known by its pieces: "98765 0123" is how a local one is
+// written. wide, for what only takes a word back: groups of four or more with only a
+// space between them can be several people too.
 export function numbers(text, wide = false) {
   const got = new Set();
   for (const found of written(folded(text).replace(BY_ID, ' '))) {
@@ -94,7 +95,7 @@ export const speaksOf = (text) => new Set([...numbers(text, true), ...byId(text)
 
 // The last signs of everybody whom a line names after this word (keep, back,
 // allow); none when the line says anything else.
-export const named = (word, line) => new Set(SAYS[word].test(plain(line)) ? [...numbers(line, word === 'keep'), ...byId(line)] : []);
+export const named = (word, line) => new Set(SAYS[word].test(plain(line)) ? [...numbers(line), ...byId(line)] : []);
 
 // --- numbers ---------------------------------------------------------------------
 
@@ -158,6 +159,17 @@ export function takesBack(name, text) {
   if (['back', 'allow'].some((word) => named(word, sentenceOf(text)).size)) return false;
   return closes(text) || AGAINST.test(plain(text)) || NO_SIGN.test(text);
 }
+
+// What takes the yes to the door back, as a whole line or as its beginning. The list is
+// short on purpose: a word that is not on it lets the door open, and "close the door"
+// shuts it at any time.
+const UNSAID = new RegExp(`^(?:${[
+  'no|wait|stop|cancel|dont|not yet|not now|hold on|hang on|one moment|later|never ?mind|close it|pause',
+  'nao|espera|perai|calma|aguarda|segura|agora nao|ainda nao|depois|desisto|cancela|fecha',
+  'un momento|ahora no|todavia no|luego|cierralo|detente|pausa',
+].join('|')})\\b`);
+export const unsaysYes = (text) => !figureSaid(alone(text)) && (closes(text) || NO_SIGN.test(text)
+  || String(text).split('\n').some((line) => UNSAID.test(plain(line).replace(POLITE, ''))));
 
 // The line with which an owner sets a figure.
 export function exampleOf(name, n) {

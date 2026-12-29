@@ -41,7 +41,7 @@ const textOf = (count, longest) => `${count === 1 ? '1 person waits' : `${count}
 
 // One text into a conversation of this line's that belongs to the session of agent;
 // it throws when gc did not take it. Pending is taken: gc starts the session, or
-// waits for its input line.
+// waits for its input line. How that ends stands on the receipt.
 export async function wakeSession({ gc, city, agent, name, at, text }) {
   const conversation = conversationRef(city, name, ACCOUNT);
   await gc.bind({ conversation, agent_name: agent });
@@ -54,6 +54,7 @@ export async function wakeSession({ gc, city, agent, name, at, text }) {
   });
   const { verdict } = verdictOf(answer?.delivery);
   if (verdict !== 'delivered' && verdict !== 'pending') throw new Error(`gc's receipt says ${verdict}`);
+  return { verdict, receipt: answer.delivery.receipt_id };
 }
 
 // now: () => Unix seconds
