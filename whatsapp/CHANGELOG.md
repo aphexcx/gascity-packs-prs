@@ -8,6 +8,13 @@
   within the last 31 days, that the box's AI account does not train on what it
   reads. Nothing changes on a box or at the Dynasty number's gateway.
 
+## Unreleased (gp-s2kf)
+
+The gateway keeps the original inbound send time after acknowledgment.
+Health checks now report late arrivals and missing or future timestamps
+for the past hour. Administrators can see the same counts per hosted box.
+Apply migration 0006 before deploying the gateway.
+
 ## Unreleased (gp-e9hdv)
 
 - When an owner sends several pictures at once, WhatsApp first sends a
