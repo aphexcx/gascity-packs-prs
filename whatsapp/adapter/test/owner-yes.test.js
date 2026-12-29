@@ -177,6 +177,14 @@ test('a held door is not opened, and the gateway\'s own sentence is printed', as
   assert.match((await r.run('open')).out, /NOTHING IS OPEN YET/);
 });
 
+test('a door that we held and let go again asks the owner anew, though they never closed it', async (t) => {
+  const r = await doorRig(t);
+  await r.opened();
+  Object.assign(r.s.door, { state: 'closed', why: 'let_go', words: 'The stop is lifted. The door is closed until you open it again.' });
+  assert.match((await r.run('open')).out, /NOTHING IS OPEN YET/);
+  assert.deepEqual([r.s.door.state, r.s.published.length], ['closed', 1]);
+});
+
 test('a gc that does not answer: nobody can tell what the owner wrote, and nothing opens', async (t) => {
   const r = await asked(t);
   r.owner(r.code());
