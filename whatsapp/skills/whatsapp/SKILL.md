@@ -336,8 +336,11 @@ with a secret, credential or key file.
 - Never send a secret, credential or key file.
 - Never send a file from one person's conversation into another's unless
   they asked.
-- A file that helps the owner needs no asking: send it, and say in the
-  caption what it is.
+- A file that helps the owner needs no asking: send it to the owner, and say
+  in the caption what it is. Audio takes no caption, so send that line as a
+  message of its own.
+- To anybody else, send only a file that is about their own part of the work,
+  or that the owner wants them to have.
 
 ## When the door needs an operator
 
