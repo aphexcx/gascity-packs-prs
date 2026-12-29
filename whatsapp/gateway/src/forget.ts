@@ -5,7 +5,8 @@
  *
  * What goes: the person, their numbers, and whose chat it was. Everything else that names them has a
  * shorter clock of its own in maintain(). Two things stay: a stop, which is not this file's to touch,
- * and the owner's word to keep somebody from the assistant (a mark of the kind 'kept').
+ * and the owner's word to keep somebody from the assistant (a mark of the kind 'kept', and the number
+ * that goes with it).
  *
  * The kinds 'kept' and 'client' (the hour of a client's own line, noted with the door shut too) come
  * with the office's lines (gp-wotjw); until then no row has them.
@@ -56,7 +57,8 @@ export async function forgetPeople(db: D1Database, now: number): Promise<{ peopl
         WHERE ${STANDING_KEEP} AND p.user_id IS NOT NULL`).bind(cut),
       // From the people to their marks: the other way round it would look for the people again at each mark.
       db.prepare(`DELETE FROM chats WHERE rowid IN (SELECT c.rowid FROM ${QUIET} p CROSS JOIN chats c ON ${markOf("p")} WHERE NOT ${STANDING_KEEP})`).bind(cut),
-      db.prepare(`DELETE FROM marks WHERE user_id IN (SELECT user_id FROM ${QUIET})`).bind(cut),
+      // A kept person's number stays with the keep, or the owner could no longer name them by it.
+      db.prepare(`DELETE FROM marks WHERE user_id IN (SELECT user_id FROM ${QUIET}) AND user_id NOT IN (SELECT id FROM chats WHERE whose = 'kept')`).bind(cut),
       db.prepare(`DELETE FROM phones WHERE conversation_id IN (SELECT conversation_id FROM ${QUIET})`).bind(cut),
     ]);
     return results[3]?.meta.changes ?? 0;

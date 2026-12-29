@@ -159,7 +159,7 @@ describe("with a row for each kind of mark, as the office's lines bring them (gp
     ]);
   const marks = async () => (await db.prepare("SELECT id, whose FROM chats ORDER BY id, whose").all<{ id: string; whose: string }>()).results;
 
-  it("whom the owner keeps from the assistant stays kept, under the id they write with, and nothing else of them stays", async () => {
+  it("whom the owner keeps from the assistant stays kept, under the id they write with, and can still be named by the number", async () => {
     const line = await openLine();
     const { g } = line;
     const [byId, byNumber, moved, stranger] = [person(), person(), person(), phone()];
@@ -175,7 +175,9 @@ describe("with a row for each kind of mark, as the office's lines bring them (gp
     await mark(byId.user, "office", g.clock.now);
     g.clock.now += DAYS_90;
     expect(await g.gateway.maintain()).toMatchObject({ people_forgotten: 3, chat_marks_deleted: 0 });
-    expect([await known(), await count("marks")]).toEqual([[], 0]);
+    expect(await known()).toEqual([]);
+    const numbers = (await db.prepare("SELECT number, user_id FROM marks").all<{ number: string; user_id: string }>()).results;
+    expect(numbers.map((n) => [n.number, n.user_id]).sort()).toEqual([byId, byNumber, moved].map((p) => [p.wa, p.user]).sort());
     expect((await marks()).filter((m) => m.whose !== "kept")).toEqual([]);
     const kept = (await marks()).map((m) => m.id);
     for (const id of [byId.user, byNumber.user, moved.user, stranger]) expect(kept).toContain(id);
@@ -194,6 +196,7 @@ describe("with a row for each kind of mark, as the office's lines bring them (gp
     g.clock.now += DAYS_90 + 2;
     expect(await g.gateway.maintain()).toMatchObject({ people_forgotten: 2 });
     expect(await marks()).toEqual([{ id: again.user, whose: "kept" }]);
+    expect((await db.prepare("SELECT number FROM marks").all()).results).toEqual([{ number: again.wa }]);
   });
 
   it("an owner's word is no line: it does not hold the person here", async () => {

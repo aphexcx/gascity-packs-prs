@@ -847,7 +847,8 @@ The store's own history can still hold the sealed key for some time after the wi
 The daily run deletes a person 90 days after the last line in their chat, theirs or the office's:
 their row, their numbers and whose chat it was, a hundred people at a time (`src/forget.ts`). A mark on
 somebody who never wrote while the door was open goes 90 days after its own time. A stop stays, and so
-does the owner's word to keep somebody from the assistant. Who writes again is a new person.
+does the owner's word to keep somebody from the assistant, with their number and Meta's id and nothing
+else of them. Who writes again is a new person.
 
 ## Develop and test
 
