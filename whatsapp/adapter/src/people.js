@@ -14,6 +14,7 @@
 // Every line of a talk has a number n. A person's entry says how far each side
 // is: `in` is their last line that wants an answer, `seen` how far a read has
 // shown, `done` how far it is answered. Whoever has a line behind `seen` waits.
+// `word` is what the gateway last said of a send to them.
 // Times are Unix seconds, as at the gateway.
 
 import crypto from 'node:crypto';
@@ -100,6 +101,7 @@ export function openPeople({ dir, now }) {
   const talks = path.join(dir, 'talk');
   fs.mkdirSync(talks, { recursive: true, mode: 0o700 });
   const people = new Map(Object.entries(loadJSON(file, { people: {} }).people));
+  let unsaid = false; // a word of the gateway's that is not in the file yet
 
   const save = () => saveJSON(file, { form: 1, people: Object.fromEntries(people) });
   const talkFile = (id) => path.join(talks, `${crypto.createHash('sha256').update(id).digest('hex').slice(0, 32)}.jsonl`);
@@ -228,12 +230,14 @@ export function openPeople({ dir, now }) {
           if (first?.code === NOT_PASSED_ON && !people.has(id)) first.first = true;
           if (people.has(id) || first) {
             const person = people.get(id) ?? { number: null, user_id: null, first: first.at, last: first.at, n: 0, in: 0, seen: 0, done: 0, since: null, unread: 0, told: null };
+            // First, so that somebody whose newest line cannot be written down does not
+            // count as one who has been gone for 90 days.
+            for (const { line } of those) if (line.by === 'them') person.last = Math.max(person.last, line.at);
             const numbers = add(id, person, those.map(({ line }) => line));
             those.forEach(({ delivery, line }, i) => {
               if (line.by !== 'them') return;
               person.number = numberOf(delivery) || person.number;
               person.user_id = delivery.user_id ?? person.user_id;
-              person.last = Math.max(person.last, line.at);
               if (wants(line)) person.in = Math.max(person.in, numbers[i]);
             });
             count(id, person);
@@ -283,6 +287,20 @@ export function openPeople({ dir, now }) {
         if (person?.seen === seen) person.told = { at, times: (person.told?.times ?? 0) + 1 };
       }
       save();
+    },
+
+    // The gateway's word on whoever wrote in the last 24 hours (GET /v1/window): the
+    // code a send would be refused with, or null. After that it says nothing more of
+    // them, and the last word still tells whose chat it was.
+    heard(windows) {
+      for (const { conversation_id: id, refused = null } of windows) {
+        const person = people.get(id);
+        if (!person || person.word === refused) continue;
+        person.word = refused;
+        unsaid = true;
+      }
+      if (unsaid) save();
+      unsaid = false;
     },
 
     forget,
