@@ -60,11 +60,11 @@ const ofTheLine = {
     const { state, why, words, dropped } = door;
     const lost = dropped > 0 ? `; ${dropped} line${dropped === 1 ? ' was' : 's were'} not taken` : '';
     if (state === 'open') return [0, `open since ${at(door.opened_at)}`];
-    if (state === 'held') return [2, `held since ${at(door.changed_at)}: ${plain(words ?? why)}${lost}`];
+    if (state === 'held') return [2, `held since ${at(door.changed_at)}: ${plain(words ?? why).replace(/\.$/, '')}${lost}`];
     if (state !== 'closed') return null;
     if (why === 'owner') return [0, `closed by the owner since ${at(door.changed_at)}, so nobody is answered${lost}`];
     if (why === 'never_opened') return [1, `not opened yet: it waits for the owner's yes${lost}`];
-    return [1, `closed since ${at(door.changed_at)}: ${plain(words ?? why)}${lost}`];
+    return [1, `closed since ${at(door.changed_at)}: ${plain(words ?? why).replace(/\.$/, '')}${lost}`];
   },
   // The gateway's own look at Meta, which holds the door when it finds a fault.
   meta({ door }) {
@@ -120,7 +120,7 @@ function judgeCity(row, config) {
 }
 
 function judgeLine(row, said) {
-  if (!said) return row === 'gateway' ? [2, 'not known: the service whatsapp-clients does not answer (gc service list)'] : [1, 'not known'];
+  if (!said) return row === 'gateway' ? [2, 'not known: the service whatsapp-clients does not answer (gc service list, and its log)'] : [1, 'not known'];
   return ofTheLine[row](said) ?? [1, `not known: ${said.door_error ? 'the gateway gave no answer' : 'this gateway does not say'}`];
 }
 

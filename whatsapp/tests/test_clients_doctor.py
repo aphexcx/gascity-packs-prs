@@ -155,7 +155,7 @@ def test_a_configuration_that_cannot_be_read_is_not_called_a_fault(city, row, an
 # --- planted faults: what the line's process answers ------------------------------
 
 @pytest.mark.parametrize('answer,words', [
-    ((502, {'error': 'service unavailable'}), 'the service whatsapp-clients does not answer'),
+    ((502, {'error': 'service unavailable'}), 'the service whatsapp-clients does not answer (gc service list, and its log)'),
     ((200, status(door_error='no_answer')), 'does not answer'),
     ((200, status(door_error='not_enrolled', auth='not enrolled')), 'gc whatsapp enroll --line clients'),
     ((200, status(door_error='not_ours')), "not a clients' gateway"),
@@ -171,7 +171,7 @@ def test_gateway_red_and_what_hangs_on_it_not_known(city, answer, words):
 
 @pytest.mark.parametrize('change,code,words', [
     ({'state': 'held', 'why': 'key_refused', 'words': 'Meta no longer lets the assistant into this number.', 'dropped': 4}, 2,
-     ['held since', ': Meta no longer lets the assistant into this number.', '4 lines were not taken']),
+     ['held since', ': Meta no longer lets the assistant into this number; 4 lines were not taken']),
     ({'state': 'held', 'why': 'us'}, 2, ['held since', 'us']),
     ({'state': 'held', 'why': 'us', 'words': 'one\nline\x1b[31m of  words'}, 2, ['one line [31m of words']),
     ({'state': 'closed', 'why': 'let_go', 'words': 'The stop is lifted. The door is closed until you open it again.'}, 1,
