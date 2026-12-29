@@ -35,7 +35,14 @@ export async function doorLine(t) {
   };
   return Object.assign(r, {
     files: r.dir.replace(/data$/, '.wa-media'),
-    run: async (verb, body) => {
+    // A command that prints its answer says so (commands/common.sh wa_verb).
+    async run(verb, body) {
+      const got = await r.unheard(verb, body);
+      if (got.told) await r.line.routes['POST /verb/told']({ key: got.told });
+      return got;
+    },
+    // One that ended before the answer came: gc's proxy or the command itself was gone.
+    unheard: async (verb, body) => {
       const { status, json } = await r.line.routes[verb === 'people' ? 'GET /verb/people' : `POST /verb/${verb}`](body);
       assert.equal(status, 200);
       assert.ok(json.out.every((l) => !l.includes('\n')), 'a line is one line');

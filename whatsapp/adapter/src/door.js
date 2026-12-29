@@ -21,9 +21,9 @@
 //
 // An entry of sent.json: to and hash (who, and what: hashes), at, after (the
 // number of their last line then), state (open: the gateway can still tell;
-// sent; unknown: nobody can), late (it went out and no command has said so yet),
-// and while it is open the line itself, which goes into the talk when it is
-// known to have gone out. An entry is kept for a day.
+// sent; unknown: nobody can), unheard (it went out, and no command has printed
+// that yet), and while it is open the line itself, which goes into the talk when
+// it is known to have gone out. An entry is kept for a day.
 
 import crypto from 'node:crypto';
 import fs from 'node:fs';
@@ -47,7 +47,7 @@ const NOT_PASSED_ON = 'a first message that WhatsApp did not pass on; it stands 
 const BY_WORD = 'what a person sends is opened only by your owner\'s word';
 const FORMAT = 'the text has words between two *, _, ~ or backticks (WhatsApp turns them into bold, italic, strike-through or code, so they would not read what you wrote); reword it';
 
-// Refusals on how much and how late (G1's page, 4). A read still shows the chat;
+// Refusals on how much and how late (gateway/src/clients.ts). A read still shows the chat;
 // with any other one the assistant has no part in it now.
 const NOT_NOW = {
   day_spent: 'your owner\'s figure of answers a day is reached, no place is free now',
@@ -112,12 +112,20 @@ const LINK = new RegExp([
   `(?<![${W}.-])(?:[${W}-]+[.\\u3002\\uff0e])+[\\p{L}_][${W}-]*(?::\\d+)?/\\S*`,
 ].join('|'), 'giu');
 
+// How a word ends: those of the signs that stand behind it. (A pattern for it
+// takes minutes on a long row of dots.)
+function endOf(word, signs) {
+  let n = word.length;
+  while (n > 0 && signs.includes(word[n - 1])) n -= 1;
+  return word.slice(n);
+}
+
 // The text with each link named in its place, and how many there were.
 export function withoutLinks(text) {
   let links = 0;
   const shown = String(text ?? '').replace(UNSEEN, '').replace(LINK, (link) => {
     links += 1;
-    return `[a link, not shown]${/[.,;:!?)\]'"]*$/.exec(link)[0]}`;
+    return `[a link, not shown]${endOf(link, '.,;:!?)]\'"')}`;
   });
   return { text: shown, links };
 }
@@ -143,7 +151,7 @@ function faultOf(text, most) {
   const length = [...text].length;
   if (length > most) return `the text has ${length} characters, and WhatsApp takes ${most} at most: make it shorter`;
   // A link is a word here, and a sign that stands right behind it stays one.
-  if (TURNED.test(text.replace(LINK, (link) => `x${/[*_~`.,;:!?)\]'"]*$/.exec(link)[0]}`))) return FORMAT;
+  if (TURNED.test(text.replace(LINK, (link) => `x${endOf(link, '*_~`.,;:!?)]\'"')}`))) return FORMAT;
   return undefined;
 }
 
@@ -175,7 +183,7 @@ function rowOf(l) {
 // still tell. first: the key has never been at the gateway before. Otherwise a
 // refusal that comes before the gateway looks the key up (no answer, 401, 403)
 // speaks of this question alone, not of the send.
-function endOf(err, first) {
+function fateOf(err, first) {
   const error = err.json?.error;
   if (error === 'outcome_unknown') return 'unknown';
   if (error === 'in_flight') return 'open';
@@ -193,7 +201,7 @@ function whyOf(err) {
 
 const notYet = (dest) => `UNSURE: the gateway gave no answer, so nobody can say yet whether it went out. Run the same command again in a minute: it asks what became of it, and nothing goes twice; ${dest}`;
 const unsure = (dest, slip) => `UNSURE: WhatsApp did not say whether it took the ${slip ? 'line' : 'reaction'}, and nobody can find out from here: it may stand on their phone. ${slip
-  ? 'The same command does not send it again; with --again it goes once more, and they may get it twice' : 'The same command once more does no harm'}; ${dest}`;
+  ? 'The same command does not send it again; with --again it goes once more, where the rules let it, and they may get it twice' : 'The same command once more does no harm'}; ${dest}`;
 
 // The end of a command before its act: its exit code and its one line.
 const stop = (exit, out) => Object.assign(new Error(out), { exit, out });
@@ -202,7 +210,7 @@ const stop = (exit, out) => Object.assign(new Error(out), { exit, out });
 // files: the one folder that a file may come from.
 export function createDoor(line, { routes, files }) {
   const { gateway, people, log } = line;
-  const forget = routes['POST /forget'];
+  const { 'POST /forget': forget, 'POST /seen': seen } = routes;
   const now = () => Math.floor(line.clock() / 1000);
   const store = path.join(line.dir, 'sent.json');
   const sends = new Map(Object.entries(loadJSON(store, { sends: {} }).sends));
@@ -236,18 +244,19 @@ export function createDoor(line, { routes, files }) {
       return answer;
     }
     s.state = 'sent';
+    s.unheard = true;
     delete s.line;
     note();
     return answer;
   }
 
   function ended(key, err, first) {
-    const end = endOf(err, first);
+    const end = fateOf(err, first);
     const s = sends.get(key);
     // A key that the gateway does not know may still be on its way there. For a
     // minute only the same message is safe, for it goes under the same key.
-    s.unheard = end === 'no' && !first && now() - s.at < 60;
-    if (s.unheard) return 'open';
+    s.maybe = end === 'no' && !first && now() - s.at < 60;
+    if (s.maybe) return 'open';
     if (end === 'no') sends.delete(key);
     if (end === 'unknown') {
       s.state = 'unknown';
@@ -267,11 +276,7 @@ export function createDoor(line, { routes, files }) {
       if (s.state !== 'open') continue;
       const who = people.all().find((p) => sha(p.id) === s.to);
       if (!who) { sends.delete(key); note(); continue; }
-      try {
-        await put(key, who.id, nothing(`none:${key}`));
-        s.late = true;
-        note();
-      } catch (err) {
+      try { await put(key, who.id, nothing(`none:${key}`)); } catch (err) {
         ended(key, err, false);
         if (err.noAnswer) return;
       }
@@ -325,7 +330,8 @@ export function createDoor(line, { routes, files }) {
       ...[...sends.values()].filter((s) => s.state === 'unknown' && s.to === sha(who.id)).map((s) => s.after)];
     const before = Math.max(0, ...ours.filter((n) => n < who.in));
     if (ours.some((n) => n >= who.in) && talk.some((l) => l.by === 'them' && l.n > before && l.n <= who.in && asksWho(l.text))) {
-      no('they asked who this is, and one line of yours stands after that: nothing more until they write again');
+      const stands = talk.some((l) => l.by === 'us' && (l.after ?? l.n) >= who.in) ? 'stands' : 'may stand';
+      no(`they asked who this is, and one line of yours ${stands} after that: nothing more until they write again`);
     }
     return who;
   }
@@ -333,7 +339,7 @@ export function createDoor(line, { routes, files }) {
   // One message to one person. what: line (as it stands in the talk), body (the
   // gateway's, given the uploaded file's handle), file, and slip: the same once
   // more within ten minutes is refused, in these words. read: false leaves the
-  // chat unread (a hand-over). The answer: {at, again, quoted, chat}.
+  // chat unread (a hand-over). The answer: {at, again, quoted, chat, key}.
   async function send(chat, what, { again = false, read = true } = {}) {
     const known = people.find(chat);
     const dest = `dest=${known.chat}`;
@@ -343,15 +349,11 @@ export function createDoor(line, { routes, files }) {
     const [key, before] = [...sends].findLast(([, s]) => s.hash === hash) ?? [];
     const open = before?.state === 'open';
     await settle();
-    if (open && sends.has(key) && before.state === 'open' && !before.unheard) throw stop(5, notYet(dest));
-    if (open && before.state === 'sent') {
-      delete before.late;
-      note();
-      return { at: before.at, again: true, chat: known.chat };
-    }
-    const cut = [...sends.values()].find((s) => s.to === me && s !== before && (s.state === 'open' || s.late));
+    if (open && sends.has(key) && before.state === 'open' && !before.maybe) throw stop(5, notYet(dest));
+    if (before?.unheard) return { at: before.at, again: true, chat: known.chat, key };
+    const cut = [...sends.values()].find((s) => s.to === me && s !== before && (s.state === 'open' || s.unheard));
     if (cut) {
-      throw stop(4, cut.late ? `ERR what you sent them at ${hour(cut.at)} and was cut off did go out: run gc whatsapp read --chat ${known.chat} first (nothing sent); ${dest}`
+      throw stop(4, cut.unheard ? `ERR what you sent them at ${hour(cut.at)} and was cut off did go out: run gc whatsapp read --chat ${known.chat} first (nothing sent); ${dest}`
         : `ERR what you sent them at ${hour(cut.at)} was cut off, and nobody can say yet whether it went out: run this again in a minute (nothing sent); ${dest}`);
     }
     if (what.slip && !again) {
@@ -379,7 +381,7 @@ export function createDoor(line, { routes, files }) {
     }
     try {
       const answer = await put(mine, who.id, what.body(handle));
-      return { at: s.at, quoted: answer.quoted, chat: who.chat };
+      return { at: s.at, quoted: answer.quoted, chat: who.chat, key: mine };
     } catch (err) {
       const end = ended(mine, err, true);
       if (end === 'unknown') throw stop(5, unsure(dest, what.slip));
@@ -387,8 +389,8 @@ export function createDoor(line, { routes, files }) {
       throw stop(err.noAnswer || err.auth ? 3 : 4, err.json?.words ?? `ERR ${whyOf(err)} (nothing sent); ${dest}`);
     }
   }
-  const sentLine = ({ at, again, quoted, chat }, replyTo) => `sent ${iso(at).slice(11, 19)}Z dest=${chat}`
-    + `${!replyTo ? '' : quoted === 'false' ? ', without the quote' : ` quoting ${replyTo}`}${again ? ' (it had gone out before: nothing went twice)' : ''}`;
+  const sentLine = ({ at, again, quoted, chat, key }, replyTo) => ({ told: key, out: [`sent ${iso(at).slice(11, 19)}Z dest=${chat}`
+    + `${!replyTo ? '' : quoted === 'false' ? ', without the quote' : ` quoting ${replyTo}`}${again ? ' (it had gone out before: nothing went twice)' : ''}`] });
 
   // The message of this chat with exactly that id.
   function lineOf(chat, id) {
@@ -440,8 +442,8 @@ export function createDoor(line, { routes, files }) {
     await settle(); // one that was cut off may stand there
     const there = people.talk(person).findLast((l) => l.by === 'us' && l.type === 'reaction' && l.of === id)?.text ?? '';
     if (there === sign) return `${off ? 'no reaction of yours is on that message' : `already reacted ${sign} to ${id}`} (nothing done); dest=${name}`;
-    const { at } = await send(chat, { line: { type: 'reaction', text: sign, of: id }, body: () => ({ type: 'reaction', reaction: { message_id: id, emoji: sign } }) });
-    return `${off ? 'reaction removed from' : `reacted ${sign} to`} ${id} ${iso(at).slice(11, 19)}Z dest=${name}`;
+    const { at, key } = await send(chat, { line: { type: 'reaction', text: sign, of: id }, body: () => ({ type: 'reaction', reaction: { message_id: id, emoji: sign } }) });
+    return { told: key, out: [`${off ? 'reaction removed from' : `reacted ${sign} to`} ${id} ${iso(at).slice(11, 19)}Z dest=${name}`] };
   }
 
   async function who() {
@@ -489,12 +491,17 @@ export function createDoor(line, { routes, files }) {
     else if (office.last) out.push(`this chat was the office's, last at ${minute(office.last)}; what they wrote is not shown`);
     const to = sha(people.find(talk.chat).id);
     for (const s of sends.values()) {
-      if (s.to !== to) continue;
-      if (s.state !== 'sent') out.push(`a line of yours from ${hour(s.at)} has no known end: it may stand on their phone, or it may not`);
-      if (s.late) { delete s.late; note(); }
+      if (s.to === to && s.state !== 'sent') out.push(`a line of yours from ${hour(s.at)} has no known end: it may stand on their phone, or it may not`);
     }
     out.push(`done ${talk.chat}: ${talk.lines.length} line(s). ${FENCE}`);
     return { out, chat: talk.chat, upto: talk.upto };
+  }
+
+  // A command has printed that these went out. Until then the next one says it.
+  function heard(which) {
+    const those = [...sends.values()].filter((s) => s.unheard && which(s));
+    for (const s of those) delete s.unheard;
+    if (those.length) note();
   }
 
   // Whom the owner lets be forgotten leaves nothing here either.
@@ -507,24 +514,35 @@ export function createDoor(line, { routes, files }) {
     return answer;
   }
 
-  // A command's answer: what it prints, and its exit code. An error with a status
-  // of its own is a sentence that can be printed (people.js, clients.js).
+  // A command's answer: what it prints, and its exit code. An error has a sentence
+  // that can be printed (people.js, clients.js), or it is the disk's; and none
+  // comes after a send (put, note).
   const verb = (nothing, run) => async (body) => {
     try {
       const got = await run(body ?? {});
       return { status: 200, json: { exit: 0, ...(typeof got === 'string' ? { out: [got] } : got) } };
     } catch (err) {
       if (err.exit) return { status: 200, json: { exit: err.exit, out: [err.out] } };
-      if (!err.status) throw err;
-      return { status: 200, json: { exit: err.status === 502 ? 3 : 2, out: [`ERR ${err.message} (nothing ${nothing})`] } };
+      if (!err.status) log(`a command could not do its part: ${err.message}`);
+      return { status: 200, json: { exit: !err.status || err.status === 502 ? 3 : 2, out: [`ERR ${err.message} (nothing ${nothing})`] } };
     }
   };
 
   return {
     // For the hand-over: one line of the tool's own to this person, by the same
     // rules. It gives the line to print, or throws one with `exit` and `out`.
-    say: (chat, text, how) => inTurn(() => sendText(chat, text, how)),
+    say: async (chat, text, how) => {
+      const { told, out } = await inTurn(() => sendText(chat, text, how));
+      heard((s) => s === sends.get(told));
+      return out[0];
+    },
     routes: {
+      'POST /seen': async (body) => {
+        const answer = await seen(body);
+        if (answer.status === 200) heard((s) => s.to === sha(people.find(body.chat).id));
+        return answer;
+      },
+      'POST /verb/told': async ({ key }) => { heard((s) => s === sends.get(key)); return { status: 200, json: {} }; },
       'POST /forget': (body) => inTurn(() => forgotten(body)),
       'GET /verb/people': verb('opened', who),
       'POST /verb/read': verb('read', read),

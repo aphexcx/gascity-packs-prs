@@ -184,7 +184,16 @@ test('a name nobody has, one that two have and one that is no name open nothing'
 
 // --- words -----------------------------------------------------------------------
 
-test('who asks who who this is', () => {
+test('a line made to keep the rules busy holds nobody up', () => {
+  const begun = Date.now();
+  for (const x of ['www.' + '.'.repeat(65000), 'a.'.repeat(32000), 'a-'.repeat(32000), `${'a.'.repeat(32000)}/`, 'who '.repeat(16000), '1.'.repeat(32000), 'x://'.repeat(16000), ')'.repeat(65000), `www.${')'.repeat(65000)}x`]) {
+    withoutLinks(x);
+    asksWho(x);
+  }
+  assert.ok(Date.now() - begun < 2000, `${Date.now() - begun} ms`);
+});
+
+test('who asks who this is', () => {
   for (const x of ['Who is this', 'hi, who is this?', 'Hello who is this', 'Thanks. Quem \u00e9?', 'Oi, quem fala?', 'Buenas tardes, \u00bfqui\u00e9n es?', 'is this automated?', 'Is this AI?', 'are you automated?', 'are you an AI',
     'Am I talking to a real person?', 'voc\u00ea \u00e9 IA?', 'vc \u00e9 um rob\u00f4?', 'isso \u00e9 autom\u00e1tico?', 'mensagem autom\u00e1tica?', 'sos un bot?', '\u00bfEres IA?', '\u00bfesto es autom\u00e1tico?', 'de quien es este numero',
     'como conseguiram o meu n\u00famero?', 'Bot?', 'IA?', '\u00c9 IA', '\u00e9 autom\u00e1tico', 'autom\u00e1tico?', 'es automatizado', 'eres automatizada?', 'Esto es real', 'isso \u00e9 autom\u00e1tico',

@@ -76,7 +76,7 @@ wa_error_of() {
 }
 
 wa_unsure() {
-  echo "UNSURE: the line gave no answer ($1), so nobody can say yet whether it went out. Run the same command again in a minute: it asks what became of it, and nothing goes twice"
+  echo "UNSURE: the line gave no answer ($1), so nobody can say yet whether it went out. Run the same command again in a minute: it asks what became of it, and nothing goes twice. When it goes on, look whether the line runs: gc service list"
   exit 5
 }
 
@@ -88,8 +88,9 @@ wa_unsure() {
 wa_verb() {
   wa_call "$@"
   if [ "$WA_STATUS" != 200 ]; then
+    # An error of the line itself comes with 200 and its lines; this one is gc's.
     case "$WA_SENDS$WA_STATUS" in yes5*) wa_unsure "HTTP $WA_STATUS" ;; esac
-    wa_die "$(wa_error_of "$WA_BODY") (HTTP $WA_STATUS)${WA_SENDS:+ (nothing sent)}"
+    wa_die "the clients' line does not run, or does not know this command (gc service list) (HTTP $WA_STATUS)${WA_SENDS:+ (nothing sent)}"
   fi
   if [ "$(printf '%s' "$WA_BODY" | jq '.out | length')" -gt 1 ]; then
     printf '%s' "$WA_BODY" | jq -r '.out[:-1][]'
@@ -97,6 +98,10 @@ wa_verb() {
   fi
   printf '%s' "$WA_BODY" | jq -r '.out[-1]'
   WA_DONE=$(printf '%s' "$WA_BODY" | jq -r '.exit')
+  # What went out stands before the reader now. Until the line knows that, its
+  # next command says it once more; so nothing hangs on this call.
+  told=$(printf '%s' "$WA_BODY" | jq -c 'select(.told) | {key: .told}')
+  if [ -n "$told" ]; then (WA_SENDS="" && WA_MAX_TIME=10 && wa_call POST /verb/told "$told") > /dev/null 2>&1 || true; fi
 }
 
 # Use the same resolver as startup and diagnostics; never source the env here.

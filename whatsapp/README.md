@@ -630,7 +630,8 @@ How a person is read and answered (`adapter/src/door.js`): `gc whatsapp people`,
   never came, the next command asks the gateway what became of it, with a message that
   cannot go out, and says what is true: it went out, it never did, or nobody knows,
   because Meta itself gave no answer. The same command again never sends twice, and until
-  the end is known no other words go to that person.
+  the end is known no other words go to that person (when Meta gave no answer it never is,
+  and they do go).
 - `sent.json` holds hashes and times. The line's own text stands in it only while its end
   is not known. An entry goes after a day, and with the person on `forget`.
 - `send-file` takes files only from the city's folder `.wa-media`.

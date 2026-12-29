@@ -33,4 +33,5 @@ needs `--again`.
 Each send is written down before it goes out. After a restart in the middle the next
 command asks the gateway what became of it. Until that is known no other words go to that
 person, and when the first ones did go out after all, `send` says so and asks you to read
-first: so nobody gets the same answer in two wordings.
+first. Only when WhatsApp itself gave no answer can nobody find out: then other words do go
+out, and that person may get both.

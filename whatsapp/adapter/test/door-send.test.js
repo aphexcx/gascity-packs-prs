@@ -91,7 +91,7 @@ test('"who is this" gets one line, of whatever kind, and then nothing until they
   await r.ready('and is this a bot?');
   r.gw.sendBehaviour = ['unknown', 'ok'];
   assert.equal((await r.send('Yes, an assistant.')).exit, 5);
-  assert.match((await r.send('Another one.')).text, /they asked who this is/);
+  assert.match((await r.send('Another one.')).text, /they asked who this is, and one line of yours may stand after that/);
   await r.ready('ok thanks, how much is it?');
   for (const text of ['Ten euros.', 'And two for delivery.']) assert.equal((await r.send(text)).exit, 0);
 });
@@ -187,7 +187,7 @@ test('two commands at the same moment send one message', async (t) => {
   const r = await doorLine(t);
   await r.ready();
   const got = await Promise.all([r.send('Ten euros.'), r.send('Ten euros.')]);
-  assert.deepEqual(got.map((g) => g.exit).sort(), [0, 2]);
+  assert.deepEqual(got.map((g) => [g.exit, /it had gone out before: nothing went twice/.test(g.text)]), [[0, false], [0, true]]);
   assert.equal(r.gw.sends.length, 1);
 });
 
@@ -269,6 +269,38 @@ test('a send that went out and was cut off is known after a restart, and does no
     assert.equal(r.gw.sends.filter((s) => s.text === 'Ten euros.').length, 1, next);
     assert.equal(await r.state(), 'quiet');
   }
+});
+
+test('what went out is said until a command has heard it, whoever asked the gateway first and however late', async (t) => {
+  for (const how of ['another command asked', 'its answer never came', 'a read was cut off']) {
+    const r = await doorLine(t);
+    await r.ready();
+    if (how === 'its answer never came') await r.unheard('send', { chat: 'p-1234', text: 'Ten euros.' });
+    else {
+      r.gw.sendBehaviour = ['taken', 'ok'];
+      await r.send('Ten euros.');
+      if (how === 'another command asked') await r.run('people');
+      else await r.unheard('read', { chat: 'p-1234' }); // printed for nobody, so /seen never came
+    }
+    r.restart();
+    assert.match((await r.send('It is ten euros.')).text, /did go out: run gc whatsapp read .* first \(nothing sent\)/, how);
+    r.clock.advance(11 * MINUTE);
+    assert.match((await r.send('Ten euros.')).text, /it had gone out before: nothing went twice/, how);
+    assert.equal(r.gw.sends.length, 1, how);
+    assert.equal((await r.send('And two for delivery.')).exit, 0, how);
+  }
+});
+
+test('what cannot be read or written on the box is said with its reason, and nothing is sent', async (t) => {
+  const r = await doorLine(t);
+  await r.ready();
+  fs.writeFileSync(path.join(r.dir, 'talk', r.talks()[0]), 'zebrawords\n');
+  for (const [verb, body] of [['send', { text: 'Ten euros.' }], ['read', {}]]) {
+    const got = await r.run(verb, { chat: 'p-1234', ...body });
+    assert.equal(got.exit, 3, verb);
+    assert.match(got.text, /^ERR a talk cannot be read; it is left as it is \(nothing (sent|read)\)$/);
+  }
+  assert.equal(r.gw.sends.length, 0);
 });
 
 test('what was never sent leaves no line in the talk, and the person still wants an answer', async (t) => {

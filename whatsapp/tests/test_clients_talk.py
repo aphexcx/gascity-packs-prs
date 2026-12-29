@@ -74,6 +74,20 @@ def test_send_gives_the_files_text_and_what_was_asked_for(fake, city, tmp_path):
         {'chat': 'p-1234', 'text': text, 'again': True, 'reply_to': 'wamid.in.1'}]
 
 
+def test_a_send_that_was_printed_is_told_as_heard_and_nothing_hangs_on_that(fake, city, sends):
+    for script, *args in sends:
+        name = script.removesuffix('.sh')
+        for told in ((200, {}), (500, {'error': 'no'}), (404, {})):
+            gc = fake({f'POST {SVC}/verb/{name}': answer('sent', told='key-1'), f'POST {SVC}/verb/told': told})
+            result = ask(gc, city, script, *args)
+            assert (result.returncode, result.stdout, result.stderr) == (0, 'sent\n', ''), result
+            assert gc.requests[-1][1:] == (f'{SVC}/verb/told', {'key': 'key-1'})
+        gc = fake({f'POST {SVC}/verb/{name}': answer('sent', told='key-1'), f'POST {SVC}/verb/told': (200, {})})
+        env = clean_env(**dict(city, GC_API_BASE_URL=gc.url))
+        subprocess.run(['bash', '-c', '"$0" "$@" >&-', str(PACK / 'commands' / script), *args], env=env, capture_output=True, timeout=20)
+        assert [path for _, path, _ in gc.requests] == [f'{SVC}/verb/{name}'], 'nobody took the line'
+
+
 def test_a_refusal_is_printed_as_it_stands_and_nothing_is_tried_again(fake, city, tmp_path):
     words = 'The office answered here; nothing sent. The chat is theirs until your owner gives it back.'
     gc = fake({f'POST {SVC}/verb/send': answer(words, exit=4)})
@@ -139,7 +153,8 @@ def test_a_line_that_is_not_there_or_does_not_know_the_command_is_said(fake, cit
     for script, *args in [('people.sh',), ('read.sh', '--chat', 'p-1234'), *sends]:
         code, nothing = (3, ' (nothing sent)') if (script, *args) in sends else (1, '')
         old = ask(fake({}), city, script, *args)
-        assert (old.returncode, old.stdout) == (code, '') and old.stderr.endswith(f'(HTTP 404){nothing}\n'), old
+        assert (old.returncode, old.stdout) == (code, ''), old
+        assert old.stderr.endswith(f'the clients\' line does not run, or does not know this command (gc service list) (HTTP 404){nothing}\n'), old
         gone = verb(script, *args, **city)
         assert gone.returncode == code and f'is the whatsapp-clients service running? (gc service list){nothing}\n' in gone.stderr
 
@@ -163,6 +178,7 @@ def test_a_send_whose_answer_never_came_is_told_as_not_known(fake, city, sends):
                 result = verb(script, *args, **dict(city, GC_API_BASE_URL=url))
                 assert result.returncode == 5, result
                 assert result.stdout.startswith(f'UNSURE: the line gave no answer ({why}') and 'Run the same command again in a minute' in result.stdout
+                assert 'gc service list' in result.stdout
     finally:
         server.close()
 
