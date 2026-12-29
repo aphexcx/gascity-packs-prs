@@ -105,11 +105,13 @@ export function asksWho(text) {
 
 const W = '\\p{L}\\p{N}_';
 const TLDS = '[a-z]{2}|com|net|org|info|biz|app|dev|shop|store|online|site|website|xyz|link|live|club|top|page|chat|cloud|tech|agency|email|space|pro|icu|vip|click|today|world|global|digital|media|news|blog|finance|bank|xn--[a-z0-9-]+';
+// A name has 127 parts at most. Without that bound a long row of them holds up
+// the whole line, for the search begins anew at each part.
 const LINK = new RegExp([
   `(?<![${W}])(?:[a-z][a-z0-9+.-]{1,20}://|(?:mailto|tel|sms|whatsapp|javascript|data|intent|file):(?=\\S)|www\\.)\\S*`,
   `(?<![${W}])\\d{1,3}(?:\\.\\d{1,3}){3}(?:[:/]\\S+)`,
-  `(?<![${W}@.-])(?:[${W}-]+[.\\u3002\\uff0e])+(?:${TLDS})(?![${W}@-])(?:[:/?#]\\S*)?`,
-  `(?<![${W}.-])(?:[${W}-]+[.\\u3002\\uff0e])+[\\p{L}_][${W}-]*(?::\\d+)?/\\S*`,
+  `(?<![${W}@.-])(?:[${W}-]+[.\\u3002\\uff0e]){1,127}(?:${TLDS})(?![${W}@-])(?:[:/?#]\\S*)?`,
+  `(?<![${W}.-])(?:[${W}-]+[.\\u3002\\uff0e]){1,127}[\\p{L}_][${W}-]*(?::\\d+)?/\\S*`,
 ].join('|'), 'giu');
 
 // How a word ends: those of the signs that stand behind it. (A pattern for it
@@ -336,6 +338,10 @@ export function createDoor(line, { routes, files }) {
     return who;
   }
 
+  // The same words are the same text, whatever they quote.
+  const hashOf = (id, what) => sha(id, { ...what.line, of: what.slip ? undefined : what.line.of }, what.file?.sha256);
+  const entryOf = (hash) => [...sends].findLast(([, s]) => s.hash === hash) ?? [];
+
   // One message to one person. what: line (as it stands in the talk), body (the
   // gateway's, given the uploaded file's handle), file, and slip: the same once
   // more within ten minutes is refused, in these words. read: false leaves the
@@ -344,16 +350,15 @@ export function createDoor(line, { routes, files }) {
     const known = people.find(chat);
     const dest = `dest=${known.chat}`;
     const me = sha(known.id);
-    // The same words are the same text, whatever they quote.
-    const hash = sha(known.id, { ...what.line, of: what.slip ? undefined : what.line.of }, what.file?.sha256);
-    const [key, before] = [...sends].findLast(([, s]) => s.hash === hash) ?? [];
+    const hash = hashOf(known.id, what);
+    const [key, before] = entryOf(hash);
     const open = before?.state === 'open';
     await settle();
     if (open && sends.has(key) && before.state === 'open' && !before.maybe) throw stop(5, notYet(dest));
     if (before?.unheard) return { at: before.at, again: true, chat: known.chat, key };
     const cut = [...sends.values()].find((s) => s.to === me && s !== before && (s.state === 'open' || s.unheard));
     if (cut) {
-      throw stop(4, cut.unheard ? `ERR what you sent them at ${hour(cut.at)} and was cut off did go out: run gc whatsapp read --chat ${known.chat} first (nothing sent); ${dest}`
+      throw stop(4, cut.unheard ? `ERR what you sent them at ${hour(cut.at)} did go out: run gc whatsapp read --chat ${known.chat} first (nothing sent); ${dest}`
         : `ERR what you sent them at ${hour(cut.at)} was cut off, and nobody can say yet whether it went out: run this again in a minute (nothing sent); ${dest}`);
     }
     if (what.slip && !again) {
@@ -441,8 +446,11 @@ export function createDoor(line, { routes, files }) {
     if (lineOf(chat, id).by === 'us') throw stop(2, 'ERR that message is your own; react only to a message that read marks as person (nothing sent)');
     await settle(); // one that was cut off may stand there
     const there = people.talk(person).findLast((l) => l.by === 'us' && l.type === 'reaction' && l.of === id)?.text ?? '';
-    if (there === sign) return `${off ? 'no reaction of yours is on that message' : `already reacted ${sign} to ${id}`} (nothing done); dest=${name}`;
-    const { at, key } = await send(chat, { line: { type: 'reaction', text: sign, of: id }, body: () => ({ type: 'reaction', reaction: { message_id: id, emoji: sign } }) });
+    const line = { type: 'reaction', text: sign, of: id };
+    if (there === sign) {
+      return { told: entryOf(hashOf(person, { line }))[0], out: [`${off ? 'no reaction of yours is on that message' : `already reacted ${sign} to ${id}`} (nothing done); dest=${name}`] };
+    }
+    const { at, key } = await send(chat, { line, body: () => ({ type: 'reaction', reaction: { message_id: id, emoji: sign } }) });
     return { told: key, out: [`${off ? 'reaction removed from' : `reacted ${sign} to`} ${id} ${iso(at).slice(11, 19)}Z dest=${name}`] };
   }
 

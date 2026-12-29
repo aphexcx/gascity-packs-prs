@@ -260,7 +260,7 @@ test('a send that went out and was cut off is known after a restart, and does no
     } else {
       for (let i = 0; i < 2; i += 1) {
         const got = await r.send('It is ten euros.');
-        assert.deepEqual([got.exit, got.out], [4, ['ERR what you sent them at 15:00Z and was cut off did go out: run gc whatsapp read --chat p-1234 first (nothing sent); dest=p-1234']]);
+        assert.deepEqual([got.exit, got.out], [4, ['ERR what you sent them at 15:00Z did go out: run gc whatsapp read --chat p-1234 first (nothing sent); dest=p-1234']]);
         r.restart();
       }
       assert.deepEqual(r.rows(await r.read()).map((l) => l.text), ['How much is it?', 'Ten euros.']);

@@ -79,9 +79,8 @@ test('react: one that was cut off is known before the next is decided, and one t
   const react = (emoji) => r.run('react', { chat: 'p-1234', id: 'wamid.in.1', emoji });
   r.gw.sendBehaviour = ['taken', 'ok'];
   assert.equal((await react('like')).exit, 5);
-  assert.match((await react('off')).text, /was cut off did go out: run gc whatsapp read .* first \(nothing sent\)/);
-  assert.match((await react('like')).text, /^already reacted/);
-  await r.read();
+  assert.match((await react('off')).text, /what you sent them at 15:00Z did go out: run gc whatsapp read .* first \(nothing sent\)/);
+  assert.match((await react('like')).text, /^already reacted/, 'and with that it is told');
   assert.match((await react('off')).text, /^reaction removed/);
   r.gw.sendBehaviour = ['unknown', 'ok'];
   const got = await react('love');
