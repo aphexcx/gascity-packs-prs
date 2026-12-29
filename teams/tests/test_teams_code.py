@@ -86,6 +86,14 @@ def test_an_unknown_box_is_refused(world, name):
     assert world.kept() == []
 
 
+@pytest.mark.parametrize("name", ["Corner-Bakery", "corner bakery", "corner_bakery", "b" * 62])
+def test_a_name_that_no_box_can_have_is_refused_also_when_the_list_has_it(world, name):
+    world.boxes.append({"name": name, "instance": "made0up009", "customer": True})
+    world.lists()
+    refused_before_the_key(world, world.enrol(name=name), "no box has exactly this name")
+    assert world.kept() == []
+
+
 def test_two_boxes_of_one_name_are_refused(world):
     world.boxes.append({"name": BOX, "instance": "made0up009", "customer": True})
     world.lists()
@@ -103,7 +111,7 @@ def test_a_long_name_is_shown_whole(world):
     name = "a-bakery-with-a-very-long-name-on-the-corner-of-a-long-street"
     world.boxes[0]["name"] = name
     world.lists()
-    assert f"DONE: {name} spent" in world.enrol(name=name).out
+    assert f"DONE: {name} is enrolled" in world.enrol(name=name).out
     assert world.log()[0].endswith(f" {name} done")
     assert world.run("list").out.startswith(name + "  enrolled")
 
@@ -179,6 +187,12 @@ def test_a_box_without_the_teams_service_is_not_ready(world):
     (world.box / "status.json").unlink()
     refused_before_the_key(world, world.enrol(), f"{BOX} is not ready for a code", "has not imported the teams pack, or the pack's service does not run", NO_CODE)
     assert len(world.kept()) == 1
+
+
+@pytest.mark.parametrize("shape", ["warns", "warns at once"])
+def test_a_warning_alone_is_no_answer(world, shape):
+    world.runner_does(look=shape)
+    refused_before_the_key(world, world.enrol(), f"{BOX} is not ready for a code: `gc teams status` gives no answer there", NO_CODE)
 
 
 def test_a_box_without_the_two_lines_is_not_ready(world):
@@ -280,8 +294,18 @@ def test_a_name_with_a_live_key_is_refused(world, row):
     world.cities.append(row)
     run = world.enrol()
     assert run.code == 1 and world.codes == {} and len(world.kept()) == 1
-    assert f"{BOX} is enrolled already, on the gateway's list as {row['name'].strip()}, since 20" in run.all
-    assert "Revoke a city's credential" in run.all and NO_CODE in run.all
+    assert f"{BOX} is enrolled already: on the gateway's list {row['id']}, named {row['name'].strip()}, since 20" in run.all
+    assert "can be five minutes old" in run.all and "Revoke a city's credential" in run.all and NO_CODE in run.all
+
+
+def test_every_live_enrolment_of_a_name_is_named_by_its_id(world):
+    world.cities += [tw.city(BOX), tw.city(BOX, credentials=0), tw.city("another", box_name=BOX), tw.city("quiet-shop")]
+    run = world.enrol()
+    assert run.code == 1 and [row["id"] in run.all for row in world.cities] == [True, False, True, False]
+
+
+def test_the_plan_says_that_enrolled_is_not_yet_messages(world):
+    assert "the box also needs a route for Teams" in world.run("enrol", BOX).all
 
 
 def test_an_enrolment_that_was_ended_does_not_stand_in_the_way(world):
@@ -349,6 +373,13 @@ def test_the_key_goes_through_no_proxy(world):
     assert world.calls == [CITIES]
 
 
+def test_a_long_run_of_signs_from_the_gateway_is_not_shown(world):
+    somebodys = "made0up0key0of0somebody0else"
+    world.faults = {CITIES: (400, {"error": f"not {somebodys} again"})}
+    run = world.enrol()
+    assert run.code == 1 and "HTTP 400, not (...) again" in run.all and somebodys not in run.all + world.log()[0]
+
+
 def test_an_answer_that_was_lost_after_the_code_was_made(world):
     world.faults = {CODES: world.mint_and_lose_the_answer}
     run = world.enrol()
@@ -365,7 +396,8 @@ def test_an_answer_that_was_lost_after_the_code_was_made(world):
 def test_done(world):
     run = world.enrol()
     assert run.code == 0, run.all
-    assert f"DONE: {BOX} spent its code and keeps its key, and the gateway shows it as enrolled." in run.all
+    assert f"DONE: {BOX} is enrolled. It spent its code and keeps its key, and the gateway shows it." in run.all
+    assert "NEXT: write one line to the assistant in Teams. Its answer says that messages arrive." in run.all
     assert world.calls == [CITIES, CODES, "POST /v1/enroll", CITIES]
     assert run.opened == ["teams/ADMIN_TOKEN"]
     (code,) = world.codes
@@ -417,12 +449,34 @@ def test_a_mask_that_lay_there_from_an_earlier_run_goes(world):
     assert (world.masks()[0].stat().st_mode & 0o777, (world.masks()[0] / "mask").stat().st_mode & 0o777) == (0o700, 0o600)
 
 
+def test_nothing_else_in_the_boxs_tmp_is_deleted(world):
+    """Only a folder of the box's own user, with this program's word and ten signs as its name and a file `mask` in it, is this program's."""
+    tmp = world.box / "tmp"
+    world.write(tmp / "teams-code.notes", "a person's")
+    world.write(tmp / "teams-code.backup/mask", "another program's")
+    world.write(tmp / "teams-code.abcdefghi-/mask", "nor this")
+    world.write(tmp / "teams-code.0123456789/other", "no mask in it")
+    world.write(tmp / "teams-code.abcdefghij", "a file with such a name")
+    world.write(world.home / "box/elsewhere/mask", "behind a link")
+    (tmp / "teams-code.linklinkli").symlink_to(world.home / "box/elsewhere")
+    world.write(tmp / "teams-code.fromBefore/mask", "1 2 3")
+    world.write(tmp / "teams-code.fromBefor2/mask", "1 2 3")
+    world.write(tmp / "teams-code.fromBefor2/more", "somebody put it there")
+    before = {str(path.relative_to(tmp)) for path in tmp.rglob("*")}
+    assert world.enrol().code == 0
+    after = {str(path.relative_to(tmp)) for path in tmp.rglob("*")}
+    assert before - after == {"teams-code.fromBefore", "teams-code.fromBefore/mask", "teams-code.fromBefor2/mask"} and after <= before
+    assert (world.home / "box/elsewhere/mask").exists()
+
+
 def test_the_box_refuses_the_code(world):
     world.write(world.box / "refuses", "")
     run = world.enrol()
     assert run.code == 1 and "ended with a fault" in run.all
     assert f"{BOX} is NOT enrolled" in run.all and "dies by itself" in run.all and AGAIN in run.all
     assert world.live() == [] and world.masks() == []
+    (code,) = world.codes
+    assert code not in world.answers()   # the box's own command repeats the code when it fails
     (line,) = world.log()
     assert f" {BOX} STOP: " in line and "NOT enrolled" in line
     (world.box / "refuses").unlink()
@@ -493,6 +547,12 @@ def test_ctrl_c_before_a_code_is_made(world):
     run = world.enrol()
     assert run.code == 1 and "broken off" in run.all and NO_CODE in run.all
     assert "broken off" in world.log()[0]
+
+
+def test_ctrl_c_while_it_lists_says_nothing_about_a_code(world):
+    world.faults = {CITIES: world.ctrl_c}
+    run = world.run("list")
+    assert run.code == 1 and run.err == "STOP: broken off.\n" and run.out == ""
 
 
 def test_ctrl_c_while_the_code_is_made(world):
@@ -586,9 +646,9 @@ def test_list(world):
     run = world.run("list")
     assert run.code == 0 and world.calls == [CITIES] and run.opened == ["teams/ADMIN_TOKEN"] and run.started == [] and world.log() == []
     lines = run.out.splitlines()
-    assert re.fullmatch(rf"{BOX} +enrolled +last message 20\d\d-\d\d-\d\d \d\d:\d\d \S+", lines[0])
-    assert re.fullmatch(rf"{OURS} +not enrolled \(its key was ended\) +no message yet", lines[1])
-    assert re.fullmatch(r"quiet-shop +enrolled +no message yet", lines[2])
+    assert re.fullmatch(rf"{BOX} +enrolled +last notification 20\d\d-\d\d-\d\d \d\d:\d\d \S+", lines[0])
+    assert re.fullmatch(rf"{OURS} +not enrolled \(its key was ended\) +no notification yet", lines[1])
+    assert re.fullmatch(r"quiet-shop +enrolled +no notification yet", lines[2])
     assert lines[3].startswith("asked-as (the box says: calls-itself) ")
     assert "city_" not in run.out and len(lines) == 4
 
@@ -618,6 +678,6 @@ def test_help_opens_nothing(world):
 def test_the_page_has_every_sentence_that_a_run_ends_with():
     page = " ".join((HERE.parent / "ops/teams-code.md").read_text().split())
     for words in ("DONE", "is not ready for a code", "holds a key to a Teams gateway already", "is enrolled already", "No code was made, and the box got no key",
-                  "It is not known whether the gateway made a code", "is NOT enrolled", "but the box did not say that it keeps its key",
+                  "It is not known whether the gateway made a code", "is NOT enrolled", "but the box did not say that it keeps its key", "last notification", "five minutes", "wait two minutes", "default_route", "can still lie in `/tmp`",
                   "It is not known here whether", "nothing was sent to the box", "more than one box", "do not agree whose box", "another teams-code is running"):
         assert words in page, words

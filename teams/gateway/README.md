@@ -270,33 +270,42 @@ account, beside `whatsapp-gateway`.
 
 The admin key is opened by `teams-code.py` alone.
 
-- **Enroll a box:** `teams-code.py enrol BOX`, the installed copy of `../ops/teams-code.py`. It mints
-  the code and hands it to the box in the same run, and shows it to nobody. `../ops/teams-code.md`
-  has its sentences and the next step for each.
-- **Read the cities:** `teams-code.py list`: each name, enrolled or not, and when the last message came.
+- **Enroll a box**, with the installed copy of `../ops/teams-code.py`:
+
+  ```sh
+  teams-code.py enrol <box name> --customer --live   # for a box of our own: --ours
+  ```
+
+  Without `--live` it prints the plan and changes nothing. It mints the code and hands it to the box
+  in the same run, and shows it to nobody. `../ops/teams-code.md` has its sentences and the next step
+  for each.
+- **Read the cities:** `teams-code.py list`: each name, enrolled or not, and when the last
+  notification came.
 - **Revoke a city's credential** (the box gets 401 on its next call, and its sockets close with
-  4401 at the next wake):
+  4401 at the next wake). Two cities can have one name, so look first, and end the one id:
 
   ```sh
   $PNPM exec wrangler d1 execute teams-gateway --remote \
-    --command "UPDATE credentials SET revoked_at = unixepoch() WHERE revoked_at IS NULL AND city_id IN (SELECT id FROM cities WHERE name = '<name>')"
+    --command "SELECT id, name, box_name, datetime(created_at, 'unixepoch') AS enrolled FROM cities WHERE '<box name>' IN (name, box_name)"
+  $PNPM exec wrangler d1 execute teams-gateway --remote \
+    --command "UPDATE credentials SET revoked_at = unixepoch() WHERE city_id = '<city id>'"
   ```
 
-- **Re-key a rebuilt box.** `teams-code.py` enrolls no name that has a live credential, so revoke the
-  old one first (above). Then enroll the box, which mints a new city with new addresses, and move the
-  old city's held rows to it with `wrangler d1 execute --remote --command`. `SELECT id, name, created_at
-  FROM cities` gives both ids:
+- **Re-key a rebuilt box.** Mint a code and let the box enroll, which mints a new city with new
+  addresses. Move the old city's held rows to it and revoke the old credential, in one
+  `wrangler d1 execute --remote --command`:
 
   ```sql
-  UPDATE notifications SET city_id = '<new>' WHERE city_id = '<old>'
+  UPDATE notifications SET city_id = '<new>' WHERE city_id = '<old>';
+  UPDATE credentials SET revoked_at = unixepoch() WHERE city_id = '<old>' AND revoked_at IS NULL
   ```
 
   The rebuilt box then subscribes with its new addresses. What the old subscription posts after
   the move stays with the old city until the cron deletes it, so the box's catch-up covers the
   gap between the move and its new subscription.
+  A box that has had messages needs its subscription made anew after a new key; ask the boxes desk.
 - **A leaked address.** Rule A already keeps a stranger's POSTs out. To retire an address anyway,
-  re-key the box as above. That box still has its old key, and `teams-code.py` refuses a box that holds
-  one: after the revoke, delete the file that `TEAMS_GATEWAY_CREDENTIAL` names on the box.
+  re-key the box as above.
 
 ## Data, retention, logs
 

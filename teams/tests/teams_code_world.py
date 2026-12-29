@@ -61,9 +61,11 @@ if does == "late":   # the answer is lost, and the box comes to it a little late
     for number in (0, 1, 2):
         os.dup2(os.open(os.devnull, os.O_RDWR), number)
     time.sleep(0.6)
-there = text.replace("/tmp/teams-code.", box + "/tmp/teams-code.")
+there = text.replace("/tmp/teams-code.", '"$BOX"/tmp/teams-code.')
 done = subprocess.run(["sh", "-c", ":" if does.startswith("only ") else there], capture_output=True, text=True, stdin=subprocess.DEVNULL,
                       env={"PATH": stubs + ":/usr/bin:/bin", "BOX": box, "PORT": os.environ["PORT"]})
+with open(box + "/answers.txt", "a") as answers:
+    answers.write(done.stdout + done.stderr)
 if does.startswith("signal "):
     os.kill(os.getppid(), int(does[7:]))
     time.sleep(5)
@@ -76,6 +78,9 @@ print("exit_code =", done.returncode)
 if does == "cut":
     print("truncated = True (the middle cut)")
 print("--- stdout ---")
+if does.startswith("warns"):   # no word on standard output, and a warning on the other; the real runner puts an empty line between them
+    print("--- stderr ---\na warning" if does == "warns at once" else "\n--- stderr ---\na warning")
+    sys.exit(0)
 print(out)
 if done.stderr:
     print("--- stderr ---")
@@ -181,6 +186,10 @@ class World:
     def gc_calls(self):
         path = self.box / "gc.argv"
         return path.read_text().splitlines() if path.exists() else []
+
+    def answers(self):
+        """All that came back from the box, through the host of the boxes and the runner."""
+        return (self.box / "answers.txt").read_text()
 
     def log(self):
         return self.log_file.read_text().splitlines() if self.log_file.exists() else []

@@ -4,7 +4,7 @@ that box in the same run.
 
   teams-code.py enrol BOX                     the plan; it opens no key, calls nobody and changes nothing
   teams-code.py enrol BOX --customer --live   does it once, for a customer's box (for one of our own: --ours)
-  teams-code.py list                          the gateway's boxes: name, enrolled or not, when the last message came
+  teams-code.py list                          the gateway's boxes: name, enrolled or not, when the last notification came
 
 THE KEY THIS PROGRAM OPENS, the only one: ~/.config/citadel-mayor/teams/ADMIN_TOKEN, once in a run. It goes to
 https://teams.dynasty.computer and nowhere else. It never goes to a box.
@@ -229,7 +229,12 @@ GC_JSON_CONTRACT_STRICT=0 timeout 60 gc teams status --json </dev/null 2>/dev/nu
 """
 MASK = """
 umask 077
-rm -rf /tmp/teams-code.*
+for old in /tmp/teams-code.??????????; do   # what a run that was broken off left here, and nothing else
+  case ${old#/tmp/teams-code.} in *[!A-Za-z0-9]*) continue ;; esac
+  [ -d "$old" ] && [ ! -L "$old" ] && [ -O "$old" ] && [ -f "$old/mask" ] || continue
+  rm -f "$old/mask"
+  rmdir "$old" 2>/dev/null || :
+done
 d=$(mktemp -d /tmp/teams-code.XXXXXXXXXX)
 od -An -v -N16 -tu1 /dev/urandom > "$d/mask"
 read -r mask < "$d/mask"
@@ -237,7 +242,8 @@ printf '%s\\n%s\\n' "$d" "$mask"
 """
 SPEND = """
 read -r mask < "$1/mask"
-rm -rf "$1"
+rm -f "$1/mask"
+rmdir "$1" || :
 code=$(printf '%s %s\\n' "$2" "$mask" | awk '{
   letters = "0123456789ABCDEFGHJKMNPQRSTVWXYZ"
   for (i = 1; i <= 16; i++) printf "%s", substr(letters, (index(letters, substr($1, i, 1)) + 255 - $(i + 1)) % 32 + 1, 1)
@@ -272,7 +278,7 @@ def on_the_box(settings, box, script, *words):
         raise Stop("no clear answer came from the box")
     if ended[1] != "0":
         raise Stop("the command on the box ended with a fault")
-    return said.partition("\n--- stderr ---\n")[0].strip()
+    return ("\n" + said).partition("\n--- stderr ---\n")[0].strip()
 
 
 def ready(settings, box):
@@ -322,7 +328,7 @@ def plan(box):
 1. One look on the box, `gc teams status`. When it is not ready for a code, or holds a key already, that is the end, and no key of ours was opened.
 2. The gateway's key is opened and goes to {GATEWAY} alone. When the gateway shows a live key for this name, that is the end.
 3. The gateway makes a code for one use. The box gets it at once and spends it with its own `gc teams enroll`.
-4. The gateway's list says whether the box is enrolled.
+4. The gateway's list says whether the box is enrolled. That is not yet that messages arrive: the box also needs a route for Teams (teams-code.md).
 When the run breaks off between the code and the box: nobody has that code, and it dies by itself after 72 hours. Nothing has to wait for that: the gateway
 makes a code each time it is asked, so a second run gets a new one at once.
 Do it: {ME} {box.again}""")
@@ -332,9 +338,9 @@ def live(settings, box):
     ready(settings, box)
     gateway = Gateway()
     if there := gateway.live(box.name):
-        raise Stop(f"{box.name} is enrolled already, on the gateway's list as {on_one_line(there[0]['name'])}, since {clock(there[0].get('created_at'))}, "
-                   "and says itself that it holds no key. That enrolment has to be ended first: "
-                   "teams/gateway/README.md, \"Revoke a city's credential\"")
+        rows = " and ".join(f"{on_one_line(row.get('id'))}, named {on_one_line(row['name'])}, since {clock(row.get('created_at'))}" for row in there)
+        raise Stop(f"{box.name} is enrolled already: on the gateway's list {rows}. The box says that it holds no key, and that word can be five minutes old: wait so long "
+                   "and run this again. The same words again: that enrolment has to be ended first, by its id (teams/gateway/README.md, \"Revoke a city's credential\")")
     folder, mask = a_mask(settings, box)
     code = fault = None
     try:
@@ -410,13 +416,14 @@ def enrol(args, settings):
         except Stop as stop:
             stop.then = stop.then or f"{ME} {box.again}"
             raise
-    say(f"DONE: {box.name} spent its code and keeps its key, and the gateway shows it as enrolled.")
+    say(f"DONE: {box.name} is enrolled. It spent its code and keeps its key, and the gateway shows it.\n"
+        "NEXT: write one line to the assistant in Teams. Its answer says that messages arrive.")
 
 
 def show(args, settings):
     rows = [(row["name"] if row["name"] == row["box_name"] else f"{row['name']} (the box says: {row['box_name']})",
              "enrolled" if row["credentials"] > 0 else "not enrolled (its key was ended)",
-             f"last message {clock(row['last_received_at'])}" if row.get("last_received_at") else "no message yet") for row in Gateway().rows()]
+             f"last notification {clock(row['last_received_at'])}" if row.get("last_received_at") else "no notification yet") for row in Gateway().rows()]
     if not rows:
         say("No box is enrolled.")
     rows = [[on_one_line(word) for word in row] for row in rows]
@@ -459,7 +466,7 @@ def main(argv=None):
         if stop.then:
             say(f"NEXT: {stop.then}", sys.stderr)
     except KeyboardInterrupt:
-        say(f"STOP: broken off.\nNOW: {NO_CODE}.", sys.stderr)
+        say("STOP: broken off." + (f"\nNOW: {NO_CODE}." if args.does is enrol else ""), sys.stderr)
     except Exception as fault:   # its words may hold anything, so only its kind and place are shown
         place = fault.__traceback__
         while place.tb_next:
