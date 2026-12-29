@@ -79,6 +79,7 @@ exit 9
         done = subprocess.run([str(script)], cwd=LINE_PACK, env=clean_env(**self.env, GC_PACK_DIR=str(LINE_PACK)),
                               text=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=30)
         assert not any(word in done.stdout for word in CLIENT)
+        assert len(done.stdout.splitlines()) == 1, done.stdout  # one line of words, and never a stack trace
         return done.returncode, done.stdout
 
     def status(self):
