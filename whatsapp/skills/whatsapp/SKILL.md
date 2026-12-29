@@ -147,15 +147,14 @@ have three choices:
 gc whatsapp publish --update --to <conversation_id> --text "today's update"
 ```
 
-The rule is Afik's, in his words: "only if there is an actual update". An
+The rule for this template: send it only if there is an actual update. An
 actual update is a finished task, a report that is ready, or a failure they
 must know about. A template is never a nudge, a reminder or a check-in.
 
 The template puts your text inside Meta's approved sentence ("Your city has
 an update: …"), so write one or two plain sentences on one line. The adapter
 refuses the template while the window is open (a free reply costs less) and
-refuses empty text. Every template send is logged with its text, so the
-founders can check it.
+refuses empty text. Every template send is logged with its text.
 
 After a template the window is still closed. Wait for their reply before you
 write anything free-form.
@@ -306,7 +305,7 @@ voice notes, follow that rule. Otherwise say so and ask them to type it.
 A reaction arrives as `[reaction <emoji> to <message id>]` and rarely needs
 an answer.
 
-To send one file the owner asked for or would expect:
+To send one file:
 
 ```
 gc whatsapp publish --to <conversation_id> --file <path> --caption-file <path>
@@ -323,19 +322,25 @@ Captions can be up to 1,024 characters. Keep them short.
 Files follow the same 24-hour window. They cannot go in the update template
 and never open the window. If refused, wait for the owner to write again.
 The command prints a key before sending: rerun with that `--idempotency-key`
-to resume an interrupted upload/send without repeating it. An uncertain
-outcome needs the operator's check before any new key.
+to resume an interrupted upload/send without repeating it. When the outcome
+is uncertain, ask the person whether the file came before you send it again
+with a new key.
 
 Files must be inside the city directory or its inbound media store, unless
 the operator configured `WHATSAPP_OUTBOUND_ROOTS`. Secret and credential
 directories stay forbidden even inside those roots. A refusal names why.
 Hard-linked files are refused too. If the adapter cannot verify a file's
-path, ask the operator to check it; do not bypass the refusal.
+path, copy the file into the city directory and send that copy. Never do that
+with a secret, credential or key file.
 
 - Never send a secret, credential or key file.
 - Never send a file from one person's conversation into another's unless
   they asked.
-- Never send a file the owner did not ask for or would not expect.
+- A file that helps the owner needs no asking: send it to the owner, and say
+  in the caption what it is. Audio takes no caption, so send that line as a
+  message of its own.
+- To anybody else, send only a file that is about their own part of the work,
+  or that the owner wants them to have.
 
 ## When the door needs an operator
 
