@@ -85,6 +85,8 @@ test('after a close one fixed question goes into the owner\'s own chat, once, in
   assert.equal(question.text, words.pt.question.replace('{code}', r.code()));
   assert.match(r.code(), /^[A-HJ-NP-Z][2-9][A-HJ-NP-Z][2-9]$/);
   assert.deepEqual([question.conversation.conversation_id, question.conversation.account_id, question.session_id], [OWNER, 'dynasty', 's-1']);
+  // It stands in gc's record of the owner's chat, as what `gc whatsapp publish` sends does.
+  assert.equal(r.s.records.filter((x) => x.Kind === 'outbound' && x.Text === question.text).length, 1);
   const again = await r.run('open');
   assert.equal(again.code, 4);
   assert.ok(again.out.includes(r.code()));
@@ -113,6 +115,7 @@ test('the command finds the owner\'s answer itself, without a turn before it', a
 test('nothing else opens it', async (t) => {
   const r = await asked(t);
   const c = r.code();
+  assert.notEqual(c, 'A2B3');
   for (const text of ['yes', `yes ${c}`, `${c}?`, `${c}\nor not`, 'A2B3', `${c} ${c}`, `ok ${c}`]) r.owner(text);
   r.record('outbound', c); // a word of the assistant's
   r.owner(c, { conversation: OTHER }); // somebody else on the Dynasty number
@@ -135,6 +138,20 @@ test('a code counts for its own question alone', async (t) => {
   r.owner(old);
   await r.turn();
   assert.equal(r.s.door.state, 'closed');
+});
+
+test('a new code is none of the last ones, also after a restart', async (t) => {
+  const r = await doorRig(t, { joined: null });
+  await r.named();
+  const codes = [];
+  for (const draws of [[1, 1, 1, 1], [1, 1, 1, 1, 2, 2, 2, 2], [2, 2, 2, 2, 1, 1, 1, 1, 3, 3, 3, 3]]) {
+    r.s.draws = draws;
+    await r.run('open');
+    codes.push(r.code());
+    await r.run('close');
+    r.restart();
+  }
+  assert.deepEqual(codes, ['B3B3', 'C4C4', 'D5D5']);
 });
 
 test('a question that surely did not go out does not stand; one whose fate nobody knows does', async (t) => {

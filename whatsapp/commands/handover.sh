@@ -1,6 +1,6 @@
 #!/bin/sh
 # gc whatsapp handover p-KEY --lang en|pt|es --matter FILE [--no-answer]
-# gc whatsapp handover team --linked /path/to/wa.py --group KEY | team off
+# gc whatsapp handover team --linked /path/to/wa.py [--line NAME] --group KEY | team off
 # gc whatsapp handover hours "Mon-Fri 08:00-18:00" | all-day
 #
 # For the clients' line. The person reads one fixed line in their language, the
@@ -20,7 +20,7 @@ case "${1:-}" in
   -h|--help) sed -n '2,9p' "$0"; exit 0 ;;
   team)
     shift
-    tool="" group=""
+    tool="" line="" group=""
     if [ "$*" = off ]; then
       body='{"name": "team"}'
     else
@@ -28,13 +28,14 @@ case "${1:-}" in
         [ "$#" -ge 2 ] || usage
         case "$1" in
           --linked) tool="$2" ;;
+          --line) line="$2" ;;
           --group) group="$2" ;;
           *) usage ;;
         esac
         shift 2
       done
       if [ -z "$tool" ] || [ -z "$group" ]; then usage; fi
-      body=$(jq -n --arg tool "$tool" --arg group "$group" '{name: "team", tool: $tool, group: $group}')
+      body=$(jq -n --arg tool "$tool" --arg line "$line" --arg group "$group" '{name: "team", tool: $tool, group: $group} + (if $line != "" then {line: $line} else {} end)')
     fi ;;
   hours)
     [ "$#" -eq 2 ] || usage

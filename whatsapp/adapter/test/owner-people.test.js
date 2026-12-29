@@ -99,6 +99,7 @@ test('back: only the owner\'s own line, alone, about that very person, and from 
     assert.match(out, /"give back 1234"/);
   }
   assert.equal(r.s.chats.get(ANA.id).whose, 'office');
+  r.later(60);
   r.owner('Give back 1234, please.');
   const at = r.now();
   r.later(600);
@@ -141,31 +142,44 @@ test('back: the newest line about them wins, and a line the office wrote after i
   assert.match(out, /stays the office's/);
 });
 
-test('two with the same last digits: a word for one of them is asked for anew, and keep takes both', async (t) => {
+const TWIN = { id: 'US.1000000000000666', number: '15559991234' };
+
+test('two with the same last digits: four digits touch nobody, by a command or by the owner\'s line, and the whole number is asked for', async (t) => {
   const r = await doorRig(t);
   await r.opened();
-  const twin = { id: 'US.1000000000000666', number: '15559991234' };
   r.writes(ANA);
-  r.writes(twin);
-  assert.equal((await r.run('back', { who: '1234' })).code, 2);
+  r.writes(TWIN);
   r.owner('keep 1234');
   await r.turn();
-  assert.deepEqual([r.s.chats.get(ANA.id).whose, r.s.chats.get(twin.id).whose], ['office', 'office']);
+  for (const verb of ['keep', 'back', 'stop', 'allow']) {
+    const { code, out } = await r.run(verb, { who: '1234' });
+    assert.equal(code, 2, `${verb}: ${out}`);
+    assert.match(out, /whole number, with \+ and its country code/);
+  }
+  assert.deepEqual([r.s.chats.size, r.s.stops.size], [0, 0]);
+  assert.match(r.logs.join('\n'), /"keep" of the owner's was not taken.*country code/);
+  r.owner(`keep +${ANA.number}`);
+  r.owner(`keep +${TWIN.number}`);
+  await r.turn();
+  assert.deepEqual([r.s.chats.get(ANA.id).whose, r.s.chats.get(TWIN.id).whose], ['office', 'office']);
   r.later(60);
   r.owner('give back 1234');
   assert.equal((await r.run('back', { who: 'p-01234' })).code, 4, 'it names two');
+  r.later(60);
   r.owner('give back 01234');
   assert.equal((await r.run('back', { who: 'p-01234' })).code, 0);
-  assert.equal(r.s.chats.get(twin.id).whose, 'office');
+  assert.equal(r.s.chats.get(TWIN.id).whose, 'office');
 });
 
-test('two people with one number: keep holds for both, and only signs of Meta\'s id give one of them back', async (t) => {
+test('two people with one number: only signs of Meta\'s id name one of them', async (t) => {
   const r = await doorRig(t);
   await r.opened();
   const now = { id: 'US.100000000000cD7k', number: ANA.number }; // somebody new has the number
   for (const who of [ANA, now]) r.writes(who);
   assert.deepEqual([r.people.nameOf(ANA.id), r.people.nameOf(now.id)], ['p-0777', 'p-cD7k']);
-  r.owner('keep 1234');
+  for (const who of ['1234', `+${ANA.number}`]) assert.match((await r.run('keep', { who })).out, /p-0777 or p-cD7k/);
+  assert.equal(r.s.chats.size, 0);
+  r.owner('keep p-0777\nkeep p-cD7k');
   await r.turn();
   assert.deepEqual([r.s.chats.get(ANA.id)?.whose, r.s.chats.get(now.id)?.whose], ['office', 'office']);
   r.later(60);
@@ -174,6 +188,7 @@ test('two people with one number: keep holds for both, and only signs of Meta\'s
   assert.equal(both.code, 2);
   assert.match(both.out, /p-0777 or p-cD7k/);
   assert.equal((await r.run('back', { who: 'p-cD7k' })).code, 4, 'that line names two');
+  r.later(60);
   r.owner('give back p-cD7k');
   assert.equal((await r.run('back', { who: 'p-cD7k' })).code, 0);
   assert.deepEqual([r.s.chats.get(ANA.id).whose, r.s.chats.get(now.id).whose], ['office', 'assistant']);
@@ -210,14 +225,12 @@ test('stop: by the command, on both roads; allow only by the owner\'s own later 
   await r.opened();
   r.writes(ANA);
   assert.equal((await r.run('stop', { who: '9999' })).code, 2);
-  // The gateway files it under the hash of the number (G3).
-  const id = r.s.stops;
   r.owner('allow 1234');
   r.later(60);
   const { code, out } = await r.run('stop', { who: 'p-1234' });
   assert.equal(code, 0, out);
   assert.match(out, /every number of this box/);
-  assert.equal(id.get(ANA.id).stopped, true);
+  assert.equal(r.stopped(ANA), true);
   assert.equal((await r.run('allow', { who: 'p-1234' })).code, 4, 'a line from before the stop takes nothing off');
   r.later(60);
   r.owner('allow 1234');
@@ -225,27 +238,31 @@ test('stop: by the command, on both roads; allow only by the owner\'s own later 
   r.later(60);
   const freed = await r.run('allow', { who: 'p-1234' });
   assert.equal(freed.code, 0, freed.out);
-  assert.deepEqual([id.get(ANA.id).stopped, id.get(ANA.id).off], [false, at]);
+  assert.deepEqual([r.stopped(ANA), r.s.stops.get(stopKey(ANA.number)).off], [false, at]);
+  assert.ok(JSON.parse(fs.readFileSync(r.stopFile(ANA.number), 'utf8')).off, 'on the linked road too');
   assert.match((await r.run('allow', { who: 'p-1234' })).out, /is not on the list/);
 });
 
-test('allow somebody whom only the linked road knows, by the digits the list prints', async (t) => {
-  const r = await doorRig(t);
-  await r.opened();
-  r.s.stops.set(stopKey(BEN.number), { key: stopKey(BEN.number), ends: '5678', since: r.now(), off: 0, stopped: true, by: 'box' });
-  r.later(60);
-  assert.equal((await r.run('allow', { who: '5678' })).code, 4);
-  r.owner('allow 5678');
-  const { code, out } = await r.run('allow', { who: '5678' });
-  assert.equal(code, 0, out);
-  assert.equal(r.s.stops.get(stopKey(BEN.number)).stopped, false);
+test('allow somebody whom only the linked road knows, by the digits the list prints or by the whole number', async (t) => {
+  for (const who of ['5678', `+${BEN.number}`]) {
+    const r = await doorRig(t);
+    await r.opened();
+    r.saidStop(BEN.number);
+    r.later(60);
+    assert.equal((await r.run('allow', { who })).code, 4);
+    r.owner(`allow ${who}`);
+    const { code, out } = await r.run('allow', { who });
+    assert.equal(code, 0, out);
+    assert.match(out, /is off the list/);
+    assert.equal(r.stopped(BEN), false);
+  }
 });
 
 test('the owner takes an "allow" or a "give back" of somebody unknown here back by the last four digits', async (t) => {
   const r = await doorRig(t);
   await r.opened();
   await r.run('keep', { who: `+${BEN.number}` });
-  r.s.stops.set(stopKey(BEN.number), { key: stopKey(BEN.number), ends: '5678', since: r.now(), off: 0, stopped: true, by: 'box' });
+  r.saidStop(BEN.number);
   r.later(60);
   r.owner(`allow ${BEN.number}`);
   r.owner(`give back ${BEN.number}`);
@@ -267,13 +284,284 @@ test('two with the same last digits said stop, and one of them is known here: fo
   r.later(60);
   r.owner('allow 5678');
   const two = await r.run('allow', { who: 'p-5678' });
-  assert.equal(two.code, 4);
-  assert.match(two.out, /more than one person with these last digits said stop.*THE WHOLE NUMBER/);
-  assert.equal(r.s.stops.get(BEN.id).stopped, true);
+  assert.equal(two.code, 2);
+  assert.match(two.out, /more than one person.*whole number/);
+  const whole = await r.run('allow', { who: `+${BEN.number}` });
+  assert.equal(whole.code, 4, 'the owner\'s line names two');
+  assert.match(whole.out, /"allow THE WHOLE NUMBER/);
+  assert.equal(r.stopped(BEN), true);
+  r.later(60);
   r.owner(`allow +${BEN.number}`);
-  assert.equal((await r.run('allow', { who: 'p-5678' })).code, 0);
-  assert.equal(r.s.stops.get(BEN.id).stopped, false);
+  assert.equal((await r.run('allow', { who: `+${BEN.number}` })).code, 0);
+  assert.equal(r.stopped(BEN), false);
   assert.equal(r.s.stops.get('d'.repeat(32)).stopped, true);
+});
+
+// --- whom, once more: with 50 new people a day the same four digits come up every few days ---
+
+test('a number with + is that number and no other, whoever has a longer one that ends so', async (t) => {
+  const r = await doorRig(t);
+  await r.opened();
+  const longer = { id: 'US.1000000000000555', number: '912025550123' };
+  r.writes(longer);
+  assert.equal((await r.run('stop', { who: '+1 202 555-0123' })).code, 0);
+  assert.equal((await r.run('keep', { who: '+12025550123' })).code, 0);
+  assert.deepEqual([r.s.stops.has(stopKey(longer.number)), r.s.chats.has(longer.id)], [false, false]);
+  assert.deepEqual([r.s.stops.has(stopKey('12025550123')), r.s.chats.has('12025550123')], [true, true]);
+  await r.run('keep', { who: `+${longer.number}` });
+  r.later(60);
+  r.owner('give back +1 202 555 0123');
+  assert.equal((await r.run('back', { who: `+${longer.number}` })).code, 4, 'the line names the other one');
+  assert.equal(r.s.chats.get(longer.id).whose, 'office');
+});
+
+test('the signs of Meta\'s id count letter by letter', async (t) => {
+  const r = await doorRig(t);
+  await r.opened();
+  r.writes(NIL);
+  r.owner('keep p-ab9Z');
+  await r.turn();
+  assert.equal((await r.run('keep', { who: 'p-ab9z' })).code, 2);
+  assert.equal(r.s.chats.size, 0);
+  await r.run('keep', { who: 'p-aB9z' });
+  r.later(60);
+  r.owner('give back p-aB9z');
+  r.later(60);
+  r.owner('no, leave p-ab9z with me'); // what takes a word back is read widely
+  assert.equal((await r.run('back', { who: 'p-aB9z' })).code, 4);
+});
+
+// Four digits are looked up among all whom the box and the gateway know.
+for (const [who, there] of [
+  ['somebody kept before they wrote', (r) => r.run('keep', { who: `+${TWIN.number}` })],
+  ['somebody the office wrote to, whom Meta names by an id alone', (r) => r.s.chats.set(TWIN.id, { whose: 'office', since: r.now(), kept: false, ends: '1234' })],
+  ['somebody who said stop on another number of this box', (r) => r.saidStop(TWIN.number)],
+  ['somebody whose first line still lies at the gateway', (r) => r.lies(TWIN)],
+]) {
+  test(`four digits that also fit ${who} touch nobody`, async (t) => {
+    const r = await doorRig(t);
+    await r.opened();
+    r.writes(ANA);
+    r.s.chats.set(ANA.id, { whose: 'office', since: r.now(), kept: true });
+    await there(r);
+    r.later(60);
+    const before = structuredClone([[...r.s.chats], [...r.s.stops]]);
+    r.owner('keep 1234');
+    await r.turn();
+    r.later(60);
+    r.owner('give back 1234');
+    r.owner('allow 1234');
+    for (const verb of ['keep', 'back', 'stop', 'allow']) {
+      const { code, out } = await r.run(verb, { who: 'p-1234' });
+      assert.equal(code, 2, `${verb}: ${out}`);
+      assert.match(out, /more than one person.*whole number, with \+ and its country code/);
+    }
+    assert.deepEqual([[...r.s.chats], [...r.s.stops]], before);
+    // Where the other's number is known, one digit more tells the two apart.
+    const longer = r.s.chats.has(TWIN.number) || r.people.all().length === 2;
+    assert.equal(/ or p-01234/.test((await r.run('keep', { who: 'p-1234' })).out), longer);
+    assert.equal((await r.run('keep', { who: 'p-01234' })).code, longer ? 0 : 2);
+    // The whole number names one, and the owner's line has to name that one too.
+    const two = await r.run('back', { who: `+${ANA.number}` });
+    assert.equal(two.code, 4, two.out);
+    assert.match(two.out, longer ? /"give back 01234"/ : /"give back THE WHOLE NUMBER/);
+    r.later(60);
+    r.owner(`give back +${ANA.number}`);
+    assert.equal((await r.run('back', { who: `+${ANA.number}` })).code, 0);
+    assert.equal(r.s.chats.get(ANA.id).whose, 'assistant');
+  });
+}
+
+test('stop takes the person whom the last read under that name showed, also when a stop alone has the same digits', async (t) => {
+  const r = await doorRig(t);
+  await r.opened();
+  r.writes(ANA);
+  r.saidStop(TWIN.number); // on another number of this box, never here
+  const other = structuredClone(r.s.stops.get(stopKey(TWIN.number)));
+  const refused = async (who, why) => {
+    const { code, out } = await r.run('stop', { who });
+    assert.equal(code, 2, `${why}: ${out}`);
+    assert.equal(r.stopped(ANA), undefined, why);
+  };
+  await refused('p-1234', 'nobody was read under that name');
+  r.showed(ANA, 'p-01234');
+  await refused('p-1234', 'they were read under another one');
+  r.showed(ANA, 'p-01234', 'p-1234');
+  await refused('1234', 'digits are no name');
+  for (const verb of ['keep', 'back', 'allow']) assert.equal((await r.run(verb, { who: 'p-1234' })).code, 2, verb);
+  const { code, out } = await r.run('stop', { who: 'p-1234' });
+  assert.equal(code, 0, out);
+  assert.match(out, /^p-1234 said stop/);
+  assert.equal(r.stopped(ANA), true);
+  assert.deepEqual(r.s.stops.get(stopKey(TWIN.number)), other, 'the other one is not touched');
+});
+
+test('stop asks when the name that was read can be somebody else\'s by now', async (t) => {
+  for (const [why, then] of [
+    ['somebody else with these digits wrote', (r) => r.writes(TWIN)],
+    ['the owner keeps somebody with these digits', (r) => r.run('keep', { who: `+${TWIN.number}` })],
+    ['who was read is forgotten, and somebody new has the name', (r) => { r.people.forget([ANA.id]); r.writes(TWIN); }],
+  ]) {
+    const r = await doorRig(t);
+    await r.opened();
+    r.writes(ANA);
+    r.showed(ANA, 'p-1234');
+    r.saidStop('15558881234');
+    await then(r);
+    const before = [...r.s.stops.keys()];
+    const { code, out } = await r.run('stop', { who: 'p-1234' });
+    assert.equal(code, 2, `${why}: ${out}`);
+    assert.deepEqual([...r.s.stops.keys()], before, why);
+  }
+});
+
+test('a whole number with gaps and four digits more is two numbers: nobody is marked for it', async (t) => {
+  const r = await doorRig(t);
+  await r.opened();
+  r.writes(BEN);
+  r.owner('keep +1 202 555 0123 5678');
+  await r.turn();
+  for (const verb of ['keep', 'stop']) {
+    const { code, out } = await r.run(verb, { who: '+1 202 555 0123 5678' });
+    assert.equal(code, 2);
+    assert.match(out, /more than one number/);
+  }
+  assert.deepEqual([r.s.chats.size, r.s.stops.size], [0, 0]);
+  await r.run('keep', { who: 'p-5678' });
+  r.later(60);
+  r.owner('give back 5678');
+  r.later(60);
+  r.owner('no, +1 202 555 0123 5678 stay with me');
+  assert.equal((await r.run('back', { who: 'p-5678' })).code, 4, 'and it takes a word on either of them back');
+});
+
+test('somebody who said stop on another number is kept by the whole number alone, for only that says who it is', async (t) => {
+  const r = await doorRig(t);
+  await r.opened();
+  r.saidStop(BIA.number);
+  for (const verb of ['keep', 'back']) {
+    const { code, out } = await r.run(verb, { who: '0123' });
+    assert.equal(code, 2, out);
+    assert.match(out, /only as somebody who said stop.*whole number, with \+ and its country code/);
+  }
+  assert.equal((await r.run('keep', { who: '+55 11 98765-0123' })).code, 0);
+  assert.deepEqual([...r.s.chats.keys()].sort(), ['551187650123', '5511987650123']);
+  // Four digits are enough to put them on the list once more, and the list is by that very name.
+  assert.equal((await r.run('stop', { who: '0123' })).code, 0);
+  assert.deepEqual([...r.s.stops.keys()], [stopKey(BIA.number)]);
+});
+
+test('allow somebody whose number Meta hides: the list has them by it, and the gateway alone knows that', async (t) => {
+  const r = await doorRig(t);
+  await r.opened();
+  r.writes(NIL);
+  r.s.hides[NIL.id] = '15550107777';
+  await r.run('stop', { who: 'p-aB9z' });
+  assert.equal(r.s.stops.get(stopKey('15550107777')).stopped, true);
+  r.later(60);
+  assert.equal((await r.run('allow', { who: 'p-aB9z' })).code, 4);
+  r.owner('allow p-aB9z');
+  const { code, out } = await r.run('allow', { who: 'p-aB9z' });
+  assert.equal(code, 0, out);
+  assert.match(out, /is off the list/);
+  assert.equal(r.s.stops.get(stopKey('15550107777')).stopped, false);
+  // Somebody else without a number, who never said stop.
+  r.writes({ id: 'US.100000000000xY7q', number: null });
+  r.owner('allow p-xY7q');
+  assert.match((await r.run('allow', { who: 'p-xY7q' })).out, /is not on the list/);
+});
+
+test('allow: a stop on the linked road that the gateway has not heard of yet counts too', async (t) => {
+  const r = await doorRig(t);
+  await r.opened();
+  r.saidStop(BEN.number);
+  r.linkedStop('15559995678');
+  r.later(60);
+  r.owner('allow 5678');
+  const { code, out } = await r.run('allow', { who: '5678' });
+  assert.equal(code, 2, out);
+  assert.equal(r.stopped(BEN), true);
+});
+
+test('allow: a newer stop of the same person is named, and nobody is called allowed who is not', async (t) => {
+  for (const when of ['before', 'during']) {
+    const r = await doorRig(t);
+    await r.opened();
+    r.writes(ANA);
+    fs.mkdirSync(r.stopFolder, { recursive: true });
+    await r.run('stop', { who: 'p-1234' });
+    r.later(60);
+    r.owner('allow 1234');
+    r.later(60);
+    if (when === 'before') r.linkedStop(ANA.number);
+    else {
+      const real = r.line.gateway.stops;
+      r.line.gateway.stops = async (change) => { const answer = await real(change); if (change?.stop === false) r.linkedStop(ANA.number); return answer; };
+    }
+    const { code, out } = await r.run('allow', { who: 'p-1234' });
+    assert.equal(code, 4, `${when}: ${out}`);
+    const newer = new Date(r.now() * 1000).toISOString().replace('.000', '');
+    assert.ok(/stays on the list/.test(out) && out.includes(newer), `${when}: ${out}`);
+    assert.equal(r.stopped(ANA), true);
+  }
+});
+
+test('allow: when the lists of the box cannot be brought together nobody is called allowed', async (t) => {
+  const r = await doorRig(t);
+  await r.opened();
+  r.writes(ANA);
+  fs.mkdirSync(r.stopFolder, { recursive: true });
+  await r.run('stop', { who: 'p-1234' });
+  r.later(60);
+  r.owner('allow 1234');
+  fs.chmodSync(r.stopFolder, 0o500);
+  t.after(() => fs.existsSync(r.stopFolder) && fs.chmodSync(r.stopFolder, 0o700));
+  const { code, out } = await r.run('allow', { who: 'p-1234' });
+  fs.chmodSync(r.stopFolder, 0o700);
+  assert.equal(code, 3, out);
+  assert.doesNotMatch(out, /is off the list of those who said stop, by/);
+});
+
+test('back a second time makes nobody wait again whose chat is the assistant\'s already', async (t) => {
+  const r = await doorRig(t);
+  await r.opened();
+  r.writes(ANA);
+  await r.run('keep', { who: 'p-1234' });
+  r.later(60);
+  r.owner('give back 1234');
+  assert.equal((await r.run('back', { who: 'p-1234' })).code, 0);
+  assert.equal(r.people.find('p-1234').unread, 1);
+  r.people.settled(ANA.id);
+  const again = await r.run('back', { who: 'p-1234' });
+  assert.equal(again.code, 0);
+  assert.equal(r.people.find('p-1234').unread, 0);
+  assert.match(again.out, /nothing changed/);
+  r.later(60);
+  r.owner('give back 1234');
+  await r.run('back', { who: 'p-1234' });
+  assert.equal(r.people.find('p-1234').unread, 0, 'nor by a new line');
+});
+
+test('a back or an allow whose answer got lost still makes their last line wait, once', async (t) => {
+  for (const [first, word, call] of [['keep', 'back', 'chats'], ['stop', 'allow', 'stops']]) {
+    const r = await doorRig(t);
+    await r.opened();
+    r.writes(ANA);
+    await r.run(first, { who: 'p-1234' });
+    r.people.settled(ANA.id);
+    r.later(60);
+    r.owner(word === 'back' ? 'give back 1234' : 'allow 1234');
+    const real = r.line.gateway[call];
+    r.line.gateway[call] = async (change) => { const answer = await real(change); if (change) throw Object.assign(new Error('cut off'), { noAnswer: true }); return answer; };
+    assert.equal((await r.run(word, { who: 'p-1234' })).code, 3);
+    r.line.gateway[call] = real;
+    r.restart();
+    assert.equal((await r.run(word, { who: 'p-1234' })).code, 0);
+    assert.equal(r.people.find('p-1234').unread, 1, word);
+    r.people.settled(ANA.id);
+    await r.run(word, { who: 'p-1234' });
+    assert.equal(r.people.find('p-1234').unread, 0, word);
+  }
 });
 
 // --- the figures ------------------------------------------------------------------------
@@ -301,6 +589,49 @@ test('a figure is changed by the owner\'s newest line about it and by nothing el
   const { code, out } = await r.run('set', { name: 'day', value: '60' });
   assert.equal(code, 4);
   assert.match(out, /60 answers a day/);
+});
+
+test('the owner\'s lines count by their own time, not by the order in which they arrived', async (t) => {
+  const r = await doorRig(t);
+  await r.opened();
+  r.writes(ANA);
+  await r.run('keep', { who: 'p-1234' });
+  r.saidStop(BEN.number);
+  r.later(600);
+  const old = { at: r.now() - 300 };
+  for (const text of ['500 answers a day', 'no, 1234 and 5678 stay as they are']) r.owner(text);
+  r.owner('thanks', { at: r.now() - 400 });
+  for (const text of ['no limit of answers', 'give back 1234', 'allow 5678']) r.owner(text, old);
+  assert.equal((await r.run('set', { name: 'day', value: 'none' })).code, 4);
+  assert.equal((await r.run('back', { who: 'p-1234' })).code, 4);
+  assert.equal((await r.run('allow', { who: '5678' })).code, 4);
+  // Of the same second nobody knows which came first: it is asked for anew.
+  for (const lines of [['800 answers a day', 'no limit of answers'], ['no limit of answers', '800 answers a day']]) {
+    r.later(60);
+    lines.forEach((text) => r.owner(text));
+    assert.equal((await r.run('set', { name: 'day', value: 'none' })).code, 4);
+  }
+  assert.equal(r.s.door.figures.day, 500);
+});
+
+test('more answers a day: a newer line that names a figure, a limit or a no takes the older one back', async (t) => {
+  for (const [yes, no] of [['no limit of answers', 'No, keep it at 500 a day'], ['sem limite de respostas', 'Não, deixa em 500 por dia'], ['sin límite de respuestas', 'No, déjalo en 500 al día'], ['900 answers a day', 'hmm, wait']]) {
+    const r = await doorRig(t);
+    await r.opened();
+    r.owner(yes);
+    r.later(60);
+    r.owner(no);
+    const value = yes.startsWith('900') ? '900' : 'none';
+    const { code, out } = await r.run('set', { name: 'day', value });
+    assert.equal(code, 4, no);
+    assert.match(out, /alone in a message/);
+    assert.equal(r.s.door.figures.day, 500);
+    r.later(60);
+    r.owner(yes);
+    r.later(60);
+    for (const text of ['thanks!', '5 lines', 'give back 1234']) r.owner(text); // these say nothing of it
+    assert.equal((await r.run('set', { name: 'day', value })).code, 0, yes);
+  }
 });
 
 test('what set refuses, and the hour, which needs no line', async (t) => {

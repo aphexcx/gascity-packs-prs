@@ -223,6 +223,21 @@ test('the team reads it in its group: one notice for all who wait, five minutes 
   assert.equal(fs.existsSync(`${r.dir}/notice.txt`), false);
 });
 
+test('a box with two linked lines: each message names the line it goes over', async (t) => {
+  const r = await handoverLine(t);
+  r.owned({ line: 'shop' });
+  await r.ready();
+  await r.hand();
+  await r.turn();
+  await r.set('team', { tool: r.tool, line: 'office', group: 'team' });
+  r.says(BEN, 'hi');
+  await r.read('p-5678');
+  await r.hand('p-5678');
+  r.later(5 * MINUTE);
+  await r.turn();
+  assert.deepEqual(r.runs().map((x) => [x.line, x.words]), [['shop', ['send']], ['office', ['send', '--chat', 'team']]]);
+});
+
 test('without a group the owner reads it in their own chat; over the Dynasty number, whose lines stay in gc, the digits alone', async (t) => {
   const linked = await handoverLine(t);
   linked.owned();
@@ -642,7 +657,7 @@ test('a setting that cannot be right changes nothing', async (t) => {
   await r.team();
   const before = r.notes();
   for (const [name, more] of [
-    ['team', { tool: 'wa.py', group: 'team' }], ['team', { tool: '/nowhere/wa.py', group: 'team' }], ['team', { tool: r.tool, group: '--again' }], ['team', { tool: r.tool, group: '' }],
+    ['team', { tool: 'wa.py', group: 'team' }], ['team', { tool: '/nowhere/wa.py', group: 'team' }], ['team', { tool: r.tool, group: '--again' }], ['team', { tool: r.tool, group: '' }], ['team', { tool: r.tool, line: '--chat', group: 'team' }],
     ['hours', { value: 'from 8 to 18' }], ['hours', { value: '' }], ['tz', { value: 'Brazil/Nowhere' }], ['tz', { value: '' }], ['empty', { value: 'maybe' }], ['constructor', { value: 'x' }], ['nothing', {}]]) {
     const got = await r.set(name, more);
     assert.deepEqual([got.exit, /nothing changed/.test(got.text)], [2, true], `${name} ${JSON.stringify(more)}: ${got.text}`);

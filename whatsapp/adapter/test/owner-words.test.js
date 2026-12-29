@@ -6,7 +6,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 
-import { accountKey, alone, aboutFigure, closes, exampleOf, figureSaid, named, numbers, spellings, withCountry } from '../src/owner-words.js';
+import { accountKey, alone, closes, exampleOf, figureSaid, named, numbers, speaksOf, spellings, takesBack, withCountry } from '../src/owner-words.js';
 
 const WHOLE = '12025550123';
 const said = (line) => figureSaid(alone(line));
@@ -33,13 +33,15 @@ test('whom a line names', () => {
     ['back', 'give back p-1234 and p-5678', ['1234', '5678']], ['back', 'Devolvo o 1234', ['1234']], ['back', 'devuelvo 1234 y 5678', ['1234', '5678']],
     ['back', 'give back 98765 0123', ['987650123']],
     // Somebody whose number Meta does not give is named by signs of Meta's id.
-    ['keep', 'keep p-aB9z', ['ab9z']], ['back', 'give back p-aB9z', ['ab9z']],
+    ['keep', 'keep p-aB9z', ['aB9z']], ['back', 'Give back P-aB9z', ['aB9z']],
   ]) assert.deepEqual([...named(word, line)].sort(), [...want].sort(), line);
 });
 
 test('what names nobody', () => {
   for (const line of ['keep', 'keep 123', 'keep it up 1234', 'do not keep 1234', 'keep 1234 or not?', 'what is give back 1234', 'give back 1234 when I say so',
-    'give 1234 back', 'allow 1234 never', '1234', '', 'keep the change', 'keep calm', 'keep the door']) {
+    'give 1234 back', 'allow 1234 never', '1234', '', 'keep the change', 'keep calm', 'keep the door',
+    // A whole number and four digits more: two people, and nobody can tell where the second begins.
+    'keep +1 202 555 0123 5678', 'keep +34 612 345 678 1234', 'keep +55 11 98765 0123 5678']) {
     for (const word of ['keep', 'back', 'allow']) assert.deepEqual([...named(word, line)], [], `${word}: ${line}`);
   }
 });
@@ -65,8 +67,13 @@ test('a number is what stands together', () => {
   }
 });
 
+test('what takes a word on somebody back is read widely', () => {
+  assert.deepEqual([...speaksOf('no, leave P-aB9z and 1234')].sort(), ['1234', 'aB9z']);
+  assert.ok(speaksOf('no, +1 202 555 0123 5678 stay with me').has('5678'));
+});
+
 test('a number with its country code is one with a + before it', () => {
-  for (const [text, want] of [['keep +1 202 555-0123', [WHOLE]], ['keep 202 555-0123', []], ['fico com +55 (11) 98765-0123 e 1234', ['5511987650123']], ['keep +12025550123 5678', [WHOLE]], ['keep +55 11 98765 0123', ['5511987650123']], ['keep +5511987650 123', ['5511987650123']], ['keep +1234', []]]) {
+  for (const [text, want] of [['keep +1 202 555-0123', [WHOLE]], ['keep 202 555-0123', []], ['fico com +55 (11) 98765-0123 e 1234', ['5511987650123']], ['keep +12025550123 5678', [WHOLE]], ['keep +55 11 98765 0123', ['5511987650123']], ['keep +5511987650 123', ['5511987650123']], ['keep +1234', []], ['keep +1 202 555 0123 5678', []]]) {
     assert.deepEqual([...withCountry(text)], want, text);
   }
 });
@@ -102,9 +109,13 @@ test('the sentence that is printed for a figure is one that counts', () => {
   for (const [name, n] of [['lines', 5], ['day', 800], ['day', null], ['quiet-days', 3], ['quiet-days', null]]) assert.deepEqual(said(exampleOf(name, n)), { name, n });
 });
 
-test('a line that speaks of a figure in other words', () => {
-  for (const [name, text] of [['day', 'no, 60 answers a day is too many'], ['day', 'fewer answers, 5 at most'], ['day', 'no limit then'], ['lines', '2 lines are enough, I think'], ['quiet-days', 'make it 4 days'], ['quiet-days', 'no quiet days please, or maybe']]) {
-    assert.equal(aboutFigure(name, text), true, text);
-  }
-  for (const [name, text] of [['day', 'thanks'], ['day', '5 lines'], ['lines', '60 answers a day'], ['lines', 'which lines?'], ['quiet-days', '5 lines']]) assert.equal(aboutFigure(name, text), false, text);
+test('a line that takes a figure back: it names a figure, a limit or a no', () => {
+  for (const [name, text] of [['day', 'no, 60 answers a day is too many'], ['day', 'fewer answers, 5 at most'], ['day', 'no limit then'], ['lines', '2 lines are enough, I think'], ['quiet-days', 'make it 4 days'], ['quiet-days', 'no quiet days please, or maybe'],
+    ['day', 'No, keep it at 500 a day'], ['day', 'keep it at five hundred'], ['day', '500'], ['day', 'R$500 no máximo'], ['day', 'keep 1000'], ['day', '60 answers a day'], ['day', 'Don\u2019t'], ['day', 'wait'], ['day', 'leave it as it was'], ['day', 'too many answers'],
+    ['day', '\u{1F44E}'], ['day', 'close the door'],
+    ['day', 'Não, deixa em 500 por dia'], ['day', 'melhor quinhentas'], ['day', 'não'], ['day', 'volta ao limite'], ['day', 'espera'], ['day', 'menos respostas'],
+    ['day', 'No, déjalo en 500 al día'], ['day', 'mejor quinientas'], ['day', 'con tope'], ['day', 'vuelve a como estaba antes'], ['day', 'menos respuestas'],
+  ]) assert.equal(takesBack(name, text), true, text);
+  for (const [name, text] of [['day', 'thanks'], ['day', '5 lines'], ['lines', '60 answers a day'], ['lines', 'which lines?'], ['quiet-days', '5 lines'], ['day', 'ok, obrigado'], ['day', 'gracias'], ['day', 'yes please'],
+    ['day', 'give back 1234'], ['day', 'allow 1234'], ['day', 'A2B3']]) assert.equal(takesBack(name, text), false, text);
 });

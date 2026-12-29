@@ -94,8 +94,6 @@ test('a stop that is said while the lists are being held equal is on the linked 
   await new Promise((resolve) => { setTimeout(resolve, 100); });
   const stop = r.run('stop', { who: 'p-1234' });
   await new Promise((resolve) => { setTimeout(resolve, 100); });
-  // The stand-in files it under the number's hash, as the gateway does.
-  r.s.stops.set(stopKey(ANA.number), { ...r.s.stops.get(ANA.id), key: stopKey(ANA.number) });
   go();
   await turn;
   assert.equal((await stop).code, 0);
@@ -140,16 +138,25 @@ test('the move takes the linked road\'s lists once, says what it took, and opens
   assert.equal(r.s.chats.get('12025550199').kept, true);
   assert.equal(r.s.stops.get(stopKey(BEN.number)).stopped, true);
   assert.equal(r.s.door.figures.lines, 5);
-  for (const want of [/1 who said stop/, /2 chat/, /5 lines/, /ending in 0199, 7788/, /with \+ and the country code/, /number ending in 4321/, /gc whatsapp door open/]) assert.match(out, want);
+  for (const want of [/1 who said stop/, /2 chat/, /5 lines/, /ending in 0199, 7788/, /with \+ and the country code/, /number ending in 4321/, /No yes came along/, /gc whatsapp door open/]) assert.match(out, want);
   assert.equal(r.s.door.state, 'closed');
   const calls = r.s.calls.length;
   assert.match((await r.run('move', { file })).out, /taken already at 2026-11-04T15:00:00Z/);
   assert.equal(r.s.calls.length, calls);
-  // The yes belongs to the number: it counts as the first one, also before the sitting.
-  assert.equal((await r.run('open')).code, 0);
-  assert.deepEqual([r.s.door.state, r.s.published.length], ['open', 0]);
-  await r.run('close');
-  assert.equal((await r.run('open')).code, 2, 'and only as the first one');
+});
+
+test('a yes in the linked road\'s file opens nothing here: nobody can tell that it was given on this number', async (t) => {
+  for (const joined of [null, T0 - 3600]) {
+    const r = await doorRig(t, { joined });
+    const file = path.join(r.dir, 'move.json');
+    fs.writeFileSync(file, JSON.stringify(MOVE));
+    await r.named();
+    assert.equal((await r.run('move', { file })).code, 0);
+    const { code, out } = await r.run('open');
+    assert.equal(code, 0, out);
+    // The sitting is the first yes; before it the owner is asked.
+    assert.deepEqual([r.s.door.state, r.s.published.length], joined ? ['open', 0] : ['closed', 1]);
+  }
 });
 
 test('a move that was cut off is made whole by the next one; a file that is none is refused', async (t) => {
@@ -161,7 +168,7 @@ test('a move that was cut off is made whole by the next one; a file that is none
   r.s.down = false;
   assert.equal((await r.run('move', { file })).code, 0);
   await r.named();
-  assert.match((await r.run('open')).out, /NOTHING IS OPEN YET/, 'a closed door there is no yes here');
+  assert.match((await r.run('open')).out, /NOTHING IS OPEN YET/);
   const bad = await doorRig(t);
   for (const text of ['no JSON', '{}', '{"form":2}', JSON.stringify({ ...MOVE, chats: [{ number: 'zebra' }] }), JSON.stringify({ ...MOVE, stops: [{ key: '../x' }] })]) {
     fs.writeFileSync(file, text);
@@ -177,8 +184,14 @@ test('a move that was cut off is made whole by the next one; a file that is none
 
 const TOOL = `import json, pathlib, sys
 here = pathlib.Path(__file__).parent
+if (here / 'lines').exists():  # a box with two linked lines: it does nothing without the name
+    if sys.argv[1:3] != ['--line', (here / 'lines').read_text()]:
+        print('ERR this box has two lines: say --line NAME'); sys.exit(2)
+    del sys.argv[1:3]
 if sys.argv[1] == 'ask':
     (here / 'asked.txt').write_text(pathlib.Path(sys.argv[2]).read_text())
+    if (here / 'ends').exists():
+        print('ERR as the test says'); sys.exit(int((here / 'ends').read_text()))
     print('a line of its own first'); print(json.dumps({'id': 'q', 'utc': '2026-11-04T15:00:00Z'}))
 elif (here / 'broken').exists():
     print('ERR the page did not answer'); sys.exit(3)
@@ -220,13 +233,43 @@ test('on the linked road its own tool asks, and hands over the owner\'s lines', 
   assert.equal(r.s.door.state, 'open');
 });
 
-test('on the linked road a close after the move is heard before the yes of that road opens anything', async (t) => {
+test('a box with two linked lines: the tool is called with the name of the one where the owner writes', async (t) => {
+  const { r, lines, at } = await linked(t);
+  const tool = path.join(at, 'wa.py');
+  fs.writeFileSync(path.join(at, 'lines'), 'office-2');
+  const without = await r.run('open');
+  assert.equal(without.code, 3);
+  assert.match(without.out, /was not sent, so none stands.*say --line NAME/);
+  for (const bad of [{ line: '--x' }, { line: 'a b' }, { line: 7 }]) assert.equal((await r.run('owner', { linked: tool, lang: 'es', ...bad })).code, 2);
+  r.owner('hello');
+  assert.equal((await r.run('owner', { to: 'US.1000000000000001', line: 'office-2', lang: 'es' })).code, 2, 'a name belongs to the linked road');
+  const named = await r.run('owner', { linked: tool, line: 'office-2', lang: 'es' });
+  assert.equal(named.code, 0, named.out);
+  assert.deepEqual(r.door.owner, { road: 'linked', tool, line: 'office-2' });
+  r.restart();
+  assert.equal((await r.run('open')).code, 0);
+  r.later(60);
+  lines(r.code());
+  assert.equal((await r.run('open')).code, 0);
+  assert.equal(r.s.door.state, 'open');
+});
+
+test('how the linked road\'s ask ends says whether the question stands', async (t) => {
+  const { r, at } = await linked(t);
+  for (const [ends, stands] of [[2, false], [3, false], [4, false], [8, false], [9, false], [5, true], [1, true], [7, true]]) {
+    fs.writeFileSync(path.join(at, 'ends'), String(ends));
+    const { code, out } = await r.run('open');
+    assert.equal(code, 3, out);
+    assert.equal(Boolean(r.file().ask), stands, `it ended with ${ends}`);
+    assert.match(out, stands ? /nobody can tell whether the question went out/ : /the question was not sent, so none stands/);
+    await r.run('close');
+  }
+});
+
+test('on the linked road a close after the sitting is heard before the sitting opens anything', async (t) => {
   const { r, lines } = await linked(t);
-  const file = path.join(r.dir, 'move.json');
-  fs.writeFileSync(file, JSON.stringify(MOVE)); // written a minute before the move
+  r.s.door.joined_at = r.now() - 60;
   lines('close the door');
-  r.later(30);
-  assert.equal((await r.run('move', { file })).code, 0);
   r.later(60);
   assert.match((await r.run('open')).out, /NOTHING IS OPEN YET/);
   assert.equal(r.s.door.state, 'closed');

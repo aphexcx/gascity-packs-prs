@@ -14,9 +14,9 @@
 // Every line of a talk has a number n. A person's entry says how far each side
 // is: `in` is their last line that wants an answer, `seen` how far a read has
 // shown, `done` how far it is answered. Whoever has a line behind `seen` waits.
-// `word` is what the gateway last said of a send to them.
 // `names` are those under which the last read showed this person: a name is the end
 // of a number, and a number can pass to somebody else.
+// `word` is what the gateway last said of a send to them.
 // Times are Unix seconds, as at the gateway.
 
 import crypto from 'node:crypto';
@@ -285,10 +285,12 @@ export function openPeople({ dir, now }) {
     settled: (id) => change(id, (p) => Object.assign(p, { seen: p.n, done: p.n, told: null })),
 
     // Their last line waits again, to be looked at: the chat was given back, and
-    // what the gateway had said of it before holds no more.
+    // what the gateway had said of it before holds no more. owing is written down
+    // before the gateway is asked for that, and holds until owed is said.
+    owing: (id) => change(id, (p) => { p.owing = true; }),
     owed: (id) => change(id, (p) => {
       const before = Math.max(p.in - 1, 0);
-      Object.assign(p, { seen: Math.min(p.seen, before), done: Math.min(p.done, before), told: null, word: null });
+      Object.assign(p, { seen: Math.min(p.seen, before), done: Math.min(p.done, before), told: null, word: null, owing: undefined });
     }),
 
     // A wake told of these people, as all() gave them when it went. Whoever was
