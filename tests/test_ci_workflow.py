@@ -30,6 +30,15 @@ def test_python_suite_directories_match_and_modules_have_unique_names() -> None:
     assert not problems, "\n".join(problems)
 
 
+def test_every_step_of_check_runs_in_all_parts_or_in_one_that_exists() -> None:
+    """An `if` that names no part would skip its suite in all of them, and stay green."""
+    workflow = yaml.safe_load((REPO_ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8"))
+    check = workflow["jobs"]["check"]
+    parts = check["strategy"]["matrix"]["part"]
+    named = [step["if"] for step in check["steps"] if "if" in step]
+    assert set(named) == {f"matrix.part == '{part}'" for part in parts}
+
+
 def test_order_scope_regression_runs_with_installed_gc() -> None:
     workflow = yaml.safe_load(
         REPO_ROOT.joinpath(".github", "workflows", "ci.yml").read_text(encoding="utf-8")

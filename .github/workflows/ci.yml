@@ -20,9 +20,17 @@ jobs:
           node-version: "20"
       - run: make test-reachable
 
+  # Four parts side by side. A step without an `if` is set-up and runs in every
+  # part; every other step names the one part it runs in. gc is installed in the
+  # gc part, so a step that needs it belongs there. fail-fast is off so that a
+  # red part does not cancel the other three.
   check:
-    name: Check
+    name: Check (${{ matrix.part }})
     runs-on: ubuntu-latest  # TEMP fallback: Blacksmith runners wedged since 8/21 (jobs queued 8h+); put back blacksmith-32vcpu-ubuntu-2404 once the account-side wedge is fixed
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [python, gc, slack-full-adapter, rest]
     steps:
       - name: Check out repository
         uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
@@ -51,19 +59,23 @@ jobs:
           rg --version
 
       - name: Validate registry
+        if: matrix.part == 'rest'
         # --require-git: without git, no commit or content-hash verification runs at
         # all, so a missing worktree must fail rather than silently downgrade this to
         # a format-only check. (checkout above uses fetch-depth: 0, as it must.)
         run: python3 validate_registry.py --require-git
 
       - name: Run Python pack tests
+        if: matrix.part == 'python'
         run: python3 -m pytest tests contributing-to-gascity/tests gascity/tests discord/tests github/tests oversight-rig/tests slack-full/tests slack-channel/tests pr-pipeline/tests profiler/tests whatsapp/tests gchat/tests imessage/tests scripts/tests follow-through/tests marketplace/tests goals/tests gmail-watch/tests teams/tests -q
 
       - name: Run follow-through Node tests on Linux
+        if: matrix.part == 'rest'
         working-directory: follow-through/test
         run: node --test
 
       - name: Lint and exercise shared role prompt composition
+        if: matrix.part == 'gc'
         run: |
           go install github.com/gastownhall/gascity/cmd/gc@latest
           GC_BIN="$(go env GOPATH)/bin/gc"
@@ -90,6 +102,7 @@ jobs:
       # linted clean for months while putting a deprecation warning into every
       # importing city's `gc doctor`.
       - name: Stand each maintained pack up against gc
+        if: matrix.part == 'gc'
         run: |
           GC_TEST_BIN="$(go env GOPATH)/bin/gc" \
             python3 -m pytest tests/test_maintained_packs_live_gc.py -q
@@ -99,42 +112,51 @@ jobs:
       # tests/gastown_lint_upstream_defects.txt. This pins the finding set
       # instead, so a new one fails and a fixed one has to be un-waived.
       - name: Check gastown lint findings against the pinned set
+        if: matrix.part == 'gc'
         run: |
           GC_TEST_BIN="$(go env GOPATH)/bin/gc" \
             python3 -m pytest tests/test_gastown_lint_findings.py -q
 
       - name: Run Gastown shell tests
+        if: matrix.part == 'rest'
         run: |
           for test_script in gastown/tests/test_*.sh; do
             bash "$test_script"
           done
 
       - name: Run root module embed tests
+        if: matrix.part == 'rest'
         run: go test .
 
       - name: Run Slack full adapter tests
+        if: matrix.part == 'slack-full-adapter'
         working-directory: slack-full/adapter
         run: go test ./...
 
       - name: Run Slack full CLI tests
+        if: matrix.part == 'rest'
         working-directory: slack-full/cli
         run: go test ./...
 
       - name: Run Slack channel adapter tests
+        if: matrix.part == 'rest'
         working-directory: slack-channel/adapter
         run: go test ./...
 
       - name: Run Slack mini adapter tests
+        if: matrix.part == 'rest'
         working-directory: slack-mini/adapter
         run: go test ./...
 
       - name: Run Teams adapter tests
+        if: matrix.part == 'rest'
         working-directory: teams/adapter
         run: |
           go vet ./...
           go test ./...
 
       - name: Run runtime-cloudflare module tests
+        if: matrix.part == 'rest'
         working-directory: runtime-cloudflare/runtime
         run: |
           go vet ./...
@@ -147,8 +169,19 @@ jobs:
       # (and pin @<version>) once RPP lands on gascity main. The install is a
       # tool install, not a Go import, so the pack keeps zero gascity deps.
       - name: Run runtime-cloudflare RPP conformance
+        if: matrix.part == 'gc'
         working-directory: runtime-cloudflare
         continue-on-error: true
         run: |
           go install github.com/gastownhall/gascity/cmd/gc@latest
           GC_BIN="$(go env GOPATH)/bin/gc" ./conformance.sh
+
+  # One row for the four parts, under the name the single job had. `always()`
+  # because a skipped job counts as passed: a red part must turn this row red.
+  check-result:
+    name: Check
+    needs: check
+    if: always()
+    runs-on: ubuntu-latest
+    steps:
+      - run: test "${{ needs.check.result }}" = success
