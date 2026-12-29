@@ -494,31 +494,36 @@ def still_yours_paragraph() -> str:
     return flat(text.split("STILL YOURS:", 1)[1].split("\n\n", 1)[0])
 
 
-STILL_YOURS_STOP = ("When one does not, leave that write undone and stop by the reassignment rule "
-                    "of the bounded wait below.")
+STILL_YOURS = (
+    "a bead can be released and claimed by another session while you work, and you may not be "
+    "told.",
+    "Right after your claim, run the `gc bd show` line above that prints status, assignee and "
+    "`gc.session_id`, and keep what it prints.",
+    "Run it again right before each write that others read, whatever its kind: a report or "
+    "another file others read, a comment or an update anywhere (the workflow root and GitHub "
+    "too), a bead or a workflow you create or start, a push, a pull request, a merge, a "
+    "provenance record, a mail, a hand-back, a close.",
+    "This look only reads.",
+    "The bead is yours while its status is `in_progress` and its assignee and `gc.session_id` "
+    "are the ones you kept; a status you set yourself in a hand-back or a close is no "
+    "mismatch.",
+    "When it is not yours, leave that write undone and stop by the reassignment rule of the "
+    "bounded wait below, which ends your turn with the bead as it stands.",
+    "A look that fails is not a yes: write nothing and look again, and when it keeps failing "
+    "take the bounded wait below.",
+    "The mails of that stop and that wait need no look.",
+    "One look covers commands you run straight after one another, as in a recipe or a "
+    "hand-back of Close.",
+    "In long work look between its steps too, yourself: never start a loop or a background "
+    "job for it.",
+)
 
 
 def test_a_worker_looks_whose_the_bead_is_before_each_write_others_read() -> None:
     """A refused renewal used to tell a worker that its claim had moved. Without it
     the worker looks for itself, and the look renews nothing (gp-885hc)."""
-    rule = still_yours_paragraph()
-    order = [
-        "Right before each write that others read, look at it once more:",
-        "a report or another file outside your lane worktree",
-        "a comment or an update on this bead or another (its workflow root too)",
-        "a push, a pull request, a provenance record, a hand-back with its mail, a close.",
-        "The look only reads",
-        "The bead is yours while its status is `in_progress` and its assignee and `gc.session_id` "
-        "read as they did right after your claim.",
-        STILL_YOURS_STOP,
-        "A look that fails is not a yes: write nothing until one succeeds.",
-        "One look covers commands you run straight after one another",
-        "In long work look between its steps too, yourself: never start a loop or a background "
-        "job for it.",
-    ]
-    for row in order:
-        assert row in rule, row
-    assert [rule.index(row) for row in order] == sorted(rule.index(row) for row in order)
+    # The whole paragraph: a phrase alone would not notice an exemption beside it.
+    assert still_yours_paragraph() == " ".join(STILL_YOURS)
     # The line it points to stands above it and prints all three.
     look = ("`gc bd show ID --json | jq -r '.[0] | [.id, .status, .assignee, "
             '.metadata["gc.session_id"]] | @tsv\'`')
@@ -541,14 +546,14 @@ def test_a_bead_with_no_push_and_no_pull_request_is_held_to_the_look_too() -> No
     role = step["metadata"]["gc.run_target"].removeprefix("gc.")
     prompt = REPO_ROOT / "gascity" / "roles" / "agents" / role / "prompt.template.md"
     assert '{{ template "gc-role-worker" . }}' in prompt.read_text(encoding="utf-8")
-    rule = still_yours_paragraph()
+    writes = STILL_YOURS[2]
     for written, named in (
-        ("$GC_RIG_ROOT/{{report_path}}", "a report"),
-        ('gc bd update "<workflow-root-id>"', "an update on this bead or another (its workflow root too)"),
+        ("$GC_RIG_ROOT/{{report_path}}", "a report or another file others read"),
+        ('gc bd update "<workflow-root-id>"', "an update anywhere (the workflow root and GitHub too)"),
         ("Before closing", "a close."),
     ):
         assert written in contract, written
-        assert named in rule and rule.index(named) < rule.index(STILL_YOURS_STOP), named
+        assert named in writes, named
 
 
 def test_bead_comments_are_part_of_its_spec_and_the_comment_verb_is_named() -> None:
