@@ -25,6 +25,7 @@ from urllib.parse import urlsplit
 REPO = Path(__file__).resolve().parents[2]
 PROGRAM = REPO / "teams" / "ops" / "teams-code.py"
 HOST = "teams.dynasty.computer"
+GATEWAY = "https://" + HOST
 TOKEN = "made0up0admin0token0" + "Zq7" * 8 + "="
 BOX, BOX_ID, OURS, OURS_ID = "corner-bakery", "made0up001", "our-try-1", "made0up002"
 LETTERS = "0123456789ABCDEFGHJKMNPQRSTVWXYZ"
@@ -156,7 +157,7 @@ class World:
                       {"name": BOX + "-2", "instance": "made0up003", "customer": True}]
         self.ours = [{"name": OURS, "id": OURS_ID, "ours_by": "made up"}]
         self.lists()
-        self.box_says(enabled=True, enrolled=False)
+        self.box_says(enabled=True, enrolled=False, gateway=GATEWAY)
 
     @staticmethod
     def write(path, text, mode=0o600):

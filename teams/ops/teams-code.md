@@ -51,12 +51,13 @@ lines once its image has Teams. This program looks whether it is so, and never w
 them.
 
 The box must speak to our gateway. Its own start writes our address, and this program
-cannot see which one stands there: who changed that line by hand asks the boxes desk
-first.
+asks the running service which one it uses, before any key is opened. Who changed that
+line by hand asks the boxes desk first.
 
 **Enrolled is not yet that messages arrive.** The box also needs a route for Teams, or gc
 drops each message. A box from revision 28 on sets it by itself. This shows it on the box
-and changes nothing; it must print `provider = "teams"` and an agent:
+and changes nothing; it must print `provider = "teams"` and an agent. Run it in the
+city's folder, as the box's own user: from elsewhere it may print nothing.
 
 ```sh
 gc config show | grep -A 3 'extmsg.default_route'
@@ -79,8 +80,9 @@ gateway shows as enrolled, get no second code.
 | `DONE` | the box is enrolled: it spent its code and keeps its key, and the gateway shows it | one line to the assistant in Teams. No answer: look at the route, above |
 | "No code was made, and the box got no key" | everything is as it was | what the line before it says, then the same command |
 | "is not ready for a code" | the same | the line names what is missing on the box. Once it is there, the same command |
-| "holds a key to a Teams gateway already" | the same | `list`. When the gateway shows the box as enrolled, there is nothing to do. When it does not, wait five minutes and run the command again, for the box's word can be so old. The same again: the box's key is a dead one. Give it a second key: `teams/gateway/README.md`, "A second key", from step 2 |
-| "is enrolled already" | the same. The gateway has a live key out, and the box says that it holds none | wait five minutes and run the same command again, for the box's word can be so old. Only when it says the same: give it a second key, `teams/gateway/README.md`, "A second key". That begins with the end of this one enrolment, by the id in the line |
+| "speaks to another gateway" | the same. The box would have sent our code to that other address | ask the boxes desk who changed the address on the box, and why |
+| "holds a key to a Teams gateway already" | the same | `list`. When the gateway shows the box as enrolled, there is nothing to do. When it does not, wait two minutes and run the command again, for the box's word can be so old. The same again: the box's key is a dead one. Give it a second key: `teams/gateway/README.md`, "A second key", from step 2 |
+| "is enrolled already" | the same. The gateway has a live key out, and the box says that it holds none | wait two minutes and run the same command again, for the box may still be at an enrolment. Only when it says the same: give it a second key, `teams/gateway/README.md`, "A second key". That begins with the end of this one enrolment, by the id in the line |
 | "no box has exactly this name", "more than one box", "do not agree whose box", "the call says" | the same; no key was opened | the name, the word, or the list that is wrong |
 | "nothing was sent to the box" | the box runner refused, and its reason stands behind the words | what the reason says; for an owner who is asked first, `--owner-yes` |
 | "another teams-code is running" | the same | wait for its end |
@@ -99,7 +101,8 @@ was ended)". It does not stop a new one.
 
 **A box gets a second key in this order:** end its old enrolment by the id, delete the old
 key file on the box if there is one, wait two minutes, then `enrol`. The other way round
-this program refuses. `teams/gateway/README.md`, "A second key", has the commands.
+this program refuses. `teams/gateway/README.md`, "A second key", has the commands. With an
+older adapter the wait is five minutes, and you ask the boxes desk first: that section says which.
 
 ## Where the code is, and for how long
 

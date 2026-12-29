@@ -301,10 +301,13 @@ The admin key is opened by `teams-code.py` alone.
   minute, makes one for the new addresses, and reads in the chats what was written in between. Move
   no held rows: the box does not need them, and the cron deletes them.
 
-  An adapter from before this page needs five minutes in step 2, and it keeps the old subscription:
-  ask the boxes desk first. A box that was rebuilt without its `inbound.json` does not know its old
-  subscription. As long as that one stands, up to 23 hours, Microsoft refuses a new one, and
-  `gc teams status` on the box shows `HTTP 409`. So keep that file.
+  An older adapter, from before "A box that enrolls with the ingress a second time hears again" in
+  `../CHANGELOG.md`, needs five minutes in step 2, and it keeps the old subscription: ask the boxes
+  desk first.
+
+  A box that was rebuilt without its `inbound.json` does not know its old subscription. As long as
+  that one stands, up to 23 hours, Microsoft refuses a new one, and `gc teams status` on the box
+  shows `HTTP 409`. So keep that file.
 - **A leaked address.** Rule A already keeps a stranger's POSTs out. To retire an address anyway,
   give the box a second key as above.
 

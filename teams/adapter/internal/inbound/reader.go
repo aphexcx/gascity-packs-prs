@@ -23,6 +23,7 @@ import (
 
 type Status struct {
 	Enabled     bool      `json:"enabled"`
+	Gateway     string    `json:"gateway"` // the origin of the ingress this service speaks to; "" is no address
 	Enrolled    bool      `json:"enrolled"`
 	Expires     time.Time `json:"expires,omitzero"`
 	Confirmed   time.Time `json:"last_confirmed,omitzero"`    // the last good POST or PATCH
@@ -78,7 +79,7 @@ func New(cfg config.Config, source *token.Source, log *slog.Logger) *Reader {
 	return &Reader{cfg: cfg, source: source, log: log, now: time.Now, up: func() time.Duration { return time.Since(start) },
 		answered: -1, isRoot: ownedByRoot, sync: (*os.File).Sync,
 		path: filepath.Join(filepath.Dir(cfg.StateFile), "inbound.json"), keys: keySet{endpoint: signingKeys},
-		status: Status{Enabled: cfg.GatewayURL != "" && cfg.Credential != ""}}
+		status: Status{Enabled: cfg.GatewayURL != "" && cfg.Credential != "", Gateway: origin(cfg.GatewayURL)}}
 }
 
 // Status is worked out when it is asked for, so that a reader at a standstill

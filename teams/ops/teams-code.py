@@ -224,7 +224,7 @@ def the_box(settings, args):
 # gc has a say in --json: it answers itself when no pack has the command, and could refuse one that declares no JSON.
 LOOK = """
 GC_JSON_CONTRACT_STRICT=0 timeout 60 gc teams status --json </dev/null 2>/dev/null | jq -c '
-  if (.state // "") != "" then (.inbound | if . then [.enabled, .enrolled] else [] end)
+  if (.state // "") != "" then (.inbound | if . then [.enabled, .enrolled, .gateway] else [] end)
   elif (.error.code? // "") == "json_command_not_found" then "no pack" else "unclear" end'
 """
 MASK = """
@@ -254,7 +254,7 @@ echo spent
 
 
 def on_the_box(settings, box, script, *words):
-    """What a script says on the box. The text goes to the runner over standard input, and no word of the box is ever shown."""
+    """What a script says on the box. The text goes to the runner over standard input. Of the box's words only its gateway's origin is ever shown."""
     try:
         preamble = "".join(line for line in Path(settings["box_preamble"]).read_text().splitlines(True) if not line.startswith("#"))
     except (OSError, UnicodeError):
@@ -292,13 +292,20 @@ def ready(settings, box):
     if said == "[]":
         raise Stop(not_yet + "its teams pack is older than this command and takes in no messages")
     try:
-        enabled, enrolled = json.loads(said)
+        enabled, enrolled, gateway = json.loads(said)
     except (ValueError, TypeError):
         raise Stop("no clear answer came from the box") from None
+    if gateway is None:
+        raise Stop(not_yet + "its teams pack is older than this command and does not say which gateway it speaks to")
     if enabled is False:
         raise Stop(not_yet + "TEAMS_GATEWAY_URL and TEAMS_GATEWAY_CREDENTIAL do not both stand in its teams pack's env. A box's own start writes them once its image has Teams, and this command never does")
-    if enabled is not True or not isinstance(enrolled, bool):
+    if gateway == "":
+        raise Stop(not_yet + "TEAMS_GATEWAY_URL in its teams pack's env is no web address")
+    origin = gateway.lower().rstrip("/") if isinstance(gateway, str) else ""
+    if enabled is not True or not isinstance(enrolled, bool) or not re.fullmatch(r"https?://[a-z0-9.:\[\]-]{1,253}", origin):
         raise Stop("no clear answer came from the box")
+    if origin != GATEWAY:   # the box would send our code there
+        raise Stop(f"{box.name} speaks to another gateway: {origin}, not to {GATEWAY}")
     if enrolled:
         raise Stop(f"{box.name} holds a key to a Teams gateway already", then=f"{ME} list")
 
@@ -325,7 +332,7 @@ def clock(seconds):
 def plan(box):
     say(f"""THE PLAN for {box.name}. Nothing is done yet.
 {box.name} is {WHOSE[box.whose]}, by the city's lists.
-1. One look on the box, `gc teams status`. When it is not ready for a code, or holds a key already, that is the end, and no key of ours was opened.
+1. One look on the box, `gc teams status`. When it is not ready for a code, speaks to another gateway or holds a key already, that is the end, and no key of ours was opened.
 2. The gateway's key is opened and goes to {GATEWAY} alone. When the gateway shows a live key for this name, that is the end.
 3. The gateway makes a code for one use. The box gets it at once and spends it with its own `gc teams enroll`.
 4. The gateway's list says whether the box is enrolled. That is not yet that messages arrive: the box also needs a route for Teams (teams-code.md).
@@ -339,7 +346,7 @@ def live(settings, box):
     gateway = Gateway()
     if there := gateway.live(box.name):
         rows = " and ".join(f"{on_one_line(row.get('id'))}, named {on_one_line(row['name'])}, since {clock(row.get('created_at'))}" for row in there)
-        raise Stop(f"{box.name} is enrolled already: on the gateway's list {rows}. The box says that it holds no key, and that word can be five minutes old: wait so long "
+        raise Stop(f"{box.name} is enrolled already: on the gateway's list {rows}. The box says that it holds no key. It may still be at an enrolment: wait two minutes "
                    "and run this again. The same words again: that enrolment has to be ended first, by its id (teams/gateway/README.md, \"Revoke a city's credential\")")
     folder, mask = a_mask(settings, box)
     code = fault = None

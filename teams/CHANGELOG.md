@@ -10,6 +10,10 @@
   a minute that a key file went. Before, that took up to five. A box that got
   its second key under an older version is mended at the first renewal of this
   one, within half an hour.
+- `gc teams status --json` names the gateway that the running service speaks
+  to: `inbound.gateway`, its scheme and host alone. `ops/teams-code.py` gives
+  a box no code when that is another gateway, or when the adapter is older
+  and does not say it.
 - New, for the operator's Mac: `ops/teams-code.py` connects one named box to
   the Teams gateway. It looks whether the box is ready, gets the one-use code
   and hands it to the box in the same run, and says "done" only when the box
