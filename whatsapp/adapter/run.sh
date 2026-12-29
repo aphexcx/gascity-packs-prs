@@ -43,14 +43,12 @@ if [[ "${1:-}" == "--deps-only" ]]; then
 fi
 
 entry=src/index.js
-enroll="gc whatsapp enroll"
-gateway="https://whatsapp.dynasty.computer"
 if [[ "${GC_SERVICE_NAME:-}" == whatsapp-clients ]]; then
   entry=src/clients.js
-  enroll="gc whatsapp enroll --line clients --gateway <this line's gateway>"
-  gateway="<this line's gateway>"
-  # What the supervisor's environment holds under these names is the Dynasty number's.
-  unset ${!WHATSAPP_@} ${!NEVER_SILENT@}
+  # What the supervisor's environment holds under these names is the Dynasty
+  # number's: its folders, its gateway, its switches, and the keys of the
+  # services outside that read its messages.
+  unset ${!WHATSAPP_@} ${!NEVER_SILENT@} ${!ACK_@} ${!JEV_@} ELEVENLABS_API_KEY GC_WHATSAPP_ADAPTER_ENV
 fi
 
 adapter_dir="$(cd "$(dirname "$0")" && pwd)"
@@ -74,16 +72,25 @@ if [[ "$deps_only" == true ]]; then
   exit 0
 fi
 
+if [[ ! -f "$env_file" && "$entry" == src/clients.js ]]; then
+  cat <<EOF >&2
+gc-whatsapp-adapter: env file not found at $env_file
+run: gc whatsapp enroll --line clients --gateway <this line's gateway> --code <enrollment code> --name <city name>
+(it writes the whole file, mode 0600).
+EOF
+  exit 1
+fi
+
 if [[ ! -f "$env_file" ]]; then
   cat <<EOF >&2
 gc-whatsapp-adapter: env file not found at $env_file
 Create it with at minimum:
 
-  WHATSAPP_GATEWAY_URL=$gateway
+  WHATSAPP_GATEWAY_URL=https://whatsapp.dynasty.computer
   GC_CITY_NAME=...
   GC_API_BASE_URL=http://127.0.0.1:8372
 
-then run: $enroll --code <enrollment code> --name <city name>
+then run: gc whatsapp enroll --code <enrollment code> --name <city name>
 (it writes WHATSAPP_GATEWAY_CREDENTIAL into this file, mode 0600).
 EOF
   exit 1

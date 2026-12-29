@@ -44,10 +44,19 @@ export async function clientsLine(t) {
     restart: () => { r.line = open(); },
     says(who, body = WORDS, message = {}) {
       k += 1;
-      return gw.addDelivery({
+      const before = gw.lastInbound.get(who.id);
+      const id = gw.addDelivery({
         conversation_id: who.id, user_id: who.id, wa_id: who.number, profile_name: 'Zebra Name',
         message: { id: `wamid.in.${k}`, from_user_id: who.id, timestamp: String(Math.floor(clock.now() / 1000)), type: 'text', ...(body === null ? {} : { text: { body } }), ...message },
       });
+      // What is no line of theirs moves no clock and makes nobody known at the
+      // gateway; a message that was not passed on is one from a stranger alone.
+      const line = !['reaction', 'edit', 'revoke', 'unsupported'].includes(message.type) || (before === undefined && message.errors?.[0].code === 131060);
+      if (!line && before) gw.lastInbound.set(who.id, before);
+      else if (!line) { gw.lastInbound.delete(who.id); gw.bound.delete(who.id); }
+      // Never ahead of the gateway's own clock.
+      else gw.lastInbound.set(who.id, Math.max(before ?? 0, Math.min(gw.lastInbound.get(who.id), clock.now())));
+      return id;
     },
     // A pass at every step, as long as is said.
     async runs(ms, step = MINUTE / 2) {

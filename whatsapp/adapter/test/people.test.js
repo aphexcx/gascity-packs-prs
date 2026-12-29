@@ -98,6 +98,7 @@ test('a full disk confirms nothing that is not whole on it, and leaves the list 
   const disk = fullDisk(t);
   await r.line.pass().catch(() => {});
   assert.ok(r.gw.held(id));
+  assert.equal((await r.ask('GET /status')).json.stuck, 1);
   assert.equal(r.file('people.json'), list);
   disk.restore();
   r.says(ANA, 'three');
@@ -117,6 +118,17 @@ test('a look that begins while an older one still confirms takes what has come s
   r.gw.hung.pop().writeHead(200, { 'Content-Type': 'application/json' }).end('{"ok": true}');
   await Promise.all([older, newer]);
   assert.equal(r.line.people.all().length, 2);
+});
+
+test('a list that cannot be written, with a talk that can, is counted too', async (t) => {
+  const r = await clientsLine(t);
+  r.says(ANA);
+  fs.mkdirSync(path.join(r.dir, 'people.json.new')); // in the way of the list alone
+  await assert.rejects(r.line.pass());
+  assert.equal((await r.ask('GET /status')).json.stuck, 1);
+  fs.rmdirSync(path.join(r.dir, 'people.json.new'));
+  await r.line.pass();
+  assert.deepEqual([(await r.ask('GET /status')).json.stuck, (await r.talk('p-1234')).unread], [0, 1]);
 });
 
 test('more than a page and more than one confirmation takes are taken in one pass', async (t) => {
@@ -210,6 +222,49 @@ test('a first message that WhatsApp did not pass on is a line without words, and
   assert.deepEqual([(await r.talk('p-1234')).state, r.gc.posts.length], ['quiet', 1]);
   r.says(ANA, 'I am asking for a price');
   assert.equal((await r.talk('p-1234')).state, 'waits');
+});
+
+const NOTICE = { type: 'unsupported', errors: [{ code: 131060, title: 'This message is unavailable' }] };
+
+test('the full message that follows such a notice is kept, also under the same id, at once or after the notice was read', async (t) => {
+  for (const between of [async () => {}, async (r) => { await r.read('p-1234'); }]) {
+    const r = await clientsLine(t);
+    r.says(ANA, null, { ...NOTICE, id: 'wamid.same' });
+    await between(r);
+    r.says(ANA, 'What does it cost?', { id: 'wamid.same' });
+    r.says(ANA, 'What does it cost?', { id: 'wamid.same' }); // Meta's own second copy
+    const { state, lines } = await r.talk('p-1234');
+    assert.equal(state, 'waits');
+    assert.deepEqual(lines.map((l) => [l.n, l.type, l.id, l.text]), [[1, 'unsupported', 'wamid.same', undefined], [2, 'text', 'wamid.same', 'What does it cost?']]);
+  }
+});
+
+test('whether a notice is somebody\'s first line goes by the gateway\'s clock; one about nobody known is said and not kept', async (t) => {
+  const r = await clientsLine(t);
+  r.says(ANA, null, { ...NOTICE, timestamp: String(r.clock.now() / 1000 + 1) }); // Meta's clock is a second ahead
+  r.clock.advance(15000);
+  assert.equal((await r.people()).waiting, 1);
+  r.says(BEN, null, NOTICE);
+  r.clock.advance(25 * 60 * MINUTE); // the box was off, and nobody is answered after a day
+  await r.runs(MINUTE);
+  assert.equal(r.line.people.all().length, 1);
+  assert.match(r.logs.join('\n'), /1 notice of a message that WhatsApp did not pass on/);
+});
+
+test('while the gateway does not say who may be answered, a notice and what came with it wait there and are counted', async (t) => {
+  const r = await clientsLine(t);
+  const real = globalThis.fetch;
+  let down = true;
+  t.mock.method(globalThis, 'fetch', (url, init) => (down && String(url).endsWith('/v1/window')
+    ? Promise.reject(Object.assign(new TypeError('fetch failed'), { cause: { code: 'ECONNRESET' } })) : real(url, init)));
+  r.restart();
+  const held = [r.says(ANA, null, NOTICE), r.says(BEN)];
+  await assert.rejects(r.line.pass());
+  assert.ok(held.every((id) => r.gw.held(id)));
+  assert.equal((await r.ask('GET /status')).json.stuck, 2);
+  down = false;
+  assert.equal((await r.people()).waiting, 2);
+  assert.equal((await r.ask('GET /status')).json.stuck, 0);
 });
 
 // --- who is who ------------------------------------------------------------------
@@ -356,6 +411,15 @@ test('what still lay at the gateway is forgotten too; when it does not answer, t
   assert.deepEqual(r.talks(), []);
 });
 
+test('a forget does not say that all is gone while a line of theirs could not be taken in', async (t) => {
+  const r = await clientsLine(t);
+  r.says(ANA);
+  await r.line.pass();
+  fs.writeFileSync(path.join(r.dir, 'talk', r.talks()[0]), 'no line of ours\n');
+  r.says(ANA, 'one more');
+  assert.deepEqual((await r.ask('POST /forget', { chat: 'p-1234' })).json, { forgotten: 1, whole: false });
+});
+
 test('a forget that could not write the list says so, and can be said again', async (t) => {
   const r = await clientsLine(t);
   r.says(ANA);
@@ -377,9 +441,11 @@ test('on the owner\'s word a person\'s talk is gone at once, or everybody\'s; wh
   const disk = () => r.file('people.json') + r.talks().map((f) => r.file(`talk/${f}`)).join('');
   assert.ok(!disk().includes('secret') && !disk().includes(ANA.id) && !disk().includes(ANA.number));
   // What Meta still reports about it brings nobody back.
+  r.clock.advance(1000);
   r.gw.addDelivery({ kind: 'status', conversation_id: ANA.id, wa_id: ANA.number, message: { id: 'wamid.out.1', status: 'failed' } });
   r.says(ANA, null, { type: 'reaction', reaction: { message_id: 'wamid.out.1', emoji: '👍' } });
-  await r.line.pass();
+  r.says(ANA, null, { type: 'unsupported', errors: [{ code: 131060, title: 'This message is unavailable' }] });
+  await r.runs(2 * MINUTE);
   assert.equal(r.line.people.all().length, 1);
   assert.equal((await r.ask('POST /talk', { chat: 'p-1234' })).status, 404);
   r.says(ANA, 'a new one');

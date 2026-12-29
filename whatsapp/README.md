@@ -560,16 +560,17 @@ not open a number to it before they are.
 | service, and the address of its commands | `whatsapp` | `whatsapp-clients` |
 | account in gc | `dynasty` | `clients` |
 | settings | `.gc/services/whatsapp/secrets/env` | `.gc/services/whatsapp-clients/secrets/env` |
-| state | `.gc/whatsapp`, `.gc/whatsapp-media` | `.gc/services/whatsapp-clients/data` |
+| state | `.gc/whatsapp`, `.gc/whatsapp-media` | `.gc/services/whatsapp-clients/data` (nothing is kept there yet) |
 | process | `adapter/src/index.js` | `adapter/src/clients.js` |
 
 - **The service's name makes it a clients' line**, and gc sets that name. No
   setting changes it. The window-keeper, never-silent, arrival reactions, voice
   notes and the mail about given-up messages are not in its process at all.
-- **Neither line reads the other's files.** `run.sh` drops every `WHATSAPP_*`
-  and `NEVER_SILENT*` value of the supervisor's environment before it reads the
-  clients' line's own file; `GC_WHATSAPP_ADAPTER_ENV`, `WHATSAPP_STATE_DIR` and
-  `WHATSAPP_MEDIA_DIR` have no meaning there.
+- **Neither line reads the other's files.** Before `run.sh` reads the clients'
+  line's own file it drops what the supervisor's environment holds for the
+  Dynasty number: every `WHATSAPP_*`, `NEVER_SILENT*`, `ACK_*` and `JEV_*` value,
+  `ELEVENLABS_API_KEY` and `GC_WHATSAPP_ADAPTER_ENV`. `WHATSAPP_STATE_DIR` and
+  `WHATSAPP_MEDIA_DIR` have no meaning on this line.
 - **It has a gateway of its own.** There is no default, and the Dynasty number's
   address is refused at the enrollment and at the start.
 - **`--line clients`, as a command's first words, names it:** `gc whatsapp
@@ -602,7 +603,8 @@ What it does with a message (`adapter/src/people.js`, `wake.js`):
 - A person **waits** while a line of theirs has not been shown by a read and the
   gateway would let an answer go. So does somebody whose first message WhatsApp
   did not pass on (Meta's error 131060): it is kept as a line without words, and stands
-  on the business's phone. Whose chat is the office's, who said stop, and
+  on the business's phone. A notice of that kind about nobody who is known here or can
+  be answered is confirmed, said in the log and not kept. Whose chat is the office's, who said stop, and
   anybody at a closed door does not wait.
 - **The wake** is one for all who wait: how many and how long, a minute after somebody
   began to wait, never two within five minutes, and only when more people wait. Those
