@@ -293,23 +293,34 @@ The admin key is opened by `teams-code.py` alone.
   ```
 
 - **A second key**, for a rebuilt box and for a leaked address alike, in this order:
-  1. End the old enrolment by its id, as above.
-  2. On the box, delete the file that `TEAMS_GATEWAY_CREDENTIAL` names, if there is one. Wait two minutes.
-  3. Run `teams-code.py enrol`, as above.
+  1. On the box, look at `gc teams status`. Go on when it says `enrolled` without `retrying`,
+     `held 0`, `0 waiting at gc` and `0 chats behind a draft`. Until then wait, or tell the owner
+     what will be missing: a message that still waits and was edited or deleted meanwhile comes in
+     its newest form alone. Leave `unconfirmed` out: it counts messages that are done with, and it
+     never goes down.
+  2. End the old enrolment by its id, as above.
+  3. On the box, delete the file that `TEAMS_GATEWAY_CREDENTIAL` names, if there is one. Wait two minutes.
+  4. Run `teams-code.py enrol`, as above.
 
-  The box then has a new city with new addresses. Its adapter ends the old subscription within a
-  minute, makes one for the new addresses, and reads in the chats what was written in between. Move
-  no held rows: the box does not need them, and the cron deletes them.
+  Two cases begin at step 2. For a leaked address the key ends at once, and an edit in between may
+  be lost. A box that says `not enrolled` shows no counts, so the same holds there.
+
+  The box then has a new city with new addresses. Its adapter ends the old subscription, makes one
+  for the new addresses, and reads in the chats what was written in between, each message in its
+  newest form. When the reader rests, that begins within a minute. A long read of the chats ends
+  first. A box that was just updated from an older adapter moves at its next renewal, at most half
+  an hour later. Move no held rows: an older form of a message would come after the newer one. The
+  cron deletes them.
 
   An older adapter, from before "A box that enrolls with the ingress a second time hears again" in
-  `../CHANGELOG.md`, needs five minutes in step 2, and it keeps the old subscription: ask the boxes
+  `../CHANGELOG.md`, needs five minutes in step 3, and it keeps the old subscription: ask the boxes
   desk first.
 
   A box that was rebuilt without its `inbound.json` does not know its old subscription. As long as
   that one stands, up to 23 hours, Microsoft refuses a new one, and `gc teams status` on the box
   shows `HTTP 409`. So keep that file.
 - **A leaked address.** Rule A already keeps a stranger's POSTs out. To retire an address anyway,
-  give the box a second key as above.
+  give the box a second key as above, from step 2.
 
 ## Data, retention, logs
 

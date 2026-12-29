@@ -234,13 +234,15 @@ enroll once. The running service finds the new credential within two
 seconds, so enrolling needs no second restart. `gc teams status` then says
 `enrolled`, and shows the subscription's expiry once Microsoft has accepted
 it. A box that enrolls again gets another key and other addresses at the
-ingress. The reader sees within half a minute that the key file went or
-changed. With the new key it ends the subscription of the old one, makes one
-for the new addresses and reads in each chat what was written in between. With either key missing, inbound stays off and token handling
-continues. gc supplies `GC_CITY_NAME` and `GC_API_BASE_URL` for delivery.
-The key holder must report the app's client id and the account's tenant
-through `/v1/info`. The separate ingress holds sealed notices until ack.
-No inbound port is needed on the box.
+ingress. When the reader rests, it sees within half a minute that the key
+file went or changed. A long read of the chats ends first. With the new key
+it ends the subscription of the old one, makes one for the new addresses and
+reads in each chat what was written in between, each message in its newest
+form. `gateway/README.md`, "A second key", has the order. With either key
+missing, inbound stays off and token handling continues. gc supplies
+`GC_CITY_NAME` and `GC_API_BASE_URL` for delivery. The key holder must report
+the app's client id and the account's tenant through `/v1/info`. The separate
+ingress holds sealed notices until ack. No inbound port is needed on the box.
 
 Configure a Teams route in gc before enabling inbound. The pack supplies
 no default route. For an offline box, put a prebuilt `gc-teams-adapter`
@@ -254,9 +256,9 @@ file across restarts and moves. The reader registers the clientState hash
 before subscribing to creates, edits and deletes in the signed-in user's
 chats. It requests 23 hours. The file also notes, as a digest, the ingress key
 that the subscription was made with. A file from an older version has no such
-note. The next renewal then compares the address that Microsoft names with the
-one of the ingress, and moves the subscription when they differ. A
-replacement keeps the old hash registered for four hours.
+note. The next renewal, at most half an hour later, then compares the address
+that Microsoft names with the one of the ingress, and moves the subscription
+when they differ. A replacement keeps the old hash registered for four hours.
 
 Microsoft asks from time to time that a subscription be confirmed. If nobody
 does it, "eventually change notification delivery pauses", and what people

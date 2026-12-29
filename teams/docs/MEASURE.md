@@ -286,9 +286,10 @@ reader. Paths below are relative to the repository root.
   an HTTP error code 409 Conflict”
   ([create](https://learn.microsoft.com/graph/api/subscription-post-subscriptions),
   read 2026-12-29). So the reader ends the old one right before it makes the
-  new one. That loses nothing: the old one sends to a city that the box can no
-  longer read, and the chats are read from their cursors afterwards. Not tried
-  against Microsoft itself.
+  new one. That order loses nothing: the old one sends to a city that the box
+  can no longer read. The chats are read from their cursors afterwards, and
+  Microsoft lists each message there once, in its newest form. Not tried against
+  Microsoft itself.
 * The [lifetime table](https://learn.microsoft.com/graph/change-notifications-overview)
   gives chatMessage three days but caps subscriptions with resource data
   at 1,440 minutes. Request 23 hours. The [user chat example](https://learn.microsoft.com/graph/teams-changenotifications-chatmessage)

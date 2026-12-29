@@ -5,11 +5,11 @@
 - A box that enrolls with the ingress a second time hears again. Microsoft
   went on sending to the addresses of the old key, which nobody can read any
   more. The reader now ends that subscription, makes one for the new addresses
-  and reads what was written in between, each message once. It also opens its
-  wake connection anew with the new key, and `gc teams status` says within half
-  a minute that a key file went. Before, that took up to five. A box that got
-  its second key under an older version is mended at the first renewal of this
-  one, within half an hour.
+  and reads what was written in between, each message once and in its newest
+  form. It also opens its wake connection anew with the new key. When the
+  reader rests, `gc teams status` says within half a minute that a key file
+  went. Before, that took up to five. A box that got its second key under an
+  older version is mended at the first renewal of this one, within half an hour.
 - `gc teams status --json` names the gateway that the running service speaks
   to: `inbound.gateway`, its scheme and host alone. `ops/teams-code.py` gives
   a box no code when that is another gateway, or when the adapter is older
