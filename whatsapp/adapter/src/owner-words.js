@@ -37,7 +37,7 @@ export const alone = (text, polite) => sentenceOf(text, polite).toLowerCase();
 const CLOSE = /\b(?:close the door|close that door|close this door|shut the door|feche a porta|fecha a porta|fechar a porta|cierra la puerta|cierre la puerta|cerrar la puerta)\b/;
 // Only as a whole line: inside a sentence they speak of other work. "Para tudo"
 // is none, for it means "for everything" too.
-const HALT = new Set(['pare tudo', 'pare com tudo', 'stop everything']);
+const HALT = new Set(['pare tudo', 'pare tudo aqui', 'pare com tudo', 'stop everything', 'stop everything here', 'para todo aqui']);
 const POLITE = /^(?:(?:please|pls|por favor) )+|(?: (?:please|pls|por favor))+$/g;
 
 export const closes = (text) => CLOSE.test(plain(text))

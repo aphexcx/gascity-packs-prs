@@ -13,13 +13,13 @@ const said = (line) => figureSaid(alone(line));
 
 test('what closes the door: the words anywhere in a line, or "stop everything" alone in one', () => {
   for (const text of ['Close the door', 'please close the door now!', 'FECHE A PORTA', 'cierra la puerta por favor', 'close the door\nI\'ll answer them myself',
-    'Enough for today\nclose the door', 'please close\nthe door', 'stop everything', 'Pare tudo!', 'pare com tudo, por favor', 'thanks\nplease stop everything', 'clo​se the door']) {
+    'Enough for today\nclose the door', 'please close\nthe door', 'stop everything', 'Pare tudo!', 'pare com tudo, por favor', 'thanks\nplease stop everything', 'Pare tudo aqui', 'stop everything here', 'Para todo aquí, por favor', 'clo​se the door']) {
     assert.equal(closes(text), true, text);
   }
 });
 
 test('what does not close it', () => {
-  for (const text of ['is the door still open?', 'para tudo', 'stop everything?', 'stop everything you do on the report', 'open the door', 'the door', '']) {
+  for (const text of ['is the door still open?', 'para tudo', 'para todo', 'stop everything?', 'stop everything here?', 'stop everything you do on the report', 'open the door', 'the door', '']) {
     assert.equal(closes(text), false, text);
   }
 });
