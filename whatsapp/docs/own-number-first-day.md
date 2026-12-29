@@ -5,8 +5,9 @@
 ## Português
 
 O seu assistente vai responder aos clientes no número de WhatsApp que a
-empresa já usa. Você e a equipe continuam no aplicativo, como hoje. Conectar
-leva menos de uma hora, de uma vez só.
+empresa já usa. Você e a equipe continuam no aplicativo, como hoje. Conectar,
+de uma vez só, costuma levar menos de uma hora, se a Meta, a empresa dona do WhatsApp,
+aceitar o número e o cartão. Se ela disser não, pare e escreva para a gente.
 
 **Tenha à mão:** o celular com o WhatsApp Business atualizado, um computador, o
 Facebook que administra a empresa, o CNPJ e um cartão Visa ou Mastercard.
@@ -27,25 +28,31 @@ Facebook que administra a empresa, o CNPJ e um cartão Visa ou Mastercard.
 
 1. No computador, abra o nosso link, entre com o Facebook e aceite o acesso.
 2. Digite o número da empresa e confirme o perfil que aparece.
-3. Escolha a conta da empresa na Meta (dona do WhatsApp) ou crie uma.
-4. No WhatsApp Business do celular, escaneie o código quadrado do computador.
+3. Escolha a conta da sua empresa na Meta ou crie uma.
+4. No WhatsApp Business do celular, escaneie o código quadrado ou digite o código da tela.
 5. Quando o celular perguntar, escolha não compartilhar as conversas antigas.
 6. Escolha o fuso horário, aceite os termos e clique em Concluir (Finish) no fim.
 7. Conecte de novo os computadores da equipe, até quatro: todos caem no passo 6.
 8. Cadastre o cartão em business.facebook.com/wa/manage/home (WhatsApp Manager).
-9. Um dia útil depois, diga ao assistente para começar. Antes, só a equipe responde.
+9. Um dia útil depois, diga ao assistente para começar. Só com o seu sim ele responde.
+
+Se no passo 4 vier um código para copiar, toque em Conectar (Connect) na mensagem do
+Facebook e digite o código lá.
 
 Entre os passos 8 e 9, a equipe escreve uma linha em cada conversa que já estava em
-andamento, ou você manda ao assistente **fico com** e o número inteiro do cliente
-(55, DDD e número). Nessas conversas ele não entra.
+andamento, ou você manda ao assistente **fico com** e o número inteiro do cliente,
+com + e o código do país (no Brasil, +55 e o DDD). Nessas conversas ele não entra.
 
-Digite senha, código e cartão só nas telas do Facebook e do WhatsApp. Não mande nem
-para a gente.
+Se o assistente já respondia neste número como aparelho conectado, com o seu sim, ele
+pode começar na hora, se você quiser. Combine antes com a gente.
+
+Senha, cartão e código do Facebook ou do WhatsApp: só nas telas deles. Não mande para
+ninguém, nem para a gente.
 
 **O que muda**
 
 - Quando alguém da equipe escreve numa conversa, o assistente sai dela até você
-  devolver.
+  devolver. Se você quiser, ele volta sozinho depois de alguns dias sem mensagens.
 - Ele só responde a quem escrever depois do seu sim, nunca escreve primeiro e
   não finge ser uma pessoa.
 - Por enquanto ele só lê texto. Áudio, foto, arquivo e o que ele não souber
@@ -73,10 +80,11 @@ assistente para em 500 mensagens por dia. Você pode mudar esse número.
 
 Na sua conversa com o assistente, escreva **feche a porta**. Em segundos ele
 para de responder aos clientes, e a equipe continua. Para voltar, peça a ele e
-responda com o código que ele mandar.
+responda ali com o código que ele mandar, que não é do Facebook nem do WhatsApp.
 
 Para parar numa conversa só, escreva ao assistente **fico com 1234**, os quatro
-últimos números do telefone do cliente. Para devolver, mande só **devolvo 1234**.
+últimos números do telefone do cliente. Se ele ainda não escreveu desde a conexão, use
+o número inteiro, com + e o código do país. Para devolver, mande só **devolvo 1234**.
 
 Para sair de vez, abra no WhatsApp Business as configurações da conta e
 desconecte o assistente (em inglês: Settings, Account, Business Platform,
@@ -85,8 +93,9 @@ Disconnect Account).
 ## English
 
 Your assistant will answer clients on the WhatsApp number your business
-already uses. You and your team stay in the app, as today. Connecting it takes
-less than an hour, in one go.
+already uses. You and your team stay in the app, as today. Connecting it,
+in one go, usually takes less than an hour, if Meta, the company that owns WhatsApp,
+takes the number and the card. If Meta says no, stop and write to us.
 
 **Have at hand:** the phone with WhatsApp Business updated, a computer, the
 Facebook login that manages the business, its tax number (CNPJ), and a Visa or
@@ -108,25 +117,32 @@ Mastercard card.
 
 1. On the computer, open our link, log in with Facebook and accept the access.
 2. Type the business's number and confirm the profile that appears.
-3. Choose the business's account at Meta, which owns WhatsApp, or create one.
-4. In WhatsApp Business on the phone, scan the square code on the computer.
+3. Choose your business's account at Meta, or create one.
+4. In WhatsApp Business on the phone, scan the square code or type the code on the screen.
 5. When the phone asks, choose not to share your old chats.
 6. Choose the time zone, accept the terms, and click Finish at the end.
 7. Link your team's computers again, up to four: step 6 unlinks all of them.
 8. Add the card at business.facebook.com/wa/manage/home (WhatsApp Manager).
-9. One working day later, tell the assistant to start. Until then your team answers.
+9. One working day later, tell the assistant to start. It answers only after your yes.
+
+If step 4 shows a code to copy, tap Connect in the message from Facebook and type the
+code there.
 
 Between steps 8 and 9, your team writes one line in each chat that was already going
-on, or you send the assistant **keep** and the whole number of the client (55, area
-code and number). It stays out of those chats.
+on, or you send the assistant **keep** and the whole number of the client, with + and
+its country code (in Brazil, +55 and the area code). It stays out of those chats.
 
-Type passwords, codes and the card only on Facebook's and WhatsApp's own screens. Do
-not send them, not even to us.
+If the assistant already answered on this number as a linked device, with your yes, it
+can start at once, if you wish. Settle that with us beforehand.
+
+Passwords, the card and any code from Facebook or WhatsApp: only on their own screens.
+Send them to nobody, not even to us.
 
 **What changes**
 
 - When someone on your team writes in a chat, the assistant stays out of it
-  until you give it back.
+  until you give it back. If you wish, it comes back by itself after some days
+  without messages.
 - It answers only people who write after your yes, never writes first, and never
   pretends to be a person.
 - For now it reads text only. Voice notes, photos, files and anything it cannot
@@ -153,11 +169,12 @@ You can change that number.
 **To stop everything**
 
 In your own chat with the assistant, write **close the door**. Within seconds
-it stops answering clients, and your team goes on. To start again, ask it and
-answer with the code it sends.
+it stops answering clients, and your team goes on. To start again, ask it and answer
+there with the code it sends, which is not one of Facebook's or WhatsApp's.
 
 To stop in one chat, write to the assistant **keep 1234**, with the last four
-digits of the client's number. To hand it back, send only **give back 1234**.
+digits of the client's number. If they have not written since you connected, use the
+whole number, with + and its country code. To hand it back, send only **give back 1234**.
 
 To leave for good, go in the app to Settings, Account, Business Platform,
 Disconnect Account.

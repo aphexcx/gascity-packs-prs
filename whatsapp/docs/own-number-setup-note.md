@@ -14,7 +14,7 @@ line. Take the rows in order. A row that does not pass stops the ones after it.
 
 | # | Check | It passes when | Who |
 |---|---|---|---|
-| 1 | The assistant's AI account does not train on what it reads. Meta forbids using a business's WhatsApp data to train AI models. | The account's own status command shows a business plan, or the account runs by key. A personal plan passes only when its training switch is off and you saw that on the owner's screen. Write down the day and who saw it. | The desk; the owner shows the switch |
+| 1 | The assistant's AI account does not train on what it reads. Meta forbids using a business's WhatsApp data to train AI models. | The account's own status command shows a business plan, or the account runs by key. For any other plan ask the build desk. | The desk |
 | 2 | The number lives in the WhatsApp Business app. | The app is version 2.24.17 or newer, and the number has been in everyday use in it for some weeks. A number in the ordinary WhatsApp moves to the Business app first, and the sitting waits some weeks: Meta can refuse a number little used there, and names no figure. After such a wait, do row 1 again: its mark is good for a month. | The owner looks, the desk asks |
 | 3 | No business broadcasts. | The owner has never used them on this number. If they have, stop and tell the build desk: Meta refuses the number and names no way round. Ordinary broadcast lists do not stop the sitting, but they end with it, so say so now. | The owner looks, the desk asks |
 | 4 | Automatic messages are off. | The greeting message and the away message are both off. Meta may report them to us as lines typed by the team; then every new chat would count as the team's, and the assistant would answer nobody. | The owner switches, the desk sees it |
@@ -31,7 +31,7 @@ line. Take the rows in order. A row that does not pass stops the ones after it.
 | 10 | Where the team hears of a chat that waits. | You wrote down which of the two it is: the team's WhatsApp group, with the assistant's own number in it, or the owner's own chat with the assistant. | The desk asks, the assistant sets it up |
 | 11 | The line's gateway stands. | It answers Meta's check of its address. | The build desk, by the installed command |
 | 12 | The line knows the owner. | `gc whatsapp door owner` has told it which chat is the owner's own with the assistant, and in which language to ask there. It can be changed only while the assistant is not answering clients. | The desk asks the owner, the assistant sets it |
-| 13 | Only for a number that the assistant already answers through a linked browser: its lists come along. | Who said stop, whose chat is whose, and the owner's figures are copied to the new line. The copy alone opens nothing, but the owner's earlier yes counts here too. So settle with the owner when the assistant begins: from the minute of the sign-up, and then step 9 of the sheet is not for them, or only at step 9. Meta unlinks that browser at the sign-up, and nobody links it to this number again. | The build desk copies, the desk settles it with the owner |
+| 13 | Only for a number that the assistant already answers through a linked browser: its lists come along. | Who said stop, whose chat is whose, and the owner's figures are copied to the new line by `gc whatsapp door move`. Its last line says whether an earlier yes of the owner's came along. If none did, the assistant begins at step 9 of the sheet. If one did, it counts here too, and you settle with the owner when the assistant begins. Either from the minute of the sign-up: then `gc whatsapp door open` is run before the sitting, and step 9 is not for them. Or at step 9: then it is run only that day, for the copy alone opens nothing. Right before the sitting `gc whatsapp door list` shows which of the two holds: the door is open, or it was never opened. Meta unlinks that browser at the sign-up, and nobody links it to this number again. | The build desk copies, the desk settles it with the owner and looks |
 | 14 | The assistant's machine is ready for the line. | `gc whatsapp status --line clients` there says that the route, the session, the gateway and the training mark are in order. The route must stand before the first client writes. | The build desk |
 | 15 | The sign-up link is made, last. | It is good for one sign-up. A try that Meta refuses does not use it up; a newer link ends it. The command makes none when the mark of row 1 is missing or older than a month. | The build desk makes it; the desk sends it with the sheet |
 
@@ -43,8 +43,8 @@ line. Take the rows in order. A row that does not pass stops the ones after it.
   sooner opens all the same, and the assistant says so in one line.
 - The line knows nothing of the chats that were going on before the sitting: the
   old ones are not copied. So in that day the team writes one line in each of
-  them, or the owner writes **keep** and the whole number. A client of such a chat
-  is otherwise answered like somebody new.
+  them, or the owner writes **keep** and the whole number, with + and its country
+  code. A client of such a chat is otherwise answered like somebody new.
 - Stay within reach until the owner has said yes to the assistant.
 - Hold the sheet's order after the sign-up: computers, card, then the yes. The
   team's computers drop when the number connects. One of Meta's pages says that
@@ -58,13 +58,15 @@ line. Take the rows in order. A row that does not pass stops the ones after it.
 - When Meta's window refuses, write down its number and its sentence, stop, and
   send both to the build desk.
 - With the yes the assistant asks three things: which clients stay with the team
-  (**keep 1234**; for somebody who has not written yet, the whole number with its
-  country code), at what hour the day's summary comes, and whether a chat of the
-  team's returns to the assistant after some quiet days. That last one is off
-  until the owner wants it.
-- Never take a password, a code of WhatsApp's or a card number, by message or
-  in a picture. What Meta's window gives at the end goes straight to the line's
-  gateway, which trades it for the line's key. Nobody at a desk sees either.
+  (**keep 1234**; for somebody who has not written since the sign-up, the whole
+  number, with + and its country code), at what hour the day's summary comes, and
+  whether a chat of the team's returns to the assistant after some quiet days. That
+  last one is off until the owner wants it.
+- Never take a password, a code of Facebook's or WhatsApp's or a card number, by
+  message or in a picture. The code that the assistant sends for its own restart is
+  another thing: the owner writes it in their chat with the assistant, never to us.
+- What Meta's window gives at the end goes straight to the line's gateway, which
+  trades it for the line's key. Nobody at a desk sees either.
 
 ## After the day
 
