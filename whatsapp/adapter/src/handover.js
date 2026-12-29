@@ -478,6 +478,15 @@ export function createHandover(line, { routes, client, gc, city }) {
 
   // --- the commands --------------------------------------------------------------------------------
 
+  // Who hears of a hand-over, by whereTo. The assistant looks here before it names a
+  // group: naming it again without its line drops the line.
+  function hearing() {
+    const to = whereTo();
+    if (to?.team) return `The team hears of a hand-over in the group ${to.group}${to.line ? `, over the linked line ${to.line}` : ''}`;
+    if (!to) return 'No group of the team is named, and your owner\'s chat is not either (gc whatsapp door owner): NOBODY hears of a hand-over';
+    return `No group of the team is named: your owner hears of a hand-over in their own chat with you${to.gc ? ', by the last four digits alone. Nobody hears that people wait for an answer' : ''}`;
+  }
+
   async function printDay() {
     const counted = await today(now() + 1, null).catch((err) => { throw stop(3, `ERR the gateway did not answer, so nobody can count the day: run it again in a minute (${err.message})`); });
     const { hour } = line.door;
@@ -493,9 +502,7 @@ export function createHandover(line, { routes, client, gc, city }) {
       ...(counted.questions.length || asked.length ? [FENCE] : []),
       hour === null ? 'It goes to nobody: your owner has not picked an hour (gc whatsapp door set hour H)'
         : `It goes to your owner by itself at ${hour}:00 (${zone()})${day.went ? `, last at ${iso(day.went)}` : ''}${day.why ? `. THE LAST ONE DID NOT GO OUT${yet}: ${day.why}` : ''}`,
-      // The assistant looks here before it names a group: naming it again without its line drops the line.
-      state.team ? `The team hears of a hand-over in the group ${state.team.group}${state.team.line ? `, over the linked line ${state.team.line}` : ''}`
-        : 'No group of the team is named: your owner hears of a hand-over in their own chat with you',
+      hearing(),
       'done; nothing was sent',
     ] };
   }

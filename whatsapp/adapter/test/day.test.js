@@ -512,6 +512,14 @@ test('the command says in which group the team hears of a hand-over, and over wh
   assert.match(await said(), /^No group/);
 });
 
+test('without a group it says who hears of a hand-over in its place, and when nobody does', async (t) => {
+  const r = await handoverLine(t);
+  const said = async () => (await r.day()).text.split('\n').at(-2);
+  assert.equal(await said(), 'No group of the team is named, and your owner\'s chat is not either (gc whatsapp door owner): NOBODY hears of a hand-over');
+  r.owned({ road: 'dynasty' });
+  assert.equal(await said(), 'No group of the team is named: your owner hears of a hand-over in their own chat with you, by the last four digits alone. Nobody hears that people wait for an answer');
+});
+
 test('a chat waits for the team until the office writes there or the owner gives it back', async (t) => {
   const r = await busy(t);
   assert.match((await r.day()).text, /ending in: 5678/);
