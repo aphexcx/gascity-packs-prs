@@ -19,7 +19,7 @@ import { type GraphClient, GraphError, graphJson, sha256Hex } from "./meta.js";
 const TICKET_SECONDS = 3 * 86_400;
 /** How long a "no" of Meta's about the number is asked again: a sign-up of this minute may not show yet. */
 const DOUBT_SECONDS = 600;
-/** Longer than any act at Meta: at most 13 calls after the trade, which has a turn of its own. */
+/** Longer than any act at Meta: at most 12 calls after the trade, which has a turn of its own. */
 const TURN_SECONDS = 120;
 const CALL_TIMEOUT_MS = 8000;
 /** The trade gets longer: a code whose answer we did not wait for is spent, and its key lost. */
@@ -186,9 +186,8 @@ export function createSignup(deps: Deps) {
     const l = await lookAt(g, waba);
     if (stands(l)) return true;
     const address = { override_callback_uri: here, verify_token: cfg.metaVerifyToken };
-    // Without a body it subscribes, and takes the account's address away: so only when we are not there.
-    if (!l.subscribed) await graphJson(g, "POST", `${waba}/subscribed_apps`);
-    if (l.account !== "here") await graphJson(g, "POST", `${waba}/subscribed_apps`, address);
+    // One call subscribes and sets the account's address. Without the address it would take it away.
+    if (!l.subscribed || l.account !== "here") await graphJson(g, "POST", `${waba}/subscribed_apps`, address);
     if (l.number !== "here") await graphJson(g, "POST", g.phoneNumberId, { webhook_configuration: address });
     return stands(await lookAt(g, waba));
   }

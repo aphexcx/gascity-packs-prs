@@ -32,6 +32,9 @@ const NOBODYS = `(SELECT m.rowid FROM chats m WHERE m.since <= ?1 AND m.whose <>
   AND NOT EXISTS (SELECT 1 FROM marks k JOIN phones p ON p.user_id = k.user_id WHERE k.number IN (m.id, ${twin("m.id")}))
   ORDER BY m.since LIMIT ${PORTION})`;
 
+/** The mark `c` of the person `p` is a keep that stands: the owner has not given the chat back since. */
+const STANDING_KEEP = `(c.whose = 'kept' AND c.since >= COALESCE((SELECT MAX(c.since) FROM chats c WHERE c.whose = 'assistant' AND ${markOf("p")}), 0))`;
+
 export async function forgetPeople(db: D1Database, now: number): Promise<{ people_forgotten: number; chat_marks_deleted: number }> {
   const cut = now - KEEP_SECONDS;
   /** Runs one portion after another until one is not full. */
@@ -50,9 +53,9 @@ export async function forgetPeople(db: D1Database, now: number): Promise<{ peopl
     const results = await db.batch([
       // A keep made under a number, or under an id Meta has replaced since, holds for the id they write with.
       db.prepare(`INSERT OR IGNORE INTO chats (id, whose, since) SELECT p.user_id, c.whose, c.since FROM ${QUIET} p CROSS JOIN chats c ON ${markOf("p")}
-        WHERE c.whose = 'kept' AND p.user_id IS NOT NULL`).bind(cut),
+        WHERE ${STANDING_KEEP} AND p.user_id IS NOT NULL`).bind(cut),
       // From the people to their marks: the other way round it would look for the people again at each mark.
-      db.prepare(`DELETE FROM chats WHERE rowid IN (SELECT c.rowid FROM ${QUIET} p CROSS JOIN chats c ON ${markOf("p")} WHERE c.whose <> 'kept')`).bind(cut),
+      db.prepare(`DELETE FROM chats WHERE rowid IN (SELECT c.rowid FROM ${QUIET} p CROSS JOIN chats c ON ${markOf("p")} WHERE NOT ${STANDING_KEEP})`).bind(cut),
       db.prepare(`DELETE FROM marks WHERE user_id IN (SELECT user_id FROM ${QUIET})`).bind(cut),
       db.prepare(`DELETE FROM phones WHERE conversation_id IN (SELECT conversation_id FROM ${QUIET})`).bind(cut),
     ]);

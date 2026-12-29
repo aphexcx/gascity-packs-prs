@@ -181,6 +181,21 @@ describe("with a row for each kind of mark, as the office's lines bring them (gp
     for (const id of [byId.user, byNumber.user, moved.user, stranger]) expect(kept).toContain(id);
   });
 
+  it("a keep the owner has ended does not come back, whatever id it was made under", async () => {
+    const line = await openLine();
+    const { g } = line;
+    const [ended, again] = [person(), person()];
+    for (const p of [ended, again]) {
+      await wrote(line, p);
+      await mark(p.wa, "kept", g.clock.now); // before they were known, under their number
+      await mark(p.user, "assistant", g.clock.now + 1);
+    }
+    await mark(again.user, "kept", g.clock.now + 2);
+    g.clock.now += DAYS_90 + 2;
+    expect(await g.gateway.maintain()).toMatchObject({ people_forgotten: 2 });
+    expect(await marks()).toEqual([{ id: again.user, whose: "kept" }]);
+  });
+
   it("an owner's word is no line: it does not hold the person here", async () => {
     const line = await openLine();
     const { g } = line;

@@ -1,6 +1,5 @@
 -- The sign-up of a customer's own number (gp-2drmu; the clients' mode, src/signup.ts). Additive. A
--- gateway without LINE_MODE never reads or writes this table. (0006 is the open pull request 176's,
--- 0008 the stops'.)
+-- gateway without LINE_MODE never reads or writes this table.
 
 -- One row: the ticket the owner's link carries, the customer's key, and how far it has got.
 CREATE TABLE signup (

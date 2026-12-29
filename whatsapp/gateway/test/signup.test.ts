@@ -222,7 +222,8 @@ describe("the sign-up", () => {
     expect(standing(meta)).toEqual({ subscribed: true, account: HERE, number: HERE });
     expect(meta.calls.slice(-2)).toEqual([`GET ${WABA}/subscribed_apps`, `GET ${NUMBER}`]);
     expect(await row()).toMatchObject({ stage: "done", waba_id: WABA, phone_number_id: NUMBER, joined_at: T0, accounts: null });
-    expect(meta.calls.some((c) => c.includes("register") || c.includes("smb_app_data"))).toBe(false);
+    // A subscribe without the address would take the account's away; nobody registers, or copies the chats.
+    expect(meta.calls.filter((c) => c.startsWith("POST"))).toEqual([`POST ${WABA}/subscribed_apps +`, `POST ${NUMBER} +`]);
   });
 
   it("puts the key in no answer, no log line and no row", async () => {
@@ -325,7 +326,7 @@ describe("the sign-up", () => {
   });
 
   it("goes on by itself: a question of the page, or the timed job, after any fault on the way", async () => {
-    const steps = [/phone_numbers/, new RegExp(`GET ${NUMBER}`), /GET .*subscribed_apps/, /POST .*subscribed_apps$/, /POST .*subscribed_apps \+/, new RegExp(`POST ${NUMBER} \\+`)];
+    const steps = [/phone_numbers/, new RegExp(`GET ${NUMBER}`), /GET .*subscribed_apps/, /POST .*subscribed_apps \+/, new RegExp(`POST ${NUMBER} \\+`)];
     for (const [i, on] of steps.entries()) {
       await emptyLine(db);
       const { g, meta } = line();
