@@ -19,7 +19,7 @@
 // `word` is what the gateway last said of a send to them.
 // `given` says how far their talk was when the owner's word counted: `back` gave the
 // chat back, `allow` allowed them again, each with the number of the last line that was
-// there. `stopped` is how far it was when a stop was last known to stand.
+// there. `stopped` is how far it was when a stop was first seen, for as long as it stands.
 // Times are Unix seconds, as at the gateway.
 
 import crypto from 'node:crypto';
@@ -54,6 +54,9 @@ const SAYS = {
 export const wants = (line) => line.by === 'them' && (WANTS.has(line.type) || line.first === true);
 // Makes nobody wait, and an answer may not hold any more.
 export const changes = (line) => line.by === 'them' && (line.type === 'edit' || line.type === 'revoke');
+// What the gateway looks at before it looks for a stop (gateway/src/clients.ts verdict):
+// it says nothing of one.
+const BEFORE_A_STOP = new Set(['not_bound', 'door_closed', 'no_line']);
 const refuse = (status, message) => Object.assign(new Error(message), { status });
 
 // One delivery as a line of a talk; null for a report that says nothing new.
@@ -108,7 +111,13 @@ export function openPeople({ dir, now }) {
   const talks = path.join(dir, 'talk');
   fs.mkdirSync(talks, { recursive: true, mode: 0o700 });
   const people = new Map(Object.entries(loadJSON(file, { people: {} }).people));
-  const unkept = new Set(); // of whom the gateway's word is not in the file yet
+  // What the gateway taught and is not in the file yet, by person: of each thing what this
+  // process knew before, and what it knows now.
+  const unkept = new Map();
+  function learned(id, what, was, is) {
+    const mine = unkept.get(id) ?? {};
+    unkept.set(id, { ...mine, [what]: [what in mine ? mine[what][0] : was, is] });
+  }
 
   const save = () => saveJSON(file, { form: 1, people: Object.fromEntries(people) });
   const hash = (id) => crypto.createHash('sha256').update(id).digest('hex').slice(0, 32);
@@ -188,6 +197,15 @@ export function openPeople({ dir, now }) {
     count(id, person);
     save();
     return person;
+  }
+
+  // at: the second of the owner's line. The word stands behind the lines that were there
+  // and are not newer; what comes in later stands below it, whatever its hour, for to
+  // stop once too often is the safe side.
+  function settle(id, p, word, at) {
+    const newer = talk(id).find((l) => l.at > at);
+    p.given = { ...p.given, [word]: newer ? newer.n - 1 : p.n };
+    if (word === 'allow') delete p.stopped;
   }
 
   function forget(ids) {
@@ -290,18 +308,16 @@ export function openPeople({ dir, now }) {
     // Their last line waits again, to be looked at: the chat was given back, and
     // what the gateway had said of it before holds no more. owing (back or allow, what
     // is under way) is written down before the gateway is asked for that, and holds
-    // until owed is said. at: the second of the owner's line. The word stands behind the
-    // lines that were there and are not newer; what comes in later stands below it,
-    // whatever its hour, for to stop once too often is the safe side.
+    // until owed is said. word and at: as counts takes them.
     owing: (id, word) => change(id, (p) => { p.owing = word; }),
     owed: (id, word, at) => change(id, (p) => {
-      const newer = word && talk(id).find((l) => l.at > at);
       const before = Math.max(p.in - 1, 0);
       Object.assign(p, { seen: Math.min(p.seen, before), done: Math.min(p.done, before), told: null, word: null, owing: undefined });
-      if (word) p.given = { ...p.given, [word]: newer ? newer.n - 1 : p.n };
-      if (word === 'allow') delete p.stopped;
+      if (word) settle(id, p, word, at);
     }),
-    stopped: (id) => change(id, (p) => { p.stopped = p.n; }),
+    // The owner's word counts for this person, and nobody waits by it.
+    counts: (id, word, at) => change(id, (p) => settle(id, p, word, at)),
+    stopped: (id) => change(id, (p) => { p.stopped ??= p.n; }),
 
     // A wake told of these people, as all() gave them when it went. Whoever was
     // read or forgotten while it was on its way was not told of.
@@ -317,30 +333,43 @@ export function openPeople({ dir, now }) {
     // code a send would be refused with, or null. After that it says nothing more of
     // them, and the last word still tells whose chat it was. It is only remembered
     // here, for a command that asks must write nothing; the loop calls keep(). Whoever
-    // was stopped and is not any more was allowed again, by whatever road. (Behind a shut
-    // door it says nothing of a stop. The word then stands early, where nobody reads it.)
+    // was stopped and is not any more was allowed again, by whatever road. When the owner
+    // said it is not known then, so the word stands where the stop was first seen: what
+    // they wrote since counts as new. The answer: whom it found allowed again.
     heard(windows) {
+      const freed = [];
       for (const { conversation_id: id, refused = null } of windows) {
         const person = people.get(id);
         if (!person) continue;
         const { word, stopped, given } = person;
         person.word = refused;
-        if (refused === 'stopped') person.stopped = person.n;
-        else if (stopped !== undefined) {
+        if (word !== refused) learned(id, 'word', word, refused);
+        if (refused === 'stopped' && stopped === undefined) {
+          person.stopped = person.n;
+          learned(id, 'stopped', undefined, person.n);
+        } else if (refused !== 'stopped' && stopped !== undefined && !BEFORE_A_STOP.has(refused)) {
           person.given = { ...given, allow: stopped };
           delete person.stopped;
+          learned(id, 'allow', given?.allow, stopped);
+          learned(id, 'stopped', stopped, undefined);
+          freed.push(id);
         }
-        if (word !== refused || stopped !== person.stopped) unkept.add(id);
       }
+      return freed;
     },
     // Only these words go in, beside what the file holds now: while the pack moves to
     // another commit a second process can have written somebody down, or forgotten them.
+    // Of the owner's word and of a stop what that one wrote meanwhile stays.
     keep() {
       if (!unkept.size) return;
       const { people: kept } = loadJSON(file, { people: {} });
-      for (const id of unkept) if (people.has(id) && Object.hasOwn(kept, id)) {
-        const { word, stopped, given } = people.get(id);
-        Object.assign(kept[id], { word, stopped, given });
+      for (const [id, { word, stopped, allow }] of unkept) {
+        if (!people.has(id) || !Object.hasOwn(kept, id)) continue;
+        const p = kept[id];
+        const mine = !stopped || p.stopped === stopped[0]; // nobody else has touched it
+        if (word) p.word = word[1];
+        if (allow && mine && p.given?.allow === allow[0]) p.given = { ...p.given, allow: allow[1] };
+        if (stopped && mine) p.stopped = stopped[1];
       }
       saveJSON(file, { form: 1, people: kept });
       unkept.clear();

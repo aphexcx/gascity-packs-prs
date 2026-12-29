@@ -57,8 +57,8 @@ ninguém, nem para a gente.
   não finge ser uma pessoa.
 - Por enquanto ele só lê texto. Áudio, foto, arquivo e o que ele não souber
   responder ficam com a equipe.
-- Não é número de emergência: no limite do dia, com a porta fechada ou a equipe na
-  conversa, ele não vê o que chega.
+- Não é número de emergência: no limite do dia, com a porta fechada ou com a equipe,
+  um pedido urgente pode aparecer só no celular.
 - Quando o cliente escreve pelo WhatsApp para Windows ou por um relógio, só a
   equipe recebe a mensagem.
 - As listas de transmissão param. Nas conversas individuais, acabam as mensagens
@@ -85,8 +85,8 @@ para de responder aos clientes, e a equipe continua. Para voltar, peça a ele e
 responda ali com o código que ele mandar, que não é do Facebook nem do WhatsApp.
 
 Para parar numa conversa só, escreva ao assistente **fico com 1234**, os quatro
-últimos números do telefone do cliente. Se ele ainda não escreveu desde a conexão, use
-o número inteiro, com + e o código do país. Para devolver, mande só **devolvo 1234**.
+últimos números do telefone. Se o cliente ainda não escreveu desde a conexão, use o
+número inteiro, com + e o código do país. Para devolver, só **devolvo 1234**.
 
 Para sair de vez, abra no WhatsApp Business as configurações da conta e
 desconecte o assistente (em inglês: Settings, Account, Business Platform,
@@ -150,7 +150,8 @@ Send them to nobody, not even to us.
 - For now it reads text only. Voice notes, photos, files and anything it cannot
   answer stay with your team.
 - This number is no emergency line. When the day's answers are used up, the door is
-  shut or your team has the chat, the assistant does not see what comes in.
+  shut or your team has the chat, the assistant does not answer, and an urgent message
+  may be seen on your phone alone.
 - When a client writes from WhatsApp for Windows or from a watch, only your team
   gets the message.
 - Broadcast lists stop. In chats with one person, disappearing messages,

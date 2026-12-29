@@ -208,24 +208,43 @@ test('read: a line that came late stands below the owner\'s word, whatever its h
   assert.deepEqual(order(r, await r.read()), ['old wish', ALLOWED, 'written after the owner\'s line', 'a wish from before it, which came late']);
 });
 
-test('read: somebody who is allowed again by any road has the word in the next read, from the gateway\'s own answers', async (t) => {
-  for (const next of [null, 'day_spent', 'office_chat']) {
+test('read: somebody who is allowed again by another road has the word behind the line that was there when the stop was first seen', async (t) => {
+  for (const next of [null, 'window_closed', 'lines_spent', 'day_spent', 'office_chat']) { // each straight from the stop
     const r = await doorLine(t);
     await r.ready('Write to me no more');
     r.refused.set(ANA.id, 'stopped');
     await r.people();
-    r.says(ANA, 'written while the stop stood');
+    r.says(ANA, 'I said: no more messages');
     await r.people();
     await r.line.pass(); // writes down what the gateway said
     r.restart();
-    // The door is looked at before a stop: that says nothing of it.
-    r.refused.set(ANA.id, 'door_closed');
     await r.people();
     if (next) r.refused.set(ANA.id, next); else r.refused.delete(ANA.id);
     r.says(ANA, 'Is my bicycle ready?');
     await r.people();
     r.refused.delete(ANA.id);
-    assert.deepEqual(order(r, await r.read()), ['Write to me no more', 'written while the stop stood', ALLOWED, 'Is my bicycle ready?'], String(next));
+    assert.deepEqual(order(r, await r.read()), ['Write to me no more', ALLOWED, 'I said: no more messages', 'Is my bicycle ready?'], String(next));
+  }
+});
+
+test('read: what the gateway looks at before a stop is no permission', async (t) => {
+  for (const shut of ['door_closed', 'no_line', 'not_bound']) {
+    const r = await doorLine(t);
+    await r.ready('Write to me no more');
+    r.refused.set(ANA.id, 'stopped');
+    await r.people();
+    r.refused.set(ANA.id, shut);
+    await r.people();
+    await r.line.pass();
+    r.restart();
+    r.says(ANA, 'I said: no more messages');
+    r.refused.set(ANA.id, 'stopped'); // the door is open again, and the stop stands
+    await r.people();
+    const person = () => r.line.people.find('p-1234');
+    assert.deepEqual([person().given, person().stopped], [undefined, 1], shut);
+    r.refused.delete(ANA.id);
+    await r.people();
+    assert.deepEqual([person().given, person().stopped], [{ allow: 1 }, undefined], shut);
   }
 });
 

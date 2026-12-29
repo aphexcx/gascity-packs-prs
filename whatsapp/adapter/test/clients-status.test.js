@@ -188,6 +188,33 @@ test('what a question taught is written down later, beside what another process 
   }
 });
 
+test('what another process has written of the owner\'s word meanwhile stays, and what only this one learned goes in beside it', async (t) => {
+  const r = await clientsLine(t);
+  for (const who of [ANA, BEN]) { r.says(who); r.refused.set(who.id, 'stopped'); }
+  await r.ask('GET /people');
+  await r.line.pass();
+  const other = r.open();
+  // This one learns that both are allowed; the other one has it from the command, for Ana
+  // alone, by the second of the owner's line, and gives both chats back too.
+  for (const who of [ANA, BEN]) r.says(who, 'more');
+  await r.line.take();
+  const { people } = r.open();
+  for (const who of [ANA, BEN]) r.refused.delete(who.id);
+  await r.ask('GET /people');
+  people.owed(ANA.id, 'allow', Math.floor(r.clock.now() / 1000));
+  for (const who of [ANA, BEN]) people.owed(who.id, 'back', Math.floor(r.clock.now() / 1000));
+  r.line.people.keep();
+  const { people: kept } = JSON.parse(r.file('people.json'));
+  assert.deepEqual([kept[ANA.id].given, kept[ANA.id].stopped], [{ allow: 2, back: 2 }, undefined]);
+  assert.deepEqual([kept[BEN.id].given, kept[BEN.id].stopped], [{ allow: 1, back: 2 }, undefined]);
+  // And a stop that the other one lifted does not come back.
+  r.refused.set(ANA.id, 'stopped');
+  await other.routes['GET /people']();
+  people.owed(ANA.id, 'allow', Math.floor(r.clock.now() / 1000));
+  other.people.keep();
+  assert.equal(JSON.parse(r.file('people.json')).people[ANA.id].stopped, undefined);
+});
+
 test('who waited until the 24 hours were over is told of as missed, and a chat that the office took is not', async (t) => {
   const r = await clientsLine(t);
   r.says(ANA);
