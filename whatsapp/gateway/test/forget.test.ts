@@ -116,19 +116,15 @@ describe("90 days after the last line in the chat", () => {
     const people = Array.from({ length: 250 }, (_, i) => ({ id: bsuid(), at: g.clock.now + i }));
     await db.batch(people.map((p) => db.prepare(`INSERT INTO phones (conversation_id, user_id, city_id, bound_at, bound_wamid, last_inbound_at, bound_stamp)
       VALUES (?1, ?1, ?2, ?3, ?4, ?3, ?3)`).bind(p.id, box.id, p.at, `wamid.${uniq()}`)));
-    let batches = 0;
-    let largest = 0;
+    /** Who is still here after each portion. */
+    const left: string[][] = [];
     g.deps.db = new Proxy(db, {
       get(target, name) {
         const value = Reflect.get(target, name);
         if (name !== "batch") return value.bind(target);
         return async (s: D1PreparedStatement[]) => {
           const results = await target.batch(s);
-          const gone = results.at(-1)!.meta.changes;
-          if (gone) {
-            batches += 1;
-            largest = Math.max(largest, gone);
-          }
+          if (results.at(-1)!.meta.changes) left.push(await known());
           return results;
         };
       },
@@ -136,9 +132,7 @@ describe("90 days after the last line in the chat", () => {
     const counted = setup({ db: g.deps.db, config: { ...LINE_CONFIG } });
     counted.clock.now = g.clock.now + DAYS_90 + 239;
     expect(await counted.gateway.maintain()).toMatchObject({ people_forgotten: 240 });
-    expect(await known()).toEqual(people.slice(240).map((p) => p.id).sort());
-    expect(largest).toBeLessThanOrEqual(100);
-    expect(batches).toBeGreaterThanOrEqual(3);
+    expect(left).toEqual([100, 200, 240].map((n) => people.slice(n).map((p) => p.id).sort()));
   });
 });
 
