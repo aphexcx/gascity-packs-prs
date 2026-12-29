@@ -6,7 +6,7 @@ CREATE TABLE health (
   checked_at INTEGER,                       -- the last check that Meta answered in full
   silent_since INTEGER,                     -- the first check since then that it did not
   fault TEXT,                               -- what the last check found: a reason of src/health.ts
-  mark TEXT,                                -- Meta's quality rating: GREEN, YELLOW, RED; NULL: not rated
+  mark TEXT,                                -- the last quality rating Meta gave: GREEN, YELLOW, RED; NULL: none yet
   red_accepted INTEGER NOT NULL DEFAULT 0,  -- we let go of the door at this RED
   card_missing INTEGER NOT NULL DEFAULT 0,  -- Meta blocks the account for want of a card
   reset_at INTEGER,                         -- when the gateway last set a lost address again

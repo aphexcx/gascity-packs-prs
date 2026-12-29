@@ -290,6 +290,8 @@ describe("what may be over by the next check hides nothing else", () => {
     await door({ state: "open" });
     meta.onApp = false;
     expect(await check()).toMatchObject({ state: "open", health: { fault: "cut_off", mark: "RED" } });
+    Object.assign(meta, { onApp: true, look: { ...meta.look, number: false } });
+    expect(await check()).toMatchObject({ state: "open", health: { fault: "override_lost", mark: "RED" } });
   });
 });
 
@@ -332,18 +334,18 @@ describe("what is no fault", () => {
     expect(await check(3 * DAY)).toMatchObject({ state: "open", health: { fault: null, last_notice_at: came } });
   });
 
-  it("an account that may send less, and one whose calls are blocked", async () => {
-    const { meta, check } = await openLine();
+  it("an account that may send less, and one whose calls are blocked: both are full answers", async () => {
+    const { g, meta, check } = await openLine();
     meta.limited = true;
-    expect(await check()).toMatchObject({ state: "open", health: { fault: null } });
+    expect(await check()).toMatchObject({ state: "open", health: { fault: null, checked_at: g.clock.now } });
     Object.assign(meta, { limited: false, callsBlocked: true });
-    expect(await check()).toMatchObject({ state: "open", health: { fault: null, card_missing: false } });
+    expect(await check()).toMatchObject({ state: "open", health: { fault: null, card_missing: false, checked_at: g.clock.now } });
   });
 
   it("blocked only because no card is on file: open, and the box is told until there is one", async () => {
-    const { meta, check } = await openLine();
+    const { g, meta, check } = await openLine();
     meta.blocked = { WABA: [141006] };
-    expect(await check()).toMatchObject({ state: "open", health: { fault: null, card_missing: true } });
+    expect(await check()).toMatchObject({ state: "open", health: { fault: null, card_missing: true, checked_at: g.clock.now } });
     meta.without = "health_status";
     expect((await check()).health.card_missing).toBe(true);
     Object.assign(meta, { blocked: {}, without: null });

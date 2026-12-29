@@ -764,7 +764,8 @@ the number's `quality_rating`, `health_status`, `is_on_biz_app` and `platform_ty
 
 A fault holds the door. Only an answer that says so is one, or two hours without any. Each sign counts by
 itself: a `RED` or a cut-off holds also when Meta leaves the rest of the answer out, and a `RED` holds at
-once beside an address that is being set again or a first cut-off.
+once beside an address that is being set again or a first cut-off. Only what a cut-off brings with it (the
+number called blocked, its address lost) waits with the cut-off for the next check.
 
 | `why` | When |
 |---|---|
@@ -773,7 +774,7 @@ once beside an address that is being set again or a first cut-off.
 | `cut_off` | `is_on_biz_app` is false, or `platform_type` is another than `CLOUD_API`: Meta took the number off the app or off the platform, while the key, the subscription and the addresses may all stand. An answer without these fields says nothing. The second check in a row that finds it holds the door: after a change of phone Meta mostly brings the number back by itself within minutes. |
 | `mark_low` | `quality_rating` is `RED`. `YELLOW` is no fault. A missing mark, or one that is none of `GREEN`, `YELLOW` and `RED`, changes nothing. |
 | `account_blocked` | Codes 368 and 131031, or `health_status` says `BLOCKED` on sending for the number, its account, its business or our app. An account that is blocked for want of a card alone (code 141006) is no fault: the box is told `card_missing`. |
-| `no_answer` | Two hours of checks that Meta left without a full answer (one whose `health_status` has no list, an empty one, or an entry without a word on sending is not full), or that the gateway could not ask, because the sealed key does not open. This holds an open door only, and ends by itself: at the first check that Meta answers in full and that finds nothing, the door is open as before. "Close the door" by its owner works meanwhile, and then it stays closed; opened before Meta answers, it is held again at the next check. |
+| `no_answer` | Two hours of checks that Meta left without a full answer (one whose `health_status` has no list, an empty one, or an entry without `AVAILABLE`, `LIMITED` or `BLOCKED` on sending is not full), or that the gateway could not ask, because the sealed key does not open. This holds an open door only, and ends by itself: at the first check that Meta answers in full and that finds nothing, the door is open as before. "Close the door" by its owner works meanwhile, and then it stays closed; opened before Meta answers, it is held again at the next check. |
 | `us` | Our own stop. It takes the place of any other reason, and the check never undoes it. It is also the first step of the way out (gp-2drmu), which asks for a held door. |
 
 The first reason stands until we let go; the check changes only `no_answer`. After that the door is
