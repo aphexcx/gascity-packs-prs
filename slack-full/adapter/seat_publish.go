@@ -7,6 +7,7 @@ import (
 	"slices"
 	"sort"
 	"strings"
+	"time"
 )
 
 // seat_publish.go — seat resolution for /publish, /publish-file, and legacy
@@ -245,25 +246,25 @@ func roomBoundToAgent(cfg config, identifiers []string, conversationID string) b
 	if cfg.provider == "" || cfg.accountID == "" {
 		return false
 	}
-	bound, err := gcRoomBindings(cfg, conversationID)
+	bound, err := gcRoomBindings(cfg, conversationID, seatSessionLookupTimeout)
 	return err == nil && slices.ContainsFunc(bound, func(b gcRoomBinding) bool {
 		return b.AgentName != "" && slices.ContainsFunc(identifiers, func(id string) bool { return canonicalSessionKey(id) == canonicalSessionKey(b.AgentName) })
 	})
 }
 
 func sessionInGCExtmsgGroup(cfg config, identifiers []string, conversationID string) bool {
-	_, inIt, _ := gcRoomGroup(cfg, identifiers, conversationID)
+	_, inIt, _ := gcRoomGroup(cfg, identifiers, conversationID, seatSessionLookupTimeout)
 	return inIt
 }
 
 // gcRoomGroup reports whether gc keeps a conversation group for the room, and whether
 // one of identifiers takes part in it. said is false when gc gave no answer.
-func gcRoomGroup(cfg config, identifiers []string, conversationID string) (group, inIt, said bool) {
+func gcRoomGroup(cfg config, identifiers []string, conversationID string, wait time.Duration) (group, inIt, said bool) {
 	if cfg.provider == "" || cfg.accountID == "" {
 		return false, false, true
 	}
 	var record struct{ ID string }
-	switch err := getGCRoom(cfg, "/extmsg/groups?"+gcRoomQuery(cfg, conversationID), &record); {
+	switch err := getGCRoom(cfg, "/extmsg/groups?"+gcRoomQuery(cfg, conversationID), wait, &record); {
 	case errors.Is(err, errGCHasNone) || (err == nil && record.ID == ""):
 		return false, false, true
 	case err != nil:
@@ -289,7 +290,7 @@ func gcRoomGroup(cfg config, identifiers []string, conversationID string) (group
 			} `json:"items"`
 			NextCursor string `json:"next_cursor"`
 		}
-		if err := getGCRoom(cfg, "/beads?"+bq.Encode(), &page); err != nil {
+		if err := getGCRoom(cfg, "/beads?"+bq.Encode(), wait, &page); err != nil {
 			return true, false, errors.Is(err, errGCHasNone)
 		}
 		for _, item := range page.Items {

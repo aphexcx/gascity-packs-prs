@@ -472,6 +472,20 @@ func (m *mentionOnlyOrder) link(name, to string) {
 	delete(m.open, name)
 }
 
+// move takes one line from a session's record to another session's.
+func (m *mentionOnlyOrder) move(from, to, ts string) {
+	if m == nil || m.same(from, to) {
+		return
+	}
+	m.mu.Lock()
+	_, open := m.open[m.nameLocked(from)][ts]
+	m.mu.Unlock()
+	m.set(from, ts, false)
+	if open {
+		m.set(to, ts, true)
+	}
+}
+
 // nameLocked is the name that the session's lines are on record under.
 func (m *mentionOnlyOrder) nameLocked(session string) string {
 	if to, ok := m.names[session]; ok {

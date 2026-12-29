@@ -522,7 +522,7 @@ func (g *companyGateway) setMentionOnlyAside(r *IngressReceipt, rows []MentionOn
 			}
 		}
 	}); err != nil {
-		log.Printf("company: mention-only receipt=%s could not set %d owed copies aside, they stay pending: %v", r.ID, len(rows), err)
+		log.Printf("company: mention-only receipt=%s could not write that %d owed copies are set aside: %v", r.ID, len(rows), err)
 	}
 }
 

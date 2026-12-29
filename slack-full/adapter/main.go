@@ -1923,7 +1923,7 @@ type slackMessageEvent struct {
 	Files       []slackFile     `json:"files,omitempty"`
 	// Kind is the adapter's own note on a line that it read back from Slack's
 	// history: what the channel is known to be (inbound_liveness.go), or kindUnknown.
-	Kind string `json:"gc_channel_kind,omitempty"`
+	Kind        string          `json:"gc_channel_kind,omitempty"`
 	Blocks      json.RawMessage `json:"blocks,omitempty"`
 	// AppID / BotProfile corroborate a bot author's bots.info resolution
 	// (Phase 2c); Metadata carries delegation / result correlation
@@ -5341,9 +5341,9 @@ func processSlackEvent(cfg config, aliasReg *handleAliasRegistry, threadReg *thr
 	// mention-only session that replies before the channel copy lands
 	// finds the mark to clear (codex r2 P2).
 	runMentionOnly := func() {
-		// A seat that only the line's words name has a lane of its own: the room does not
-		// wait for it, or a newer line would go ahead of this one, and it can wait for the
-		// room's own copy.
+		// A seat that hears the room only because the line names it has a lane of its own:
+		// the room does not wait for it, or a newer line would go ahead of this one, and it
+		// can wait for the room's own copy.
 		var targets, byName []mentionOnlyTarget
 		line := laneLine{ev: msg}
 		if opened {
@@ -5354,7 +5354,7 @@ func processSlackEvent(cfg config, aliasReg *handleAliasRegistry, threadReg *thr
 			line.whole = mentionOnlyInbound(copied, msg.Files, filesBlock).Text
 		}
 		for _, t := range mentionOnlyTargets {
-			if t.reason == mentionOnlyReasonNamed {
+			if o := t.binding.settle; t.reason == mentionOnlyReasonNamed || (o != nil && !o.apart) {
 				byName = append(byName, t)
 				continue
 			}

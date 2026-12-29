@@ -94,7 +94,7 @@ func (l mentionOnlyLane) settleSeat(cfg config, t *mentionOnlyTarget, o *seatSet
 			return seatFailed, "the session " + o.ref.claim + " that had the name has ended"
 		}
 		o.ref = ref
-		t.goesTo(ref.binding(), channel, ts)
+		t.goesTo(cfg, ref.binding(), channel, ts)
 	}
 	for _, other := range o.ref.beside {
 		word := seatLives
@@ -141,9 +141,11 @@ func (l mentionOnlyLane) settleSeat(cfg config, t *mentionOnlyTarget, o *seatSet
 	}
 }
 
-// goesTo gives the target the session that gc named.
-func (t *mentionOnlyTarget) goesTo(b mentionOnlyBinding, channel, ts string) {
+// goesTo gives the target the session that gc named, and the line its place in that
+// session's order.
+func (t *mentionOnlyTarget) goesTo(cfg config, b mentionOnlyBinding, channel, ts string) {
 	b.Handle, b.settle = t.binding.Handle, t.binding.settle
+	cfg.mentionOnlyOrder.move(t.binding.SessionID, b.SessionID, ts)
 	mentionOnlyFailures.rename(channel, ts, t.binding.SessionID, b.SessionID)
 	t.binding = b
 }
@@ -165,21 +167,21 @@ func (t *mentionOnlyTarget) freeClaims(cfg config, channel, ts string) {
 }
 
 // waitToSettle keeps a target open that is not settled. Nothing was posted for it in
-// this run, and what an earlier run did stays as it is.
+// this run, and what an earlier run did stays as it is. It holds the seat's newer lines
+// back until it is told about: what is open can be one room's or one group's alone.
 func (l mentionOnlyLane) waitToSettle(cfg config, t *mentionOnlyTarget, inbound externalInboundMessage, detail string) {
 	o, session, ts, now := t.open, t.binding.SessionID, inbound.ProviderMessageID, mentionOnlyNow()
 	t.detail = detail
-	cfg.mentionOnlyOrder.set(session, ts, true)
-	if !l.person || now.Sub(o.since) < companyUnreadAge {
+	young := now.Sub(o.since) < companyUnreadAge
+	cfg.mentionOnlyOrder.set(session, ts, young)
+	if !l.person || young {
 		return
 	}
 	markMentionOnlyMiss(cfg, inbound.Conversation.ConversationID, ts, session)
-	if o.told || cfg.mentionOnlyOrder.spokenFor(session, ts) {
+	if o.told {
 		return
 	}
-	f := lateLineFacts{detail: detail, unknown: !o.postedAt.IsZero(), behind: cfg.mentionOnlyOrder.behind(session, ts)}
-	if o.told = l.mail(*t, inbound, f); o.told {
-		cfg.mentionOnlyOrder.speakFor(session, f.behind)
+	if o.told = l.mail(*t, inbound, lateLineFacts{detail: detail, unknown: !o.postedAt.IsZero()}); o.told {
 		l.keep(*t)
 	}
 }
@@ -205,7 +207,7 @@ func settleOutsideRooms(cfg config, o *seatSettle, since time.Time, channel, ts 
 	for {
 		// In this order: gc binds the room while it takes the room's copy.
 		concluded := roomHasIt()
-		switch cover, _ := roomOf(cfg, o.ref.names(), channel); cover {
+		switch cover, _ := roomOf(cfg, o.ref.names(), channel, sessionIdentityAskTimeout); cover {
 		case roomUnread:
 			return seatWaits, "gc did not say who has the room"
 		case roomOfSeat:
@@ -244,8 +246,8 @@ const (
 
 // roomOf asks gc whether one of names has the room. alone says that gc gives the room
 // to that seat by a binding and keeps no group for it, so nobody else reads the copy.
-func roomOf(cfg config, names []string, channel string) (cover roomCover, alone bool) {
-	bound, err := gcRoomBindings(cfg, channel)
+func roomOf(cfg config, names []string, channel string, wait time.Duration) (cover roomCover, alone bool) {
+	bound, err := gcRoomBindings(cfg, channel, wait)
 	if err != nil && !errors.Is(err, errGCHasNone) {
 		return roomUnread, false
 	}
@@ -261,7 +263,7 @@ func roomOf(cfg config, names []string, channel string) (cover roomCover, alone 
 			return roomOfSeat, true
 		}
 	}
-	group, inIt, said := gcRoomGroup(cfg, names, channel)
+	group, inIt, said := gcRoomGroup(cfg, names, channel, wait)
 	if slices.ContainsFunc(bound, func(b gcRoomBinding) bool { return is(b.SessionID) || is(b.AgentName) }) {
 		return roomOfSeat, said && !group
 	}
@@ -284,9 +286,9 @@ func gcRoomQuery(cfg config, channel string) string {
 }
 
 // gcRoomBindings lists the active bindings of a room.
-func gcRoomBindings(cfg config, channel string) (bound []gcRoomBinding, err error) {
+func gcRoomBindings(cfg config, channel string, wait time.Duration) (bound []gcRoomBinding, err error) {
 	var listing struct{ Items []gcRoomBinding }
-	err = getGCRoom(cfg, "/extmsg/bindings?"+gcRoomQuery(cfg, channel), &listing)
+	err = getGCRoom(cfg, "/extmsg/bindings?"+gcRoomQuery(cfg, channel), wait, &listing)
 	return slices.DeleteFunc(listing.Items, func(b gcRoomBinding) bool { return b.Status != "active" }), err
 }
 
@@ -294,8 +296,8 @@ func gcRoomBindings(cfg config, channel string) (bound []gcRoomBinding, err erro
 var errGCHasNone = errors.New("gc has none")
 
 // getGCRoom reads one answer of gc's about a room.
-func getGCRoom(cfg config, path string, out any) error {
-	client := &http.Client{Timeout: seatSessionLookupTimeout}
+func getGCRoom(cfg config, path string, wait time.Duration, out any) error {
+	client := &http.Client{Timeout: wait}
 	resp, err := client.Get(fmt.Sprintf("%s/v0/city/%s%s", strings.TrimRight(cfg.gcAPIBase, "/"), url.PathEscape(cfg.cityName), path))
 	if err != nil {
 		return err
@@ -394,7 +396,7 @@ func (g *companyGateway) settleInRoom(l mentionOnlyLane, t *mentionOnlyTarget, o
 		return seatFailed, "the room has no session of " + agent + " in this city"
 	}
 	if !bindingMatchesAnyIdentifier(t.binding, []string{bd.Session}) {
-		t.goesTo(mentionOnlyBinding{SessionID: bd.Session, namedAs: o.ref.claim}, channel, ts)
+		t.goesTo(g.cfg, mentionOnlyBinding{SessionID: bd.Session, namedAs: o.ref.claim}, channel, ts)
 	}
 	return seatGoes, ""
 }
@@ -464,7 +466,7 @@ func joinSeat(cfg config, bindings []mentionOnlyBinding, s seatRef, o *seatSettl
 		return append(bindings, b)
 	}
 	if !s.live {
-		bindings[i].namedAs, bindings[i].settle = s.claim, &seatSettle{}
+		bindings[i].namedAs, bindings[i].settle = s.claim, &seatSettle{apart: true}
 		return bindings
 	}
 	b.Handle = bindings[i].Handle
@@ -504,8 +506,9 @@ func seatsOfLine(cfg config, msg slackMessageEvent, listeners []mentionOnlyBindi
 	// In a group direct message a typed name counts only with "@": what people say there
 	// about a seat is not for the seat.
 	group := groupOf(cfg, msg)
-	if group == groupOfSeat {
-		return out // company_mpim.go
+	if group == groupOfSeat { // company_mpim.go
+		log.Printf("named seat: chan=%s ts=%s names a seat in a conversation that a seat's own app is in, no copy", msg.Channel, msg.TS)
+		return out
 	}
 	if group != noGroup {
 		refs = slices.DeleteFunc(refs, func(r seatRef) bool { return r.bare })
@@ -516,7 +519,7 @@ func seatsOfLine(cfg config, msg slackMessageEvent, listeners []mentionOnlyBindi
 		if slices.ContainsFunc(listeners, func(l mentionOnlyBinding) bool { return listensAs(cfg, l, s) }) {
 			o.apart = true // a listener has no copy of the room's
 		} else {
-			cover, alone := roomOf(cfg, s.names(), msg.Channel)
+			cover, alone := roomOf(cfg, s.names(), msg.Channel, seatSessionLookupTimeout)
 			if cover != roomOfOthers {
 				out.room = append(out.room, s)
 			}
@@ -604,6 +607,8 @@ func groupOf(cfg config, ev slackMessageEvent) groupKind {
 	}
 	member, noted := g.seatAppNoted(ev.Channel)
 	switch {
+	case kind == "channel" || kind == "group":
+		return noGroup // Slack's own word for a live line, whatever was noted before
 	case member:
 		return groupOfSeat
 	case kind == "mpim" || noted:

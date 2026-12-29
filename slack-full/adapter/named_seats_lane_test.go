@@ -285,3 +285,99 @@ func TestNamedSeat_TheRoomsTargetSilencesNobody(t *testing.T) {
 		})
 	}
 }
+
+// A copy that waited goes to another session than the one it waited under. The seat's
+// newer lines do not wait for it any more when it is delivered.
+func TestNamedSeat_ACopyThatWaitedHoldsNoLaterLine(t *testing.T) {
+	for name, c := range map[string]struct {
+		sessions map[string]citySession
+		text     string
+		to       string
+		then     string // whose lines came next
+	}{
+		"a member's room session is another one": {map[string]citySession{"ci-dm": {alias: "riley-dm", name: "riley-dm-1"}}, "please ask Robin", "riley-main", "riley-dm"},
+		"the seat's session is being replaced":   {map[string]citySession{"ci-dm": {alias: "planner", name: "planner-desk", closed: true}}, "please ask Robin", "planner", "ci-dm"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			s := newSeatRoomRun(t, c.sessions, map[string]identityRecord{"ci-dm": {Username: "Robin", Alias: c.sessions["ci-dm"].alias, SessionName: c.sessions["ci-dm"].name}},
+				[]DMBinding{{Agent: "riley", Session: "riley-dm"}}, noAmbient)
+			order := &mentionOnlyOrder{}
+			s.h.gw.cfg.mentionOnlyOrder = order
+			s.set(func(c *seatCity) { c.silent = true })
+			ev := humanMessage("1700000000.009610", c.text)
+			admitCompanyRoomMessage(t, s.h, ev)
+			if !eventually(func() bool { holds, _ := order.older("ci-dm", "1700000000.009611"); return holds }) {
+				t.Fatal("the copy that waits does not hold a newer line")
+			}
+			s.set(func(c *seatCity) { c.silent = false })
+			s.h.wait()
+			wantPosts(t, c.text, s.posts(), c.to)
+			for _, name := range []string{"ci-dm", c.to, c.then} {
+				if holds, _ := order.older(name, "1700000000.009611"); holds {
+					t.Errorf("the delivered copy still holds newer lines for %s", name)
+				}
+			}
+		})
+	}
+}
+
+// What only one room or one group leaves open does not keep the seat from its lines
+// elsewhere for a day.
+func TestNamedSeat_ACopyThatWaitsLongHoldsNobodyUp(t *testing.T) {
+	quickLane(t)
+	s := newSeatRun(t, map[string]citySession{"ci-1": {alias: "quill", name: "quill-main"}}, map[string]identityRecord{"ci-1": {Username: "Quill"}}, nil)
+	order := &mentionOnlyOrder{}
+	s.cfg.mentionOnlyOrder, s.roomsUnread = order, true
+	var ahead atomic.Int64
+	mentionOnlyNow = func() time.Time { return time.Now().Add(time.Duration(ahead.Load())) }
+	t.Cleanup(func() { mentionOnlyNow = time.Now })
+	s.start(t, "please ask Quill")
+	holds := func() bool { holds, _ := order.older("quill", "100.000902"); return holds }
+	if !eventually(holds) {
+		t.Fatal("the copy that waits does not hold a newer line")
+	}
+	ahead.Store(int64(companyUnreadAge + time.Second))
+	if !eventually(func() bool { return !holds() }) {
+		t.Error("the copy still holds newer lines after it was told about")
+	}
+	s.set(func(c *seatCity) { c.roomsUnread = false })
+	if !awaitWaitGroup(&dispatchInflightWG, 10*time.Second) {
+		t.Fatal("a lane did not end")
+	}
+	wantCopies(t, "please ask Quill", s.copies(), "quill")
+}
+
+// The seat's copy waits for the room's own, also when the line mentions the bot or
+// answers in the seat's thread. So the room's does not wait for the seat's.
+func TestNamedSeat_TheRoomsCopyAndTheSeatsDoNotWaitForEachOther(t *testing.T) {
+	quickLane(t)
+	s := newSeatRun(t, map[string]citySession{"ci-mayor": {alias: "mayor", name: "mayor"}}, map[string]identityRecord{"ci-mayor": {Username: "Morgan"}}, nil)
+	s.rooms, s.defaultSeat = map[string]string{}, "mayor"
+	begun := time.Now()
+	s.start(t, "<@"+testBotUserID+"> Morgan, look at this")
+	if took := time.Since(begun); took > mentionOnlyConfirmHold/2 {
+		t.Errorf("the room's copy took %s", took)
+	}
+	if !awaitWaitGroup(&dispatchInflightWG, 10*time.Second) {
+		t.Fatal("a lane did not end")
+	}
+	wantCopies(t, "Morgan", s.copies())
+}
+
+// Slack's own word for a live line's channel counts more than an answer from the time
+// when nobody knew what the channel is.
+func TestGroupOf_SlacksWordForALiveLineCounts(t *testing.T) {
+	g := &companyGateway{}
+	g.noteMpimMember("C_CHANNEL", "A0AAAAAA1", true)
+	for want, ev := range map[groupKind][]slackMessageEvent{
+		noGroup:     {{Type: "message", ChannelType: "channel"}, {Type: "message", ChannelType: "group"}, {Type: "message", ChannelType: "channel", Kind: "channel"}},
+		groupOfSeat: {{Type: "message", ChannelType: "mpim"}, {Type: "app_mention"}, {Type: "message", ChannelType: "group", Kind: kindUnknown}, {Type: "message", ChannelType: "group", Kind: "mpim"}},
+	} {
+		for _, e := range ev {
+			e.Channel = "C_CHANNEL"
+			if got := groupOf(config{companyGateway: g}, e); got != want {
+				t.Errorf("%+v is of kind %d, want %d", e, got, want)
+			}
+		}
+	}
+}

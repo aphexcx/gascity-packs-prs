@@ -1619,8 +1619,8 @@ names a seat in one of three ways:
 - A seat that lives in another city (its `bind-company-dm` names one) is not reached.
 - Whose a name is, gc says, for each line: an alias that went to another session takes
   no line along. When gc does not answer, the copy waits in the lane and the lane asks
-  again. After five minutes the line is told about like any late one, and after a day it
-  ends with a ⚠️ and a mail.
+  again. The seat's newer lines wait behind it for five minutes. Then it is told about
+  like any late line, and after a day it ends with a ⚠️ and a mail.
 - gc gives a new channel to the city's default seat with the first line that it gets
   there. So the copy for a seat that the first line names goes out after the room's own
   copy, and only when gc did not give the channel to that seat.

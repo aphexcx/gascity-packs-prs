@@ -1334,7 +1334,8 @@ func deliverMentionOnlyEach(cfg config, targets []mentionOnlyTarget, inbound ext
 				out.settled = append(out.settled, t)
 				continue
 			case seatFailed:
-				giveUpMentionOnly(cfg, lane, t, inbound, mentionOnlyPost{over: true, detail: detail})
+				// An earlier run may have posted it to the session that has ended.
+				giveUpMentionOnly(cfg, lane, t, inbound, mentionOnlyPost{over: t.open.postedAt.IsZero(), detail: detail})
 				out.ended = append(out.ended, t)
 				continue
 			}

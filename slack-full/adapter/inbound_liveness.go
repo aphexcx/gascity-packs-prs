@@ -211,8 +211,8 @@ type livenessChannel struct {
 	// Kind is the channel_type of the channel's last live message. Slack's history
 	// does not say it, and the id does not tell a group direct message from a
 	// private channel.
-	Kind string `json:"channel_type,omitempty"`
-	Pinned      bool      `json:"pinned,omitempty"`
+	Kind   string `json:"channel_type,omitempty"`
+	Pinned bool   `json:"pinned,omitempty"`
 	// PendingTS holds the ts of replays that did not commit, and of missed
 	// messages a pass never reached — the per-channel cap, a cancellation
 	// (gf-d7b finding 3n) — (oldest first, capped at
