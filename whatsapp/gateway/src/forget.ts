@@ -6,63 +6,74 @@
  * What goes: the person, their numbers, and whose chat it was. Everything else that names them has a
  * shorter clock of its own in maintain(). Two things stay: a stop, which is not this file's to touch,
  * and the owner's word to keep somebody from the assistant (a mark of the kind 'kept', and the number
- * that goes with it).
+ * that goes with it) for as long as the owner has not given the chat back.
  *
- * The kinds 'kept' and 'client' (the hour of a client's own line, noted with the door shut too) come
- * with the office's lines (gp-wotjw); until then no row has them.
+ * The kinds 'kept', 'quiet' and 'client' (the hour of a client's own line, noted with the door shut
+ * too) come with the office's lines (gp-wotjw); until then no row has them.
  */
-import { markOf, twin } from "./clients.js";
+import { twin } from "./clients.js";
 
 const KEEP_SECONDS = 90 * 86_400;
-/** People, or marks, in one transaction; and how many of those one run may take. */
+/** People in one transaction, and how many of those one run may take. */
 const PORTION = 100;
 const PORTIONS = 20;
 
-/** The mark `c` stands for a line in the chat after ?1. */
-const NEWER_LINE = "c.since > ?1 AND c.whose IN ('office', 'client')";
+/**
+ * Whom an id names, so that two ids of one person give the same answer: the user id Meta knows them
+ * by now, from a conversation_id, a number or that id itself. A number that Meta pairs with nobody
+ * answers in its long spelling.
+ */
+const who = (id: string) =>
+  `COALESCE((SELECT p.user_id FROM phones p WHERE p.conversation_id = ${id}),
+    (SELECT k.user_id FROM marks k WHERE k.number IN (${id}, ${twin(id)}) AND k.user_id IS NOT NULL ORDER BY k.number = ${id} DESC LIMIT 1),
+    IIF(length(${id}) = 12, ${twin(id)}, ${id}))`;
 
-/** The oldest people whose chat has been quiet since ?1. */
-const QUIET = `(SELECT p.conversation_id, p.user_id FROM phones p
-  WHERE COALESCE(p.last_inbound_at, p.bound_at) <= ?1 AND NOT EXISTS (SELECT 1 FROM chats c WHERE ${NEWER_LINE} AND ${markOf("p")})
-  ORDER BY COALESCE(p.last_inbound_at, p.bound_at), p.conversation_id LIMIT ${PORTION})`;
+/**
+ * Everybody of whom there is something to forget, known here or not, and `last`: the last line in
+ * their chat. A word of the owner's is no line; only where there never was one does the last word count.
+ */
+const EVERYBODY = `(SELECT who, COALESCE(MAX(line), MAX(word)) AS last FROM (
+    SELECT COALESCE(p.user_id, p.conversation_id) AS who, COALESCE(p.last_inbound_at, p.bound_at) AS line, NULL AS word FROM phones p
+    UNION ALL SELECT ${who("c.id")}, IIF(c.whose IN ('office', 'client'), c.since, NULL), c.since FROM chats c WHERE c.whose <> 'kept')
+  GROUP BY who)`;
+/** Of the people named in ?2 those whose last line is still no newer than ?1. */
+const THESE = `(SELECT who FROM ${EVERYBODY} WHERE last <= ?1 AND who IN (SELECT value FROM json_each(?2)))`;
 
-/** Marks as old, on somebody who is not known here: who never wrote while the door was open. */
-const NOBODYS = `(SELECT m.rowid FROM chats m WHERE m.since <= ?1 AND m.whose <> 'kept'
-  AND NOT EXISTS (SELECT 1 FROM chats c WHERE c.id = m.id AND ${NEWER_LINE})
-  AND NOT EXISTS (SELECT 1 FROM phones p WHERE p.conversation_id = m.id) AND NOT EXISTS (SELECT 1 FROM phones p WHERE p.user_id = m.id)
-  AND NOT EXISTS (SELECT 1 FROM marks k JOIN phones p ON p.user_id = k.user_id WHERE k.number IN (m.id, ${twin("m.id")}))
-  ORDER BY m.since LIMIT ${PORTION})`;
+/** The owner's keeps that a newer word of theirs has ended. */
+const ENDED_KEEPS = `(SELECT c.rowid FROM chats c JOIN (SELECT ${who("c.id")} AS who, MAX(c.since) AS since FROM chats c WHERE c.whose = 'assistant' GROUP BY 1) a
+    ON a.who = ${who("c.id")} AND a.since > c.since WHERE c.whose = 'kept')`;
 
-/** The mark `c` of the person `p` is a keep that stands: the owner has not given the chat back since. */
-const STANDING_KEEP = `(c.whose = 'kept' AND c.since >= COALESCE((SELECT MAX(c.since) FROM chats c WHERE c.whose = 'assistant' AND ${markOf("p")}), 0))`;
+/**
+ * Behind a DELETE FROM marks, here and in maintain()'s own cleaning: the number of somebody the owner
+ * keeps from the assistant stays as long as the keep, or the owner could no longer name them by it.
+ */
+export const NOT_OF_THE_KEPT = ` AND NOT EXISTS (SELECT 1 FROM chats c WHERE c.whose = 'kept' AND c.id IN (marks.user_id, marks.number, ${twin("marks.number")}))`;
 
 export async function forgetPeople(db: D1Database, now: number): Promise<{ people_forgotten: number; chat_marks_deleted: number }> {
   const cut = now - KEEP_SECONDS;
-  /** Runs one portion after another until one is not full. */
-  const portions = async (one: () => Promise<number>) => {
-    let gone = 0;
-    for (let i = 0; i < PORTIONS; i += 1) {
-      const n = await one();
-      gone += n;
-      if (n < PORTION) break;
-    }
-    return gone;
-  };
-  // Each statement asks for the same people again, inside one transaction. The people go last, and
-  // their numbers after the marks that were made under a number, so that all of them find the same.
-  const people = await portions(async () => {
-    const results = await db.batch([
-      // A keep made under a number, or under an id Meta has replaced since, holds for the id they write with.
-      db.prepare(`INSERT OR IGNORE INTO chats (id, whose, since) SELECT p.user_id, c.whose, c.since FROM ${QUIET} p CROSS JOIN chats c ON ${markOf("p")}
-        WHERE ${STANDING_KEEP} AND p.user_id IS NOT NULL`).bind(cut),
-      // From the people to their marks: the other way round it would look for the people again at each mark.
-      db.prepare(`DELETE FROM chats WHERE rowid IN (SELECT c.rowid FROM ${QUIET} p CROSS JOIN chats c ON ${markOf("p")} WHERE NOT ${STANDING_KEEP})`).bind(cut),
-      // A kept person's number stays with the keep, or the owner could no longer name them by it.
-      db.prepare(`DELETE FROM marks WHERE user_id IN (SELECT user_id FROM ${QUIET}) AND user_id NOT IN (SELECT id FROM chats WHERE whose = 'kept')`).bind(cut),
-      db.prepare(`DELETE FROM phones WHERE conversation_id IN (SELECT conversation_id FROM ${QUIET})`).bind(cut),
+  // First what no longer stands: left here, an ended keep would hold again once the word that ended it has gone.
+  const ended = await db.prepare(`DELETE FROM chats WHERE rowid IN ${ENDED_KEEPS}`).run();
+  let people = 0;
+  let marks = ended.meta.changes;
+  for (let i = 0; i < PORTIONS; i += 1) {
+    const { results } = await db.prepare(`SELECT who FROM ${EVERYBODY} WHERE last <= ?1 ORDER BY last, who LIMIT ${PORTION}`).bind(cut).all<{ who: string }>();
+    if (!results.length) break;
+    const these = JSON.stringify(results.map((r) => r.who));
+    // One transaction, in which each statement asks again who is still to be forgotten: somebody who
+    // has written since stays whole. The people go last, for the others find them by their rows.
+    const done = await db.batch([
+      db.prepare(`DELETE FROM chats WHERE rowid IN ${ENDED_KEEPS}`),
+      // The newest keep goes under the id they write with, whatever it was made under.
+      db.prepare(`INSERT INTO chats (id, whose, since) SELECT ${who("c.id")}, 'kept', MAX(c.since) FROM chats c WHERE c.whose = 'kept' AND ${who("c.id")} IN ${THESE}
+        GROUP BY 1 ON CONFLICT DO UPDATE SET since = MAX(chats.since, excluded.since)`).bind(cut, these),
+      db.prepare(`DELETE FROM chats WHERE rowid IN (SELECT c.rowid FROM chats c WHERE ${who("c.id")} IN ${THESE} AND NOT (c.whose = 'kept' AND c.id = ${who("c.id")}))`)
+        .bind(cut, these),
+      db.prepare(`DELETE FROM marks WHERE user_id IN ${THESE}${NOT_OF_THE_KEPT}`).bind(cut, these),
+      db.prepare(`DELETE FROM phones WHERE COALESCE(user_id, conversation_id) IN ${THESE}`).bind(cut, these),
     ]);
-    return results[3]?.meta.changes ?? 0;
-  });
-  const marks = await portions(async () => (await db.prepare(`DELETE FROM chats WHERE rowid IN ${NOBODYS}`).bind(cut).run()).meta.changes);
+    marks += (done[0]?.meta.changes ?? 0) + (done[2]?.meta.changes ?? 0);
+    people += done[4]?.meta.changes ?? 0;
+    if (results.length < PORTION) break;
+  }
   return { people_forgotten: people, chat_marks_deleted: marks };
 }

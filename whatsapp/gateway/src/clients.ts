@@ -84,7 +84,7 @@ export const twin = (n: string) =>
 const numbersOf = (user: string) =>
   `(SELECT k.number FROM marks k WHERE k.user_id = ${user} UNION ALL SELECT ${twin("k.number")} FROM marks k WHERE k.user_id = ${user})`;
 /** A mark `c` is on the chat of the binding `row`, under any id it goes by now. */
-export const markOf = (row: string) => `(c.id IN (${row}.conversation_id, ${row}.user_id) OR c.id IN ${numbersOf(`${row}.user_id`)})`;
+const markOf = (row: string) => `(c.id IN (${row}.conversation_id, ${row}.user_id) OR c.id IN ${numbersOf(`${row}.user_id`)})`;
 /** The mark that stands is the newest; at the same second the office's. */
 const NEWEST_MARK = "ORDER BY c.since DESC, c.whose = 'office' DESC LIMIT 1";
 /** Behind an INSERT INTO chats: an older mark never undoes a newer one, whatever order they come in. */

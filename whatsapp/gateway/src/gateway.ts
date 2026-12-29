@@ -44,7 +44,7 @@ import {
   verifySignature,
 } from "./meta.js";
 import { clientsMode, doorChange, isLine, isWithheld, type Refusal } from "./clients.js";
-import { forgetPeople } from "./forget.js";
+import { forgetPeople, NOT_OF_THE_KEPT } from "./forget.js";
 import { createSignup, NotSignedUp } from "./signup.js";
 import { movesWindow, windowClosesAt, windowOpen } from "./window.js";
 import { isMediaKind, upload, validFilename } from "./uploads.js";
@@ -1607,7 +1607,7 @@ export function createGateway(deps: Deps) {
             GET: (r: Request) => signup.ask(bearer(r)),
             POST: (r: Request) => signup.take(bearer(r), () => readJson(r)),
           },
-          "/v1/admin/signup-tickets": { POST: async (r: Request) => (await requireAdmin(r), signup.mint()) },
+          "/v1/admin/signup-tickets": { POST: async (r: Request) => (await requireAdmin(r), signup.mint(await readJson(r))) },
           "/v1/admin/leave": { POST: async (r: Request) => (await requireAdmin(r), signup.leave(await readJson(r))) },
         }
       : {}),
@@ -1697,7 +1697,7 @@ export function createGateway(deps: Deps) {
       db
         .prepare(
           `DELETE FROM marks WHERE stamp <= ?1
-             AND (user_id IS NULL OR NOT EXISTS (SELECT 1 FROM phones p WHERE p.user_id = marks.user_id))`,
+             AND (user_id IS NULL OR NOT EXISTS (SELECT 1 FROM phones p WHERE p.user_id = marks.user_id))${clients ? NOT_OF_THE_KEPT : ""}`,
         )
         .bind(now - EVIDENCE_SECONDS),
     ]);

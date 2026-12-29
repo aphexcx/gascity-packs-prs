@@ -11,6 +11,7 @@ CREATE TABLE signup (
     CHECK (stage IN ('none', 'check', 'set', 'done', 'overrides_gone', 'unsubscribed', 'wiped')),
   ticket_sha256 TEXT,                    -- the one ticket that is good; never the ticket itself
   ticket_expires_at INTEGER,
+  name TEXT,                             -- the business the ticket was made for; the page shows it
   sealed TEXT,                           -- the customer's key from Meta, sealed under WRAP_KEY
   accounts TEXT,                         -- the account ids the browser named, until Meta is asked
   waba_id TEXT,                          -- the account that holds the number, by Meta's own word

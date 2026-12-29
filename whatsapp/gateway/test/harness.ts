@@ -30,7 +30,7 @@ export const T0 = 1_800_000_000;
 /** What a customer's own line (src/signup.ts) has beside the settings of setup(). */
 export const LINE_CONFIG = {
   lineMode: "clients",
-  metaAppId: "670843887433847",
+  metaAppId: "100000000000001",
   wrapKey: "dGVzdC13cmFwLWtleS1oYXJuZXNzLTMyLWJ5dGVzLS0",
   publicUrl: "https://wa-a1b2c3d4.whatsapp.test",
 };
@@ -421,7 +421,7 @@ export async function emptyLine(db: D1Database): Promise<void> {
 export async function joinLine(db: D1Database): Promise<void> {
   await db
     .prepare(
-      `UPDATE signup SET stage = 'done', sealed = ?, waba_id = '102290129340398', phone_number_id = ?, taken_at = ?, joined_at = ?
+      `UPDATE signup SET stage = 'done', sealed = ?, waba_id = '200000000000002', phone_number_id = ?, taken_at = ?, joined_at = ?
        WHERE one = 1`,
     )
     .bind(await sealKey(SECRETS.access, LINE_CONFIG.wrapKey), PNID, T0, T0)

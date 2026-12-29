@@ -12,8 +12,9 @@ import { bsuid, DAY, emptyLine, HOUR, LINE_CONFIG, phone, SECRETS, setup, T0, te
 const db = env.CLIENTS_DB;
 const PAGE = "https://dynasty.computer";
 const HERE = `${LINE_CONFIG.publicUrl}/meta/webhook`;
-const WABA = "524126980791429";
-const NUMBER = "106540352249999";
+const WABA = "200000000000002";
+const NUMBER = "300000000000003";
+const NAME = "Padaria do Exemplo Ltda.";
 const KEY = "EAAJBcustomerKeyThatNobodyMaySee0123456789";
 
 beforeAll(async () => {
@@ -31,6 +32,8 @@ function standIn() {
     keyGood: true,
     numbers: [NUMBER],
     onBizApp: true,
+    /** Answers the question about the app with an object that says nothing. */
+    blank: false,
     subscribed: false,
     accountOverride: null as string | null,
     numberOverride: null as string | null,
@@ -96,7 +99,7 @@ function standIn() {
           meta.numberOverride = uri === "" || meta.forgetful ? null : uri;
           return Response.json({ success: true });
         }
-        if (url.searchParams.get("fields") === "is_on_biz_app") return Response.json({ id: NUMBER, is_on_biz_app: meta.onBizApp });
+        if (url.searchParams.get("fields") === "is_on_biz_app") return Response.json(meta.blank ? {} : { id: NUMBER, is_on_biz_app: meta.onBizApp });
         return Response.json({ id: NUMBER, webhook_configuration: { application: "https://app.example/meta/webhook",
           ...(meta.numberOverride ? { phone_number: meta.numberOverride } : {}) } });
       }
@@ -117,13 +120,20 @@ function line(store: D1Database = db, config: Record<string, unknown> = {}) {
   return { g, meta };
 }
 async function ticketOf(g: Gateway): Promise<string> {
-  const r = await g.admin("POST", "/v1/admin/signup-tickets", {});
+  const r = await g.admin("POST", "/v1/admin/signup-tickets", { name: NAME });
   if (r.status !== 200) throw new Error(`signup-tickets answered ${r.status}`);
   return r.body.ticket as string;
 }
-const ask = (g: Gateway, ticket: string | null) => g.call("GET", "/v1/signup", { token: ticket });
+/** An answer of the page's route without the business's name, which stands beside every state but `ended`. */
+function nameless<T extends { status: number; body: any }>(r: T): T {
+  if (r.status !== 200) return r;
+  const { name, ...body } = r.body;
+  expect(name, `beside ${body.state}`).toBe(body.state === "ended" ? undefined : NAME);
+  return { ...r, body };
+}
+const ask = async (g: Gateway, ticket: string | null) => nameless(await g.call("GET", "/v1/signup", { token: ticket }));
 const SIGN_UP = { code: "code-1", phone_number_id: NUMBER, account_ids: [WABA] };
-const post = (g: Gateway, ticket: string | null, body: unknown = SIGN_UP) => g.call("POST", "/v1/signup", { token: ticket, body });
+const post = async (g: Gateway, ticket: string | null, body: unknown = SIGN_UP) => nameless(await g.call("POST", "/v1/signup", { token: ticket, body }));
 const trades = (meta: Meta) => meta.calls.filter((c) => c.includes("oauth")).length;
 const row = async () => (await db.prepare("SELECT * FROM signup").first<Record<string, unknown>>())!;
 const hold = () => db.prepare("UPDATE door SET state = 'held', why = 'us' WHERE one = 1").run();
@@ -180,10 +190,35 @@ describe("the ticket", () => {
   it("is the admin key's to ask for, 32 random bytes, and kept as its SHA-256 alone", async () => {
     const { g } = line();
     expect((await g.call("POST", "/v1/admin/signup-tickets", { body: {} })).status).toBe(401);
-    const r = await g.admin("POST", "/v1/admin/signup-tickets", {});
-    expect(r.body).toEqual({ ticket: expect.stringMatching(/^[A-Za-z0-9_-]{43}$/), expires_at: T0 + 3 * DAY });
+    const r = await g.admin("POST", "/v1/admin/signup-tickets", { name: NAME });
+    expect(r.body).toEqual({ ticket: expect.stringMatching(/^[A-Za-z0-9_-]{43}$/), expires_at: T0 + 3 * DAY, name: NAME });
     expect(await wholeStore()).not.toContain(r.body.ticket);
     expect((await ask(g, r.body.ticket)).body).toEqual({ state: "open" });
+  });
+
+  it.each<[string, string]>([["an accent and a sign", "Café & Cia. São João"], ["80 signs outside the first plane", "\u{1F35E}".repeat(80)], ["one sign", "X"]])(
+    "carries the business's name to the page as it was given: %s", async (_what, name) => {
+      const { g } = line();
+      const r = await g.admin("POST", "/v1/admin/signup-tickets", { name });
+      expect([r.status, r.body.name]).toEqual([200, name]);
+      expect((await g.call("GET", "/v1/signup", { token: r.body.ticket })).body).toEqual({ state: "open", name });
+    });
+
+  it.each<[string, unknown]>([["none", undefined], ["no text", 7], ["an empty one", ""], ["81 signs", "x".repeat(81)], ["two lines", "Padaria\nExemplo"],
+    ["a line separator", "Padaria\u2028Exemplo"], ["a tab", "Padaria\tExemplo"], ["a space at its end", "Padaria "], ["a space before it", " Padaria"], ["half a sign", "Padaria \ud83c"]])(
+    "is not made without a name the page can show: %s", async (_what, name) => {
+      const { g } = line();
+      const good = await ticketOf(g);
+      const r = await g.admin("POST", "/v1/admin/signup-tickets", { name });
+      expect([r.status, r.body.error]).toEqual([400, "bad_request"]);
+      expect((await ask(g, good)).body).toEqual({ state: "open" });
+    });
+
+  it("a newer ticket brings its own name", async () => {
+    const { g } = line();
+    await ticketOf(g);
+    const r = await g.admin("POST", "/v1/admin/signup-tickets", { name: "Another" });
+    expect((await g.call("GET", "/v1/signup", { token: r.body.ticket })).body).toEqual({ state: "open", name: "Another" });
   });
 
   it("ends when it is too old, when a newer one is made, and for whoever has none of ours: one answer", async () => {
@@ -203,13 +238,13 @@ describe("the ticket", () => {
   it.each([["wrapKey", ""], ["wrapKey", "too-short"], ["metaAppId", ""], ["metaAppSecret", ""], ["metaVerifyToken", ""], ["publicUrl", ""]])(
     "is not given by a gateway that could not finish a sign-up: %s is '%s'", async (name, value) => {
       const { g } = line(db, { [name]: value });
-      const r = await g.admin("POST", "/v1/admin/signup-tickets", {});
+      const r = await g.admin("POST", "/v1/admin/signup-tickets", { name: NAME });
       expect([r.status, r.body.error]).toEqual([503, "not_configured"]);
     });
 
   it("is not given while a key is held", async () => {
     const { g } = await signedUp();
-    const r = await g.admin("POST", "/v1/admin/signup-tickets", {});
+    const r = await g.admin("POST", "/v1/admin/signup-tickets", { name: NAME });
     expect([r.status, r.body.error]).toEqual([409, "signed_up"]);
   });
 });
@@ -265,7 +300,7 @@ describe("the sign-up", () => {
   });
 
   it.each<[string, Fault]>([["no answer", "network"], ["a fault of theirs", { status: 500 }], ["too many calls", { status: 429 }],
-    ["too many calls, said with a 400", { status: 400, code: 4 }], ["too many for one account", { status: 400, code: 80008 }], ["a 400 without a code", { status: 400, code: -1 }]])(
+    ["too many calls, said with a 400", { status: 400, code: 4 }], ["too many for one account", { status: 400, code: 80008 }], ["an account in maintenance", { status: 400, code: 131057 }], ["a 400 without a code", { status: 400, code: -1 }]])(
     "says it was not reached on %s to the trade, and the same body again goes through", async (_what, fault) => {
       const { g, meta } = line();
       const ticket = await ticketOf(g);
@@ -459,6 +494,18 @@ describe("the number, by Meta's own word", () => {
     expect((await ask(g, ticket)).body).toEqual({ state: "done" });
   });
 
+  it("is not given up on an answer that is not about this number", async () => {
+    const { g, meta } = line();
+    meta.blank = true;
+    const ticket = await ticketOf(g);
+    expect((await post(g, ticket)).body).toEqual({ state: "working" });
+    g.clock.now += 700;
+    expect((await ask(g, ticket)).body).toEqual({ state: "working" });
+    expect((await row()).sealed).not.toBeNull();
+    meta.blank = false;
+    expect((await ask(g, ticket)).body).toEqual({ state: "done" });
+  });
+
   it("is given up when the key itself is refused for ten minutes", async () => {
     const { g, meta } = line();
     const ticket = await ticketOf(g);
@@ -467,7 +514,7 @@ describe("the number, by Meta's own word", () => {
     g.clock.now += 600;
     expect((await ask(g, ticket)).body).toEqual({ state: "open", error: "number" });
     expect(await row()).toMatchObject({ stage: "none", sealed: null, waba_id: null, phone_number_id: null });
-    expect((await g.admin("POST", "/v1/admin/signup-tickets", {})).status).toBe(200);
+    expect((await g.admin("POST", "/v1/admin/signup-tickets", { name: NAME })).status).toBe(200);
   });
 
   it("keeps the key when Meta refuses our address, also in the very run that confirms the number", async () => {
@@ -496,7 +543,7 @@ describe("the number, by Meta's own word", () => {
     await hold();
     for (const step of ["overrides", "subscription"]) expect((await leave(g, step)).body).toMatchObject({ step, result: "key_refused" });
     expect((await leave(g, "key")).body.result).toBe("gone");
-    expect((await g.admin("POST", "/v1/admin/signup-tickets", {})).status).toBe(200);
+    expect((await g.admin("POST", "/v1/admin/signup-tickets", { name: NAME })).status).toBe(200);
   });
 
   it("keeps a key it cannot open: the wrap key may only be set wrongly", async () => {
@@ -611,7 +658,7 @@ describe("the way out", () => {
     expect(standing(meta)).toEqual(NOTHING);
     expect(meta.others).toHaveLength(1);
     expect((await leave(g, "key")).body).toEqual({ step: "key", result: "gone" });
-    expect(await row()).toEqual({ one: 1, stage: "wiped", ticket_sha256: null, ticket_expires_at: null, sealed: null, accounts: null,
+    expect(await row()).toEqual({ one: 1, stage: "wiped", ticket_sha256: null, ticket_expires_at: null, name: null, sealed: null, accounts: null,
       waba_id: null, phone_number_id: null, taken_at: null, joined_at: null, refused: null, not_taken: "{}", busy_until: 0 });
     expect(await g.gateway.line!.facts()).toEqual({ key: "wiped", waba_id: null, joined_at: null, overrides: "none", subscribed: false });
     const asked = meta.calls.length;
@@ -640,6 +687,35 @@ describe("the way out", () => {
     expect((await row()).sealed).not.toBeNull();
   });
 
+  it("does nothing on a gateway that does not know our app's id, so that no key goes while our app is still on the account", async () => {
+    const { ticket } = await signedUp();
+    await hold();
+    const before = await row();
+    const { g, meta } = line(db, { metaAppId: "" });
+    for (const step of ["overrides", "subscription", "key"]) {
+      const r = await leave(g, step);
+      expect([r.status, r.body.error]).toEqual([503, "not_configured"]);
+    }
+    expect(await row()).toEqual(before);
+    expect(meta.calls).toEqual([]);
+    expect((await ask(g, ticket)).body).toEqual({ state: "done" });
+  });
+
+  it("takes away no address that points elsewhere", async () => {
+    const elsewhere = "https://elsewhere.example/hook";
+    for (const [number, account] of [[elsewhere, HERE], [HERE, elsewhere], [elsewhere, elsewhere]] as const) {
+      await emptyLine(db);
+      const { g, meta } = await signedUp();
+      Object.assign(meta, { numberOverride: number, accountOverride: account });
+      await hold();
+      const asked = meta.calls.length;
+      expect((await leave(g, "overrides")).body).toEqual({ step: "overrides", result: "gone" });
+      const kept = (address: string) => (address === HERE ? null : address);
+      expect(standing(meta)).toEqual({ subscribed: true, account: kept(account), number: kept(number) });
+      expect(meta.calls.slice(asked).filter((c) => c.startsWith("POST"))).toHaveLength([number, account].filter((a) => a === HERE).length);
+    }
+  });
+
   it("says `none` for a line that never had a sign-up, and its open ticket ends", async () => {
     const { g, meta } = line();
     const ticket = await ticketOf(g);
@@ -654,7 +730,8 @@ describe("the way out", () => {
     await hold();
     for (const [step, on] of [["overrides", new RegExp(`POST ${NUMBER} `)], ["subscription", /DELETE/]] as const) {
       for (const [fault, status] of [["network", 0], [{ status: 500, code: 2 }, 500], [{ status: 429, code: 4 }, 429], [{ status: 400, code: 80007 }, 400],
-        [{ status: 500, code: 100 }, 500], [{ status: 429, code: 200 }, 429]] as const) {
+        [{ status: 500, code: 100 }, 500], [{ status: 429, code: 200 }, 429],
+        [{ status: 400, code: 131057 }, 400], [{ status: 400, code: 2494100 }, 400], [{ status: 403, code: 133004 }, 403]] as const) {
         const before = (await row()).stage;
         meta.fail(on, fault);
         const r = await leave(g, step);
@@ -799,11 +876,11 @@ describe("the Worker's entry", () => {
     const kept: Promise<unknown>[] = [];
     const ctx = { waitUntil: (p: Promise<unknown>) => void kept.push(p), passThroughOnException() {} } as unknown as ExecutionContext;
     const call = (path: string, init: RequestInit) => worker.fetch(new Request(`https://x${path}`, init), settings, ctx);
-    const made = await call("/v1/admin/signup-tickets", { method: "POST", body: "{}", headers: { authorization: "Bearer test-admin-token-entry" } });
+    const made = await call("/v1/admin/signup-tickets", { method: "POST", body: JSON.stringify({ name: NAME }), headers: { authorization: "Bearer test-admin-token-entry" } });
     expect(made.status).toBe(200);
     const { ticket } = (await made.json()) as { ticket: string };
     const r = await call("/v1/signup", { headers: { authorization: `Bearer ${ticket}` } });
-    expect(await r.json()).toEqual({ state: "open" });
+    expect(await r.json()).toEqual({ state: "open", name: NAME });
     expect(kept).toHaveLength(1);
   });
 

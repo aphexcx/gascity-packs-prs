@@ -44,6 +44,7 @@ interface Row {
   stage: Stage;
   ticket_sha256: string | null;
   ticket_expires_at: number | null;
+  name: string | null;
   sealed: string | null;
   accounts: string | null;
   waba_id: string | null;
@@ -58,6 +59,8 @@ interface Row {
 /** What the page is told (the shape it is built to). */
 interface Told {
   state: "open" | "working" | "done" | "ended";
+  /** The business the ticket was made for; beside every state but `ended`. */
+  name?: string | null;
   error?: "code" | "number";
 }
 
@@ -94,10 +97,11 @@ async function openKey(sealed: string, wrapKey: string | undefined): Promise<str
 
 type Refused = "key_refused" | "refused";
 /**
- * Meta's codes for a trouble that passes, also when they come with a 400: a fault of its own, or too
- * many calls. (From memory of Meta's error pages; the pages saved for this build do not list them.)
+ * Meta's codes for a trouble that passes, also when they come with a 400: a fault of its own, too many
+ * calls, or an account, a number or a server in maintenance (131057, 2494100, 133004). (17, 32, 341,
+ * 613 and 80008 are from memory; the others stand on Meta's page of error codes.)
  */
-const PASSING = new Set([1, 2, 4, 17, 32, 341, 613, 80007, 80008, 130429, 131000, 131016]);
+const PASSING = new Set([1, 2, 4, 17, 32, 341, 613, 80007, 80008, 130429, 131000, 131016, 131057, 133004, 2494100]);
 /**
  * Whether an answer of Meta's is a refusal: of the key (401 or code 190), or of the act (any other 4xx
  * with a code). null is what says nothing about the matter, so that it is asked again: no answer, a
@@ -109,6 +113,10 @@ function refusal(e: GraphError): Refused | null {
 }
 
 const isId = (v: unknown): v is string => typeof v === "string" && /^\d{1,32}$/.test(v);
+
+/** A name the page can show as it stands: one line of 1 to 80 characters (an emoji is one), no space at either end. */
+const isName = (v: unknown): v is string =>
+  typeof v === "string" && v !== "" && [...v].length <= 80 && v === v.trim() && !/[\p{Cc}\p{Cs}\p{Zl}\p{Zp}]/u.test(v);
 
 /** The body of POST /v1/signup, or null. The ids come from a browser: a hint, and never a path. */
 function signUp(body: Obj): { code: string; number: string; accounts: string[] } | null {
@@ -203,7 +211,9 @@ export function createSignup(deps: Deps) {
         if (e instanceof GraphError && refusal(e) === "refused") continue; // not an account of this key's
         throw e;
       }
-      return (await graphJson(g, "GET", `${g.phoneNumberId}?fields=is_on_biz_app`)).is_on_biz_app === true ? account : null;
+      const about = await graphJson(g, "GET", `${g.phoneNumberId}?fields=is_on_biz_app`);
+      if (about.id !== g.phoneNumberId) throw new GraphError(200, null);
+      return about.is_on_biz_app === true ? account : null;
     }
     return null;
   }
@@ -215,27 +225,29 @@ export function createSignup(deps: Deps) {
     Boolean(cfg.metaAppId && cfg.metaAppSecret && cfg.metaVerifyToken) && isWrapKey(cfg.wrapKey) && /^https:\/\/[^/]+$/.test(cfg.publicUrl ?? "");
 
   /** A new ticket; an older one that was not used is void from here on. */
-  async function mint(): Promise<Response> {
+  async function mint({ name }: Obj): Promise<Response> {
+    if (!isName(name)) return fail(400, "bad_request");
     if (!ready()) return fail(503, "not_configured");
     const ticket = toBase64url(crypto.getRandomValues(new Uint8Array(32)));
     const expires = deps.now() + TICKET_SECONDS;
     const made = await db
-      .prepare("UPDATE signup SET ticket_sha256 = ?1, ticket_expires_at = ?2, refused = NULL WHERE one = 1 AND sealed IS NULL")
-      .bind(await sha256Hex(ticket), expires)
+      .prepare("UPDATE signup SET ticket_sha256 = ?1, ticket_expires_at = ?2, name = ?3, refused = NULL WHERE one = 1 AND sealed IS NULL")
+      .bind(await sha256Hex(ticket), expires, name)
       .run();
     if (!changed(made)) return fail(409, "signed_up");
     deps.log({ event: "signup_ticket_made" });
-    return json({ ticket, expires_at: expires });
+    return json({ ticket, expires_at: expires, name });
   }
 
   async function told(ticket: string | null): Promise<Told> {
     const r = await read();
     if (!ticket || (await sha256Hex(ticket)) !== r.ticket_sha256) return { state: "ended" };
-    if (r.sealed) return { state: r.stage === "done" ? "done" : "working" };
+    const { name } = r;
+    if (r.sealed) return { state: r.stage === "done" ? "done" : "working", name };
     if ((r.ticket_expires_at ?? 0) <= deps.now()) return { state: "ended" };
     // Without a key only a trade has the turn: Meta is looking at a code right now.
-    if (r.busy_until > deps.now()) return { state: "working" };
-    return { state: "open", ...(r.refused ? { error: r.refused } : {}) };
+    if (r.busy_until > deps.now()) return { state: "working", name };
+    return { state: "open", name, ...(r.refused ? { error: r.refused } : {}) };
   }
 
   /**
@@ -339,7 +351,7 @@ export function createSignup(deps: Deps) {
     }
     await settle();
     const after = await told(ticket);
-    return json(refusedCode && after.state === "open" ? { state: "open", error: "code" } : after);
+    return json(refusedCode && after.state === "open" ? { ...after, error: "code" } : after);
   }
 
   /** Runs to its end also when the page has gone: a key Meta gave must not be lost with a closed window. */
@@ -367,17 +379,17 @@ export function createSignup(deps: Deps) {
     }
   }
 
-  /** Each address away by itself: a refusal of the one does not keep the other. */
+  /** Each address away by itself: a refusal of the one does not keep the other. One that points elsewhere is not ours to take. */
   async function overridesOff(g: GraphClient, waba: string) {
     const number = await attempt(async () => {
-      if ((await onNumber(g)) === "none") return;
+      if ((await onNumber(g)) !== "here") return;
       await graphJson(g, "POST", g.phoneNumberId, { webhook_configuration: { override_callback_uri: "" } });
-      if ((await onNumber(g)) !== "none") throw new GraphError(200, null);
+      if ((await onNumber(g)) === "here") throw new GraphError(200, null);
     });
     const account = await attempt(async () => {
-      if ((await onAccount(g, waba)).account === "none") return;
+      if ((await onAccount(g, waba)).account !== "here") return;
       await graphJson(g, "POST", `${waba}/subscribed_apps`); // without a body: the address goes, the subscription stays
-      if ((await onAccount(g, waba)).account !== "none") throw new GraphError(200, null);
+      if ((await onAccount(g, waba)).account === "here") throw new GraphError(200, null);
     });
     return number.result === "gone" ? account : number;
   }
@@ -396,9 +408,11 @@ export function createSignup(deps: Deps) {
   async function leave(body: Obj): Promise<Response> {
     const step = body.step as Step;
     if (typeof step !== "string" || !Object.hasOwn(STEPS, step)) return fail(400, "bad_request");
+    // Without our app's id Meta's list shows no app of ours, and the key would go while we are still on the account.
+    if (!cfg.metaAppId) return fail(503, "not_configured");
     if ((await db.prepare("SELECT state FROM door").first<string>("state")) !== "held") return fail(409, "not_held");
     // Who leaves is not signed up by an old link on the way.
-    await db.prepare("UPDATE signup SET ticket_sha256 = NULL, ticket_expires_at = NULL WHERE one = 1").run();
+    await db.prepare("UPDATE signup SET ticket_sha256 = NULL, ticket_expires_at = NULL, name = NULL WHERE one = 1").run();
     const to = WAY.indexOf(STEPS[step]);
     try {
       const done = await alone(async () => {

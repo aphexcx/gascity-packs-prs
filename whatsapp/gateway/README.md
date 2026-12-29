@@ -795,8 +795,8 @@ until the sign-up is done.
 
 | Route | Who | What |
 |---|---|---|
-| `POST /v1/admin/signup-tickets {}` | the admin key | `{ticket, expires_at}`: 32 random bytes in base64url, good for 3 days. An older one that was not used ends. 409 `signed_up` while a key is held. 503 `not_configured` when a setting above is missing. |
-| `GET /v1/signup` | the ticket as bearer | `{state}`: `open`, `working`, `done` or `ended`. |
+| `POST /v1/admin/signup-tickets {name}` | the admin key | `{ticket, expires_at, name}`: 32 random bytes in base64url, good for 3 days. `name` is the business the link is for: one line, 1 to 80 characters, no space at either end, else 400. An older ticket that was not used ends. 409 `signed_up` while a key is held. 503 `not_configured` when a setting above is missing. |
+| `GET /v1/signup` | the ticket as bearer | `{state, name}`: `open`, `working`, `done` or `ended`. The name, so that the page can say whose link it is, stands beside every state but `ended`. |
 | `POST /v1/signup {code, phone_number_id, account_ids}` | the ticket as bearer | the same, and `error: "code"` beside `open` when Meta did not take the code. One to five account ids. 502 `meta_error` when Meta gave no answer: the same body may come again. |
 
 - **The ticket** is used up by the first code Meta takes. The store has its SHA-256 alone. Too old,
@@ -815,23 +815,27 @@ until the sign-up is done.
 - **The key** is sealed with AES-256-GCM. The sealed form in the store is its only copy: no route
   gives it out, and it stands in no log line, no answer and no error. If `WRAP_KEY` is lost, the line
   goes the way out and the owner signs up again.
+- **No tracing.** Meta takes the code and our app's secret in the address of the call that trades them,
+  and its page shows no other form. So a gateway of this mode runs without tracing, which would write
+  that address down (`wrangler.toml` turns none on).
 - **One line for each account at Meta.** The account's address and our subscription belong to the
   whole account, so two gateways on two numbers of one account would take them from each other.
 
 ### The way out (gp-2drmu)
 
 `POST /v1/admin/leave {step}` with the admin key, one step at a time and in this order. It asks for a
-`held` door (409 `not_held`) and for the steps before it (409 `out_of_order`).
+`held` door (409 `not_held`) and for the steps before it (409 `out_of_order`). Without `META_APP_ID` it
+answers 503 `not_configured` and does nothing: it could not tell whether our app is still there.
 
 | Step | What |
 |---|---|
-| `overrides` | The number's address and the account's are taken away at Meta and read back. |
-| `subscription` | Our app is unsubscribed from the account, and that is read back. |
+| `overrides` | The number's address and the account's are taken away at Meta and read back. One that points elsewhere stays. |
+| `subscription` | Our app is unsubscribed from the whole account, and that is read back. With the subscription goes the account's address, wherever it points. |
 | `key` | The sealed key is wiped, and with it the ids of the account and the number. |
 
 It answers `{step, result}`:
 
-- `gone`: it is away, also when it was before. `none`: the line never had a sign-up.
+- `gone`: nothing of this gateway's is there, also when it was away before. `none`: the line never had a sign-up.
 - `key_refused` or `refused`, with `meta_status` and `meta_code`: Meta no longer takes the key, or
   refuses the act. `key_unreadable`: this gateway cannot open the key (another `WRAP_KEY`), so Meta was
   not asked. In all three the next step may run. The same step said again asks Meta again while the key
@@ -844,11 +848,14 @@ The store's own history can still hold the sealed key for some time after the wi
 
 ### Forgotten after 90 days (gp-2drmu)
 
-The daily run deletes a person 90 days after the last line in their chat, theirs or the office's:
-their row, their numbers and whose chat it was, a hundred people at a time (`src/forget.ts`). A mark on
-somebody who never wrote while the door was open goes 90 days after its own time. A stop stays, and so
-does the owner's word to keep somebody from the assistant, with their number and Meta's id and nothing
-else of them. Who writes again is a new person.
+The daily run deletes a person 90 days after the last line in their chat, theirs or the office's, with
+the door open, shut or held: their row, their numbers and whose chat it was, a hundred people at a time
+(`src/forget.ts`). An owner's word is no line. Of somebody who never wrote while the door was open the
+marks go by the same count, and by the owner's last word where nobody ever wrote a line.
+
+A stop stays. So does the owner's word to keep somebody from the assistant, with their number and
+Meta's id and nothing else of them, until the owner gives the chat back; the next daily run then deletes
+the word that was taken back. Who writes again is a new person.
 
 ## Develop and test
 
