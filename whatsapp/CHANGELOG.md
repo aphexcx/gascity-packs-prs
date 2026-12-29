@@ -1,5 +1,19 @@
 # Changelog
 
+## Unreleased (gp-2drmu)
+
+- A customer's own WhatsApp number can join its gateway, and leave it (the
+  clients' mode alone). The owner connects the number in Meta's window; the
+  gateway trades Meta's code for the customer's key, seals the key into its own
+  store, has Meta send the number's messages to itself, and reads that back. The
+  key has no other copy, and no route gives it out. An admin route takes the
+  same back step by step when the customer leaves, and wipes the key.
+- On such a number a person is forgotten 90 days after the last line in their
+  chat. A stop, and the owner's word to keep somebody from the assistant, stay.
+
+The Dynasty number's gateway does nothing differently. Its store gets one table
+that it never reads (`0009_signup.sql`). No box changes.
+
 ## Unreleased (gp-qet27)
 
 - The gateway has a second mode, for a customer's own WhatsApp number: people

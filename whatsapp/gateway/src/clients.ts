@@ -62,7 +62,7 @@ export const isLine = (type: string): boolean => movesWindow(type) && type !== "
 const taken = (stamp: string) => `EXISTS (SELECT 1 FROM door WHERE state = 'open' AND ${stamp} > opened_at)`;
 
 /** A mark `c` is on the chat of the binding `row`, under any id it goes by. */
-const markOf = (row: string) =>
+export const markOf = (row: string) =>
   `(c.id IN (${row}.conversation_id, ${row}.user_id) OR c.id IN (SELECT k.number FROM marks k WHERE k.user_id = ${row}.user_id))`;
 /** The mark that stands is the newest; at the same second the office's. */
 const NEWEST_MARK = "ORDER BY c.since DESC, c.whose = 'office' DESC LIMIT 1";

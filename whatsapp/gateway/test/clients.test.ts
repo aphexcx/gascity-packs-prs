@@ -6,7 +6,7 @@
 import { applyD1Migrations, env } from "cloudflare:test";
 import { beforeAll, beforeEach, describe, expect, it } from "vitest";
 import worker, { type Env } from "../src/index.js";
-import { bsuid, changeAs, type City, DAY, HOUR, imageAs, phone, setup, statusAs, T0, textAs, uniq } from "./harness.js";
+import { bsuid, changeAs, type City, DAY, emptyLine, HOUR, imageAs, joinLine, LINE_CONFIG, phone, setup, statusAs, T0, textAs, uniq } from "./harness.js";
 
 const db = env.CLIENTS_DB;
 const TABLES = ["credentials", "enroll_codes", "invite_codes", "phones", "deliveries", "media", "sends", "orphan_statuses",
@@ -16,11 +16,8 @@ beforeAll(async () => {
   await applyD1Migrations(db, env.TEST_MIGRATIONS);
 });
 beforeEach(async () => {
-  await db.batch([
-    db.prepare("DELETE FROM door"),
-    ...TABLES.map((t) => db.prepare(`DELETE FROM ${t}`)),
-    db.prepare("INSERT INTO door (one) VALUES (1)"),
-  ]);
+  await emptyLine(db);
+  await joinLine(db);
 });
 
 type Gateway = ReturnType<typeof setup>;
@@ -51,7 +48,7 @@ function beforeClaim(before: () => Promise<unknown>): D1Database {
 
 /** A clients' gateway with its one box, the door still as it was born. */
 async function newLine(store: D1Database = db): Promise<{ g: Gateway; box: City }> {
-  const g = setup({ db: store, config: { lineMode: "clients" } });
+  const g = setup({ db: store, config: { ...LINE_CONFIG } });
   return { g, box: await g.enrollCity() };
 }
 const door = (g: Gateway, box: City, body?: unknown) =>

@@ -43,6 +43,8 @@ import {
   verifySignature,
 } from "./meta.js";
 import { clientsMode, doorChange, isLine, type Refusal } from "./clients.js";
+import { forgetPeople } from "./forget.js";
+import { createSignup, NotSignedUp } from "./signup.js";
 import { movesWindow, windowClosesAt, windowOpen } from "./window.js";
 import { isMediaKind, upload, validFilename } from "./uploads.js";
 
@@ -118,6 +120,10 @@ export interface GatewayConfig {
   displayName: string;
   /** "clients": a customer's own number (src/clients.ts). Not set, or empty: the Dynasty number's mode. */
   lineMode?: string;
+  /** A customer's own number alone (src/signup.ts): our app's id, the key that seals the customer's, this gateway's address. */
+  metaAppId?: string;
+  wrapKey?: string;
+  publicUrl?: string;
   graphBase?: string;
 }
 
@@ -129,6 +135,8 @@ export interface Deps {
   fetch: typeof fetch;
   log(event: LogEvent): void;
   wake?: import("./wake-client.js").Wake;
+  /** The Worker's own: work that goes on when the caller has gone. */
+  waitUntil?(work: Promise<unknown>): void;
 }
 
 class HttpError extends Error {
@@ -460,8 +468,11 @@ export function createGateway(deps: Deps) {
   const clients = cfg.lineMode === "clients" ? clientsMode(db, { holder, stranger }) : null;
   /** A LINE_MODE that is no mode answers 503: a slip of the pen must not run a customer's number as the Dynasty number. */
   const noSuchMode = Boolean(cfg.lineMode) && !clients;
+  /** On a customer's own number the key and the number come from its sign-up, never from the settings. */
+  const signup = clients ? createSignup(deps) : null;
 
-  function graph(): GraphClient {
+  async function graph(): Promise<GraphClient> {
+    if (signup) return signup.graph();
     if (!cfg.metaAccessToken || !cfg.metaPhoneNumberId) throw new HttpError(503, "not_configured");
     return {
       base: cfg.graphBase ?? "https://graph.facebook.com",
@@ -521,7 +532,8 @@ export function createGateway(deps: Deps) {
   }
 
   async function webhook(request: Request): Promise<Response> {
-    if (!cfg.metaAppSecret || !cfg.metaPhoneNumberId) {
+    const phoneNumberId = signup ? await signup.numberId() : cfg.metaPhoneNumberId;
+    if (!cfg.metaAppSecret || !phoneNumberId) {
       log({ event: "webhook_refused", reason: "not_configured" });
       return fail(503, "not_configured");
     }
@@ -541,7 +553,7 @@ export function createGateway(deps: Deps) {
       log({ event: "webhook_refused", reason: "bad_json" });
       return fail(400, "bad_request");
     }
-    const batch = parseWebhook(payload, cfg.metaPhoneNumberId);
+    const batch = parseWebhook(payload, phoneNumberId);
     const now = deps.now();
     const plan = await planWebhook(batch.messages, batch.statuses, now);
     if (plan.overCap) {
@@ -649,7 +661,7 @@ export function createGateway(deps: Deps) {
   /** One gateway-authored text (the welcome, the canned line, a code's answer) to a user id, in `recipient`. Never throws. */
   async function tell(id: string, text: string, kind: "welcome" | "canned" | "code_answer"): Promise<boolean> {
     try {
-      await graphSend({ ...graph(), timeoutMs: TELL_TIMEOUT_MS }, sendBody(id, { type: "text", text }));
+      await graphSend({ ...(await graph()), timeoutMs: TELL_TIMEOUT_MS }, sendBody(id, { type: "text", text }));
       return true;
     } catch (e) {
       log({
@@ -1225,7 +1237,7 @@ export function createGateway(deps: Deps) {
       if (!grant) throw new HttpError(404, "media_not_found");
       req = { ...req, mediaId: grant.meta_id };
     }
-    const client = graph();
+    const client = await graph();
     const claim = await db
       .prepare(
         `INSERT INTO sends (city_id, idempotency_key, wamid, state, type, created_at, conversation_id, activity_attempt_id)
@@ -1342,7 +1354,7 @@ export function createGateway(deps: Deps) {
       .first();
     if (!known) throw new HttpError(404, "not_found");
     try {
-      await graphMarkRead(graph(), messageId);
+      await graphMarkRead(await graph(), messageId);
     } catch (e) {
       if (!(e instanceof GraphError)) throw e;
       log({ event: "read_failed", meta_status: e.status, meta_code: e.code });
@@ -1380,7 +1392,7 @@ export function createGateway(deps: Deps) {
       .first();
     if (!known) throw new HttpError(404, "not_found");
     try {
-      return await graphMedia(graph(), mediaId);
+      return await graphMedia(await graph(), mediaId);
     } catch (e) {
       if (!(e instanceof GraphError)) throw e;
       log({ event: "media_failed", meta_status: e.status, meta_code: e.code });
@@ -1418,7 +1430,7 @@ export function createGateway(deps: Deps) {
       if (!(await line.setDoor(cityId, change, deps.now()))) throw new HttpError(409, "door_held");
       log({ event: "door_changed", state: change.state });
     }
-    return json(await line.door(deps.now()));
+    return json({ ...(await line.door(deps.now())), joined_at: (await signup?.facts())?.joined_at ?? null });
   }
 
   async function chats(request: Request, line: Line): Promise<Response> {
@@ -1543,10 +1555,26 @@ export function createGateway(deps: Deps) {
     "/v1/admin/enroll-codes": { POST: (r) => mintEnrollCode(r) },
     "/v1/admin/cities": { GET: (r) => listCities(r) },
     "/v1/admin/unbind": { POST: (r) => unbindOwner(r) },
+    ...(signup
+      ? {
+          "/v1/signup": {
+            OPTIONS: async () => signup.preflight(),
+            GET: (r: Request) => signup.ask(bearer(r)),
+            POST: (r: Request) => signup.take(bearer(r), () => readJson(r)),
+          },
+          "/v1/admin/signup-tickets": { POST: async (r: Request) => (await requireAdmin(r), signup.mint()) },
+          "/v1/admin/leave": { POST: async (r: Request) => (await requireAdmin(r), signup.leave(await readJson(r))) },
+        }
+      : {}),
   };
   const MEDIA_PREFIX = "/v1/media/";
 
   async function handle(request: Request): Promise<Response> {
+    const res = await answer(request);
+    return signup && new URL(request.url).pathname === "/v1/signup" ? signup.forThePage(res) : res;
+  }
+
+  async function answer(request: Request): Promise<Response> {
     const url = new URL(request.url);
     const path = url.pathname;
     const isMedia = path.startsWith(MEDIA_PREFIX);
@@ -1565,6 +1593,7 @@ export function createGateway(deps: Deps) {
       return await handler(request, url);
     } catch (e) {
       if (e instanceof HttpError) return fail(e.status, e.code, e.extra);
+      if (e instanceof NotSignedUp) return fail(503, "not_configured");
       log({ event: "internal_error", route: Object.hasOwn(routes, route) || isMedia ? route : "unknown", error: errorName(e) });
       return fail(500, "internal");
     }
@@ -1643,8 +1672,9 @@ export function createGateway(deps: Deps) {
       links_deleted: linksGone ?? 0,
       unbinds_deleted: unbindsGone ?? 0,
       marks_deleted: marksGone ?? 0,
+      ...(clients ? await forgetPeople(db, now) : {}),
     };
   }
 
-  return { handle, maintain };
+  return { handle, maintain, line: signup };
 }

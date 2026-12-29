@@ -7,6 +7,7 @@
 import { env } from "cloudflare:test";
 import { createGateway, type Deps, type GatewayConfig, type LogEvent } from "../src/gateway.js";
 import { signatureHeader } from "../src/meta.js";
+import { sealKey } from "../src/signup.js";
 import { createWake } from "../src/wake-client.js";
 import audioFixture from "./fixtures/audio.json";
 import imageFixture from "./fixtures/image.json";
@@ -26,6 +27,13 @@ export const SECRETS = {
   admin: "test-admin-token-harness",
 };
 export const T0 = 1_800_000_000;
+/** What a customer's own line (src/signup.ts) has beside the settings of setup(). */
+export const LINE_CONFIG = {
+  lineMode: "clients",
+  metaAppId: "670843887433847",
+  wrapKey: "dGVzdC13cmFwLWtleS1oYXJuZXNzLTMyLWJ5dGVzLS0",
+  publicUrl: "https://wa-a1b2c3d4.whatsapp.test",
+};
 export const HOUR = 3600;
 export const DAY = 86_400;
 const ORIGIN = "https://whatsapp.test";
@@ -395,6 +403,28 @@ export async function legacyBind(db: D1Database, cityId: string, wa: string, at 
        VALUES (?1, ?1, NULL, ?2, 'Legacy Owner', ?3, ?4, ?3)`,
     )
     .bind(wa, cityId, at, `wamid.LEGACY${uniq()}`)
+    .run();
+}
+
+/** The store of a customer's own line as it was born: every table empty but the two of one row. */
+export async function emptyLine(db: D1Database): Promise<void> {
+  const tables = ["credentials", "enroll_codes", "invite_codes", "phones", "deliveries", "media", "sends", "orphan_statuses",
+    "unknown_senders", "stats", "links", "unbinds", "marks", "code_attempt_wamids", "uploads", "chats", "door", "signup", "cities"];
+  await db.batch([
+    ...tables.map((t) => db.prepare(`DELETE FROM ${t}`)),
+    db.prepare("INSERT INTO door (one) VALUES (1)"),
+    db.prepare("INSERT INTO signup (one) VALUES (1)"),
+  ]);
+}
+
+/** A line whose sign-up is over: the harness's key, sealed, and its number. */
+export async function joinLine(db: D1Database): Promise<void> {
+  await db
+    .prepare(
+      `UPDATE signup SET stage = 'done', sealed = ?, waba_id = '102290129340398', phone_number_id = ?, taken_at = ?, joined_at = ?
+       WHERE one = 1`,
+    )
+    .bind(await sealKey(SECRETS.access, LINE_CONFIG.wrapKey), PNID, T0, T0)
     .run();
 }
 
