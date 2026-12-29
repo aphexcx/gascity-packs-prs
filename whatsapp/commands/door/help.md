@@ -23,9 +23,10 @@ people who write to the business's own number are answered.
 - **`open`** The first time, after the sign-up sitting, it opens at once: run it on
   your owner's word. Every later time it sends one question with a code into the
   owner's own chat. They say yes by answering with that code alone. When they wrote,
-  run `open` again: it looks for that line itself. Never answer for them. A "no" or
-  "wait" of theirs after the code, before the door has opened, uses the code up; one
-  that comes later means `close`.
+  run `open` again: it looks for that line itself. Never answer for them. A line of
+  theirs after the code that begins with "no" or "wait", before the door has opened,
+  uses the code up. `open` says so once, and asks them anew only when you run it again
+  a minute later. A "no" that comes once the door is open means `close`.
 - **`close`** needs no proof. Run it at once on any word that means it, and ask
   afterwards. On the Dynasty number the owner's own "close the door" (or a line with
   nothing but "stop everything" or "pare tudo") closes it by itself, within seconds
@@ -72,8 +73,9 @@ ask them for the whole number.
 stop, whose chat is whose, the figure of lines. It opens nothing and brings no yes
 along: the sign-up sitting is the first one. It names, by four digits, whom the owner
 keeps and who has not written yet. These are NOT kept here, for the list does not say
-whether their numbers have the country code: ask the owner for them once more. They
-write `keep` and the whole number, and you run `keep` with it.
+whether their numbers have the country code, and they are answered like everybody. Tell
+the owner so before the door is opened: for each they write `keep` and the whole number,
+and you run `keep` with it.
 
 Exit: 0 done; 2 it cannot be asked so; 3 it could not be done; 4 no line of the
 owner's says it.

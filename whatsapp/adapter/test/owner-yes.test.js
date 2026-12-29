@@ -155,8 +155,8 @@ test('a new code is none of the last ones, also after a restart', async (t) => {
 });
 
 test('a line after the code that takes it back keeps the door shut, and a new yes needs a new code', async (t) => {
-  for (const no of ['no', 'wait', 'cancel', 'no, don\'t open', 'não, espera', 'hold on', '\u{1F44E}', 'close the door']) {
-    for (const command of [false, true]) { // heard by itself, and by the command
+  for (const no of ['no', 'wait', 'cancel', 'don\'t open', 'não, espera', 'peraí', 'ciérralo', '\u{1F44E}', 'close the door']) {
+    for (const heard of ['by the command', 'by itself', 'by itself, long before the command']) {
       const r = await asked(t);
       const old = r.code();
       r.owner(old);
@@ -164,19 +164,44 @@ test('a line after the code that takes it back keeps the door shut, and a new ye
       r.owner(no);
       r.later(3);
       r.owner(old); // the same code once more is no new yes
-      const got = command ? await r.run('open') : await r.turn();
-      assert.deepEqual([r.s.door.state, r.file().ask], ['closed', null], no);
-      if (command) assert.match(`${got.code} ${got.out}`, /^4 .*took it back.*no question stands any more/);
-      assert.equal(r.s.published.length, 1, 'and nobody is asked again in that moment');
-      await r.run('open');
+      if (heard !== 'by the command') await r.turn();
+      if (/long/.test(heard)) { r.later(600); r.restart(); }
+      // The command says so once, and asks nobody again in that minute.
+      for (const wait of [0, 50]) {
+        r.later(wait);
+        const { code, out } = await r.run('open');
+        assert.match(`${code} ${out}`, /^4 .*took it back.*no question stands any more/, `${no}, ${heard}`);
+      }
+      assert.deepEqual([r.s.door.state, r.file().ask, r.s.published.length], ['closed', null, 1]);
+      r.later(10);
+      assert.equal((await r.run('open')).code, 0);
+      assert.equal(r.s.published.length, 2);
       assert.notEqual(r.code(), old);
-      r.later(5);
-      r.owner(r.code());
-      r.owner('keep 1234', { at: r.now() + 1 });
-      r.owner('thank you', { at: r.now() + 1 });
-      await r.turn();
-      assert.equal(r.s.door.state, 'open', 'and other words after a code take nothing back');
     }
+  }
+});
+
+test('a yes that was taken back before the sitting is no news after the door was open', async (t) => {
+  const r = await doorRig(t, { joined: null });
+  await r.named();
+  await r.run('open');
+  r.owner(r.code());
+  r.owner('no, wait');
+  await r.turn();
+  r.later(600);
+  r.s.door.joined_at = r.now();
+  assert.match((await r.run('open')).out, /is open since/);
+  await r.run('close');
+  assert.match((await r.run('open')).out, /NOTHING IS OPEN YET/);
+});
+
+test('what is no taking back leaves the yes as it is', async (t) => {
+  for (const text of ['keep 1234\nkeep 5678', 'thank you', 'ok, tomorrow I am away', '800 answers a day', '[1 WhatsApp file attached]\n  1. image not saved: too large', '[reaction \u{1F44D} to wamid.2]']) {
+    const r = await asked(t);
+    r.owner(r.code());
+    r.owner(text, { at: r.now() + 1 });
+    await r.turn();
+    assert.equal(r.s.door.state, 'open', text);
   }
 });
 

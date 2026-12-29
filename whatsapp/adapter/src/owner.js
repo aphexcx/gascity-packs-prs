@@ -37,7 +37,7 @@ import { fileURLToPath } from 'node:url';
 
 import { conversationRef, createGcClient } from './gc.js';
 import { requestJSON } from './http.js';
-import { accountKey, alone, closes, exampleOf, figureSaid, isTwo, named, sentenceOf, speaksOf, spellings, takesBack, withCountry } from './owner-words.js';
+import { accountKey, alone, closes, exampleOf, figureSaid, isTwo, named, sentenceOf, speaksOf, spellings, takesBack, unsaysYes, withCountry } from './owner-words.js';
 import { loadJSON, saveJSON } from './people.js';
 
 export const HEAR_MS = 5000;
@@ -103,7 +103,8 @@ export function openDoor(line, { gcAPIBase, city, stopFolder, random = crypto.ra
     // The last line of the owner's chat that was read: its place and id in gc's record
     // and its hour; the place of the last close; from which hour on a line is new.
     heard: { seq: 0, id: '', at: 0, shut: 0, since: 0 },
-    ask: null, codes: [], yes: null, closing: null, shut: null, hour: null, moved: null, cautioned: false, history: [],
+    // unsaid: the owner took their yes back; told: since when the assistant knows it.
+    ask: null, unsaid: null, codes: [], yes: null, closing: null, shut: null, hour: null, moved: null, cautioned: false, history: [],
     ...loadJSON(file, {}),
   };
   const save = () => saveJSON(file, state);
@@ -174,7 +175,7 @@ export function openDoor(line, { gcAPIBase, city, stopFolder, random = crypto.ra
     save();
     const answer = await ask(() => gateway.door({ state: 'open' }));
     story('yes', yes);
-    state.ask = null;
+    Object.assign(state, { ask: null, unsaid: null });
     save();
     log(`door: open, by ${yes.by}`);
     return answer;
@@ -243,12 +244,12 @@ export function openDoor(line, { gcAPIBase, city, stopFolder, random = crypto.ra
     for (const why of not) log(`door: a "keep" of the owner's was not taken: ${why}`);
     if (state.ask && alone(l.text, false).toUpperCase() === state.ask.code) {
       // This yes opens nothing, now or later: a new one needs a new code.
-      const lost = (why) => { state.ask = null; save(); log(`door: the owner said yes and the door was not opened: ${why}`); };
+      const lost = (why, unsaid = null) => { Object.assign(state, { ask: null, unsaid }); save(); log(`door: the owner said yes and the door was not opened: ${why}`); };
       // Looked for anew: a line that takes it back can have come after the page that is being
       // read. A yes from before the newest lines of that chat cannot be judged.
       const since = lines ?? await linesSince(l.at);
       if (!since.some((m) => m.id === l.id)) return lost('too much was written after it');
-      if (since.some((m) => m.at >= l.at && takesBack('open', m.text))) return lost('a line of theirs after it takes it back');
+      if (since.some((m) => m.at >= l.at && unsaysYes(m.text))) return lost('a line of theirs after it takes it back', {});
       try { await opens({ at: l.at, by: 'the owner\'s answer to the question', id: l.id }, shuts); } catch (err) {
         if (!final(err)) throw err;
         lost(err.message); // held by us or by a check
@@ -259,6 +260,7 @@ export function openDoor(line, { gcAPIBase, city, stopFolder, random = crypto.ra
   // written: nothing that the gateway does not take now may hold it up, and one
   // closing too many costs a new yes, no more.
   async function heardClose() {
+    if (state.ask) state.unsaid = {};
     shut('your owner wrote it');
     await settle().catch((err) => log(`door: the owner closed it, and it is not closed yet: ${err.message}`));
   }
@@ -374,8 +376,7 @@ export function openDoor(line, { gcAPIBase, city, stopFolder, random = crypto.ra
     const ends = (p, key) => (p.number
       ? p.number.endsWith(key) || (/^\d{8,}$/.test(key) && [0, 2, 4].some((n) => accountKey(p.number.slice(0, n) + key) === accountKey(p.number)))
         || (of(accountKey(p.number)).length > 1 && p.signs.endsWith(key))
-      // Of whom four digits are all that is known, no fifth one can be told to be theirs.
-      : p.signs.endsWith(key) || p.ends === key);
+      : p.signs.endsWith(key) || p.ends === key.slice(-4));
     // Allowed again, and known by nothing else: they stand in nobody's way.
     const past = (p) => !p.id && !p.office && !p.number && p.stop?.stopped === false;
     return {
@@ -385,7 +386,11 @@ export function openDoor(line, { gcAPIBase, city, stopFolder, random = crypto.ra
       fits(key, whole) {
         if (whole) return [...new Set([...of(accountKey(key)), ...of(stopKey(key))])];
         const those = all.filter((p) => ends(p, key));
-        return those.some((p) => !past(p)) ? those.filter((p) => !past(p)) : those;
+        const live = those.some((p) => !past(p)) ? those.filter((p) => !past(p)) : those;
+        // Of whom four digits are all that is known, nobody can tell whether a longer number
+        // is theirs: they stand in its way, and it never picks them.
+        const [p, ...more] = live;
+        return p && !more.length && !p.number && p.ends !== key && !p.signs.endsWith(key) ? [] : live;
       },
     };
   }
@@ -413,12 +418,13 @@ export function openDoor(line, { gcAPIBase, city, stopFolder, random = crypto.ra
   // who has it now (door.js whom).
   function whom({ key, whole }, known, { named: asRead = false } = {}) {
     const those = known.fits(key, whole);
+    // Asked first: the names of those who have it now would lead past whom it was meant for.
+    if (asRead && !whole && people.all().some((q) => q.names?.includes(`p-${key}`) && !those.some((p) => p.id === q.id))) {
+      throw new No(2, `p-${key} is not any more whom a read under that name showed you, so nothing was done: run gc whatsapp people, and read first`);
+    }
     if (those.length > 1) {
       const names = those.filter((p) => p.id).map((p) => ownSigns(p, known)).filter(Boolean).map((signs) => `p-${signs}`);
       throw new No(2, `more than one person ${whole ? 'has this number' : 'has these last digits'}, so nothing was done: ${[...(whole && names.length ? [] : [NEEDS]), ...(names.length ? [`${whole ? 'say ' : ''}${names.join(' or ')}`] : [])].join(', or ')}`);
-    }
-    if (asRead && !whole && people.all().some((q) => q.id !== those[0]?.id && q.names?.includes(`p-${key}`))) {
-      throw new No(2, `p-${key} is not any more whom a read under that name showed you, so nothing was done: run gc whatsapp people, and read first`);
     }
     // Of a stop on another number only its file's name is known: the whole number fills it in.
     if (those.length) return whole ? Object.assign(those[0], { to: those[0].to ?? key, number: those[0].number ?? key }) : those[0];
@@ -569,8 +575,12 @@ export function openDoor(line, { gcAPIBase, city, stopFolder, random = crypto.ra
     },
 
     async open({ session_id: session }) {
-      const TAKEN = 'your owner took it back or closed it after the question, or the door is held: nothing is open, and no question stands any more. When they do want it open, run this once more: a new yes needs a new code';
-      const stood = state.ask;
+      // Said once, however long ago it was, and nobody is asked anew in that minute.
+      const taken = () => {
+        state.unsaid = { told: state.unsaid?.told ?? now() };
+        save();
+        return new No(4, 'your owner took it back or closed it after the question, or the door is held: nothing is open, and no question stands any more. Only when they want it open all the same, run this again in a minute: it asks them with a new code');
+      };
       // A look that is under way can have asked before the owner's newest line came.
       await hearing?.catch(() => {});
       await hear();
@@ -594,7 +604,7 @@ export function openDoor(line, { gcAPIBase, city, stopFolder, random = crypto.ra
       }
       if (!state.owner) throw new No(2, NOBODY);
       if (!state.ask) {
-        if (stood) throw new No(4, TAKEN); // nobody is asked again in the moment of a no
+        if (state.unsaid && now() - (state.unsaid.told ?? now()) < 60) throw taken();
         return question(session);
       }
       if (state.owner.road === 'linked') {
@@ -603,7 +613,7 @@ export function openDoor(line, { gcAPIBase, city, stopFolder, random = crypto.ra
         for (const l of lines) await act(l, lines);
         const after = await doorNow();
         if (after.state === 'open' && !state.closing) return isOpen(after);
-        if (!state.ask) throw new No(4, TAKEN);
+        if (!state.ask) throw taken();
       }
       throw new No(4, `your owner has not answered yet: only a line of theirs with the code ${state.ask.code} alone, in their own chat, opens the door. The question of ${utc(state.ask.at)} stands, and nothing was sent again`);
     },
@@ -758,7 +768,7 @@ export function openDoor(line, { gcAPIBase, city, stopFolder, random = crypto.ra
       return [
         `taken from the linked road of the number ending in ${m.ends}: ${m.stops.length} who said stop, ${m.chats.length} chat(s) that are the office's${m.lines ? `, and the figure of ${m.lines} lines` : ''}`,
         // Without its country code a number names nobody at the gateway, or somebody else.
-        ...(m.kept.length ? [`NOT KEPT HERE YET are those whom your owner keeps and who have not written: ending in ${m.kept.join(', ')}. The list does not say which of these numbers have their country code. Ask your owner once more: for each they write "keep" and the whole number, with + and the country code. Then for each: gc whatsapp door keep NUMBER`] : []),
+        ...(m.kept.length ? [`NOT KEPT HERE YET are those whom your owner keeps and who have not written: ending in ${m.kept.join(', ')}. The list does not say which of these numbers have their country code. BEFORE THE DOOR IS OPENED tell your owner whom you could not keep: until then these people are answered like everybody. For each they write "keep" and the whole number, with + and the country code. Then for each: gc whatsapp door keep NUMBER`] : []),
         'people a day, the first week and the pause between two lines have no place on this road: there is no limit of people here',
         'No yes came along, for nobody can tell here on which number it was given. Nothing is open. After the sign-up sitting: gc whatsapp door open',
       ];

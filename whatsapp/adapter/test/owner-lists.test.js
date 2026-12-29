@@ -151,7 +151,7 @@ test('a kept number whose country code nobody confirmed is not marked at the gat
   fs.writeFileSync(file, JSON.stringify({ ...MOVE, chats: [], stops: [], kept: [{ digits: '11987650123', since }, { digits: '5550101234', since }] }));
   const { code, out } = await r.run('move', { file });
   assert.equal(code, 0, out);
-  assert.match(out, /NOT KEPT HERE YET.*ending in 0123, 1234/);
+  assert.match(out, /NOT KEPT HERE YET.*ending in 0123, 1234.*BEFORE THE DOOR IS OPENED tell your owner.*answered like everybody.*they write "keep" and the whole number.*gc whatsapp door keep NUMBER/);
   assert.ok(!/\d{8}/.test(out.replaceAll(since.slice(0, 4), '')), 'no whole number is printed');
   assert.equal(r.s.chats.size, 0);
   await r.opened();
@@ -318,6 +318,7 @@ test('on the linked road a line after the code that takes it back keeps the door
     assert.equal(code, 4, out);
     assert.match(out, /took it back.*no question stands any more/);
     assert.deepEqual([r.s.door.state, r.file().ask], ['closed', null], no);
+    assert.equal((await r.run('open')).code, 4, 'and nobody is asked again in that minute');
     r.later(60);
     assert.equal((await r.run('open')).code, 0);
     r.later(60);

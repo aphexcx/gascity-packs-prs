@@ -127,17 +127,17 @@ const SAID = [
   ['quiet-days', /^(?:no quiet days|sem dias (?:quietos|parados)|sin dias (?:tranquilos|quietos))$/],
 ];
 // What takes a figure back is read widely, for a figure can cost the business money: a
-// number in digits or in words, a limit, a no in whatever form. The same words take a yes
-// to the door back. One word too many here makes an owner say it again, no more.
+// number in digits or in words, a limit, a no in whatever form. One word too many here
+// makes an owner say it again, no more.
 const AGAINST = new RegExp(`\\b(?:\\d|(?:${[
   'two|three|four|five|six|seven|eight|nine|ten|twenty|thirty|forty|fifty|sixty|seventy|eighty|ninety|hundreds?|thousands?',
   'dois|duas|tres|quatro|cinco|seis|sete|oito|nove|dez|vinte|trinta|quarenta|cinquenta|sessenta|setenta|oitenta|noventa|cem|cento|mil|duzent[oa]s|trezent[oa]s|quinhent[oa]s|\\w*cent[oa]s',
   'cuatro|siete|ocho|nueve|diez|veinte|treinta|cuarenta|cincuenta|sesenta|ochenta|cien|ciento|quinient[oa]s|\\w*cient[oa]s',
   'limit(?:s|ed)?|limites?|caps?|max|maximum|maxim[oa]|most|ceiling|teto|tope|less|fewer|lower|reduce|menos|menor|baix[ae]|baj[ae]|reduz\\w*|reduc\\w*|too|enough|demais|demasiad[oa]s?|chega|basta',
   'no|nope|nah|not|nao|never|nunca|jamais|nor|nem|cannot|cant|dont|doesnt|didnt|isnt|wont|shouldnt|wouldnt',
-  'wait|hold|later|tomorrow|stop|cancel\\w*|undo|forget|instead|actually|changed?|mistake|wrong|sorry|leave|keep|back|before|revert',
-  'esper[ae]|pare|deix[ae]|mantenha|mantem|manter|volt[ae]|voltar|antes|depois|amanha|melhor|desculp[ae]|errado|errei|engan\\w*|mud[ae]|mudei|esquec[ae]|desfa\\w*|anul\\w*',
-  'dej[ae]\\w*|manten\\w*|vuelv[ae]|volver|mas tarde|luego|manana|mejor|perdon|equivoqu\\w*|cambi\\w*|olvid\\w*',
+  'wait|stop|cancel\\w*|undo|forget|instead|actually|changed?|mistake|wrong|sorry|leave|keep|back|before|revert',
+  'esper[ae]|pare|deix[ae]|mantenha|mantem|manter|volt[ae]|voltar|antes|melhor|desculp[ae]|errado|errei|engan\\w*|mud[ae]|mudei|esquec[ae]|desfa\\w*|anul\\w*',
+  'dej[ae]\\w*|manten\\w*|vuelv[ae]|volver|mejor|perdon|equivoqu\\w*|cambi\\w*|olvid\\w*',
 ].join('|')})\\b)`);
 const NO_SIGN = /[\u{1F44E}\u{274C}\u{1F6AB}\u{26D4}\u{1F6D1}\u{1F645}\u{270B}]/u;
 
@@ -151,15 +151,25 @@ export function figureSaid(line) {
   return null;
 }
 
-// Whether a newer line of the owner's takes their word on that figure back, or (name
-// open) their yes to the door. A line that says another figure, or gives somebody back,
-// and nothing else, has no part in it; nor has a "keep 1234" in the yes.
+// Whether a newer line of the owner's takes their word on that figure back. A line that
+// says another figure, or gives somebody back, and nothing else, has no part in it.
 export function takesBack(name, text) {
   const said = figureSaid(alone(text));
   if (said) return said.name === name;
-  if (['back', 'allow', ...(name === 'open' ? ['keep'] : [])].some((word) => named(word, sentenceOf(text)).size)) return false;
+  if (['back', 'allow'].some((word) => named(word, sentenceOf(text)).size)) return false;
   return closes(text) || AGAINST.test(plain(text)) || NO_SIGN.test(text);
 }
+
+// What takes the yes to the door back, as a whole line or as its beginning. The list is
+// short on purpose: a word that is not on it lets the door open, and "close the door"
+// shuts it at any time.
+const UNSAID = new RegExp(`^(?:${[
+  'no|wait|stop|cancel|dont|not yet|not now|hold on|hang on|one moment|later|never ?mind|close it|pause',
+  'nao|espera|perai|calma|aguarda|segura|agora nao|ainda nao|depois|desisto|cancela|fecha',
+  'un momento|ahora no|todavia no|luego|cierralo|detente|pausa',
+].join('|')})\\b`);
+export const unsaysYes = (text) => !figureSaid(alone(text)) && (closes(text) || NO_SIGN.test(text)
+  || String(text).split('\n').some((line) => UNSAID.test(plain(line).replace(POLITE, ''))));
 
 // The line with which an owner sets a figure.
 export function exampleOf(name, n) {

@@ -288,7 +288,7 @@ test('two with the same last digits said stop, and one of them is known here: fo
   assert.match(two.out, /more than one person.*whole number/);
   const whole = await r.run('allow', { who: `+${BEN.number}` });
   assert.equal(whole.code, 4, 'the owner\'s line names two');
-  assert.match(whole.out, /"allow 05678"/);
+  assert.match(whole.out, /"allow THE WHOLE NUMBER/);
   assert.equal(r.stopped(BEN), true);
   r.later(60);
   r.owner(`allow +${BEN.number}`);
@@ -357,13 +357,14 @@ for (const [who, there] of [
       assert.match(out, /more than one person.*whole number, with \+ and its country code/);
     }
     assert.deepEqual([[...r.s.chats], [...r.s.stops]], before);
-    // One digit more tells the two apart, also when only four of the other's are known.
-    assert.match((await r.run('keep', { who: 'p-1234' })).out, / or p-01234/);
-    assert.equal((await r.run('keep', { who: 'p-01234' })).code, 0);
+    // Where the other's number is known, one digit more tells the two apart.
+    const longer = r.s.chats.has(TWIN.number) || r.people.all().length === 2;
+    assert.equal(/ or p-01234/.test((await r.run('keep', { who: 'p-1234' })).out), longer);
+    assert.equal((await r.run('keep', { who: 'p-01234' })).code, longer ? 0 : 2);
     // The whole number names one, and the owner's line has to name that one too.
     const two = await r.run('back', { who: `+${ANA.number}` });
     assert.equal(two.code, 4, two.out);
-    assert.match(two.out, /"give back 01234"/);
+    assert.match(two.out, longer ? /"give back 01234"/ : /"give back THE WHOLE NUMBER/);
     r.later(60);
     r.owner(`give back +${ANA.number}`);
     assert.equal((await r.run('back', { who: `+${ANA.number}` })).code, 0);
@@ -421,6 +422,8 @@ test('a name that changed hands after the read: stop and keep do nothing to whoe
     ['somebody who wrote has it', (r) => r.writes(TWIN)],
     ['their first line still lies at the gateway', (r) => r.lies(TWIN)],
     ['somebody who said stop on another number has it', (r) => r.saidStop(TWIN.number)],
+    ['two have it, one of them kept before they wrote', async (r) => { await r.run('keep', { who: '+15558881234' }); r.writes(TWIN); }],
+    ['two have it, one of them by a stop alone', (r) => { r.saidStop('15558881234'); r.writes(TWIN); }],
     ['nobody has it', () => {}],
   ]) {
     const r = await doorRig(t);
@@ -435,6 +438,7 @@ test('a name that changed hands after the read: stop and keep do nothing to whoe
       const { code, out } = await r.run(verb, { who });
       assert.equal(code, 2, `${why}, ${verb} ${who}: ${out}`);
       assert.match(out, /p-1234 is not any more whom a read under that name showed you.*read first/);
+      assert.doesNotMatch(out, /p-91234/, 'no other name is offered');
     }
     assert.deepEqual([[...r.s.chats], [...r.s.stops]], before, why);
     assert.equal((await r.run('stop', { who: 'p-9999' })).code, 0, 'by the name they have now');
@@ -472,6 +476,31 @@ test('of somebody known by four digits alone no other digit is taken for theirs'
     if (want === 2) assert.match(out, /whole number, with \+ and its country code/);
   }
   assert.equal(r.s.stops.get(stopKey('15550201234')).stopped, true);
+});
+
+test('beside somebody known by four digits alone a longer number without its + picks nobody', async (t) => {
+  // Ana and the other one have the same last five digits, and of the other only four are known.
+  for (const other of [(r) => r.saidStop('15550201234'), (r) => r.s.chats.set(TWIN.id, { whose: 'office', since: r.now(), kept: false, ends: '1234' })]) {
+    const r = await doorRig(t);
+    await r.opened();
+    r.writes(ANA);
+    r.saidStop(ANA.number);
+    r.s.chats.set(ANA.id, { whose: 'office', since: r.now(), kept: true });
+    other(r);
+    r.later(60);
+    const before = structuredClone([[...r.s.chats], [...r.s.stops]]);
+    for (const text of ['allow 01234', 'give back 01234', 'keep 01234']) r.owner(text);
+    await r.turn();
+    for (const verb of ['allow', 'back', 'keep', 'stop']) {
+      for (const who of ['p-01234', '5550101234']) {
+        const { code, out } = await r.run(verb, { who });
+        assert.equal(code, 2, `${verb} ${who}: ${out}`);
+        assert.match(out, /whole number, with \+ and its country code/);
+      }
+    }
+    for (const verb of ['allow', 'back']) assert.equal((await r.run(verb, { who: `+${ANA.number}` })).code, 4, 'the owner\'s line can mean either');
+    assert.deepEqual([[...r.s.chats], [...r.s.stops]], before);
+  }
 });
 
 test('whoever was allowed again and is known by nothing else stands in nobody\'s way', async (t) => {
