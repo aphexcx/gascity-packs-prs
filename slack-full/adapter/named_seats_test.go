@@ -39,6 +39,8 @@ type namedLine struct {
 	silentGC    bool     // gc answers no question about a session
 	cityDown    bool     // gc is up and the city is not yet
 	dmCity      string   // the city of the front desk's direct messages, "" means this one
+	subtype     string
+	handles     []namedHandle // what gc keeps of "gc slack bind-room"
 	tune        func(*config)
 }
 
@@ -85,6 +87,10 @@ func namedTestConfig(t *testing.T, line *namedLine) (config, *mentionOnlyGCStub)
 		case line.cityDown:
 			w.WriteHeader(http.StatusNotFound)
 			_, _ = fmt.Fprint(w, `{"status":404,"code":"city-not-found","detail":"not_found: city not found or not running: test-city"}`)
+		case strings.HasSuffix(r.URL.Path, "/beads"):
+			_, _ = fmt.Fprint(w, gcBeadPage(line.handles, r))
+		case strings.HasSuffix(r.URL.Path, "/extmsg/groups") && slices.ContainsFunc(line.handles, func(h namedHandle) bool { return h.room == r.URL.Query().Get("conversation_id") }):
+			_, _ = fmt.Fprintf(w, `{"ID":%q}`, "grp-"+r.URL.Query().Get("conversation_id"))
 		case line.silentGC:
 			w.WriteHeader(http.StatusBadGateway)
 		case strings.Contains(r.URL.Path, namedLookupPath):
@@ -137,6 +143,11 @@ func namedTestConfig(t *testing.T, line *namedLine) (config, *mentionOnlyGCStub)
 	if err := cfg.handleAliases.Set("ops", "ci-planner"); err != nil {
 		t.Fatal(err)
 	}
+	if cfg.roomHandles = new(roomHandles); !line.cityDown {
+		if err := cfg.roomHandles.refresh(cfg); err != nil {
+			t.Fatal(err)
+		}
+	}
 	for _, p := range line.posters {
 		cfg.ownThreads.record(namedRoom, line.thread, p)
 	}
@@ -156,8 +167,10 @@ func (l namedLine) envelope(t *testing.T, eventID string) slackEventEnvelope {
 		channel = namedRoom
 	}
 	env := botMentionEnvelope(t, kind, eventID, channel, namedMessageTS, l.thread, l.text, true)
-	if l.channelType != "" {
-		env.Event = []byte(strings.Replace(string(env.Event), `{`, fmt.Sprintf(`{"channel_type":%q,`, l.channelType), 1))
+	for field, value := range map[string]string{"channel_type": l.channelType, "subtype": l.subtype} {
+		if value != "" {
+			env.Event = []byte(strings.Replace(string(env.Event), `{`, fmt.Sprintf(`{%q:%q,`, field, value), 1))
+		}
 	}
 	return env
 }
@@ -230,6 +243,7 @@ func TestNamedSeat_OneRuleForEveryName(t *testing.T) {
 		"a directory agent's name":                {namedLine{text: "@boxes-intake look at this"}, front},
 		"a group direct message with a sign":      {namedLine{text: "@Robin look at this", channelType: "mpim"}, front},
 		"a private channel":                       {namedLine{text: "Robin, look at this", channelType: "group"}, front},
+		"a thread reply also sent to the channel": {namedLine{text: "Robin, look at this", thread: "100.000100", subtype: "thread_broadcast"}, front},
 		"a thread the seat posted in":             {namedLine{text: "Robin, look at this", thread: "100.000100", posters: []string{"ci-front"}}, front},
 		"the seat that gc gives the room to":      {namedLine{text: "@Morgan, City Mayor look at this"}, nil},
 		"gc gives the room to the mentioned seat": {namedLine{text: bot + " look at this", roomAgent: "boxes-intake"}, nil},
@@ -311,6 +325,24 @@ func TestNamedSeat_TwoCopiesOfAMentionWakeItOnce(t *testing.T) {
 					}
 				})
 			}
+		}
+	}
+}
+
+// A thread reply that is also sent to the channel and mentions the main app comes as a
+// thread_broadcast and as an app_mention, in either order. It is one line for everybody.
+func TestNamedSeat_ABroadcastThatMentionsTheAppIsOneLine(t *testing.T) {
+	for _, order := range [][2]string{{"message", "app_mention"}, {"app_mention", "message"}} {
+		line := namedLine{text: "<@" + testBotUserID + "> ask Quill", thread: "100.000100"}
+		cfg, gc := namedTestConfig(t, &line)
+		for _, kind := range order {
+			line.eventType, line.subtype = kind, map[string]string{"message": "thread_broadcast"}[kind]
+			processSlackEvent(cfg, cfg.handleAliases, nil, nil, nil, nil, line.envelope(t, "Ev-"+kind), func() {})
+			awaitWaitGroup(&dispatchInflightWG, 10*time.Second)
+		}
+		in, _ := gc.snapshot()
+		if got := namedSessions(gc); !slices.Equal(got, []string{"ci-planner"}) || len(in) != 1 {
+			t.Errorf("%s first: direct copies = %v, room copies = %d; want one of each", order[0], got, len(in))
 		}
 	}
 }

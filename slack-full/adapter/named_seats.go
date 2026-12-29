@@ -21,9 +21,10 @@ import (
 //   - by the display name the seat posts under (gc slack identity), with or
 //     without "@". Of "Name, Title" the name alone counts too. Slack makes no
 //     mention of such a name when the seat posts by the shared app;
-//   - by its handle, only with "@": a handle alias, the handle of a mention-only
-//     binding, or the agent's name in the company directory. Handles are ordinary
-//     words such as "ops".
+//   - by its handle, only with "@": a handle alias, a handle that "gc slack
+//     bind-room" gave in any room, or the agent's name in the company directory.
+//     Handles are ordinary words such as "ops". The room of the line goes first: when
+//     it gave the handle itself, the same handle of another room does not count.
 //
 // The seat gets a copy of its own on the mention-only lane, in every channel the
 // adapter reads. Everybody else gets the line as before. A seat that has the line
@@ -44,7 +45,9 @@ type seatRef struct {
 	// claim is the session as the record names it that gave the ref. Slack's two
 	// copies of a line claim the seat by it, so it takes nothing from gc: gc can
 	// answer for one copy and be silent for the other.
-	claim string
+	claim  string
+	room   string // the room that "gc slack bind-room" gave the handle in
+	fromGC bool   // gc's list has the handle (room_handles.go)
 }
 
 func (r seatRef) binding() mentionOnlyBinding {
@@ -154,10 +157,13 @@ func namesOfSeats(cfg config, g *companyGateway) (names []seatName) {
 	for handle, session := range cfg.handleAliases.all() {
 		add(handle, true, knownSeat(cfg, seatRef{claim: session, session: session}))
 	}
-	for _, bindings := range cfg.mentionOnly.All() {
+	for room, bindings := range cfg.mentionOnly.All() {
 		for _, b := range bindings {
-			add(b.Handle, true, knownSeat(cfg, seatRef{claim: b.SessionID, session: b.SessionID, durable: lastingName(b.SessionID, "", b.SessionName), others: b.identifiers()}))
+			add(b.Handle, true, knownSeat(cfg, seatRef{claim: b.SessionID, session: b.SessionID, durable: lastingName(b.SessionID, "", b.SessionName), others: b.identifiers(), room: room}))
 		}
+	}
+	for _, r := range cfg.roomHandles.all() {
+		add(r.Handle, true, r.seat(cfg))
 	}
 	if g != nil {
 		for _, a := range g.dirStore.Snapshot().Agents() {
@@ -271,6 +277,7 @@ func seatsNamed(cfg config, g *companyGateway, ev slackMessageEvent, mentions bo
 		return refs
 	}
 	names := namesOfSeats(cfg, g)
+	var late []seatRef
 	for i := 0; i < len(words); {
 		longest := 0
 		var here []seatRef
@@ -285,15 +292,26 @@ func seatsNamed(cfg config, g *companyGateway, ev slackMessageEvent, mentions bo
 			ref.word = i
 			here = append(here, ref)
 		}
+		if slices.ContainsFunc(here, func(r seatRef) bool { return r.room == ev.Channel }) {
+			here = slices.DeleteFunc(here, func(r seatRef) bool { return r.room != "" && r.room != ev.Channel })
+		}
 		// The names come out of maps. Slack's two copies of a line must find the
 		// seats in the same order (claim).
 		slices.SortFunc(here, func(a, b seatRef) int {
 			return cmp.Or(cmp.Compare(a.claim, b.claim), cmp.Compare(a.agent, b.agent))
 		})
-		refs = append(refs, here...)
+		for _, r := range here {
+			if r.fromGC {
+				late = append(late, r)
+			} else {
+				refs = append(refs, r)
+			}
+		}
 		i += max(longest, 1)
 	}
-	return refs
+	// gc's list can change between Slack's two copies. A seat that the line names in
+	// another way too is claimed by that one.
+	return append(refs, late...)
 }
 
 // liveSeats asks gc which of refs have a session, and gives each seat once, under

@@ -7,8 +7,10 @@ import (
 	"log"
 	"net/http"
 	"net/url"
+	"slices"
 	"sort"
 	"strings"
+	"time"
 )
 
 // seat_publish.go — seat resolution for /publish, /publish-file, and legacy
@@ -295,14 +297,9 @@ func sessionInGCExtmsgGroup(cfg config, identifiers []string, conversationID str
 		"conversation_id": {conversationID},
 		"kind":            {"room"},
 	}
-	base := fmt.Sprintf("%s/v0/city/%s", strings.TrimRight(cfg.gcAPIBase, "/"), url.PathEscape(cfg.cityName))
+	target := fmt.Sprintf("%s/v0/city/%s/extmsg/groups?%s", strings.TrimRight(cfg.gcAPIBase, "/"), url.PathEscape(cfg.cityName), q.Encode())
 	client := &http.Client{Timeout: seatSessionLookupTimeout}
-
-	req, err := http.NewRequest(http.MethodGet, base+"/extmsg/groups?"+q.Encode(), nil)
-	if err != nil {
-		return false
-	}
-	resp, err := client.Do(req)
+	resp, err := client.Get(target)
 	if err != nil {
 		return false
 	}
@@ -332,65 +329,66 @@ func sessionInGCExtmsgGroup(cfg config, identifiers []string, conversationID str
 		want[canonicalSessionKey(id)] = true
 	}
 
-	seenCursors := map[string]bool{}
-	cursor := ""
-	for pageNum := 0; pageNum < 32; pageNum++ {
-		bq := url.Values{"label": {"extmsg:group:participant:v1:" + groupID}}
-		if cursor != "" {
-			bq.Set("cursor", cursor)
+	// A page that did not come leaves the ones before it.
+	participants, _, _ := listGCBeads(cfg, "extmsg:group:participant:v1:"+groupID, seatSessionLookupTimeout)
+	for _, p := range participants {
+		if p.Status == "closed" || !slices.Contains(p.Labels, gcParticipantLabel) || p.Metadata["group_id"] != groupID {
+			continue
 		}
-		breq, err := http.NewRequest(http.MethodGet, base+"/beads?"+bq.Encode(), nil)
-		if err != nil {
-			return false
-		}
-		bresp, err := client.Do(breq)
-		if err != nil {
-			return false
-		}
-		bbody, breadErr := io.ReadAll(io.LimitReader(bresp.Body, 1<<20))
-		_ = bresp.Body.Close()
-		if breadErr != nil || bresp.StatusCode < 200 || bresp.StatusCode >= 300 {
-			return false
-		}
-		var page struct {
-			Items []struct {
-				Status   string            `json:"status"`
-				Labels   []string          `json:"labels"`
-				Metadata map[string]string `json:"metadata"`
-			} `json:"items"`
-			NextCursor string `json:"next_cursor"`
-		}
-		if err := json.Unmarshal(bbody, &page); err != nil {
-			return false
-		}
-		for _, item := range page.Items {
-			if item.Status == "closed" {
-				continue
-			}
-			hasLabel := false
-			for _, lbl := range item.Labels {
-				if lbl == "gc:extmsg-participant" {
-					hasLabel = true
-					break
-				}
-			}
-			if !hasLabel || item.Metadata["group_id"] != groupID {
-				continue
-			}
-			for _, field := range []string{item.Metadata["session_id"], item.Metadata["session_name"]} {
-				field = strings.TrimSpace(field)
-				if field != "" && (want[field] || want[canonicalSessionKey(field)]) {
-					return true
-				}
+		for _, field := range []string{p.Metadata["session_id"], p.Metadata["session_name"]} {
+			field = strings.TrimSpace(field)
+			if field != "" && (want[field] || want[canonicalSessionKey(field)]) {
+				return true
 			}
 		}
-		if page.NextCursor == "" || seenCursors[page.NextCursor] {
-			return false
-		}
-		seenCursors[page.NextCursor] = true
-		cursor = page.NextCursor
 	}
 	return false
+}
+
+const gcParticipantLabel = "gc:extmsg-participant"
+
+type gcBead struct {
+	ID       string            `json:"id"`
+	Status   string            `json:"status"`
+	Labels   []string          `json:"labels"`
+	Metadata map[string]string `json:"metadata"`
+}
+
+// listGCBeads reads gc's records that have label, page by page. With an error it gives
+// those it has. incomplete says that there may be more: gc could not read one of its
+// stores, or the pages do not end.
+func listGCBeads(cfg config, label string, timeout time.Duration) (rows []gcBead, incomplete bool, err error) {
+	client := &http.Client{Timeout: timeout}
+	base := fmt.Sprintf("%s/v0/city/%s/beads?", strings.TrimRight(cfg.gcAPIBase, "/"), url.PathEscape(cfg.cityName))
+	query := url.Values{"label": {label}, "limit": {"200"}}
+	for range 32 {
+		resp, err := client.Get(base + query.Encode())
+		if err != nil {
+			return rows, true, err
+		}
+		body, err := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+		_ = resp.Body.Close()
+		if err != nil {
+			return rows, true, err
+		}
+		if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+			return rows, true, fmt.Errorf("gc answered %s to its list of %s", resp.Status, label)
+		}
+		var page struct {
+			Items      []gcBead `json:"items"`
+			NextCursor string   `json:"next_cursor"`
+			Partial    bool     `json:"partial"`
+		}
+		if err := json.Unmarshal(body, &page); err != nil {
+			return rows, true, fmt.Errorf("gc's list of %s: %w", label, err)
+		}
+		rows, incomplete = append(rows, page.Items...), incomplete || page.Partial
+		if page.NextCursor == "" {
+			return rows, incomplete, nil
+		}
+		query.Set("cursor", page.NextCursor)
+	}
+	return rows, true, nil
 }
 
 // bindingMatchesAnyIdentifier reports whether b names the same session as any

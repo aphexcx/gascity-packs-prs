@@ -1616,6 +1616,18 @@ func TestAckedDeliveryN3OverdueCountableBySessionState(t *testing.T) {
 	assertZeroMessageText(t, cityDir, append(markers, "SECRET_MARKER_N3_NOSESSION"))
 }
 
+// A priority user's line is guaranteed in every form a person's own message has: with
+// a file, and as a thread reply that also goes to the channel.
+func TestGuaranteedDelivery_EveryFormOfAPersonsLine(t *testing.T) {
+	r := &guaranteedDeliveryRegistry{snap: guaranteedDeliverySnapshot{priorityUsers: map[string]bool{"U0PRIORITY1": true}}}
+	for subtype, want := range map[string]bool{"": true, "file_share": true, "thread_broadcast": true,
+		"channel_join": false, "message_changed": false, "bot_message": false, "reminder_add": false} {
+		if _, got := r.Classify("U0PRIORITY1", "C0EXAMPLE1", subtype, "room", "channel", false, false, false); got != want {
+			t.Errorf("subtype %q: guaranteed %v, want %v", subtype, got, want)
+		}
+	}
+}
+
 // Policy admission + SIGHUP reload: priority_users, addressed_users, ambient
 // room noise (zero ledger writes), subtype exclusion, mention-only respect,
 // and SIGHUP reload rejecting invalid JSON while keeping live state.

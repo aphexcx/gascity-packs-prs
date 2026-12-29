@@ -100,6 +100,11 @@ binding owner; it does not retain an owner it just unbound.
 participants, which a mention-only session is not. Bind ambient and
 mention-only sessions for the same room in two invocations.
 
+In either mode the handle also counts outside the room: `@<handle>` anywhere in a
+person's line in another channel reaches the session as a mention-only delivery, a
+minute after this command at the latest. When another room gave the same handle to
+another session, the room of the line decides; in a third room both get the line.
+
 Imported COMPANY rooms (`gc slack import-company-directory`) work too:
 the company gateway owns those channels' events and delivers to the
 room's company members itself, and it runs the mention-only lane for

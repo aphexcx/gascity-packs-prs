@@ -501,6 +501,9 @@ type config struct {
 	// identities holds the display names that the seats post under. A person's
 	// line can name a seat by one (named_seats.go). Nil in bare test configs.
 	identities *identityRegistry
+	// roomHandles are the handles that "gc slack bind-room" gave in each room
+	// (room_handles.go). Nil in bare test configs.
+	roomHandles *roomHandles
 	// threadSessionsStorePath is the JSON file backing the thread →
 	// session registry used by Slack launcher mode (cby.5). When a
 	// `@@<handle>` post arrives in a thread, the adapter checks this
@@ -2025,6 +2028,7 @@ func main() {
 	asking := cfg
 	identityReg.onSet = func(session string) { learnSeat(asking, session) }
 	go learnSeats(asking)
+	cfg.roomHandles = newRoomHandles(companyStateDirDefault(cfg.cityPath, "room_handles.json"))
 
 	aliasReg, err := newHandleAliasRegistry(cfg.handleAliasStorePath)
 	if err != nil {
@@ -2434,6 +2438,9 @@ func main() {
 	go runInboundFileJanitor(janitorCtx, cfg)
 	go runDispatchDropSummary(janitorCtx, dispatchDropSummaryInterval, cfg.dispatchConcurrency)
 	go cfg.inboundLiveness.runWatchdog(janitorCtx)
+	if cfg.handlePrefix != "" {
+		go followRoomHandles(janitorCtx, func() error { return cfg.roomHandles.refresh(cfg) })
+	}
 	go cfg.inboundRecovery.run(janitorCtx, cfg)
 	go runDeadLetterAlarm(janitorCtx, cfg)
 	if cfg.ackedDelivery != nil {
@@ -4641,14 +4648,16 @@ func processSlackEvent(cfg config, aliasReg *handleAliasRegistry, threadReg *thr
 		return
 	}
 	// Skip system messages. Subtyped messages are system noise
-	// (message_changed, message_deleted, channel_join, …) with one
-	// exception: "file_share" is a human posting a file and
+	// (message_changed, message_deleted, channel_join, …) with two
+	// exceptions (personSubtype). "thread_broadcast" is a human's
+	// thread reply that is also sent to the channel. "file_share" is
+	// a human posting a file and
 	// must flow through so downloadSlackFiles can fetch the
 	// attachment. Slack delivers file posts both ways — the modern
 	// composer emits a plain message event with files[] and no
 	// subtype, older/API surfaces emit subtype "file_share" — and
 	// dropping the latter silently loses the upload (hw-94w5k #1).
-	if (msg.Subtype != "" && msg.Subtype != "file_share") || msg.User == "" {
+	if !personSubtype(msg.Subtype) || msg.User == "" {
 		return
 	}
 	// A message with neither text nor files carries nothing to route.
