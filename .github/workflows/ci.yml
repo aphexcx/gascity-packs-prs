@@ -27,9 +27,10 @@ jobs:
       - run: make test-reachable
 
   # Four parts side by side. A step without an `if` is set-up and runs in every
-  # part; every other step names the one part it runs in. gc is installed in the
-  # gc part, so a step that needs it belongs there. fail-fast is off so that a
-  # red part does not cancel the other three.
+  # part; every other step names the one part it runs in, and
+  # tests/test_ci_workflow.py lists it there. gc is installed in the gc part, so
+  # a step that needs it belongs there. fail-fast is off so that a red part does
+  # not cancel the other three.
   check:
     name: Check (${{ matrix.part }})
     runs-on: ubuntu-latest  # TEMP fallback: Blacksmith runners wedged since 8/21 (jobs queued 8h+); put back blacksmith-32vcpu-ubuntu-2404 once the account-side wedge is fixed
@@ -57,6 +58,14 @@ jobs:
 
       - name: Install Python test dependencies
         run: python3 -m pip install PyYAML pytest jsonschema
+
+      # No `if`: the Python pack tests run this test too, but a mistyped part
+      # name there would skip the suite and the test together. The command is a
+      # block because other tests take the first `run: python3 -m pytest` line of
+      # ci.yml as the list of Python suites.
+      - name: Check that every step runs in its part
+        run: |
+          python3 -m pytest tests/test_ci_workflow.py::test_every_step_of_check_runs_in_its_part -q
 
       - name: Install Gastown shell test dependencies
         run: |
