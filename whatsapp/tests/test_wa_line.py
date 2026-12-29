@@ -7,7 +7,7 @@ import stat
 
 import pytest
 
-from wa_line_world import KEYS, PROGRAM, World, make_repo
+from wa_line_world import CREDENTIAL, KEYS, PROGRAM, World, make_repo
 
 KEY_FILES = {"cloudflare/api-token", "whatsapp/META_APP_SECRET"}
 SECRETS = {"META_APP_SECRET", "META_VERIFY_TOKEN", "ADMIN_TOKEN", "WRAP_KEY"}
@@ -30,8 +30,8 @@ def day(ago=0):
     return (datetime.now(timezone.utc) - timedelta(days=ago)).strftime("%Y-%m-%d")
 
 
-def make(world, box="boxone0001", commit=0, **more):
-    done = world.run("make", "--box", box, "--contact", "The Owner", "--commit", world.commits[commit], **more)
+def make(world, box="boxone0001", commit=0, name="Padaria São João", **more):
+    done = world.run("make", "--box", box, "--contact", "The Owner", "--name", name, "--commit", world.commits[commit], **more)
     assert done.returncode == 0, done.all
     return re.search(r"wa-[a-z0-9]{8}", done.stdout)[0]
 
@@ -86,12 +86,12 @@ def test_two_lines_share_no_key_and_no_store(world):
 
 
 def test_the_address_holds_nothing_the_caller_typed(world):
-    line = make(world, "famous-bakery")
-    assert "famous" not in json.dumps([world.lines()["lines"][line]["address"], world.gateways, world.stores, list(world.vault)])
+    line = make(world, name="Famous Bakery")
+    assert "amous" not in json.dumps([world.lines()["lines"][line]["address"], world.gateways, world.stores, list(world.vault)])
 
 
 def test_keys_go_only_where_they_belong(world):
-    done = world.run("make", "--box", "b", "--contact", "c", "--commit", world.commits[0])
+    done = world.run("make", "--box", "boxzero000", "--contact", "c", "--name", "A Business", "--commit", world.commits[0])
     assert done.opened == KEY_FILES
     no_key_in(world, done.all, (world.folder / "lines.json").read_text())
     for call in world.tools():
@@ -114,12 +114,13 @@ def test_the_list_is_one_file_that_only_we_can_read(world):
     r"POST /client/v4/.*/d1/database", r"POST /wrangler", r"POST /api/v3/.*", r"PUT /client/v4/.*/secrets",
     r"GET /client/v4/.*/settings", r"GET /healthz", r"GET /meta/webhook", r"GET /v1/admin/line"])
 def test_a_making_that_stops_leaves_nothing_unlisted_and_can_be_finished_or_removed(world, fault):
-    world.faults[fault] = (500, "no")
-    done = world.run("make", "--box", "b", "--contact", "c", "--commit", world.commits[0])
+    # The settings are read before anything is made too; here they fail once there is a gateway.
+    world.faults[fault] = lambda method, path, body: (500, "no") if world.gateways or "/settings" not in path else None
+    done = world.run("make", "--box", "boxzero000", "--contact", "c", "--name", "A Business", "--commit", world.commits[0])
     assert done.returncode == 1
     (line, row), = world.lines()["lines"].items()
     assert row["state"] == "making" and standing(world) <= {line} and line in done.all
-    assert world.run("ticket", line, "--name", "Padaria São João").returncode == 1
+    assert world.run("ticket", line).returncode == 1
     world.faults.clear()
     again = world.run("make", "--again", line, "--commit", world.commits[0])
     assert again.returncode == 0, again.all
@@ -130,12 +131,100 @@ def test_a_making_that_stops_leaves_nothing_unlisted_and_can_be_finished_or_remo
 @pytest.mark.parametrize("fault", [r"POST /client/v4/.*/d1/database", r"POST /wrangler", r"PUT /client/v4/.*/secrets"])
 def test_a_making_that_stopped_can_be_taken_away(world, fault):
     world.faults[fault] = (500, "no")
-    world.run("make", "--box", "b", "--contact", "c", "--commit", world.commits[0])
+    world.run("make", "--box", "boxzero000", "--contact", "c", "--name", "A Business", "--commit", world.commits[0])
     world.faults.clear()
     line, = world.lines()["lines"]
     done = world.run("remove", line, line)
     assert done.returncode == 0, done.all
     assert standing(world) == set() and world.lines()["lines"] == {}
+
+
+def an_old_list(world, line):
+    """A list saved while the line was being made, put back after a customer has joined."""
+    world.join(line)
+    world.gateways[line]["door"].update(state="open")
+    world.edit(lambda data: data["lines"][line].update(state="making", account=None, joined=None))
+
+
+def test_make_again_never_writes_over_the_key_that_seals_a_customers(world):
+    line = make(world)
+    an_old_list(world, line)
+    keys, vault = dict(world.gateways[line]["secrets"]), dict(world.vault)
+    world.faults["GET /v1/admin/line"] = (500, "no")   # it cannot say whether somebody has joined
+    done = world.run("make", "--again", line, "--commit", world.commits[0])
+    assert done.returncode == 1 and world.gateways[line]["secrets"] == keys and world.vault == vault, done.all
+    world.faults.clear()
+    done = world.run("make", "--again", line, "--commit", world.commits[1])
+    assert done.returncode == 1 and "a number has joined" in done.all
+    assert world.gateways[line]["secrets"] == keys and world.vault == vault
+    row = world.lines()["lines"][line]
+    assert row["state"] == "standing" and row["account"] == "200000000000002"   # the list is set right
+    assert world.gateways[line]["config"]["vars"]["LINE_COMMIT"] == world.commits[0] == row["commit"]
+
+
+def test_the_gateway_is_asked_again_after_the_deploy_and_before_a_key_is_written(world):
+    line = make(world)
+    an_old_list(world, line)
+    keys, silent = dict(world.gateways[line]["secrets"]), [1]
+    world.faults["GET /v1/admin/line"] = lambda method, path, body: (500, "no") if silent and silent.pop() else None
+    done = world.run("make", "--again", line, "--commit", world.commits[1])
+    assert done.returncode == 1 and "a number has joined" in done.all and world.gateways[line]["secrets"] == keys
+    assert world.lines()["lines"][line]["commit"] == world.commits[1] == world.gateways[line]["config"]["vars"]["LINE_COMMIT"]
+
+
+def test_a_making_that_stopped_after_its_keys_keeps_them(world):
+    world.faults["GET /healthz"] = (500, "no")
+    world.run("make", "--box", "boxzero000", "--contact", "c", "--name", "A Business", "--commit", world.commits[0])
+    line, = world.lines()["lines"]
+    keys = dict(world.gateways[line]["secrets"])
+    world.faults.clear()
+    assert world.run("make", "--again", line, "--commit", world.commits[0]).returncode == 0
+    after = world.gateways[line]["secrets"]
+    assert {name for name in keys if keys[name] != after[name]} == {"META_VERIFY_TOKEN"}
+
+
+def test_remove_asks_the_gateway_and_not_an_old_list_whether_somebody_joined(world):
+    line = make(world)
+    an_old_list(world, line)
+    world.faults[HELD] = (500, "no")
+    done = world.run("remove", line, line)
+    assert done.returncode == 1 and world.gateways[line]["key"] == "held" and line in world.stores, done.all
+    world.faults.clear()
+    done = world.run("remove", line, line)
+    assert done.returncode == 0, done.all
+    assert standing(world) == set() and world.lines()["left"][0]["at_meta"] == "taken back"
+
+
+def test_an_unfinished_line_that_never_answers_can_still_be_taken_away(world):
+    world.faults[r"[A-Z]+ /v1/.*"] = (500, "no")
+    world.run("make", "--box", "boxzero000", "--contact", "c", "--name", "A Business", "--commit", world.commits[0])
+    line, = world.lines()["lines"]
+    done = world.run("remove", line, line)
+    assert done.returncode == 1 and "--without-meta" in done.all and line in world.gateways
+    done = world.run("remove", line, line, "--without-meta")
+    assert done.returncode == 0 and standing(world) == set(), done.all
+    assert world.lines()["left"][0]["at_meta"] == "not known: the gateway did not answer"
+
+
+def test_close_all_believes_no_old_list(world):
+    line = make(world)
+    an_old_list(world, line)
+    world.faults[HELD] = (500, "no")
+    done = world.run("close", "--all")
+    assert done.returncode == 1 and "NOT CONFIRMED" in done.stdout
+
+
+def test_status_counts_a_line_that_is_not_finished_as_wrong(world):
+    world.faults["GET /meta/webhook"] = (500, "no")
+    world.run("make", "--box", "boxzero000", "--contact", "c", "--name", "A Business", "--commit", world.commits[0])
+    line, = world.lines()["lines"]
+    world.faults.clear()
+    done = world.run("status")
+    assert done.returncode == 1 and f"make --again {line}" in done.stdout
+    world.join(line)
+    world.edit(lambda data: data["lines"][line].update(state="leaving", done=["held"]))
+    done = world.run("status")
+    assert done.returncode == 1 and f"remove {line} {line}" in done.stdout
 
 
 def test_make_again_is_only_for_a_making_that_stopped(world):
@@ -146,9 +235,16 @@ def test_make_again_is_only_for_a_making_that_stopped(world):
 
 
 @pytest.mark.parametrize("args, word", [
-    (["--box", "boxone0001", "--contact", "c"], "has a line"),
-    (["--box", "b", "--contact", "EAAG" + "x" * 40], "looks like a key"),
-    (["--box", "b", "--contact", "two\nlines"], "one plain line"),
+    (["--box", "boxone0001", "--contact", "c", "--name", "A Business"], "has a line"),
+    (["--box", "boxzero000", "--name", "A Business", "--contact", "EAAG" + "x" * 40], "looks like a key"),
+    (["--box", "boxzero000", "--name", "A Business", "--contact", "two\nlines"], "one plain line"),
+    (["--box", "boxzero000", "--contact", "c"], "--name"),
+    (["--box", "boxzero000", "--contact", "c", "--name", ""], "--name"),
+    (["--box", "boxzero000", "--contact", "c", "--name", "x" * 81], "80"),
+    (["--box", "boxzero000", "--contact", "c", "--name", "two\nlines"], "one plain line"),
+    (["--box", "boxone001", "--contact", "c", "--name", "A Business"], "ten signs"),
+    (["--box", "boxone0001x", "--contact", "c", "--name", "A Business"], "ten signs"),
+    (["--box", "a-mac-of-ours", "--contact", "c", "--name", "A Business"], "ten signs"),
 ])
 def test_make_refuses_before_it_touches_anything(world, args, word):
     make(world)
@@ -159,7 +255,7 @@ def test_make_refuses_before_it_touches_anything(world, args, word):
 
 def test_a_gateway_that_says_yes_to_any_word_does_not_meet_metas_check(world):
     world.faults["GET /meta/webhook"] = lambda method, path, body: (200, world.challenge)
-    done = world.run("make", "--box", "b", "--contact", "c", "--commit", world.commits[0])
+    done = world.run("make", "--box", "boxzero000", "--contact", "c", "--name", "A Business", "--commit", world.commits[0])
     assert done.returncode == 1 and "Meta's check" in done.all
 
 
@@ -175,7 +271,7 @@ def test_make_stops_before_it_makes_anything_when_the_account_is_full(world, pla
         world.stores = {name: f"{n:08x}-0000-4000-8000-000000000000" for n, name in enumerate(names)}
     if "addresses" in word:
         world.addresses = {f"{name}.lines.example": str(n) for n, name in enumerate(names)}
-    args = ["make", "--box", "b", "--contact", "c", "--commit", world.commits[0]]
+    args = ["make", "--box", "boxzero000", "--contact", "c", "--name", "A Business", "--commit", world.commits[0]]
     done = world.run(*args)
     assert done.returncode == 1 and "no room for one more line" in done.all and word in done.all
     assert not world.tools() and not (world.folder / "lines.json").exists() and not [m for m, _, _ in world.calls if m != "GET"]
@@ -189,7 +285,7 @@ def test_make_stops_before_it_makes_anything_when_the_account_is_full(world, pla
 def test_only_a_whole_commit_of_main_is_ever_deployed(world, act, which):
     line = make(world)
     tools, commit = len(world.tools()), {"aside": world.commits[2], "short": world.commits[0][:12], "unknown": "f" * 40, "too old": world.commits[3]}[which]
-    args = ["roll", line] if act == "roll" else ["make", "--box", "b", "--contact", "c"]
+    args = ["roll", line] if act == "roll" else ["make", "--box", "boxzero000", "--contact", "c", "--name", "A Business"]
     done = world.run(*args, "--commit", commit)
     assert done.returncode == 1 and len(world.tools()) == tools and len(world.stores) == 1
 
@@ -197,7 +293,7 @@ def test_only_a_whole_commit_of_main_is_ever_deployed(world, act, which):
 def test_a_store_two_customers_might_share_stops_the_deploy(world, tmp_path_factory):
     clone, commits = make_repo(tmp_path_factory.mktemp("own"), 'kv_namespaces = [{ binding = "K", id = "x" }]\n')
     world.write_settings(packs_repo=str(clone))
-    done = world.run("make", "--box", "b", "--contact", "c", "--commit", commits[1])
+    done = world.run("make", "--box", "boxzero000", "--contact", "c", "--name", "A Business", "--commit", commits[1])
     assert done.returncode == 1 and "kv_namespaces" in done.all and not world.stores
 
 
@@ -205,8 +301,8 @@ def test_a_store_two_customers_might_share_stops_the_deploy(world, tmp_path_fact
 
 
 @pytest.mark.parametrize("args", [
-    ["make", "--box", "new", "--contact", "c", "--commit", "COMMIT"], ["mark", "LINE", "--by", "x", "--day", "DAY", "--how", "switch"],
-    ["ticket", "LINE", "--name", "A Business"], ["enroll", "LINE"], ["status"], ["status", "LINE"], ["close", "LINE"], ["close", "--all"], ["open", "LINE"],
+    ["make", "--box", "boxnew0000", "--contact", "c", "--name", "A Business", "--commit", "COMMIT"], ["mark", "LINE", "--by", "x", "--day", "DAY", "--how", "switch"],
+    ["ticket", "LINE"], ["enroll", "LINE"], ["status"], ["status", "LINE"], ["close", "LINE"], ["close", "--all"], ["open", "LINE"],
     ["roll", "LINE", "--commit", "COMMIT"], ["roll", "--all", "--commit", "COMMIT"], ["remove", "LINE", "LINE"]])
 def test_a_dry_run_touches_nothing_and_opens_no_key(world, args):
     line = make(world)
@@ -221,7 +317,7 @@ def test_a_dry_run_touches_nothing_and_opens_no_key(world, args):
 
 def test_a_dry_make_on_a_new_mac_makes_no_file(world):
     before = sorted(p.name for p in world.folder.iterdir())
-    done = world.run("make", "--box", "b", "--contact", "c", "--commit", world.commits[0], "--dry", vault=None)
+    done = world.run("make", "--box", "boxzero000", "--contact", "c", "--name", "A Business", "--commit", world.commits[0], "--dry", vault=None)
     assert done.returncode == 0 and sorted(p.name for p in world.folder.iterdir()) == before
 
 
@@ -235,11 +331,11 @@ def test_a_ticket_is_given_only_on_a_young_no_training_mark(world, ago, given):
         mark(world, line, 0)
         world.edit(lambda data: data["lines"][line]["mark"].update(day=day(ago)))
     calls = len(world.calls)
-    done = world.run("ticket", line, "--name", "Padaria São João")
+    done = world.run("ticket", line)
     assert (done.returncode == 0) is given, done.all
     assert world.gateways[line]["tickets"] == (1 if given else 0)
     if given:
-        assert done.stdout == f"For Padaria São João:\nhttps://example.com/whatsapp/connect#{line[3:]}.{1:043d}\n"
+        assert done.stdout == f"For Padaria São João, answered by the box boxone0001:\nhttps://example.com/whatsapp/connect#{line[3:]}.{1:043d}\n"
     else:
         assert len(world.calls) == calls and "no-training" in done.all and done.stdout == ""
 
@@ -265,24 +361,30 @@ def test_a_mark_that_the_gateway_did_not_take_is_said(world, fault):
     done = world.run("mark", line, "--by", "x", "--day", day(), "--how", "plan")
     assert done.returncode == 1 and "gateway did not take it" in done.all and "run it again" in done.all
     assert world.lines()["lines"][line]["mark"]["day"] == day()
+    world.faults.clear()
+    seen = world.run("status", line)
+    assert seen.returncode == 1 and f"WRONG: the gateway does not know the no-training mark of {day()}: run mark again" in seen.stdout
+    mark(world, line)
+    assert world.run("status", line).returncode == 0
 
 
 def test_no_mark_without_a_gateway_that_stands(world):
     world.faults["POST /wrangler"] = (500, "no")
-    world.run("make", "--box", "b", "--contact", "c", "--commit", world.commits[0])
+    world.run("make", "--box", "boxzero000", "--contact", "c", "--name", "A Business", "--commit", world.commits[0])
     line, = world.lines()["lines"]
     done = world.run("mark", line, "--by", "x", "--day", day(), "--how", "plan")
     assert done.returncode == 1 and world.lines()["lines"][line]["mark"] is None
 
 
-@pytest.mark.parametrize("name, word", [(None, "--name"), ("", "--name"), ("x" * 81, "80"), ("two\nlines", "one plain line")])
-def test_a_ticket_wants_the_name_of_the_business(world, name, word):
-    line = make(world)
-    mark(world, line)
-    calls = len(world.calls)
-    for dry in ([], ["--dry"]):
-        done = world.run("ticket", line, *([] if name is None else ["--name", name]), *dry)
-        assert done.returncode == 1 and word in done.all and done.stdout == "" and len(world.calls) == calls
+def test_a_ticket_carries_the_name_that_belongs_to_its_line(world):
+    """A slip of the line gives the other business's link, under the other business's name."""
+    one, two = make(world), make(world, "boxtwo0002", name="  Oficina   do Zé ")
+    mark(world, two)
+    assert world.run("ticket", two, "--name", "Padaria São João").returncode == 2
+    done = world.run("ticket", two)
+    assert done.returncode == 0 and done.stdout.startswith("For Oficina do Zé, answered by the box boxtwo0002:\n"), done.all
+    assert world.lines()["lines"][two]["name"] == "Oficina do Zé" and "Oficina do Zé" in world.run("status", two).stdout
+    assert world.gateways[one]["tickets"] == 0
 
 
 @pytest.mark.parametrize("kept", [{}, {"name": "Another Business"}])
@@ -291,15 +393,8 @@ def test_no_link_when_the_gateway_did_not_keep_the_name(world, kept):
     line = make(world)
     mark(world, line)
     world.faults["POST /v1/admin/signup-tickets"] = (200, {"ticket": "t" * 43, "expires_at": 1, **kept})
-    done = world.run("ticket", line, "--name", "A Business")
+    done = world.run("ticket", line)
     assert done.returncode == 1 and "t" * 43 not in done.all and "did not keep the name" in done.all
-
-
-def test_white_space_in_the_name_is_folded(world):
-    line = make(world)
-    mark(world, line)
-    done = world.run("ticket", line, "--name", "  A   Business ")
-    assert done.returncode == 0 and done.stdout.startswith("For A Business:\n"), done.all
 
 
 def test_a_key_in_the_place_of_the_ticket_is_not_printed(world):
@@ -307,7 +402,7 @@ def test_a_key_in_the_place_of_the_ticket_is_not_printed(world):
     mark(world, line)
     key = world.gateways[line]["secrets"]["ADMIN_TOKEN"]
     world.faults["POST /v1/admin/signup-tickets"] = (200, {"ticket": key, "expires_at": 1, "name": "Padaria São João"})
-    done = world.run("ticket", line, "--name", "Padaria São João")
+    done = world.run("ticket", line)
     assert len(key) == 43 and done.returncode == 1 and key not in done.all
 
 
@@ -315,7 +410,7 @@ def test_no_ticket_for_a_line_that_has_its_number(world):
     line = make(world)
     mark(world, line)
     world.join(line)
-    done = world.run("ticket", line, "--name", "Padaria São João")
+    done = world.run("ticket", line)
     assert done.returncode == 1 and "signed_up" in done.all and done.stdout == ""
 
 
@@ -391,6 +486,11 @@ def test_close_works_while_a_roll_is_running(world):
 # -- the box's key ---------------------------------------------------------------------------------------
 
 
+def spend(world, line, code):
+    """What the gateway answers to somebody who comes with this code."""
+    return world.gateway(world.gateways[line], "POST", "/v1/enroll", {}, "", {"code": code, "name": "somebody"})[0]
+
+
 def test_enroll_gives_the_box_one_key_and_shows_none(world):
     line = make(world)
     done = world.run("enroll", line)
@@ -401,9 +501,90 @@ def test_enroll_gives_the_box_one_key_and_shows_none(world):
     assert "a note that is not sent" not in runner["text"] and not set(runner["env"].values()) & world.secrets()
     assert (world.box / "said").read_text() == "service restart whatsapp-clients\n"
     assert "holds its one key" in done.stdout and done.opened == {"cloudflare/api-token"}
-    assert "box's key: it holds one" in world.run("status", line).stdout
+    # The runner keeps that text for good, and the code in it is good for nothing.
+    assert spend(world, line, code) == 403
     again = world.run("enroll", line)
-    assert again.returncode == 1 and "already" in again.all and len(world.tools("runner")) == 1
+    assert again.returncode == 1 and "--again" in again.all and len(world.tools("runner")) == 1
+
+
+@pytest.mark.parametrize("fault", ["refused", "broken off", "not answered"])
+def test_the_code_is_over_however_the_enrolment_failed(world, fault):
+    line = make(world)
+    if fault == "refused":
+        world.replace("box/enroll.py", "import sys; sys.exit(1)")
+    else:   # the runner takes the text, and nothing comes back, or not all of it
+        keeps = "import pathlib, sys; pathlib.Path(sys.argv[0]).with_name('kept').write_text(open('/dev/stdin').read()); "
+        world.replace("runner.py", keeps + ("sys.exit(1)" if fault == "broken off" else "print('TIMEOUT: no answer')"))
+    done = world.run("enroll", line)
+    text = world.tools("runner")[0]["text"] if fault == "refused" else (world.home / "tools/kept").read_text()
+    code = re.search(r"MADE-UPCD-\d{4}-0001", text)[0]
+    assert done.returncode == 1 and spend(world, line, code) == 403 and code not in done.all
+
+
+@pytest.mark.parametrize("told", ["not tried", "not enrolled"])
+def test_the_boxs_lasting_key_is_seen_nowhere(world, told):
+    line = make(world)
+    world.box_says(told)
+    done = world.run("enroll", line)
+    seen = world.run("status", line)
+    for text in (done.all, seen.all, world.log.read_text(), (world.folder / "lines.json").read_text(), json.dumps(world.vault)):
+        assert CREDENTIAL not in text and CREDENTIAL[4:20] not in text
+
+
+def test_a_key_counts_as_seen_only_when_the_box_has_used_it(world):
+    line = make(world)
+    assert world.run("enroll", line).returncode == 0
+    assert "box's key: issued, not yet seen from the box" in world.run("status", line).stdout
+    store = world.tables[world.stores[line]]
+    store.execute("UPDATE door SET city_id = (SELECT id FROM cities)")   # the box has opened the door with it
+    assert "box's key: in use" in world.run("status", line).stdout
+
+
+def test_a_box_that_says_its_key_works_has_been_seen(world):
+    line = make(world)
+    world.box_says("ok")
+    assert world.run("enroll", line).returncode == 0 and "box's key: in use" in world.run("status", line).stdout
+
+
+def test_a_lost_answer_is_mended_by_a_second_enroll(world):
+    """The gateway gave the key out, and it never reached the box."""
+    line = make(world)
+    world.box_says("not enrolled")
+    assert world.run("enroll", line).returncode == 1
+    live = "SELECT COUNT(*) FROM credentials WHERE revoked_at IS NULL"
+    store = world.tables[world.stores[line]]
+    assert store.execute(live).fetchone() == (1,)
+    world.box_says("not tried")
+    done = world.run("enroll", line)
+    assert done.returncode == 1 and "--again" in done.all
+    done = world.run("enroll", line, "--again")
+    assert done.returncode == 0, done.all
+    assert store.execute(live).fetchone() == (1,) and store.execute("SELECT COUNT(*) FROM credentials").fetchone() == (2,)
+
+
+def test_a_key_that_opened_the_door_is_not_taken_back_by_a_second_enroll(world):
+    line = make(world)
+    assert world.run("enroll", line).returncode == 0
+    store = world.tables[world.stores[line]]
+    store.execute("UPDATE door SET city_id = (SELECT id FROM cities)")
+    done = world.run("enroll", line, "--again")
+    assert done.returncode == 1 and "moved in the store" in done.all
+    assert store.execute("SELECT COUNT(*) FROM credentials WHERE revoked_at IS NULL").fetchone() == (1,)
+
+
+def test_a_preamble_without_a_last_newline_is_carried_whole(world):
+    line = make(world)
+    preamble = world.home / "tools/preamble.sh"
+    preamble.write_text(preamble.read_text().rstrip("\n"))
+    done = world.run("enroll", line)
+    assert done.returncode == 0, done.all
+
+
+@pytest.mark.parametrize("state, words", [("held", "The door is HELD"), ("open", "The door is open"), ("closed", "The door is closed until")])
+def test_enroll_says_the_door_as_it_was_read(world, state, words):
+    line = make(world)
+    world.gateways[line]["door"].update(state=state)
+    assert words in world.run("enroll", line).stdout
 
 
 @pytest.mark.parametrize("spoil", ["enroll.py", "status", "silent", "gateway", "runner", "preamble"])
@@ -474,12 +655,6 @@ def test_what_the_runner_says_is_passed_on_without_the_code_and_the_owners_yes_g
     world.replace("runner.py", "import json, sys; sys.exit('SAID ' + json.dumps(sys.argv[-2:]))")
     done = world.run("enroll", line, "--owner-yes", "boxone0001 answered here: set-up")
     assert '["--owner-yes", "boxone0001 answered here: set-up"]' in done.all
-
-
-@pytest.mark.parametrize("box", ["a-mac-of-ours", "boxone001", "boxone0001x"])
-def test_enroll_knows_only_a_box_of_our_host(world, box):
-    line = make(world, box)
-    assert world.run("enroll", line).returncode == 1 and not world.tools("runner")
 
 
 # -- rolling -------------------------------------------------------------------------------------------
@@ -624,7 +799,7 @@ def test_a_leaving_that_stops_keeps_the_door_shut_and_goes_on_where_it_stopped(w
     assert done.returncode == 1 and world.lines()["lines"][line]["state"] == "leaving"
     if line in world.gateways:
         assert world.gateways[line]["door"]["state"] == "held"
-    assert world.run("open", line).returncode == 1 and world.run("ticket", line, "--name", "Padaria São João").returncode == 1
+    assert world.run("open", line).returncode == 1 and world.run("ticket", line).returncode == 1
     world.faults.clear()
     done = world.run("remove", line, line)
     assert done.returncode == 0, done.all
@@ -653,15 +828,43 @@ def test_an_answer_of_yes_is_not_enough_each_step_is_read_back(world, what):
     assert done.returncode == 1 and world.lines()["lines"][line]["state"] == "leaving", done.all
 
 
-def test_a_key_that_meta_refuses_does_not_keep_a_customer_from_leaving(world):
+@pytest.mark.parametrize("result", ["key_refused", "no_answer"])
+def test_a_key_that_meta_refuses_stops_the_leaving_once(world, result):
     line = make(world)
     world.join(line)
     world.faults[r"POST /v1/admin/leave"] = lambda method, path, body: (
-        (200, {"step": body["step"], "result": "key_refused"}) if body["step"] != "key" else world.gateways[line].update(subscribed=False))
+        (200, {"step": body["step"], "result": result}) if body["step"] != "key" else world.gateways[line].update(subscribed=False))
     done = world.run("remove", line, line)
+    assert done.returncode == 1 and world.gateways[line]["key"] == "held" and "--without-meta" in done.all, done.all
+    done = world.run("remove", line, line, "--without-meta")
     assert done.returncode == 0, done.all
-    assert standing(world) == set() and "no longer takes" in done.stdout
-    assert world.lines()["left"][0]["at_meta"] == "not taken back: overrides (key_refused), subscription (key_refused)"
+    assert standing(world) == set() and world.lines()["left"][0]["at_meta"] == f"not taken back: overrides ({result}), subscription ({result})"
+
+
+@pytest.mark.parametrize("answer", [(200, {"success": True, "result": []}), (500, {"success": False})])
+def test_a_list_without_the_gateway_is_no_proof_that_it_is_gone(world, answer):
+    line = make(world)
+    world.join(line)
+    world.gateways[line]["door"].update(state="open")
+    left = [2]
+
+    def short_list(method, path, body):
+        left[0] -= 1
+        return answer if left[0] >= 0 else None
+    world.faults[r"GET /client/v4/.*/workers/scripts"] = short_list
+    calls = len(world.calls)
+    done = world.run("remove", line, line)
+    assert done.returncode == 0 and world.lines()["left"][0]["at_meta"] == "taken back", done.all
+    assert outward(world, calls)[0] == "POST /v1/admin/door"
+
+
+def test_a_cloudflare_that_does_not_say_no_to_the_name_keeps_everything(world):
+    line = make(world)
+    world.join(line)
+    world.faults[r"GET /client/v4/.*/settings"] = (500, {"success": False})
+    calls = len(world.calls)
+    done = world.run("remove", line, line)
+    assert done.returncode == 1 and outward(world, calls) == [] and world.lines()["lines"][line]["state"] == "standing"
 
 
 def refusing(world, line, asked):
@@ -731,7 +934,7 @@ def test_a_key_that_is_wiped_already_is_not_asked_to_be_opened(world):
         failed.append(1) or (500, "no")) if world.gateways[line]["key"] == "wiped" and not failed else None
     assert world.run("remove", line, line, "--without-meta").returncode == 1 and failed
     done = world.run("remove", line, line)
-    assert done.returncode == 0 and "WRAP_KEY" not in done.all, done.all
+    assert done.returncode == 0 and "stays for now" not in done.all, done.all
 
 
 @pytest.mark.parametrize("answer", [(404, {"error": "not_found"}), (500, "no"), (0, "")])
@@ -741,7 +944,7 @@ def test_a_fault_that_is_not_metas_is_no_reason_to_go_on_without_meta(world, ans
     world.faults[r"POST /v1/admin/leave"] = answer
     for more in ([], ["--without-meta"]):
         done = world.run("remove", line, line, *more)
-        assert done.returncode == 1 and "never gives a clear answer" not in done.all, done.all
+        assert done.returncode == 1 and "--without-meta" not in done.all, done.all
         assert (f"roll {line} --commit" in done.all) is (answer[0] != 0)   # a gateway that answers may be of a version without a way out
         assert world.gateways[line]["key"] == "held"
 
@@ -899,8 +1102,8 @@ def test_status_says_what_is_wrong_with_a_line(world):
 
 
 ACTS = {
-    "make": ["make", "--box", "new", "--contact", "c", "--commit", "COMMIT"], "roll": ["roll", "LINE", "--commit", "COMMIT"],
-    "mark": ["mark", "LINE", "--by", "x", "--day", day(), "--how", "plan"], "ticket": ["ticket", "LINE", "--name", "A Business"], "enroll": ["enroll", "LINE"], "status": ["status"], "close": ["close", "LINE"], "close all": ["close", "--all"],
+    "make": ["make", "--box", "boxnew0000", "--contact", "c", "--name", "A Business", "--commit", "COMMIT"], "roll": ["roll", "LINE", "--commit", "COMMIT"],
+    "mark": ["mark", "LINE", "--by", "x", "--day", day(), "--how", "plan"], "ticket": ["ticket", "LINE"], "enroll": ["enroll", "LINE"], "status": ["status"], "close": ["close", "LINE"], "close all": ["close", "--all"],
     "open": ["open", "LINE"], "remove": ["remove", "LINE", "LINE"]}
 
 
@@ -978,7 +1181,7 @@ def test_each_act_opens_only_the_keys_it_needs(world, act, opened):
 
 def test_a_key_file_others_can_read_is_refused(world):
     (world.home / ".config/citadel-mayor/cloudflare/api-token").chmod(0o644)
-    done = world.run("make", "--box", "b", "--contact", "c", "--commit", world.commits[0])
+    done = world.run("make", "--box", "boxzero000", "--contact", "c", "--name", "A Business", "--commit", world.commits[0])
     assert done.returncode == 1 and "only you" in done.all and not world.stores
 
 
@@ -1045,5 +1248,5 @@ def test_a_list_that_others_can_read_is_refused(world, mode):
 def test_settings_that_are_not_whole_stop_every_act(world, missing):
     del world.settings[missing]
     world.write_settings()
-    done = world.run("make", "--box", "b", "--contact", "c", "--commit", world.commits[0])
+    done = world.run("make", "--box", "boxzero000", "--contact", "c", "--name", "A Business", "--commit", world.commits[0])
     assert done.returncode == 1 and missing in done.all and not world.calls

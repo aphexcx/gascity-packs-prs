@@ -22,10 +22,13 @@ installed programs.
    Which plan an account has stands in its dashboard under Workers & Pages,
    Plans. The free plan does not carry this: a box that polls asks its gateway
    every two seconds, about 39,500 times a day (measured on 2026-11-12).
-2. **What the Cloudflare key may do.** Edit Workers scripts, Workers routes and
-   D1 in the account, and edit DNS in the zone of the addresses. A key that may
-   do less stops `make` at the first act it is refused; `make --again` goes on
-   once the key may do it.
+2. **What the Cloudflare key may do.** In the account: Workers Scripts: Edit, and D1:
+   Edit. In the one zone that the addresses stand under, and in no other: Workers
+   Routes: Edit, and DNS: Edit, because Cloudflare makes the DNS record of each
+   address itself. DNS: Edit covers every record of that zone, our own names in it
+   too; only a zone of its own for the addresses would part them. A key that may do
+   less stops `make` at the first act it is refused; `make --again` goes on once the
+   key may do it.
 3. **A folder in the vault** for the admin keys, in an environment that is synced
    to nowhere. The program does not make the folder. Whoever can read that
    folder can hold and let go every line's door, ask for a sign-up ticket and
@@ -33,6 +36,16 @@ installed programs.
    and with such a key read the clients' messages that wait at the gateway and
    send answers. The customer's own key from Meta cannot be read with it.
 4. **The box** has the pack `whatsapp-clients` before `enroll`.
+
+## The keys, before the first act
+
+| What | Where | Mode |
+|---|---|---|
+| the Cloudflare key of point 2, one line | `~/.config/citadel-mayor/cloudflare/api-token` | 600 |
+| the secret of our app at Meta (App settings, Basic), one line | `~/.config/citadel-mayor/whatsapp/META_APP_SECRET` | 600 |
+| the agents' sign-in at the vault | `source ~/.config/infisical-agent/token.sh` in the shell that runs `wa-line.py`; it sets `INFISICAL_TOKEN` | |
+
+That sign-in must be able to read, write and delete in the folder of point 3.
 
 ## The two files
 
@@ -91,11 +104,12 @@ says `0 on the list, 0 wrong`. That is one read at Cloudflare and one in the vau
 
 | Act | What it does |
 |---|---|
-| `make --box B --contact C --commit SHA` | the gateway, its store, its address, its keys, a row in the list. It says the line's name: `wa-` and eight signs. |
-| `make --again LINE --commit SHA` | goes on with a making that stopped |
-| `enroll LINE` | gives the box its key to the gateway, and looks at the gateway whether the box holds it |
+| `make --box B --name BUSINESS --contact C --commit SHA` | the gateway, its store, its address, its keys, a row in the list. B is the box's id at our host, ten signs. It says the line's name: `wa-` and eight signs. |
+| `make --again LINE --commit SHA` | goes on with a making that stopped. It asks the gateway first whether a number has joined, and never writes over the key that seals a customer's. |
+| `enroll LINE` | gives the box its key to the gateway, and looks at the gateway whether it is out |
+| `enroll LINE --again` | the box never got that key, or has lost it: takes it back and gives a new one. It refuses when the box has opened the door with it. |
 | `mark LINE --by WHO --day DAY --how plan\|switch` | writes down who saw, and when, that the box's AI account does not train on what it reads |
-| `ticket LINE --name BUSINESS [--lang pt\|en]` | prints the owner's sign-up link, good once, under the name of the business. The owner's page shows that name before the button, so that two links cannot be mixed up unseen. It refuses without the name, without a mark, or with a mark older than 31 days. |
+| `ticket LINE [--lang pt\|en]` | prints the owner's sign-up link, good once, with the name of the business and the box that answers. The name belongs to the line since its making, and the owner's page shows it before the button. It refuses without a mark, or with a mark older than 31 days. |
 | `status [LINE]` | each line, what is wrong with it, and what stands at Cloudflare on no list. It writes down the account's id and the day when a number has joined. |
 | `close LINE`, `close --all` | holds the door. The box cannot open it. `--all` tries every line, whatever happens to the others. |
 | `open LINE` | takes our hold off. The door is then closed, and the box opens it by the owner's word. |
@@ -106,7 +120,8 @@ Each takes `--dry`. An act ends with 0 when all of it is done and read back.
 
 `enroll` sends the box a code through the box runner, which keeps the text of every
 command for good. So the code is cut to ten minutes before it leaves, and ended when
-the act is over, whatever came of it.
+the act is over, whatever came of it. What the runner's record holds is a used code,
+which is good for nothing. The box's lasting key is in no record and no output.
 
 For a box whose owner is asked first, `--owner-yes "WORDS"` hands the box runner what
 it asks for.
@@ -122,15 +137,15 @@ the last version that was well, so a failed roll says the right way back.
 stop: the door is held, the box's key ends, both addresses at Meta and our
 subscription are taken back, the customer's key is wiped, then the address, the
 gateway, the store, the admin key and the row go. The door is held first and
-stays held, whatever fails after it. A line in the file remembers the name, the
-box, the days and what became of Meta's side; the contact and the account's id
-are gone.
+stays held, whatever fails after it. The file remembers of the line its
+wa- name, the box, the days and what became of Meta's side; the business's name,
+the contact and the account's id are gone.
 
 It stops before the customer's key is wiped when Meta refuses to take our side back,
-gives no clear answer, or when the gateway can no longer open that key. Run again, it
-asks again. `--without-meta` goes on without: then our
-app may stay on the customer's account until the owner ends it himself, and the list
-keeps what was not taken back and why.
+no longer takes that key or gives no clear answer, and when the gateway can no longer
+open it. Run again, it asks again. `--without-meta` goes on without: then our app may
+stay on the customer's account until the owner ends it himself, and the list keeps
+what was not taken back and why.
 
 What it cannot take away: Meta's own side, which the owner ends in the app
 (Settings, Account, Business Platform, Disconnect Account), and what the box

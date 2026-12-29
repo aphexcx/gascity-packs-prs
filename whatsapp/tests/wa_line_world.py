@@ -26,7 +26,7 @@ KEYS = {
     "app": "app-made-up-secret-0123456789abc",
     "vault": "vault.made-up.sign-in-0123456789abcdefghijklmnop",
 }
-LEAVE = ["overrides", "subscription", "key"]
+CREDENTIAL = "wgc_made-up-lasting-key-of-the-box-0123456789"
 
 # The stand-ins for other programs. They are written once and linked into each world, because macOS looks
 # at every new program before its first run. Beside the link lies where.json: the world's log and port.
@@ -64,6 +64,8 @@ text, here = open(sys.argv[2]).read(), pathlib.Path(sys.argv[0]).parent
 with open(json.loads((here / "where.json").read_text())["log"], "a") as f:
     f.write(json.dumps({"tool": "runner", "argv": sys.argv[1:], "text": text, "env": dict(os.environ)}) + "\n")
 done = subprocess.run(["sh", "-c", text], capture_output=True, text=True, env={"PATH": f"{here}/box:" + os.environ["PATH"]})
+with open(json.loads((here / "where.json").read_text())["log"], "a") as f:
+    f.write(json.dumps({"tool": "came back", "text": done.stdout + done.stderr}) + "\n")
 print(f"POST /instances/{sys.argv[1]}/exec -> 200 in 1.0s (made up)")
 print("exit_code =", done.returncode)
 print("--- stdout ---")
@@ -85,14 +87,17 @@ case "$1 $2" in
   *) exit 9 ;;
 esac
 """,
-    # B1's `gc whatsapp enroll`, as far as the gateway sees it.
+    # The box's `gc whatsapp enroll`, as far as the gateway sees it. It is worse than the real one: it says the
+    # credential aloud, twice.
     "box/enroll.py": r'''
 import json, pathlib, sys, urllib.request
 words, where = sys.argv[1:], json.loads((pathlib.Path(sys.argv[0]).parent / "where.json").read_text())
 assert words[:4] == ["whatsapp", "enroll", "--line", "clients"] and words[4::2] == ["--gateway", "--code", "--name"], words
 request = urllib.request.Request(f"http://127.0.0.1:{where['port']}/v1/enroll", data=json.dumps({"code": words[7], "name": words[9]}).encode(),
     headers={"X-Stand-In-For": words[5].removeprefix("https://")})
-print(urllib.request.urlopen(request).read())
+answer = urllib.request.urlopen(request).read().decode()
+print(answer)
+print(answer, file=sys.stderr)
 ''',
 }
 
@@ -301,6 +306,8 @@ class World:
             self.stores[body["name"]] = uuid
             self.tables[uuid] = sqlite3.connect(":memory:", check_same_thread=False, isolation_level=None)
             self.tables[uuid].executescript((REPO / "whatsapp/gateway/migrations/0001_init.sql").read_text())
+            # The one column of the door that is read in the store: the box that opened it first.
+            self.tables[uuid].executescript("CREATE TABLE door (one INTEGER, city_id TEXT); INSERT INTO door VALUES (1, NULL)")
             return ok({"uuid": uuid, "name": body["name"]})
         if path.endswith("/query") and method == "POST":
             store = self.tables[path.split("/")[3]]
@@ -311,6 +318,11 @@ class World:
             if not asked.description:
                 return ok([{"results": [], "success": True}])
             return ok([{"results": [dict(zip([c[0] for c in asked.description], row)) for row in asked], "success": True}])
+        if path.startswith("/d1/database/") and method == "GET":   # by its name, as wrangler asks
+            name = path.rsplit("/", 1)[1]
+            if name not in self.stores:
+                return 404, {"success": False, "errors": [{"code": 7404, "message": "The database could not be found"}], "result": None}
+            return ok({"uuid": self.stores[name], "name": name})
         if path.startswith("/d1/database/") and method == "DELETE":
             for name in [n for n, uuid in self.stores.items() if uuid == path.rsplit("/", 1)[1]]:
                 del self.stores[name]
@@ -370,7 +382,7 @@ class World:
                 return 403, {"error": "bad_code"}
             store.execute("INSERT INTO cities VALUES ('c' || hex(randomblob(4)), ?, ?, 1)", (body["name"], body["name"]))
             store.execute("INSERT INTO credentials SELECT hex(randomblob(32)), id, 1, NULL FROM cities ORDER BY rowid DESC LIMIT 1")
-            return 200, {"city_id": "c", "credential": "a-made-up-box-key"}
+            return 200, {"city_id": "c", "credential": CREDENTIAL}
         if not secrets.get("ADMIN_TOKEN") or bearer != secrets["ADMIN_TOKEN"]:
             return 401, {"error": "unauthorized"}
         view = lambda: (200, {"commit": speaks, "door": dict(door), "health": gateway.get("health"), "no_training": gateway.get("no_training"), **{k: gateway[k] for k in ("key", "waba_id", "joined_at", "overrides", "subscribed")}})

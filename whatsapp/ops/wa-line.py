@@ -77,6 +77,10 @@ class NoAnswer(Stop):
     pass
 
 
+class Joined(Stop):
+    """A number has joined this line, whatever the list says of it."""
+
+
 class Refused(Stop):
     def __init__(self, words, code):
         super().__init__(words)
@@ -188,10 +192,32 @@ class Cloudflare:
             return answer or {}
         errors = answer.get("errors") if answer else None
         first = errors[0] if isinstance(errors, list) and errors and isinstance(errors[0], dict) else {}
-        raise Stop(f"Cloudflare refused {method} {path.split('?')[0]} (HTTP {status}) {foreign(first.get('message', ''))}".strip())
+        raise Refused(f"Cloudflare refused {method} {path.split('?')[0]} (HTTP {status}) {foreign(first.get('message', ''))}".strip(), status)
+
+    def own(self, path):
+        """One thing asked for by its own name. None only when Cloudflare says no to that name: a list without it is no proof."""
+        try:
+            return self.ask("GET", path).get("result") or {}
+        except Refused as no:
+            if no.code == 404:
+                return None
+            raise
+
+    def has_gateway(self, line):
+        return self.own(f"/workers/scripts/{line}/settings") is not None
+
+    def store(self, line):
+        """The number of the line's own store, or None."""
+        found = self.own(f"/d1/database/{line}")
+        if found is None:
+            return None
+        if found.get("name") != line or not isinstance(found.get("uuid"), str):
+            raise Stop("Cloudflare gave no clear answer about the store")
+        self.found.add(f"/d1/database/{found['uuid']}")
+        return found["uuid"]
 
     def all(self, path):
-        """The whole list. A thing counts as gone when it is not in here, so no page may be left out."""
+        """The whole list, page after page."""
         rows, page = [], 1
         while True:
             answer = self.ask("GET", f"{path}?page={page}&per_page=100")
@@ -225,17 +251,23 @@ class Cloudflare:
         return ({name: row.get("text") for name, row in kinds("plain_text").items()}, set(kinds("secret_text")),
                 (kinds("d1").get("DB") or {}).get("id"))
 
+    def count(self, line, what):
+        """One number out of the line's own store."""
+        rows = self.ask("POST", f"/d1/database/{self.store(line)}/query", {"sql": f"SELECT {what} AS live"})
+        try:
+            return int(rows["result"][0]["results"][0]["live"])
+        except (KeyError, IndexError, TypeError, ValueError):
+            raise Stop("the store gave no clear answer") from None
+
     def in_store(self, line, change, left, what):
         """One change in the line's own store. It counts when nothing of what should be gone is counted any more."""
-        store = f"/d1/database/{self.stores().get(line)}/query"
-        self.ask("POST", store, {"sql": change})
-        rows = self.ask("POST", store, {"sql": f"SELECT {left} AS live"})
-        try:
-            live = rows["result"][0]["results"][0]["live"]
-        except (KeyError, IndexError, TypeError):
-            live = None
-        if live != 0:
+        self.ask("POST", f"/d1/database/{self.store(line)}/query", {"sql": change})
+        if self.count(line, left):
             raise Stop(f"{what} does not read as ended")
+
+    def opened_the_door(self, line):
+        """Whether a box has opened this door with its key: then the key is in use, and the people and the talk hang on it."""
+        return self.count(line, "(SELECT COUNT(*) FROM door WHERE city_id IS NOT NULL)") > 0
 
     def limit_codes(self, line, seconds):
         """No enrolment code that is not used yet lives longer than this; 0 ends it now."""
@@ -368,6 +400,8 @@ def until(look, tries):
     for left in range(tries - 1, -1, -1):
         try:
             return look()
+        except Joined:
+            raise
         except Stop:
             if not left:
                 raise
@@ -431,7 +465,7 @@ def read_list(settings):
         rows = data["lines"].items()
         good = isinstance(data["left"], list) and all(
             re.fullmatch(NAME, line) and row["address"] == f"https://{line}.{settings['zone']}"
-            and row["state"] in ("making", "standing", "leaving") and isinstance(row["box"], str) for line, row in rows)
+            and row["state"] in ("making", "standing", "leaving") and isinstance(row["box"], str) and isinstance(row["name"], str) for line, row in rows)
     except (KeyError, TypeError, AttributeError):
         good = False
     if not good:
@@ -568,60 +602,102 @@ def make(args, settings, data):
         row = the_row(data, args.again)
         if row["state"] != "making":
             raise Stop(f"{args.again} was made to its end: --again is for a making that stopped")
-        line, box, contact = args.again, row["box"], row["contact"]
+        line, box, contact, business = args.again, row["box"], row["contact"], row["name"]
     else:
-        if not args.box or not args.contact:
-            raise Stop("make wants --box and --contact")
-        line, box, contact = None, plain("--box", args.box), plain("--contact", args.contact)
+        if not args.box or not args.contact or not args.name:
+            raise Stop("make wants --box, --contact and --name")
+        if not re.fullmatch(r"[a-z0-9]{10}", args.box):
+            raise Stop("--box wants the box's id at our host, ten signs: enroll reaches no other")
+        if len(args.name) > 80:
+            raise Stop("--name must have at most 80 signs")
+        line, box, contact = None, args.box, plain("--contact", args.contact)
+        business = " ".join(plain("--name", args.name).split())
         taken = [name for name, row in data["lines"].items() if row["box"] == box]
         if taken:
             raise Stop(f"that box has a line already: {taken[0]}")
     if args.dry:
-        say(f"would make {line or 'a line wa- and eight signs'} for {box}: a gateway, a store, an address, keys of its own, a row in the list")
+        say(f"would make {line or 'a line wa- and eight signs'} for {business}, answered by the box {box}: a gateway, a store, an address, keys of its own, a row in the list")
         return 0
     cloudflare, vault, app_secret = Cloudflare(settings), Vault(settings), open_key(APP_SECRET)
     vault.all()   # it opens for us, before anything is made
     if not line:
         room(settings, cloudflare)
+    if line:
+        try:
+            keys_stand(settings, cloudflare, vault, line, data["lines"][line])
+        except Joined:
+            raise
+        except Stop:
+            pass   # a gateway that does not answer may be what this is for: it is asked again before a key is written
     with the_program(settings, args.commit) as program:
         if not line:
             line = "wa-" + "".join(secrets.choice(SIGNS) for _ in range(8))
-            if line in data["lines"] or line in cloudflare.gateways() or line in cloudflare.stores():
+            if line in data["lines"] or cloudflare.has_gateway(line) or cloudflare.store(line):
                 raise Stop("the name that was drawn is taken: run it again")
             # The row comes first, so nothing can stand at Cloudflare that no list knows.
             write_down(settings, lambda data: data["lines"].update({line: {
-                "box": box, "contact": contact, "address": f"https://{line}.{settings['zone']}", "account": None, "joined": None,
+                "name": business, "box": box, "contact": contact, "address": f"https://{line}.{settings['zone']}", "account": None, "joined": None,
                 "mark": None, "state": "making", "made": str(today()), "commit": args.commit, "done": []}}))
         try:
-            finish(settings, cloudflare, vault, app_secret, program, line, args.commit)
+            seen = finish(settings, cloudflare, vault, app_secret, program, line, args.commit)
+        except Joined:
+            raise
         except Stop as stop:
             raise Stop(f"{line}: {stop}.\nIt is on the list as not finished. Go on: make --again {line} --commit {args.commit}\n"
                        f"Or take it away: remove {line} {line}") from None
-    say(f"{line} stands at https://{line}.{settings['zone']}. Its door is closed, and it has no number yet.")
+    say(f"{line} stands at https://{line}.{settings['zone']}, and no number has joined it yet. {door(line, seen)}")
     return 0
 
 
+def door(line, seen):
+    """The door in words, as it was read."""
+    return {"closed": "The door is closed until the owner's word on the box opens it.", "open": "The door is open.",
+            "held": f"The door is HELD ({a_code(seen['door'].get('why')) or 'no reason given'}): open {line} lets go of it."}[seen["door"]["state"]]
+
+
+def keys_stand(settings, cloudflare, vault, line, row):
+    """Whether the gateway has its keys already. The one that seals a customer's key is written last and only once, so
+    without it nobody can have joined. With it the gateway itself must say that nobody has: the list may be an old one."""
+    if not cloudflare.has_gateway(line) or "WRAP_KEY" not in cloudflare.runs(line)[1]:
+        return False
+    seen = Gateway(row, vault.admin_key(line)).look()
+    if seen["key"] == "none":
+        return True
+    if seen["key"] == "held":
+        write_down(settings, lambda data: the_row(data, line).update(state="standing", commit=seen.get("commit") or row["commit"]))
+        joined(settings, line, row, seen)
+    raise Joined(f"a number has joined {line}, so it was finished long ago: the list is older than the line. "
+                 "None of its keys was changed, and the list is set right. Now: status")
+
+
 def finish(settings, cloudflare, vault, app_secret, program, line, commit):
-    if line not in cloudflare.stores():
+    if not cloudflare.store(line):
         cloudflare.ask("POST", "/d1/database", {"name": line})
-    store = cloudflare.stores().get(line)
-    if not store:
-        raise Stop("Cloudflare does not show the store that was made")
-    deploy(settings, cloudflare, program, line, store, commit)
-    # A line that was never finished never had a number, so new keys take nothing from anybody.
-    made = {name: hide(secrets.token_urlsafe(32)) for name in SECRET_NAMES[1:]}
-    vault.put(line, made["ADMIN_TOKEN"])
-    for name, value in {"META_APP_SECRET": app_secret, **made}.items():
+
+    def store_stands():
+        return cloudflare.store(line) or stop("Cloudflare does not show the store that was made")
+    deploy(settings, cloudflare, program, line, until(store_stands, 4), commit)
+    row = {"address": f"https://{line}.{settings['zone']}", "commit": commit, "account": None, "joined": None}
+    keep = until(lambda: keys_stand(settings, cloudflare, vault, line, row), 60)
+    made = {name: hide(secrets.token_urlsafe(32)) for name in (SECRET_NAMES[1:2] if keep else SECRET_NAMES[1:])}
+    if not keep:
+        vault.put(line, made["ADMIN_TOKEN"])
+    for name, value in {"META_APP_SECRET": app_secret, **made}.items():   # WRAP_KEY is the last of them
         cloudflare.ask("PUT", f"/workers/scripts/{line}/secrets", {"name": name, "text": value, "type": "secret_text"})
     if not cloudflare.runs(line)[1] >= set(SECRET_NAMES):
         raise Stop("Cloudflare does not show all four keys in the gateway")
-    gateway = Gateway({"address": f"https://{line}.{settings['zone']}"}, made["ADMIN_TOKEN"])
+    gateway = Gateway(row, made.get("ADMIN_TOKEN") or vault.admin_key(line))
     seen = until(lambda: gateway.speaks_as(commit), 60)   # a new address waits for its certificate
     until(gateway.well, 12)
     until(lambda: gateway.meets_meta(made["META_VERIFY_TOKEN"]), 12)
     if seen["door"]["state"] == "open" or seen["key"] != "none":
         raise Stop("a new gateway must have a closed door and no customer's key, and this one has not")
     write_down(settings, lambda data: data["lines"][line].update(state="standing", commit=commit))
+    return seen
+
+
+def stop(words):
+    raise Stop(words)
 
 
 # What runs on the box, as its own user in its city's folder. "sh -eu" ends it at the first act that fails.
@@ -637,14 +713,18 @@ def enroll(args, settings, data):
     row = the_row(data, args.line)
     if row["state"] != "standing":
         raise Stop(f"{args.line} is {row['state']}: no box gets a key to it")
-    if not re.fullmatch(r"[a-z0-9]{10}", row["box"]):
-        raise Stop(f"{row['box']} is no box of our host (ten signs): this road cannot reach it")
     if args.dry:
         say(f"would give the box {row['box']} its key to {args.line} and look whether it holds it")
         return 0
     cloudflare, gateway = Cloudflare(settings), Gateway(row, Vault(settings).admin_key(args.line))
     if gateway.box_keys():
-        raise Stop(f"a box has a key to {args.line} already. When that box has lost it and no number has joined: remove the line and make a new one")
+        if not args.again:
+            raise Stop(f"a key to {args.line} is out already. When the box never got it, or has lost it: enroll {args.line} --again takes it back and gives a new one")
+        if cloudflare.opened_the_door(args.line):
+            raise Stop("the box has opened the door with the key that is out, and the people and the talk hang on it. "
+                       "They have to be moved in the store first, and this program has no act for that")
+        cloudflare.end_box_key(args.line)
+        write_down(settings, lambda data: the_row(data, args.line).update(box_seen=None))
     code = gateway.ask("POST", "/v1/admin/enroll-codes", {"city_name": row["box"]}).get("code")
     if not isinstance(code, str) or not re.fullmatch(r"[0-9A-Z]{4}(-[0-9A-Z]{4}){3}", code):
         raise Stop("the gateway gave no enrolment code as it should be")
@@ -654,7 +734,7 @@ def enroll(args, settings, data):
         # The box runner keeps the text of each command for good, and the code stands in it.
         cloudflare.limit_codes(args.line, CODE_SECONDS)
         sent = True
-        fault = hand_over(args, settings, row, code)
+        fault, works = hand_over(args, settings, row, code)
         # What counts is the gateway: a key is out only when the box itself came and fetched it.
         holds = gateway.box_keys()
     finally:
@@ -667,19 +747,21 @@ def enroll(args, settings, data):
     if fault or holds != [row["box"]]:
         raise Stop(f"{fault or 'the box says yes'}, and at the gateway {len(holds)} key(s) are out where one should be. "
                    "Look on the box: gc whatsapp status --line clients")
-    say(f"{args.line}: the box {row['box']} reached its gateway and holds its one key there.")
-    say("The door stays closed until the owner's word on the box opens it.")
+    if works:
+        write_down(settings, lambda data: the_row(data, args.line).update(box_seen=str(today())))
+    say(f"{args.line}: the box {row['box']} reached its gateway and holds its one key there" + ("." if works else ", not used yet."))
+    say(door(args.line, gateway.look()))
     return 0
 
 
 def hand_over(args, settings, row, code):
-    """Have the box fetch its key with this code. Gives back what went wrong, or None."""
+    """Have the box fetch its key with this code. Gives back what went wrong, or None, and whether the box says that the key works."""
     try:
         preamble = "".join(line for line in Path(settings["box_preamble"]).read_text().splitlines(True) if not line.startswith("#"))
     except (OSError, UnicodeError):
-        return "the box preamble cannot be read"
+        return "the box preamble cannot be read", False
     # The box's own register names its city's folder. The text goes over standard input, so the code is on no command line of this Mac.
-    command = ("CITY_DIR=$({\n" + preamble + "} >/dev/null 2>&1; printf '%s' \"$CITY_DIR\")\n"
+    command = ("CITY_DIR=$({\n" + preamble + "\n} >/dev/null 2>&1; printf '%s' \"$CITY_DIR\")\n"
                'test -n "$CITY_DIR" && cd "$CITY_DIR" && exec '
                + shlex.join(["runuser", "-u", "agent", "--", "env", "HOME=/home/node", "GC_HOME=/home/node/.gc",
                              "PATH=/home/node/.local/bin:/usr/local/bin:/usr/bin:/bin",
@@ -691,14 +773,13 @@ def hand_over(args, settings, row, code):
         head, _, said = out.partition("--- stdout ---\n")
         # The runner ends with 0 when the box's own command failed, so its head is read.
         if not re.search(r"^exit_?[cC]ode = 0$", head, re.M) or "truncated = True" in head:
-            return "the box did not come to the end of it"
-        if json.loads(said.partition("--- stderr ---\n")[0])["health"]["gateway_auth"] not in ("ok", "not tried"):
-            return "the box says that it has no good key"
+            return "the box did not come to the end of it", False
+        says = json.loads(said.partition("--- stderr ---\n")[0])["health"]["gateway_auth"]
     except (ValueError, KeyError, TypeError):
-        return "the box gave no clear answer"
+        return "the box gave no clear answer", False
     except Stop as stop:
-        return str(stop)
-    return None
+        return str(stop), False
+    return None if says in ("ok", "not tried") else "the box says that it has no good key", says == "ok"
 
 
 def mark(args, settings, data):
@@ -730,11 +811,7 @@ def mark_age(row):
 
 def ticket(args, settings, data):
     row = the_row(data, args.line)
-    if args.name is None:
-        raise Stop('no ticket: for which business is it? --name "BUSINESS". The owner reads that name before the button')
-    if len(args.name) > 80:
-        raise Stop("--name must have at most 80 signs")
-    name = " ".join(plain("--name", args.name).split())
+    name = row["name"]   # the line's own, from its making: a slip of the line cannot put another business's name on its link
     age = mark_age(row)
     if row["state"] != "standing":
         raise Stop(f"{args.line} is {row['state']}: no ticket")
@@ -753,7 +830,7 @@ def ticket(args, settings, data):
         raise Stop("no link: the gateway did not keep the name of the business, so the owner could not see a mix-up. Is its version new enough?")
     say(f"Good once, until {datetime.fromtimestamp(ends, timezone.utc):%Y-%m-%d %H:%M} UTC. For the owner alone:", sys.stderr)
     # The one thing of this kind that is printed: the owner must get it. It opens this line's sign-up and nothing else.
-    print(f"For {name}:\n{settings['signup_page']}{'?lang=' + args.lang if args.lang else ''}#{args.line[3:]}.{paper}", flush=True)
+    print(f"For {name}, answered by the box {row['box']}:\n{settings['signup_page']}{'?lang=' + args.lang if args.lang else ''}#{args.line[3:]}.{paper}", flush=True)
     return 0
 
 
@@ -785,9 +862,10 @@ def close(args, settings, data):
         ends = list(pool.map(one, lines))
     bad = 0
     for line, fault in ends:
-        # Two kinds of line can answer nobody any more, or not yet: one whose making stopped, and one whose leaving came past its door.
+        # Two kinds of line can answer nobody, not yet or not any more: one that never got its admin key, so nobody could join it, and
+        # one whose leaving came past its door. An unfinished line that has its key is not believed: the list may be an old one.
         row = lines[line]
-        idle = "never finished, no number is on it" if row["state"] == "making" else \
+        idle = "never finished, no number is on it" if row["state"] == "making" and Vault.name(line) not in keys else \
             "leaving, its door was held on the way" if any(step.startswith("meta: ") for step in row.get("done", [])) else None
         bad += bool(fault and not idle)
         say(f"{line}  " + ("held" if not fault else f"{idle} ({fault})" if idle else f"NOT CONFIRMED: {fault}")
@@ -852,8 +930,8 @@ def roll(args, settings, data):
 
 
 def roll_one(settings, cloudflare, keys, program, line, row, args):
-    key, store = keys.get(Vault.name(line)), cloudflare.stores().get(line)
-    if not key or not store or line not in cloudflare.gateways():
+    key, store = keys.get(Vault.name(line)), cloudflare.store(line)
+    if not key or not store or not cloudflare.has_gateway(line):
         raise Stop("its gateway, its store or its admin key is not there")
     gateway = Gateway(row, key)
     try:
@@ -900,12 +978,21 @@ def status(args, settings, data):
                     faults.append(f"the gateway holds the door itself: {a_code(seen['door'].get('why'))}")
                 if seen["key"] == "held":
                     joined(settings, line, row, seen)
+                if boxes and not row.get("box_seen") and cloudflare.opened_the_door(line):
+                    row["box_seen"] = str(today())
+                    write_down(settings, lambda data: the_row(data, line).update(box_seen=row["box_seen"]))
+                if row["mark"] and seen.get("no_training") != row["mark"]["day"]:
+                    faults.append(f"the gateway does not know the no-training mark of {row['mark']['day']}: run mark again")
             except Stop as stop:
                 faults.append(str(stop))
+        if row["state"] != "standing":
+            faults.append("its making is not finished: make --again " + f"{line}, or remove {line} {line}" if row["state"] == "making"
+                          else f"its leaving is not finished: remove {line} {line}")
         age = mark_age(row)
-        say(f"{line}  {row['state']}  for {row['box']}  {row['address']}")
+        say(f"{line}  {row['state']}  {row['name']}, answered by the box {row['box']}  {row['address']}")
         say(f"  runs {row['commit'][:12]}, door {seen['door']['state'] if seen else 'not known'}, customer's key {seen['key'] if seen else 'not known'}")
-        say("  box's key: " + ("not known" if boxes is None else "it holds one" if boxes else f"none yet: enroll {line}"))
+        say("  box's key: " + ("not known" if boxes is None else f"none yet: enroll {line}" if not boxes else
+                                 f"in use, seen since {row['box_seen']}" if row.get("box_seen") else "issued, not yet seen from the box"))
         if seen and health(seen)["checked"]:
             found = health(seen)
             say(f"  Meta, looked at {found['checked']}: mark {found['mark'] or 'none yet'}, fault {found['fault'] or 'none'}"
@@ -943,11 +1030,11 @@ def joined(settings, line, row, seen):
 
 def remove(args, settings, data):
     row = the_row(data, args.line)
-    say(f"{args.line}, for {row['box']}. This goes, for good:")
+    say(f"{args.line}, {row['name']}, answered by the box {row['box']}. This goes, for good:")
     say(f"  the gateway {args.line} at {row['address']}, with every key in it, the customer's too")
     say("  its store: who wrote, whose chat it is, who said stop, what the box has not fetched yet")
     say(f"  the key of the box to it, and its admin key {Vault.name(args.line)} in our vault")
-    say("  the row in the list, with the contact")
+    say("  the row in the list, with the name and the contact")
     if args.again != args.line:
         raise Stop(f"nothing was touched. To do it, type the name twice: remove {args.line} {args.line}")
     if args.dry:
@@ -984,7 +1071,7 @@ def patient(call):
 
 # Why a step at Meta was not done, in words.
 NOT_TAKEN_BACK = {"key_refused": "Meta no longer takes this customer's key; often the owner has ended it already", "refused": "Meta refused it",
-                  "key_unreadable": "the gateway cannot open the customer's key", "no_answer": "no clear answer came"}
+                  "key_unreadable": "the gateway cannot open the customer's key, because its WRAP_KEY is another one than at the sign-up", "no_answer": "no clear answer came"}
 
 
 def leave(settings, cloudflare, vault, line, row, without_meta):
@@ -1000,53 +1087,49 @@ def leave(settings, cloudflare, vault, line, row, without_meta):
 
     if outcome():
         return outcome()   # its part is done and read back: its address may be gone by now
-    if line not in cloudflare.gateways():
+    if not cloudflare.has_gateway(line):
         if row["state"] == "making":
             note("meta: never joined")
             return outcome()
-        if line not in cloudflare.stores():
+        if not cloudflare.store(line):
             raise Stop("Cloudflare shows neither its gateway nor its store. That is no proof that they are gone: "
                        "is cloudflare_account in settings.json the account they were made in?")
         note("meta: not taken back")
         say("NOT TAKEN BACK at Meta: the gateway was gone before it could do it, and only it had the customer's key.")
         return outcome()
-    if row["state"] == "making" and Vault.name(line) not in vault.all():
-        note("meta: never joined")   # it stopped before it had an admin key, so no ticket and no number
+    if row["state"] == "making" and "WRAP_KEY" not in cloudflare.runs(line)[1]:
+        note("meta: never joined")   # it stopped before it had the key that seals a customer's, so nobody could join
         return outcome()
-    gateway = Gateway(row, vault.admin_key(line))
     try:
+        gateway = Gateway(row, vault.admin_key(line))
         gateway.hold()
+        seen = gateway.look()
     except Stop as stop:
-        if row["state"] == "making":
-            note("meta: never joined")
+        if row["state"] == "making" and without_meta:
+            note("meta: not known: the gateway did not answer")
             return outcome()
-        raise Stop(f"{stop}. Its door comes first, so nothing else was touched. If the gateway is broken: roll {line} --commit ..., then again") from None
-    seen = gateway.look()
+        way = f"make --again {line} --commit ..., then again. When it never answers: remove {line} {line} --without-meta" \
+            if row["state"] == "making" else f"roll {line} --commit ..., then again"
+        raise Stop(f"{stop}. Its door comes first, so nothing else was touched. If the gateway is broken: {way}") from None
     if seen["key"] == "held":
         joined(settings, line, row, seen)
     note("held")
     cloudflare.end_box_key(line)
     results, told = {}, {}
     for step in LEAVING:
-        refused = [words for name, words in told.items() if results[name] == "refused"]
-        if step == "key" and refused and seen["key"] == "held" and not without_meta:
-            # A refusal can pass, and once the key is wiped nobody but the owner can take our side off his account.
-            raise Stop(f"{'; '.join(refused)}. The customer's key stays for now, so that Meta can be asked again. "
-                       f"When it stays a refusal: remove {line} {line} --without-meta")
+        if step == "key" and told and seen["key"] == "held" and not without_meta:
+            # Most of these can pass, and once the key is wiped nobody but the owner can take our side off his account.
+            raise Stop(f"{'; '.join(told.values())}. The customer's key stays for now, so that Meta can be asked again. "
+                       f"When it stays so: remove {line} {line} --without-meta")
         try:
             answer = patient(lambda: gateway.ask("POST", "/v1/admin/leave", {"step": step}, timeout=90))   # it asks Meta several times
         except Stop as stop:
             # Only Meta's silence can be passed over. The steps after it are then out of order, and the key goes with the gateway and its store.
-            metas = isinstance(stop, Refused) and stop.code in ("meta_error", "out_of_order")
-            if not (metas and without_meta):
-                way = f". When Meta never gives a clear answer: remove {line} {line} --without-meta" if metas else \
-                    f". When its version has no way out yet: roll {line} --commit ..., then again" if isinstance(stop, Refused) and stop.code != "busy" else ""
+            if not isinstance(stop, Refused) or stop.code not in ("meta_error", "out_of_order"):
+                way = f". When its version has no way out yet: roll {line} --commit ..., then again" if isinstance(stop, Refused) and stop.code != "busy" else ""
                 raise Stop(f"{stop}{way}") from None
             answer = {"result": "no_answer"}
         result = answer.get("result")
-        if result == "key_unreadable" and seen["key"] == "held" and not without_meta:
-            raise Stop("the gateway cannot open the customer's key: its WRAP_KEY is another one than at the sign-up, so Meta was not asked. "
-                       f"Set the right one and run it again. When it is lost for good: remove {line} {line} --without-meta")
         if result not in ("gone", "none") and (result not in NOT_TAKEN_BACK or step == "key" and result != "no_answer"):
             raise Stop(f"the gateway did not say that {step} is gone")
         seen = gateway.look()
@@ -1075,8 +1158,8 @@ def take_away(settings, cloudflare, vault, line):
     host = f"{line}.{settings['zone']}"
     for what, there, path in (
             ("address", lambda: cloudflare.addresses(settings["zone"]).get(host), "/workers/domains/{}"),
-            ("gateway", lambda: line if line in cloudflare.gateways() else None, "/workers/scripts/{}?force=true"),
-            ("store", lambda: cloudflare.stores().get(line), "/d1/database/{}")):
+            ("gateway", lambda: line if cloudflare.has_gateway(line) else None, "/workers/scripts/{}?force=true"),
+            ("store", lambda: cloudflare.store(line), "/d1/database/{}")):
         number = there()
         if number:
             cloudflare.ask("DELETE", path.format(number))
@@ -1103,10 +1186,12 @@ def words():
     one = act("make", make, "a new line: gateway, store, address and keys of its own; its door is closed")
     one.add_argument("--box", help="the box that will answer, by its id at our host")
     one.add_argument("--contact", help="whom Meta or we can reach at the customer")
+    one.add_argument("--name", metavar="BUSINESS", help="the business; its owner reads this name on the sign-up page before the button")
     one.add_argument("--commit", required=True, help="the gateway's program, a whole commit of main")
     one.add_argument("--again", metavar="LINE", help="finish a making that stopped")
     one = act("enroll", enroll, "give the line's box its key to the gateway, and look whether it holds it")
     one.add_argument("line", metavar="LINE")
+    one.add_argument("--again", action="store_true", help="the box never got its key, or has lost it: take that key back first")
     one.add_argument("--owner-yes", metavar="WORDS", help="passed to the box runner, for a box whose owner is asked first")
     one = act("mark", mark, f"write down that the box's AI account does not train on what it reads; it holds {MARK_DAYS} days")
     one.add_argument("line", metavar="LINE")
@@ -1115,7 +1200,6 @@ def words():
     one.add_argument("--how", required=True, choices=["plan", "switch"], help="plan: business or by key; switch: the training switch was seen off")
     one = act("ticket", ticket, "the owner's sign-up link, good once; it needs a no-training mark that still holds")
     one.add_argument("line", metavar="LINE")
-    one.add_argument("--name", metavar="BUSINESS", help="the business the link is for; the owner reads it before the button")
     one.add_argument("--lang", choices=["pt", "en"])
     one = act("status", status, "each line, what stands of it, and what stands at Cloudflare on no list")
     one.add_argument("line", metavar="LINE", nargs="?")
