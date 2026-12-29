@@ -688,8 +688,9 @@ they are counted as `unrouted_messages`.
 `conversation_id` or a whole number, also of somebody who has not written yet. `since` is the second
 the word was given (now when left out, never ahead of now). It answers the mark that stands,
 `{whose, since}`: **the newest wins**, whatever order they arrive in, and at the same second the
-office's. A mark made under a number holds only while Meta names that person with exactly that number;
-some Brazilian numbers have a ninth digit that Meta leaves out.
+office's. A mark made under a number becomes the person's as soon as Meta names them with exactly that
+number, in a line of theirs or in a report of the office's, and then stays theirs when they change it.
+Some Brazilian numbers have a ninth digit that Meta leaves out: a mark made with it finds nobody.
 
 `keep: true` beside `whose: "office"` is the owner's own word that this person is left alone. The answer
 then has `kept: true`. A keep ends when the chat is given back (`whose: "assistant"`), and by nothing else.
@@ -707,10 +708,10 @@ not written yet too. The rules are in `src/echoes.ts`. No text of it is kept, an
 delivery: it sees `whose` in `GET /v1/window`.
 
 A line that this gateway sent is not the office's. Meta's page says that it reports the app's lines
-alone; should it report one of ours, the id tells. While a send to that person is under way, a reported
-line decides nothing, because Meta may be faster than the answer that brings our id. Once the send has
-ended, the line is ours or counts. Two cases cannot be told apart and count as the office's: a send whose
-outcome stays unknown, and one whose id could not be written down.
+alone; should it report one of ours, the id tells. While a send to that person that had begun before the
+report is under way, the line decides nothing, because Meta may be faster than the answer that brings
+our id. Once the send has ended, the line is ours or counts. Two cases cannot be told apart and count as
+the office's: a send whose outcome stays unknown, and one whose id could not be written down.
 
 **Quiet days** is the owner's figure `quiet_days` of the door (1 to 365, or null for never, as at birth).
 When neither the client nor the office wrote for so many days of 24 hours, the client's next line gives
@@ -718,7 +719,8 @@ the chat back to the assistant, and that line can already be answered. A client 
 the count anew. A chat handed over (`whose: "office"` without `keep`) comes back the same way; a kept one
 never does. For this the hour of each client's last line is noted, with the door shut too.
 
-Contacts (`smb_app_state_sync`) and old chats (`history`) that Meta sends from the app are dropped.
+Contacts (`smb_app_state_sync`) and old chats (`history`) that Meta sends from the app are dropped. For
+them a notice may be as large as Meta makes one (3 MB), where the Dynasty number's gateway stops at 1.9 MB.
 The counters of `GET /v1/admin/cities` say how many notices came: `dropped_contacts`, `dropped_history`,
 and beside them `office_lines` (reported lines, one that Meta reports twice counted twice) and
 `unreadable_office_lines` (without an id or a person: they marked nothing).
@@ -1070,8 +1072,8 @@ Admin calls carry `Authorization: Bearer $ADMIN_TOKEN`.
 
 - **On a clients' line** a person's row keeps the `conversation_id`, the user id and the times, and no
   name. It and the rows in `chats` (whose chat it is, and the hour of the client's last line, also of
-  somebody who wrote to a closed door) stay until the gateway goes; nothing deletes them yet. Of the
-  lines the office typed to one person the daily cron keeps those of the last day and the newest.
+  somebody who wrote to a closed door) stay until the gateway goes; nothing deletes them yet. A line
+  the office typed keeps Meta's id for a day; then the daily cron leaves its hour alone.
 - **Bodies.** A delivery's body is deleted on the city's ack, or by the daily cron 7 days after
   receipt, and its wa_id, user_id, username, conversation_id and profile name go with it. The
   body-less row keeps only (city, wamid, status) for one more day, to dedup a late Meta
@@ -1095,7 +1097,9 @@ Admin calls carry `Authorization: Bearer $ADMIN_TOKEN`.
 - **Marks.** Each phone number's newest pairing with a user id, and Meta's stamp of it (`marks`).
   A mark naming an owner's current user id is the number that owner shows, kept while it does. Any
   other mark (a stranger's number, an unbound owner's, one a notice cleared) is deleted 8 days
-  after its stamp. A stranger's number beside its user id is kept nowhere else.
+  after its stamp. A stranger's number beside its user id is kept nowhere else. On a clients' line a
+  mark also stays while the office or the owner has the chat of its user id, so that the owner can
+  name that person by the number.
 - **Orphan statuses** (a status no send has recorded) are pruned after one day. The gateway's own
   lines leave theirs there.
 - **Codes and keys.** Spent and expired invite codes are pruned 7 days after expiry, enrollment

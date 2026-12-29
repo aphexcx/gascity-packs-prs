@@ -9,7 +9,7 @@
  * same moment, slips past it), and for each person GET /v1/window lists. A send goes out on 'go'
  * and on nothing else: a row that is not there, or a value that is missing, is no 'go'.
  */
-import { counts, officeLines } from "./echoes.js";
+import { counts, officeLines, type TypedLine } from "./echoes.js";
 import { movesWindow, WINDOW_MARGIN_SECONDS, WINDOW_SECONDS } from "./window.js";
 
 const DAY = 86_400;
@@ -112,21 +112,22 @@ export function clientsMode(db: D1Database, { holder, stranger }: Identity) {
 
   /**
    * One mark from `since` on, or ("client") the hour of the client's own line. Each kind keeps its
-   * own newest hour, so an older mark never undoes a newer one, whatever order they come in. `wamid`
-   * is the line a mark comes from, if any: a line this gateway sent itself makes none.
+   * own newest hour, so an older mark never undoes a newer one, whatever order they come in. `line`
+   * is the typed line a mark comes from, if any: one this gateway sent itself makes none.
    */
-  const markChat = (id: string, to: Whose | "kept" | "client", since: number, wamid = "") =>
+  const markChat = (id: string, to: Whose | "kept" | "client", since: number, line: TypedLine = { wamid: "", heard: 0 }) =>
     db
       .prepare(
-        `INSERT INTO chats (id, whose, since, wamid) SELECT ${chatId("?1")}, ?2, ?3, ?4
+        `INSERT INTO chats (id, whose, since, wamid, heard) SELECT ${chatId("?1")}, ?2, ?3, ?4, ?5
          WHERE NOT EXISTS (SELECT 1 FROM sends WHERE wamid = ?4)
          ON CONFLICT (id, whose, wamid) DO UPDATE SET since = MAX(chats.since, excluded.since)`,
       )
-      .bind(id, to, since, wamid);
+      .bind(id, to, since, line.wamid, line.heard);
+  const office = officeLines(db, { markChat, markOf, chatId, person, whose, kept });
 
   return {
     refusal,
-    ...officeLines(db, { markChat, markOf, person, whose, kept }),
+    ...office,
     /** Put behind a statement on a message of Meta's stamp `stamp`: only what the door takes. */
     onlyTaken: (stamp: string) => ` AND ${taken(stamp)}`,
     /** In place of a claim's VALUES: the claim of a send to `who`, made only while the verdict is 'go'. */
@@ -156,22 +157,9 @@ export function clientsMode(db: D1Database, { holder, stranger }: Identity) {
     /**
      * The box's word on whose chat it is from `since` on. `id` is a user id, a conversation_id or a
      * number, also of somebody who has not written yet; a known person's mark is kept under the
-     * conversation_id, which no change of number touches. A chat given back loses the owner's keep
-     * for good, so that no later clearing of old marks can bring the keep back to life.
+     * conversation_id, which no change of number touches.
      */
-    markedByBox: (id: string, to: Whose | "kept", since: number) => [
-      markChat(id, to, since),
-      ...(to === "assistant"
-        ? [
-            db
-              .prepare(
-                `DELETE FROM chats WHERE whose = 'kept' AND since < ?2
-                 AND id IN (SELECT c.id FROM ${person("?1")} p JOIN chats c ON c.id = ?1 OR ${markOf("p")})`,
-              )
-              .bind(id, since),
-          ]
-        : []),
-    ],
+    markedByBox: (id: string, to: Whose | "kept", since: number) => [markChat(id, to, since), office.endedKeeps()],
 
     /** Every chat that is the office's now, the oldest mark first; `ends` is the number's last four digits, or Meta's id's when it shows no number. */
     async officeChats(now: number) {

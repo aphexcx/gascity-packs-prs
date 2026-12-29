@@ -525,7 +525,7 @@ export function createGateway(deps: Deps) {
       log({ event: "webhook_refused", reason: "not_configured" });
       return fail(503, "not_configured");
     }
-    const raw = await readCapped(request, MAX_BODY_BYTES);
+    const raw = await readCapped(request, clients?.maxNotice ?? MAX_BODY_BYTES);
     if (!raw) {
       log({ event: "webhook_refused", reason: "too_large" });
       return fail(413, "too_large");
@@ -544,7 +544,7 @@ export function createGateway(deps: Deps) {
     const batch = parseWebhook(payload, cfg.metaPhoneNumberId, clients?.appFields);
     const now = deps.now();
     const app = clients?.fromTheApp(batch.app, now);
-    const plan = await planWebhook(batch.messages, batch.statuses, now, app?.marks);
+    const plan = await planWebhook(batch.messages, batch.statuses, now, app?.statements);
     if (plan.overCap) {
       log({ event: "webhook_deferred", reason: "pending_cap" });
       return fail(503, "pending_cap");
@@ -627,7 +627,7 @@ export function createGateway(deps: Deps) {
       welcomed,
       canned,
       code_answers: codeAnswers,
-      ...(app ? { office_lines: app.marks.length } : {}),
+      ...(app ? { office_lines: app.lines } : {}),
     });
     return json({ ok: true });
   }
@@ -763,6 +763,7 @@ export function createGateway(deps: Deps) {
             )
             .bind(wa, m.fromUserId, stamp),
         );
+        for (const s of clients?.sameChat(wa, m.fromUserId) ?? []) push(s);
       }
       if (code !== null && user !== null) {
         // A stranger's code attempt: counted per day, then the bind, conditional on a code that was
@@ -950,6 +951,9 @@ export function createGateway(deps: Deps) {
               )
               .bind(wa, stamp),
           );
+        }
+        for (const alias of [previousUserId, waId]) {
+          if (clients && alias !== null && userId !== null) for (const s of clients.sameChat(alias, userId)) push(s);
         }
         if (previousUserId === null) plan.noPreviousId += 1;
       }
@@ -1632,10 +1636,10 @@ export function createGateway(deps: Deps) {
       db
         .prepare(
           `DELETE FROM marks WHERE stamp <= ?1
-             AND (user_id IS NULL OR NOT EXISTS (SELECT 1 FROM phones p WHERE p.user_id = marks.user_id))`,
+             AND (user_id IS NULL OR NOT EXISTS (SELECT 1 FROM phones p WHERE p.user_id = marks.user_id))${clients?.andNotMarked ?? ""}`,
         )
         .bind(now - EVIDENCE_SECONDS),
-      ...(clients ? [clients.forgetOldLines(now)] : []),
+      ...(clients?.clean(now) ?? []),
     ]);
     const [bodies, rows, mediaRows, strangers, invitesGone, enrollGone, sendsGone, orphansGone, idsLeft, codeWamidsGone, linksGone, unbindsGone, marksGone] =
       results.map(changes);

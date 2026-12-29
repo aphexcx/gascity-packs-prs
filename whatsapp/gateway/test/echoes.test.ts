@@ -5,6 +5,7 @@
  */
 import { applyD1Migrations, env } from "cloudflare:test";
 import { beforeAll, beforeEach, describe, expect, it } from "vitest";
+import { SEND_CLAIM_STALE_SECONDS } from "../src/gateway.js";
 import { bsuid, changeAs, type City, DAY, HOUR, type Ids, phone, PNID, setup, T0, textAs, uniq } from "./harness.js";
 import contactsFixture from "./fixtures/app-contacts.json";
 import historyFixture from "./fixtures/app-history.json";
@@ -274,9 +275,22 @@ describe("a line of ours that Meta reports as if typed in the app", () => {
     await db.prepare(`INSERT INTO sends (city_id, idempotency_key, wamid, state, type, created_at, conversation_id)
       VALUES (?1, 'dead', NULL, 'claimed', 'text', ?2, ?3)`).bind(box.id, g.clock.now, who.user).run();
     await officeTypes(g, who);
+    g.clock.now += SEND_CLAIM_STALE_SECONDS - 1;
     expect(await whoseIn(g, box, who)).toBe("assistant");
-    g.clock.now += 60;
+    g.clock.now += 1;
     expect(await whoseIn(g, box, who)).toBe("office");
+    expect(await answered(g, box, who)).toBe("office_chat");
+  });
+
+  it("a send that began after the report does not hold the question open", async () => {
+    const { g, box, who } = await talking();
+    onTheWay(g, async () => {
+      await officeTypes(g, who);
+      g.clock.now += 1;
+      await db.prepare(`INSERT INTO sends (city_id, idempotency_key, wamid, state, type, created_at, conversation_id)
+        VALUES (?1, 'later', NULL, 'claimed', 'text', ?2, ?3)`).bind(box.id, g.clock.now, who.user).run();
+    });
+    expect(await answered(g, box, who)).toBe("sent");
     expect(await answered(g, box, who)).toBe("office_chat");
   });
 
@@ -322,6 +336,17 @@ describe("what else the app sends", () => {
     elsewhere.entry[0].changes[0].value.metadata.phone_number_id = "999999999999999";
     await g.webhook(elsewhere);
     expect([await g.stat(counter), await g.stat("dropped_wrong_number")]).toEqual([0, 1]);
+  });
+
+  it("a history notice of Meta's full 3 MB is counted and dropped as well, and not refused for Meta to send again", async () => {
+    const { g } = await newLine();
+    const p = JSON.parse(JSON.stringify(historyFixture));
+    p.entry[0].changes[0].value.history[0].threads[0].messages[0].text.body = "x".repeat(3 * 1024 * 1024 - 5000);
+    expect((await g.webhook(p)).status).toBe(200);
+    expect(await g.stat("dropped_history")).toBe(1);
+    expect((await setup({ db }).webhook(p)).status).toBe(413); // the Dynasty number's cap, as before
+    p.entry[0].changes[0].value.history[0].threads[0].messages[0].text.body = "x".repeat(3 * 1024 * 1024);
+    expect((await g.webhook(p)).status).toBe(413);
   });
 
   it("the Dynasty number's gateway ignores and counts all of it as before", async () => {
@@ -477,13 +502,90 @@ describe("quiet days", () => {
   });
 });
 
-describe("GET /v1/chats", () => {
-  const list = async (g: Gateway, box: City) => {
-    const r = await g.call("GET", "/v1/chats", { token: box.token });
-    expect(r.status).toBe(200);
-    return r.body.chats;
-  };
+const list = async (g: Gateway, box: City) => {
+  const r = await g.call("GET", "/v1/chats", { token: box.token });
+  expect(r.status).toBe(200);
+  return r.body.chats;
+};
 
+describe("one person, whichever id a mark was made under", () => {
+  const changesNumber = (g: Gateway, from: Person, to: Person) =>
+    g.webhook(changeAs("user_changed_number", { from: from.wa, previousUser: from.user, newUser: to.user, newWa: to.wa },
+      { wamid: `wamid.IN${uniq()}`, ts: g.clock.now }));
+
+  it("a report names the number too: the list shows its last digits, and a keep under it is no second entry", async () => {
+    const { g, box } = await newLine();
+    const never = person();
+    await officeTypes(g, never);
+    expect(await list(g, box)).toEqual([{ to: never.user, ends: never.wa.slice(-4), kept: false, since: T0 }]);
+    await chat(g, box, { to: never.wa, whose: "office", keep: true });
+    expect(await list(g, box)).toEqual([{ to: never.user, ends: never.wa.slice(-4), kept: true, since: T0 }]);
+  });
+
+  it("a keep under the number from before the first report or line is the same person's", async () => {
+    const { g, box } = await newLine();
+    const [typedTo, wrote] = [person(), person()];
+    for (const p of [typedTo, wrote]) await chat(g, box, { to: p.wa, whose: "office", keep: true });
+    await officeTypes(g, typedTo);
+    await g.sayAs(wrote, "hello");
+    expect((await list(g, box)).map((c: any) => [c.to, c.kept])).toEqual([[typedTo.user, true], [wrote.user, true]].sort());
+  });
+
+  it("the keep of somebody the door never took ends by the number, given back at once or weeks later", async () => {
+    const { g, box } = await newLine();
+    const [typedTo, wrote] = [person(), person()];
+    await officeTypes(g, typedTo);
+    await chat(g, box, { to: typedTo.user, whose: "office", keep: true });
+    await g.sayAs(wrote, "hello");
+    await chat(g, box, { to: wrote.wa, whose: "office", keep: true });
+    g.clock.now += 1;
+    await chat(g, box, { to: typedTo.wa, whose: "assistant" });
+    expect((await list(g, box)).map((c: any) => c.to)).toEqual([wrote.user]);
+    for (let day = 0; day < 20; day++) {
+      g.clock.now += DAY;
+      await g.gateway.maintain();
+    }
+    expect(await list(g, box)).toEqual([{ to: wrote.user, ends: wrote.wa.slice(-4), kept: true, since: T0 }]);
+    await chat(g, box, { to: wrote.wa, whose: "assistant" });
+    expect([await list(g, box), await marks("kept")]).toEqual([[], 0]);
+  });
+
+  it("the number of somebody with no such mark is forgotten after 8 days as before", async () => {
+    const { g } = await newLine();
+    await g.sayAs(person(), "hello");
+    g.clock.now += 9 * DAY;
+    await g.gateway.maintain();
+    expect((await db.prepare("SELECT * FROM marks").all()).results).toEqual([]);
+  });
+
+  it("a keep made under the number holds when the person changes the number", async () => {
+    const { g, box } = await newLine();
+    const [who, next] = [person(), person()];
+    await chat(g, box, { to: who.wa, whose: "office", keep: true });
+    await door(g, box, { state: "open" });
+    g.clock.now += 1;
+    await g.sayAs(who, "hello");
+    expect(await answered(g, box, who)).toBe("office_chat");
+    await changesNumber(g, who, next);
+    g.clock.now += 1;
+    await g.sayAs(next, "me again");
+    expect(await answered(g, box, next)).toBe("office_chat");
+    expect(await list(g, box)).toEqual([{ to: who.user, ends: next.wa.slice(-4), kept: true, since: T0 }]);
+  });
+
+  it("the office's line to somebody not taken yet holds when they change the number before they write", async () => {
+    const { g, box } = await newLine();
+    const [who, next] = [person(), person()];
+    await officeTypes(g, who);
+    await changesNumber(g, who, next);
+    await door(g, box, { state: "open" });
+    g.clock.now += 1;
+    await g.sayAs(next, "hello");
+    expect(await answered(g, box, next)).toBe("office_chat");
+  });
+});
+
+describe("GET /v1/chats", () => {
   it("lists every chat that is the office's now, the oldest first, each person once", async () => {
     const { g, box, who } = await talking();
     const [never, unnumbered, back, mine] = [person(), person(), person(), person()];
@@ -540,6 +642,8 @@ describe("the store", () => {
     g.clock.now += 2 * DAY;
     await g.gateway.maintain();
     expect([await marks("office"), await marks("kept"), await marks("client")]).toEqual([1, 1, 1]);
+    // Meta's id of a line has the number in it: it goes with the day in which it can still be needed.
+    expect(await wholeStore()).not.toContain("wamid.APP");
     for (const w of [who, other]) await g.sayAs(w, "hello");
     expect([await answered(g, box, who), await answered(g, box, other)]).toEqual(["office_chat", "office_chat"]);
   });
@@ -575,5 +679,8 @@ describe("the store", () => {
     await g.sayAs(never, "hello");
     await chat(g, box, { to: never.user, whose: "assistant" });
     expect(await marks("kept")).toBe(0);
+    // An older keep that comes late does not stay behind either.
+    await chat(g, box, { to: never.user, whose: "office", keep: true, since: g.clock.now - 1 });
+    expect([await marks("kept"), await answered(g, box, never)]).toEqual([0, "sent"]);
   });
 });
