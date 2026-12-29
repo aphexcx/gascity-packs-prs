@@ -604,10 +604,11 @@ What it does with a message (`adapter/src/people.js`, `wake.js`):
   wait, and nothing of their talk is shown. A day after their last line the gateway
   says nothing more of a person. Then its last no stands until it gives another word,
   and its last yes holds only when they have written nothing since it was asked. So
-  when somebody wrote while the box was off for more than a day, it is not known whose
-  chat it is: nothing of the talk is shown and nobody is woken for it, and the list of
-  people names them as `not_known`. The assistant hands them over, or waits for their
-  next message, which brings the gateway's word.
+  when somebody wrote while the box was off for more than a day, nothing of the talk is
+  shown and nobody is woken for it. The list of people names them all the same: with
+  the old no, or as `not_known`, for then it is not known whose chat it is. The
+  assistant hands them over, or waits for their next message, which brings the
+  gateway's word.
 - **The wake** is one for all who wait: how many and how long, a minute after somebody
   began to wait, never two within five minutes, and only when more people wait. Those
   it told of and whom no read has shown are told of again after ten minutes, then at

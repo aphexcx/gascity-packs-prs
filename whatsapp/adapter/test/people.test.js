@@ -406,6 +406,22 @@ test('a yes that is older than their newest message does not cover it: the offic
   }
 });
 
+test('whoever had an old no and wrote while the box was off is on the list with it, and their talk stays shut', async (t) => {
+  for (const [code, state] of [['office_chat', 'office'], ['door_closed', 'refused']]) {
+    const r = await clientsLine(t);
+    r.says(ANA);
+    r.refused.set(ANA.id, code);
+    await r.runs(2 * MINUTE);
+    r.clock.advance(DAY);
+    assert.deepEqual((await r.people()).people, [], 'nothing new');
+    r.says(ANA, 'one more');
+    r.refused.delete(ANA.id);
+    r.clock.advance(DAY);
+    assert.deepEqual((await r.people()).people.map((p) => [p.state, p.refused, p.unread]), [[state, code, 2]]);
+    assert.equal((await r.talk('p-1234')).lines.length, 0);
+  }
+});
+
 test('a chat that is the assistant\'s by a word on their newest message stays open: after a restart, after a day, after an answer and a reaction to it', async (t) => {
   // The word came with a wake, with a command, or by the loop alone: a new wording wakes nobody.
   for (const last of [[], ['two'], [null, EDIT]]) {

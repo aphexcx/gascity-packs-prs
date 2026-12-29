@@ -210,8 +210,8 @@ export function createLine({ cfg, clock, log: say = log }) {
     },
     'GET /people': async () => {
       const word = await fresh();
-      // Beside them whoever wrote something of which the gateway can say nothing any more.
-      const list = people.all().filter((p) => word.has(p.id) || (p.unread && stateOf(p).refused === 'not_known'))
+      // Beside them whoever wrote something on which the gateway can give no word any more.
+      const list = people.all().filter((p) => word.has(p.id) || (p.unread && !upToDate(p)))
         .map((p) => ({ chat: people.nameOf(p.id), ...stateOf(p, word.get(p.id)), since: p.since, unread: p.unread, first: p.first, last: p.last }))
         .sort((a, b) => (a.since ?? Infinity) - (b.since ?? Infinity) || b.last - a.last);
       return { status: 200, json: { waiting: list.filter((p) => p.state === 'waits').length, people: list } };

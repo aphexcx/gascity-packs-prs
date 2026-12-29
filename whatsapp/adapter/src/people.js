@@ -289,7 +289,7 @@ export function openPeople({ dir, now }) {
     owed: (id) => change(id, (p) => {
       const before = Math.max(p.in - 1, 0);
       if (p.word === 'office_chat') Object.assign(p, { word: null, word_on: p.said });
-      else if (!OURS.has(p.word)) delete p.word;
+      else if (!OURS.has(p.word)) Object.assign(p, { word: undefined, word_on: undefined });
       Object.assign(p, { seen: Math.min(p.seen, before), done: Math.min(p.done, before), told: null });
     }),
 
