@@ -550,10 +550,10 @@ Dynasty number that the owner writes to. It is a second service, run by the same
 adapter: the pack [whatsapp-clients](../whatsapp-clients), imported at the same
 commit as this one. A city that does not import it is not changed.
 
-**The session that answers is not here yet.** The line keeps who wrote and what, wakes
-the session `clients`, and has the commands to read and to answer. That session itself,
-and the commands with which the owner opens and closes the door, are still to come: do
-not open a number to it before they are.
+The line keeps who wrote and what, wakes the session `clients`, and has the commands to
+read and to answer. That session and its rules are in the pack `whatsapp-clients`. **`gc
+whatsapp handover`, which it needs, is still to come: do not open a number to it before
+that.**
 
 | | The Dynasty number | The clients' line |
 | --- | --- | --- |
@@ -654,6 +654,21 @@ What it does with a message (`adapter/src/people.js`, `wake.js`):
   for up to twelve seconds when the pack moves to another commit; the lock for that is
   not here yet.
 
+**The session `clients`** (`whatsapp-clients/agents/clients`) is one named session of the
+city, started by the wake and never a pool.
+
+- **It runs on what the city gives every agent**: its agent names no provider, no model and
+  no effort. A city that moved the owner's assistant to another provider by a
+  `[[patches.agent]]` has to give `clients` the same patch, or the clients' words go to
+  an account that nobody looked at. The row `session` is red then.
+- **It knows nothing of the owner's other work.** It starts in a folder of its own,
+  `.gc/worktrees/whatsapp-clients.clients`, and Claude Code's two switches for the city's
+  `CLAUDE.md` and for notes of its own are off for it. (In a city that is a git repository
+  Codex still reads that repository's `AGENTS.md`.)
+- **Each wake is a new conversation.** Two minutes after its start gc puts it to sleep as
+  soon as a turn ends. What it read stands in the AI program's own record of that
+  conversation too, for as long as that program keeps those: `forget` does not reach it.
+
 How a person is read and answered (`adapter/src/door.js`): `gc whatsapp people`,
 `read [N] --chat p-1234`, `send FILE --chat p-1234`, `send-file PATH --chat p-1234`,
 `react ID EMOJI --chat p-1234`. Each has a `help.md` with its lines and exit codes.
@@ -702,9 +717,12 @@ Set-up:
 
 1. `gc import add` the pack `whatsapp-clients` from the same commit.
 2. Add its `city-fragment.toml` to the `include` list in `city.toml`, as for this pack.
-3. `gc whatsapp enroll --line clients --gateway <this line's gateway> --code
+3. When the owner's assistant runs on another provider than the city's own, by a patch on
+   its agent: the same patch once more with `name = "clients"`, now that the pack is there.
+4. `gc whatsapp enroll --line clients --gateway <this line's gateway> --code
    <code> --name "<city name>"`. It writes the whole settings file, 0600.
-4. `gc service restart whatsapp-clients`; `gc whatsapp status --line clients`.
+5. `gc service restart whatsapp-clients`; `gc whatsapp status --line clients`.
+6. The owner's assistant fills `whatsapp-answers` with the owner (its skill `whatsapp-door`).
 
 ## Tests
 

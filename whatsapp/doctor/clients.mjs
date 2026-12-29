@@ -42,13 +42,23 @@ const ofTheCity = {
     if (!same(route.Agent, 'clients')) return [2, `goes to ${plain(route.Agent)}, and it has to go to the session clients`];
     return [0, 'goes to the session clients'];
   },
-  // A route finds a named session, and never an agent alone.
-  session({ NamedSessions, Agents }) {
+  // A route finds a named session, and never an agent alone. And the mark that an
+  // AI account does not train on what it reads is that of the owner's assistant.
+  session({ NamedSessions, Agents, ExtMsg, Workspace, AgentDefaults }) {
     const session = NamedSessions?.find((s) => same(s.Name || s.Template, 'clients') && !s.Dir);
     if (!session) return [2, 'there is no session clients in this city ([[named_session]]), so nobody answers'];
     const agent = Agents?.find((a) => same(a.Name, session.Template.split('.').at(-1)) && !a.Dir);
     if (!agent) return [2, 'the session clients has no agent behind it, so nobody answers'];
     if (agent.Suspended) return [2, 'the agent of the session clients is suspended, so nobody answers'];
+    const wide = ExtMsg.DefaultRoutes?.find((r) => same(String(r.Provider).toLowerCase(), 'whatsapp') && same(r.AccountID, ''));
+    const owners = Agents.find((a) => same(a.Name, wide?.Agent ?? 'mayor') && !a.Dir);
+    const account = (a) => {
+      const upstream = a.Upstream || AgentDefaults?.Upstream;
+      return plain(a.Provider || AgentDefaults?.Provider || Workspace?.Provider || 'no provider') + (upstream ? ` (${plain(upstream)})` : '');
+    };
+    if (owners && account(owners) !== account(agent)) {
+      return [2, `clients runs on ${account(agent)} and the owner's assistant (${plain(owners.Name)}) on ${account(owners)}: give its agent the same [[patches.agent]], for the mark that an account does not train is the assistant's`];
+    }
     return [0, 'clients is there'];
   },
 };
