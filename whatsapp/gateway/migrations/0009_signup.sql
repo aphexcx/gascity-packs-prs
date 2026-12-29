@@ -19,6 +19,7 @@ CREATE TABLE signup (
   taken_at INTEGER,                      -- when Meta gave the key
   joined_at INTEGER,                     -- when everything was read back
   refused TEXT CHECK (refused IN ('number')), -- why the last key was given up
+  not_taken TEXT NOT NULL DEFAULT '{}',  -- the way out: each step Meta did not take, and its answer, as JSON
   busy_until INTEGER NOT NULL DEFAULT 0, -- one act at Meta at a time
   CHECK ((sealed IS NULL) = (stage IN ('none', 'wiped')))
 );

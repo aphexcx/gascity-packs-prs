@@ -4,7 +4,7 @@
  * once. It calls the gateway's own handshake before it takes an address, as Meta does.
  */
 import { applyD1Migrations, env } from "cloudflare:test";
-import { beforeAll, beforeEach, describe, expect, it } from "vitest";
+import { beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import worker, { type Env } from "../src/index.js";
 import { NotSignedUp } from "../src/signup.js";
 import { bsuid, DAY, emptyLine, HOUR, LINE_CONFIG, phone, SECRETS, setup, T0, textAs, uniq } from "./harness.js";
@@ -58,7 +58,8 @@ function standIn() {
       if (planned) {
         planned.times -= 1;
         if (planned.fault === "network") throw new TypeError("fetch failed");
-        return Response.json({ error: { code: planned.fault.code ?? 1, message: `no: ${KEY}` } }, { status: planned.fault.status });
+        const { status, code = 1 } = planned.fault;
+        return Response.json({ error: { ...(code < 0 ? {} : { code }), message: `no: ${KEY}` } }, { status });
       }
       const no = (status: number, code: number) => Response.json({ error: { code } }, { status });
       if (path === "oauth/access_token") {
@@ -249,10 +250,8 @@ describe("the sign-up", () => {
     await emptyLine(db);
     await signedUp();
     expect((await row()).sealed).not.toBe(first);
-    const other = line(db, { wrapKey: "B".repeat(43) }).g;
-    expect((await other.gateway.handle(new Request("https://x/healthz"))).status).toBe(200);
-    const box = await g.enrollCity();
-    expect((await other.call("GET", "/v1/media/abc", { token: box.token })).status).toBe(404);
+    expect((await g.gateway.line!.graph()).accessToken).toBe(KEY);
+    for (const wrapKey of ["B".repeat(43), ""]) await expect(line(db, { wrapKey }).g.gateway.line!.graph()).rejects.toThrow(NotSignedUp);
   });
 
   it("leaves the ticket open when Meta does not take the code, and a good code then works", async () => {
@@ -264,7 +263,8 @@ describe("the sign-up", () => {
     expect((await post(g, ticket)).body).toEqual({ state: "done" });
   });
 
-  it.each<[string, Fault]>([["no answer", "network"], ["a fault of theirs", { status: 500 }], ["too many calls", { status: 429 }]])(
+  it.each<[string, Fault]>([["no answer", "network"], ["a fault of theirs", { status: 500 }], ["too many calls", { status: 429 }],
+    ["too many calls, said with a 400", { status: 400, code: 4 }], ["a 400 without a code", { status: 400, code: -1 }]])(
     "says it was not reached on %s to the trade, and the same body again goes through", async (_what, fault) => {
       const { g, meta } = line();
       const ticket = await ticketOf(g);
@@ -355,6 +355,7 @@ describe("the sign-up", () => {
     const ticket = await ticketOf(g);
     expect((await post(g, ticket)).body).toEqual({ state: "working" });
     expect((await row()).joined_at).toBeNull();
+    expect(g.logs).toContainEqual({ event: "signup_waits", reason: "not_read_back" });
     meta.forgetful = false;
     expect((await ask(g, ticket)).body).toEqual({ state: "done" });
   });
@@ -430,6 +431,7 @@ describe("the number, by Meta's own word", () => {
     wrong(meta);
     const ticket = await ticketOf(g);
     expect((await post(g, ticket)).body).toEqual({ state: "working" });
+    expect((await g.sayAs({ user: bsuid() }, "hello", { pnid: NUMBER })).res.status).toBe(503);
     g.clock.now += 599;
     expect((await ask(g, ticket)).body).toEqual({ state: "working" });
     g.clock.now += 1;
@@ -449,6 +451,30 @@ describe("the number, by Meta's own word", () => {
     await post(g, ticket);
     meta.onBizApp = true;
     g.clock.now += 700;
+    expect((await ask(g, ticket)).body).toEqual({ state: "done" });
+  });
+
+  it("is given up when the key itself is refused for ten minutes, whatever was set by then", async () => {
+    const { g, meta } = line();
+    const ticket = await ticketOf(g);
+    meta.fail(new RegExp(`POST ${NUMBER} `), "network");
+    await post(g, ticket);
+    meta.keyGood = false;
+    expect((await ask(g, ticket)).body).toEqual({ state: "working" });
+    g.clock.now += 600;
+    expect((await ask(g, ticket)).body).toEqual({ state: "open", error: "number" });
+    expect(await row()).toMatchObject({ stage: "none", sealed: null, waba_id: null, phone_number_id: null });
+    expect((await g.admin("POST", "/v1/admin/signup-tickets", {})).status).toBe(200);
+  });
+
+  it("keeps a key it cannot open: the wrap key may only be set wrongly", async () => {
+    const { g, meta } = line();
+    const ticket = await ticketOf(g);
+    meta.fail(/subscribed_apps/, "network");
+    await post(g, ticket);
+    const other = line(db, { wrapKey: "B".repeat(43) });
+    other.g.clock.now += HOUR;
+    expect((await ask(other.g, ticket)).body).toEqual({ state: "working" });
     expect((await ask(g, ticket)).body).toEqual({ state: "done" });
   });
 
@@ -554,7 +580,7 @@ describe("the way out", () => {
     expect(meta.others).toHaveLength(1);
     expect((await leave(g, "key")).body).toEqual({ step: "key", result: "gone" });
     expect(await row()).toEqual({ one: 1, stage: "wiped", ticket_sha256: null, ticket_expires_at: null, sealed: null, accounts: null,
-      waba_id: null, phone_number_id: null, taken_at: null, joined_at: null, refused: null, busy_until: 0 });
+      waba_id: null, phone_number_id: null, taken_at: null, joined_at: null, refused: null, not_taken: "{}", busy_until: 0 });
     expect(await g.gateway.line!.facts()).toEqual({ key: "wiped", waba_id: null, joined_at: null, overrides: "none", subscribed: false });
     const asked = meta.calls.length;
     for (const step of ["overrides", "subscription", "key"]) expect((await leave(g, step)).body).toEqual({ step, result: "gone" });
@@ -646,11 +672,48 @@ describe("the way out", () => {
     expect((await leave(g, "key")).body.result).toBe("gone");
   });
 
-  it("does not wait for a key it cannot open", async () => {
+  it("asks Meta again for a step it refused, and never calls it gone before Meta does", async () => {
+    const { g, meta } = await signedUp();
+    await hold();
+    const refused = { step: "overrides", result: "refused", meta_status: 400, meta_code: 100 };
+    meta.fail(new RegExp(`POST ${NUMBER} `), { status: 400, code: 100 }, 2);
+    expect((await leave(g, "overrides")).body).toEqual(refused);
+    expect(await g.gateway.line!.facts()).toMatchObject({ overrides: "set", subscribed: true });
+    expect((await leave(g, "overrides")).body).toEqual(refused);
+    meta.fail(/DELETE/, { status: 403, code: 200 });
+    expect((await leave(g, "subscription")).body.result).toBe("refused");
+    expect(await g.gateway.line!.facts()).toMatchObject({ overrides: "set", subscribed: true });
+    // Said again after a later step, it neither goes back a stage nor subscribes us again.
+    expect((await leave(g, "overrides")).body).toEqual({ step: "overrides", result: "gone" });
+    expect((await leave(g, "subscription")).body).toEqual({ step: "subscription", result: "gone" });
+    expect((await leave(g, "overrides")).body).toEqual({ step: "overrides", result: "gone" });
+    expect(standing(meta)).toEqual(NOTHING);
+    expect(await g.gateway.line!.facts()).toMatchObject({ overrides: "none", subscribed: false });
+    expect((await leave(g, "key")).body.result).toBe("gone");
+  });
+
+  it("still says what Meta refused when the key is gone and nobody can ask again", async () => {
+    const { g, meta } = await signedUp();
+    await hold();
+    meta.fail(new RegExp(`POST ${NUMBER} `), { status: 400, code: 368 });
+    for (const step of ["overrides", "subscription", "key"]) await leave(g, step);
+    const asked = meta.calls.length;
+    expect((await leave(g, "overrides")).body).toEqual({ step: "overrides", result: "refused", meta_status: 400, meta_code: 368 });
+    expect((await leave(g, "subscription")).body).toEqual({ step: "subscription", result: "gone" });
+    expect(meta.calls).toHaveLength(asked);
+    expect(await g.gateway.line!.facts()).toMatchObject({ key: "wiped", overrides: "set", subscribed: false });
+    // The next sign-up starts clean.
+    Object.assign(meta, { code: "code-1", numberOverride: null });
+    await post(g, await ticketOf(g));
+    for (const step of ["overrides", "subscription", "key"]) expect((await leave(g, step)).body).toEqual({ step, result: "gone" });
+  });
+
+  it("does not wait for a key it cannot open, and does not call that Meta's refusal", async () => {
     await signedUp();
     await hold();
-    const { g } = line(db, { wrapKey: "B".repeat(43) });
-    for (const step of ["overrides", "subscription"]) expect((await leave(g, step)).body).toMatchObject({ step, result: "refused" });
+    const { g, meta } = line(db, { wrapKey: "B".repeat(43) });
+    for (const step of ["overrides", "subscription"]) expect((await leave(g, step)).body).toEqual({ step, result: "key_unreadable" });
+    expect(meta.calls).toEqual([]);
     expect((await leave(g, "key")).body.result).toBe("gone");
   });
 
@@ -705,6 +768,22 @@ describe("the Worker's entry", () => {
     const r = await call("/v1/signup", { headers: { authorization: `Bearer ${ticket}` } });
     expect(await r.json()).toEqual({ state: "open" });
     expect(kept).toHaveLength(1);
-    await worker.scheduled({} as ScheduledController, settings);
+  });
+
+  it("finishes a sign-up in the timed job, with the page long closed", async () => {
+    const { g, meta } = line();
+    const ticket = await ticketOf(g);
+    meta.fail(/subscribed_apps/, "network");
+    expect((await post(g, ticket)).body).toEqual({ state: "working" });
+    const settings = { ...env, DB: db, LINE_MODE: "clients", META_APP_ID: LINE_CONFIG.metaAppId, WRAP_KEY: LINE_CONFIG.wrapKey,
+      META_VERIFY_TOKEN: SECRETS.verify, PUBLIC_URL: LINE_CONFIG.publicUrl } as unknown as Env;
+    vi.stubGlobal("fetch", meta.fetch);
+    try {
+      await worker.scheduled({} as ScheduledController, settings);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+    expect((await row()).stage).toBe("done");
+    expect(standing(meta)).toEqual({ subscribed: true, account: HERE, number: HERE });
   });
 });

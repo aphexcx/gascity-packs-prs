@@ -49,9 +49,10 @@ export async function forgetPeople(db: D1Database, now: number): Promise<{ peopl
   const people = await portions(async () => {
     const results = await db.batch([
       // A keep made under a number, or under an id Meta has replaced since, holds for the id they write with.
-      db.prepare(`INSERT OR IGNORE INTO chats (id, whose, since) SELECT p.user_id, c.whose, c.since FROM ${QUIET} p JOIN chats c ON ${markOf("p")}
+      db.prepare(`INSERT OR IGNORE INTO chats (id, whose, since) SELECT p.user_id, c.whose, c.since FROM ${QUIET} p CROSS JOIN chats c ON ${markOf("p")}
         WHERE c.whose = 'kept' AND p.user_id IS NOT NULL`).bind(cut),
-      db.prepare(`DELETE FROM chats AS c WHERE c.whose <> 'kept' AND EXISTS (SELECT 1 FROM ${QUIET} p WHERE ${markOf("p")})`).bind(cut),
+      // From the people to their marks: the other way round it would look for the people again at each mark.
+      db.prepare(`DELETE FROM chats WHERE rowid IN (SELECT c.rowid FROM ${QUIET} p CROSS JOIN chats c ON ${markOf("p")} WHERE c.whose <> 'kept')`).bind(cut),
       db.prepare(`DELETE FROM marks WHERE user_id IN (SELECT user_id FROM ${QUIET})`).bind(cut),
       db.prepare(`DELETE FROM phones WHERE conversation_id IN (SELECT conversation_id FROM ${QUIET})`).bind(cut),
     ]);

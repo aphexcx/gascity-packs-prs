@@ -730,8 +730,9 @@ address to itself, and reads all of it back.
 (its own address, without a path), and the secrets `META_APP_SECRET`, `META_VERIFY_TOKEN`,
 `ADMIN_TOKEN` and `WRAP_KEY` (32 random bytes in base64url, for this gateway alone).
 `META_ACCESS_TOKEN` and `META_PHONE_NUMBER_ID` are not read in this mode: the key and the number come
-from the sign-up. Until it is done, `/healthz`, Meta's check, the box's enrollment and the admin's
-routes answer, a notice of Meta's gets 503 and so does a send.
+from the sign-up. Before it, `/healthz`, Meta's check, the box's enrollment and the admin's routes
+answer. A notice of Meta's gets 503 until Meta has said that the number is the customer's, and a send
+until the sign-up is done.
 
 | Route | Who | What |
 |---|---|---|
@@ -746,12 +747,13 @@ routes answer, a notice of Meta's gets 503 and so does a send.
 - **The ids come from a browser**, so they are a hint. When Meta says that the number is under none
   of the accounts, or is not in the Business app, the gateway asks again for ten minutes. Then it
   wipes the key, and the ticket is `open` again with `error: "number"`. No address is set before Meta
-  has said yes.
+  has said yes. A key that Meta no longer takes ends the same way. An address that Meta does not take
+  is ours to mend: the state stays `working`, and the log says `signup_waits` with Meta's code.
 - **The browser** may call these two from `https://dynasty.computer` alone; every answer of theirs
   names that origin.
 - **The key** is sealed with AES-256-GCM. The sealed form in the store is its only copy: no route
-  gives it out, and it stands in no log line, no answer and no error. If `WRAP_KEY` is lost the owner
-  signs up again.
+  gives it out, and it stands in no log line, no answer and no error. If `WRAP_KEY` is lost, the line
+  goes the way out and the owner signs up again.
 - **One line for each account at Meta.** The account's address and our subscription belong to the
   whole account, so two gateways on two numbers of one account would take them from each other.
 
@@ -766,11 +768,15 @@ routes answer, a notice of Meta's gets 503 and so does a send.
 | `subscription` | Our app is unsubscribed from the account, and that is read back. |
 | `key` | The sealed key is wiped, and with it the ids of the account and the number. |
 
-It answers `{step, result}`. `gone`: it is away, also when it was before. `none`: the line never had a
-sign-up. `key_refused` and `refused` (with `meta_status` and `meta_code`): Meta no longer takes the
-key, or refuses the act; the step counts as over and the next may run. Without an answer that says so
-it is 502 `meta_error`, nothing is marked, and the same step may be said again. 409 `busy`: the
-gateway is asking Meta something right now, for two minutes at most.
+It answers `{step, result}`:
+
+- `gone`: it is away, also when it was before. `none`: the line never had a sign-up.
+- `key_refused` or `refused`, with `meta_status` and `meta_code`: Meta no longer takes the key, or
+  refuses the act. `key_unreadable`: this gateway cannot open the key (another `WRAP_KEY`), so Meta was
+  not asked. In all three the next step may run. The same step said again asks Meta again while the key
+  is here; after that it repeats this answer.
+- 502 `meta_error`: no answer, a fault of Meta's or too many calls. Nothing is marked; say the step
+  again. 409 `busy`: the gateway is asking Meta something right now, for two minutes at most.
 
 The store's own history can still hold the sealed key for some time after the wipe. Without
 `WRAP_KEY` it cannot be opened, so removing the gateway itself is part of a leaving.

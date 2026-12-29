@@ -4,6 +4,7 @@
  */
 import { applyD1Migrations, env } from "cloudflare:test";
 import { beforeAll, beforeEach, describe, expect, it } from "vitest";
+import { forgetPeople } from "../src/forget.js";
 import { bsuid, DAY, emptyLine, joinLine, LINE_CONFIG, phone, setup, uniq } from "./harness.js";
 
 const db = env.CLIENTS_DB;
@@ -73,9 +74,17 @@ describe("90 days after the last line in the chat", () => {
   });
 
   it("an old mark stays while its person still writes, and goes when nobody is known by it", async () => {
-    const { g, chat } = await openLine();
+    const { g, box, chat } = await openLine();
     const [regular, never] = [person(), person()];
     await g.sayAs(regular, "hello");
+    // Somebody who writes under an id Meta has given them since, marked under that one and under their number.
+    const [first, now, number] = [bsuid(), bsuid(), phone()];
+    await db.batch([
+      db.prepare(`INSERT INTO phones (conversation_id, user_id, city_id, bound_at, bound_wamid, last_inbound_at, bound_stamp)
+        VALUES (?1, ?2, ?3, ?4, 'wamid.moved', ?4, ?4)`).bind(first, now, box.id, g.clock.now + 110 * DAY),
+      db.prepare("INSERT INTO marks (number, user_id, stamp) VALUES (?, ?, ?)").bind(number, now, g.clock.now),
+      ...[now, number].map((id) => db.prepare("INSERT INTO chats (id, whose, since) VALUES (?, 'office', ?)").bind(id, g.clock.now)),
+    ]);
     await chat(regular.user, "office");
     await chat(never.wa, "office");
     await chat(never.user, "office");
@@ -84,7 +93,8 @@ describe("90 days after the last line in the chat", () => {
       await g.sayAs(regular, "hello again");
     }
     expect(await g.gateway.maintain()).toMatchObject({ people_forgotten: 0, chat_marks_deleted: 2 });
-    expect((await db.prepare("SELECT id, whose FROM chats").all()).results).toEqual([{ id: regular.user, whose: "office" }]);
+    const left = (await db.prepare("SELECT id FROM chats").all<{ id: string }>()).results.map((c) => c.id);
+    expect(left.sort()).toEqual([regular.user, now, number].sort());
   });
 
   it("who writes again is a new person, taken as any other", async () => {
@@ -183,6 +193,32 @@ describe("with a row for each kind of mark, as the office's lines bring them (gp
     g.clock.now += 50 * DAY;
     expect(await g.gateway.maintain()).toMatchObject({ chat_marks_deleted: 2 });
   });
+});
+
+it("reads each person and each mark a few times, however many there are", async () => {
+  const { g, box } = await openLine();
+  const people = Array.from({ length: 1500 }, () => bsuid());
+  for (let i = 0; i < people.length; i += 100) {
+    await db.batch(people.slice(i, i + 100).flatMap((id, k) => [
+      db.prepare(`INSERT INTO phones (conversation_id, user_id, city_id, bound_at, bound_wamid, last_inbound_at, bound_stamp)
+        VALUES (?1, ?1, ?2, ?3, ?1, ?3, ?3)`).bind(id, box.id, g.clock.now + (i + k) * 60),
+      db.prepare("INSERT INTO chats (id, whose, since) VALUES (?, 'office', ?)").bind(id, g.clock.now + (i + k) * 60),
+    ]));
+  }
+  let read = 0;
+  const count = <T extends { meta: { rows_read?: number } }>(r: T) => {
+    read += r.meta.rows_read ?? 0;
+    return r;
+  };
+  const counting = new Proxy(db, {
+    get(target, name) {
+      if (name === "batch") return async (s: D1PreparedStatement[]) => (await target.batch(s)).map(count);
+      return Reflect.get(target, name).bind(target);
+    },
+  });
+  expect(await forgetPeople(counting, g.clock.now + DAYS_90 + 59 * 60)).toEqual({ people_forgotten: 60, chat_marks_deleted: 0 });
+  expect(read).toBeGreaterThan(1500);
+  expect(read).toBeLessThan(40 * 1500);
 });
 
 it("an owner on the Dynasty number is never forgotten, and its run reports as before", async () => {
