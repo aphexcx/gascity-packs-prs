@@ -125,6 +125,26 @@ test('two with the same last digits: a word for one of them is asked for anew, a
   assert.equal(r.s.chats.get(twin.id).whose, 'office');
 });
 
+test('two people with one number: keep holds for both, and only signs of Meta\'s id give one of them back', async (t) => {
+  const r = await doorRig(t);
+  await r.opened();
+  const now = { id: 'US.100000000000cD7k', number: ANA.number }; // somebody new has the number
+  for (const who of [ANA, now]) r.writes(who);
+  assert.deepEqual([r.people.nameOf(ANA.id), r.people.nameOf(now.id)], ['p-0777', 'p-cD7k']);
+  r.owner('keep 1234');
+  await r.turn();
+  assert.deepEqual([r.s.chats.get(ANA.id)?.whose, r.s.chats.get(now.id)?.whose], ['office', 'office']);
+  r.later(60);
+  r.owner('give back 1234');
+  const both = await r.run('back', { who: '1234' });
+  assert.equal(both.code, 2);
+  assert.match(both.out, /p-0777 or p-cD7k/);
+  assert.equal((await r.run('back', { who: 'p-cD7k' })).code, 4, 'that line names two');
+  r.owner('give back p-cD7k');
+  assert.equal((await r.run('back', { who: 'p-cD7k' })).code, 0);
+  assert.deepEqual([r.s.chats.get(ANA.id).whose, r.s.chats.get(now.id).whose], ['office', 'assistant']);
+});
+
 test('stop: by the command, on both roads; allow only by the owner\'s own later line', async (t) => {
   const r = await doorRig(t);
   fs.mkdirSync(r.stopFolder, { recursive: true });

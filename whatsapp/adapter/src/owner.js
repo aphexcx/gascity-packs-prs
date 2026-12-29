@@ -295,12 +295,17 @@ export function openDoor(line, { gcAPIBase, city, stopFolder }) {
 
   // --- one person ------------------------------------------------------------------------
 
-  const signs = (p) => p.number ?? p.id.replace(/[^0-9A-Za-z]/g, '');
-  // ONE PERSON, ONE KEY: the last signs as they stand, or a whole number in
-  // another spelling of it: without its ninth digit, its country or its area.
-  const isOf = (key, p) => signs(p).toLowerCase().endsWith(key.toLowerCase())
-    || (/^\d{8,}$/.test(key) && p.number && [0, 2, 4].some((n) => accountKey(p.number.slice(0, n) + key) === accountKey(p.number)));
-  const known = (key) => people.all().filter((p) => isOf(key, p));
+  // Everybody whom a key names: by the number's last digits, by a whole number in
+  // another spelling (without its ninth digit, its country or its area), or by the
+  // last signs of Meta's id where people.js names somebody so: Meta gives no number,
+  // or two people have the same. Those two are both named by its digits.
+  function known(key) {
+    const all = people.all();
+    const alike = (p) => p.number && all.some((q) => q.id !== p.id && q.number === p.number);
+    return all.filter((p) => p.number?.endsWith(key)
+      || (/^\d{8,}$/.test(key) && p.number && [0, 2, 4].some((n) => accountKey(p.number.slice(0, n) + key) === accountKey(p.number)))
+      || ((!p.number || alike(p)) && p.id.replace(/[^0-9A-Za-z]/g, '').toLowerCase().endsWith(key.toLowerCase())));
+  }
 
   function keyOf(who) {
     const key = String(who ?? '').trim().replace(/^p-/, '').replace(/^\+|[\s().-]/g, '');
