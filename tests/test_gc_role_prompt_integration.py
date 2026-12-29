@@ -629,7 +629,8 @@ def test_provenance_record_and_summary_preserve_explicit_scope(
                                'city_path': os.environ.get('GC_CITY_PATH'),
                                'city_name': os.environ.get('GC_CITY_NAME')})
         if args == ['show', 'work-1', '--json']:
-            print('[{"id":"work-1"}]')
+            print('[{"id":"work-1","status":"in_progress","assignee":"pool/worker",'
+                  '"metadata":{"gc.session_id":"s-1"}}]')
         elif args == ['provenance', 'log', 'work-1', '--json']:
             print(json.dumps(state['events']))
         elif args[:2] == ['provenance', 'record']:
@@ -674,6 +675,7 @@ def test_provenance_record_and_summary_preserve_explicit_scope(
         reviews = tmp_path / 'reviews.json'
         reviews.write_text('[]')
         env.update(DROP_PROVENANCE='1', CLAIMED_BEAD_ID='work-1',
+                   KEPT_ASSIGNEE='pool/worker', KEPT_SESSION_ID='s-1',
                    GC_DIR=str(workspace.rig_dir), GC_RIG='fixture',
                    PR_URL='https://github.com/owner/repo/pull/123',
                    REVIEW_RECORDS=str(reviews), EVIDENCE_DIR=str(tmp_path))

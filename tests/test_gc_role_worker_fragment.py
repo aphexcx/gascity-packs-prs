@@ -7,7 +7,10 @@ these run everywhere and pin the fragment text every role worker inherits.
 from __future__ import annotations
 
 import ast
+import json
+import os
 import re
+import subprocess
 import tomllib
 from pathlib import Path
 
@@ -503,6 +506,8 @@ STILL_YOURS = (
     "another file others read, a comment or an update anywhere (the workflow root and GitHub "
     "too), a bead or a workflow you create or start, a push, a pull request, a merge, a "
     "provenance record, a mail, a hand-back, a close.",
+    "Each of these writes takes a look of its own, also when one follows another at once, as "
+    "in a recipe or a hand-back of Close.",
     "This look only reads.",
     "The bead is yours while its status is `in_progress` and its assignee and `gc.session_id` "
     "are the ones you kept; a status or an assignee you set yourself in a hand-back or a "
@@ -511,12 +516,10 @@ STILL_YOURS = (
     "bounded wait below, which ends your turn with the bead as it stands.",
     "A look that fails is not a yes: write nothing and look again, and when it keeps failing "
     "take the bounded wait below.",
-    # That wait ends in a `blocked` close; a look that failed for a while must not.
-    "In that wait, go on with your work as soon as a look succeeds and the bead is yours; if "
-    "none has succeeded by its end, stop the same way, with no close.",
+    "In that wait, go on with your work as soon as a look succeeds and the bead is yours.",
+    "A bead that stays unreadable keeps its claim: a failed look does not show that the bead "
+    "moved, so run no close and no `gc runtime drain-ack` for it.",
     "The mails of that stop and that wait need no look.",
-    "One look covers commands you run straight after one another, as in a recipe or a "
-    "hand-back of Close.",
     "In long work look between its steps too, yourself: never start a loop or a background "
     "job for it.",
 )
@@ -536,7 +539,94 @@ def test_a_worker_looks_whose_the_bead_is_before_each_write_others_read() -> Non
     # Close holds most of these writes, far below the rule, so it opens with it.
     assert flat(close_section().strip().split("\n\n", 1)[0]) == (
         "Every record, comment, update, mail and close in this section is a write that others "
-        "read: look first, by STILL YOURS in Claim.")
+        "read: look before each one, by STILL YOURS in Claim, also when one follows another at "
+        "once.")
+
+
+def test_no_look_covers_more_than_one_write() -> None:
+    """The bead can move during the first of two writes that follow each other at
+    once, so the second takes a look of its own (gp-berde)."""
+    assert not re.search(r"(?i)\b(one|a single|the same) look\b", flat(fragment()))
+    rule = still_yours_paragraph()
+    assert rule.index("Run it again right before each write that others read") < rule.index(
+        "Each of these writes takes a look of its own, also when one follows another at once")
+
+
+def test_a_bead_that_stays_unreadable_keeps_its_claim() -> None:
+    """`gc runtime drain-ack` gives the claim back, so finished work whose bead
+    cannot be read would go to another session (gp-berde)."""
+    rule = still_yours_paragraph()
+    failed = rule[rule.index("A look that fails"):rule.index("The mails of that stop")]
+    assert "A bead that stays unreadable keeps its claim" in failed
+    assert "run no close and no `gc runtime drain-ack` for it." in failed
+    assert failed.count("drain") == 1
+    assert not re.search(r"(?i)\b(stop|exit|end your turn|reassign)", failed)
+    # The wait it goes to drains only a bead that a read showed to have moved.
+    drains = [s for s in blocked_wait_paragraph().split(". ") if "drain-ack" in s]
+    assert len(drains) == 1
+    assert drains[0].startswith("If reassigned or already closed, stop")
+
+
+def shipped_recipe() -> str:
+    guard = '[ -n "${PROVENANCE_PACK_ALIAS:-}" ]'
+    return guard + fragment().split("```bash\n" + guard, 1)[1].split("```", 1)[0]
+
+
+# From look number FROM on, `gc bd show` answers THEN; an empty THEN is a failed read.
+RECIPE_GC = """#!/bin/sh
+printf '%s\\n' "$*" >>"$LOG"
+[ "$1 $2" = "bd show" ] || exit 0
+[ "$(grep -c '^bd show' "$LOG")" -lt "$FROM" ] || { printf '%s' "$THEN"; [ -n "$THEN" ]; exit; }
+printf '%s' "$FIRST"
+"""
+RECIPE_GIT = """#!/bin/sh
+case "$*" in
+  "rev-parse HEAD") echo aaaa ;;
+  *"switch --detach") : >"$LOG.detached" ;;
+  *"branch --show-current") [ -e "$LOG.detached" ] || echo b-1 ;;
+esac
+"""
+
+
+def run_shipped_recipe(folder: Path, start: int = 9, then: str = "") -> tuple[int, list[str]]:
+    folder.mkdir()
+    for name, body in (("gc", RECIPE_GC), ("git", RECIPE_GIT)):
+        (folder / name).write_text(body, encoding="utf-8")
+        (folder / name).chmod(0o755)
+    log = folder / "log"
+    env = {"PATH": f"{folder}{os.pathsep}{os.environ['PATH']}", "LOG": str(log), "FROM": str(start),
+           "FIRST": bead_json(), "THEN": then, "PROVENANCE_PACK_ALIAS": "gc", "GC_DIR": str(folder),
+           "CLAIMED_BEAD_ID": "b-1", "KEPT_ASSIGNEE": "pool/worker", "KEPT_SESSION_ID": "s-1",
+           "PR_URL": "", "REVIEW_RECORDS": "r", "EVIDENCE_DIR": "e"}
+    result = subprocess.run(["sh", "-c", shipped_recipe()], env=env, cwd=folder,
+                            capture_output=True, text=True, check=False)
+    names = {"bd show": "look", "gc provenance": "record", "bd update": "update", "bd close": "close"}
+    calls = [" ".join(line.split(" ")[:2]) for line in log.read_text(encoding="utf-8").splitlines()]
+    return result.returncode, [names.get(call, call) for call in calls]
+
+
+def bead_json(status: str = "in_progress", assignee: str = "pool/worker", session: str = "s-1") -> str:
+    return json.dumps([{"id": "b-1", "status": status, "assignee": assignee,
+                        "metadata": {"gc.session_id": session}}])
+
+
+def test_the_shipped_recipe_looks_before_each_of_its_writes(tmp_path: Path) -> None:
+    """Run it with a stand-in gc: the record, the update and the close follow each
+    other in one call, and each has a look of its own right before it (gp-berde)."""
+    whole = ["look", "record", "look", "update", "look", "close"]
+    assert run_shipped_recipe(tmp_path / "held") == (0, whole)
+    answers = {
+        # Two sessions of one pool share the assignee: only the session id differs.
+        "session": bead_json(session="s-2"),
+        "assignee": bead_json(assignee="other"),
+        "status": bead_json(status="open"),
+        "unreadable": "",
+    }
+    for name, answer in answers.items():
+        for look in (1, 2, 3):
+            code, calls = run_shipped_recipe(tmp_path / f"{name}-{look}", look, answer)
+            assert code != 0, (name, look)
+            assert calls == whole[:2 * look - 1], (name, look)
 
 
 def test_a_bead_with_no_push_and_no_pull_request_is_held_to_the_look_too() -> None:
@@ -549,7 +639,8 @@ def test_a_bead_with_no_push_and_no_pull_request_is_held_to_the_look_too() -> No
     role = step["metadata"]["gc.run_target"].removeprefix("gc.")
     prompt = REPO_ROOT / "gascity" / "roles" / "agents" / role / "prompt.template.md"
     assert '{{ template "gc-role-worker" . }}' in prompt.read_text(encoding="utf-8")
-    writes = STILL_YOURS[2]
+    rule = still_yours_paragraph()
+    writes = rule[rule.index("Run it again right before each write"):rule.index("This look only reads.")]
     for written, named in (
         ("$GC_RIG_ROOT/{{report_path}}", "a report or another file others read"),
         ('gc bd update "<workflow-root-id>"', "an update anywhere (the workflow root and GitHub too)"),
@@ -557,6 +648,8 @@ def test_a_bead_with_no_push_and_no_pull_request_is_held_to_the_look_too() -> No
     ):
         assert written in contract, written
         assert named in writes, named
+    # The step makes all three writes one after another.
+    assert "Each of these writes takes a look of its own" in writes
 
 
 def test_bead_comments_are_part_of_its_spec_and_the_comment_verb_is_named() -> None:

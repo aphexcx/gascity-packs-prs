@@ -91,18 +91,19 @@ prints. Run it again right before each write that others read, whatever its
 kind: a report or another file others read, a comment or an update anywhere
 (the workflow root and GitHub too), a bead or a workflow you create or start, a
 push, a pull request, a merge, a provenance record, a mail, a hand-back, a
-close. This look only reads. The bead is yours while its status is
-`in_progress` and its assignee and `gc.session_id` are the ones you kept; a
-status or an assignee you set yourself in a hand-back or a close is no
-mismatch. When it is not yours, leave that write undone and stop by the
-reassignment rule of the bounded wait below, which ends your turn with the bead
-as it stands. A look that fails is not a yes: write nothing and look again, and
-when it keeps failing take the bounded wait below. In that wait, go on with
-your work as soon as a look succeeds and the bead is yours; if none has
-succeeded by its end, stop the same way, with no close. The mails of that stop
-and that wait need no look. One look covers commands you run straight after one
-another, as in a recipe or a hand-back of Close. In long work look between its
-steps too, yourself: never start a loop or a background job for it.
+close. Each of these writes takes a look of its own, also when one follows
+another at once, as in a recipe or a hand-back of Close. This look only reads.
+The bead is yours while its status is `in_progress` and its assignee and
+`gc.session_id` are the ones you kept; a status or an assignee you set yourself
+in a hand-back or a close is no mismatch. When it is not yours, leave that
+write undone and stop by the reassignment rule of the bounded wait below, which
+ends your turn with the bead as it stands. A look that fails is not a yes:
+write nothing and look again, and when it keeps failing take the bounded wait
+below. In that wait, go on with your work as soon as a look succeeds and the
+bead is yours. A bead that stays unreadable keeps its claim: a failed look does
+not show that the bead moved, so run no close and no `gc runtime drain-ack` for
+it. The mails of that stop and that wait need no look. In long work look
+between its steps too, yourself: never start a loop or a background job for it.
 
 How much you test follows the bead. When it says how much checking it wants,
 do that much. When it says nothing and you changed code, run the tests for
@@ -376,7 +377,8 @@ gc bd update "$CLAIMED_BEAD_ID" \
 ## Close
 
 Every record, comment, update, mail and close in this section is a write that
-others read: look first, by STILL YOURS in Claim.
+others read: look before each one, by STILL YOURS in Claim, also when one
+follows another at once.
 
 `gc.outcome=pass|fail` is the run/step result; honor the bead's requested
 contract. `gc.work_outcome` is the separate work record required for normal
@@ -623,9 +625,22 @@ WORK_BRANCH=$(git branch --show-current) || exit 1
   printf '%s\n' 'Refusing to write an empty gc.work_branch.' >&2
   exit 1
 }
+# STILL YOURS, before each write. Set both to what you kept after your claim.
+: "${KEPT_ASSIGNEE:?}" "${KEPT_SESSION_ID:?}"
+still_yours() {
+  gc bd show "$CLAIMED_BEAD_ID" --json |
+    jq -e --arg assignee "$KEPT_ASSIGNEE" --arg session "$KEPT_SESSION_ID" \
+      '.[0] | .status == "in_progress" and .assignee == $assignee and
+       .metadata["gc.session_id"] == $session' >/dev/null || {
+    printf '%s\n' 'Stopped before the next write: not yours, or not readable. Look again by STILL YOURS.' >&2
+    exit 1
+  }
+}
+still_yours
 gc "$PROVENANCE_PACK_ALIAS" provenance record "$CLAIMED_BEAD_ID" \
   --outcome shipped --commit "$WORK_COMMIT" --pr "$PR_URL" \
   --reviews "$REVIEW_RECORDS" --evidence-dir "$EVIDENCE_DIR" || exit 1
+still_yours
 # Keep the explicit compatibility assignments for readers of this recipe.
 gc bd update "$CLAIMED_BEAD_ID" \
   --set-metadata 'gc.outcome=pass' \
@@ -635,6 +650,7 @@ gc bd update "$CLAIMED_BEAD_ID" \
 git -C "$GC_DIR" switch --detach || exit 1
 RELEASED_BRANCH=$(git -C "$GC_DIR" branch --show-current) || exit 1
 [ -z "$RELEASED_BRANCH" ] || exit 1
+still_yours
 gc bd close "$CLAIMED_BEAD_ID" --reason "Shipped $WORK_COMMIT."
 ```
 
