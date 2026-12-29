@@ -541,9 +541,10 @@ export function createGateway(deps: Deps) {
       log({ event: "webhook_refused", reason: "bad_json" });
       return fail(400, "bad_request");
     }
-    const batch = parseWebhook(payload, cfg.metaPhoneNumberId);
+    const batch = parseWebhook(payload, cfg.metaPhoneNumberId, clients?.appFields);
     const now = deps.now();
-    const plan = await planWebhook(batch.messages, batch.statuses, now);
+    const app = clients?.fromTheApp(batch.app, now);
+    const plan = await planWebhook(batch.messages, batch.statuses, now, app?.marks);
     if (plan.overCap) {
       log({ event: "webhook_deferred", reason: "pending_cap" });
       return fail(503, "pending_cap");
@@ -560,6 +561,7 @@ export function createGateway(deps: Deps) {
       ["orphaned_statuses", plan.orphanedStatuses],
       ["stale_messages", plan.stale],
       ["notices_without_previous_id", plan.noPreviousId],
+      ...(app?.counters ?? []),
     ] as const) {
       if (n > 0) plan.statements.push(bumpStatement(name, n));
     }
@@ -625,6 +627,7 @@ export function createGateway(deps: Deps) {
       welcomed,
       canned,
       code_answers: codeAnswers,
+      ...(app ? { office_lines: app.marks.length } : {}),
     });
     return json({ ok: true });
   }
@@ -662,10 +665,11 @@ export function createGateway(deps: Deps) {
     }
   }
 
-  async function planWebhook(messages: InboundMessage[], statuses: InboundStatus[], now: number): Promise<Plan> {
+  /** `first`: statements of their own that go before every message's (a clients' line: the office's lines). */
+  async function planWebhook(messages: InboundMessage[], statuses: InboundStatus[], now: number, first: D1PreparedStatement[] = []): Promise<Plan> {
     const plan: Plan = {
-      statements: [],
-      groupStarts: [],
+      statements: [...first],
+      groupStarts: first.map((_, i) => i),
       replies: [],
       unrouted: [],
       noPreviousId: 0,
@@ -673,6 +677,7 @@ export function createGateway(deps: Deps) {
       stale: 0,
       overCap: false,
     };
+    if (!messages.length && !statuses.length) return plan; // nothing for a box: its cap holds nothing back
     // Meta retries a delivery for up to 7 days, and a body-less row dedups a wamid for 8 days from
     // its receipt (never earlier than Meta's stamp). A message stamped longer ago than that could
     // be a copy whose dedup row is gone, so it is dropped and counted, never delivered again.
@@ -845,6 +850,7 @@ export function createGateway(deps: Deps) {
           push(db.prepare(REKEY).bind(user));
         }
         push(clients.countDropped(m.wamid, stamp));
+        if (user !== null) for (const s of clients.clientWrote(user, at, now)) push(s);
       }
       // The message itself, routed to the binding answering to its user id when Meta stamped it,
       // as the tables stand inside this transaction (point 1). After a bind by this very text its
@@ -1293,6 +1299,7 @@ export function createGateway(deps: Deps) {
           )
           .bind(cityId, wamid, owner.conversation_id),
         db.prepare("DELETE FROM orphan_statuses WHERE wamid = ?").bind(wamid),
+        ...(clients ? [clients.notTheOffices(wamid)] : []),
       ]);
       if (deps.wake) await (await import("./wake-client.js")).wakeDeliveries(deps, [wamid]);
     } catch (e) {
@@ -1423,15 +1430,17 @@ export function createGateway(deps: Deps) {
 
   async function chats(request: Request, line: Line): Promise<Response> {
     await theBox(request, line);
+    const now = deps.now();
+    if (request.method === "GET") return json({ chats: await line.officeChats(now) });
     const body = await readJson(request);
     const to = parseTo(body.to);
-    const now = deps.now();
-    const { whose, since = now } = body;
+    const { whose, since = now, keep = false } = body;
     if (whose !== "office" && whose !== "assistant") throw new HttpError(400, "bad_request");
+    if (typeof keep !== "boolean" || (keep && whose !== "office")) throw new HttpError(400, "bad_request");
     if (typeof since !== "number" || !Number.isSafeInteger(since) || since < 0 || since > now) throw new HttpError(400, "bad_request");
-    await line.markChat(to, whose, since).run();
+    await db.batch(line.markedByBox(to, keep ? "kept" : whose, since));
     log({ event: "chat_marked", whose });
-    return json(await line.chatOf(to));
+    return json(await line.chatOf(to, now));
   }
 
   // ---------------------------------------------------------------- Operator side
@@ -1525,7 +1534,7 @@ export function createGateway(deps: Deps) {
     ...(clients
       ? {
           "/v1/door": { GET: (r: Request) => door(r, clients), POST: (r: Request) => door(r, clients) },
-          "/v1/chats": { POST: (r: Request) => chats(r, clients) },
+          "/v1/chats": { GET: (r: Request) => chats(r, clients), POST: (r: Request) => chats(r, clients) },
         }
       : { "/v1/invites": { POST: (r: Request) => invites(r) } }),
     "/v1/inbox": { GET: inbox },
@@ -1626,6 +1635,7 @@ export function createGateway(deps: Deps) {
              AND (user_id IS NULL OR NOT EXISTS (SELECT 1 FROM phones p WHERE p.user_id = marks.user_id))`,
         )
         .bind(now - EVIDENCE_SECONDS),
+      ...(clients ? [clients.forgetOldLines(now)] : []),
     ]);
     const [bodies, rows, mediaRows, strangers, invitesGone, enrollGone, sendsGone, orphansGone, idsLeft, codeWamidsGone, linksGone, unbindsGone, marksGone] =
       results.map(changes);

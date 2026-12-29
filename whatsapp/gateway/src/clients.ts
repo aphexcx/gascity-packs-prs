@@ -9,6 +9,7 @@
  * same moment, slips past it), and for each person GET /v1/window lists. A send goes out on 'go'
  * and on nothing else: a row that is not there, or a value that is missing, is no 'go'.
  */
+import { counts, officeLines } from "./echoes.js";
 import { movesWindow, WINDOW_MARGIN_SECONDS, WINDOW_SECONDS } from "./window.js";
 
 const DAY = 86_400;
@@ -35,6 +36,8 @@ export interface DoorChange {
   lines: number | null;
   /** undefined: not named. null: no limit. */
   day: number | null | undefined;
+  /** As day. null: a chat of the office's never comes back by itself. */
+  quietDays: number | null | undefined;
 }
 
 const whole = (v: unknown, min: number, max: number): v is number =>
@@ -43,12 +46,13 @@ const whole = (v: unknown, min: number, max: number): v is number =>
 /** The body of POST /v1/door, or null when it names nothing, or anything that is not one of its values. */
 export function doorChange(body: Record<string, unknown>): DoorChange | null {
   const names = Object.keys(body);
-  if (!names.length || !names.every((n) => n === "state" || n === "lines" || n === "day")) return null;
-  const { state, lines, day } = body;
+  if (!names.length || !names.every((n) => ["state", "lines", "day", "quiet_days"].includes(n))) return null;
+  const { state, lines, day, quiet_days: quietDays } = body;
   if (state !== undefined && state !== "open" && state !== "closed") return null;
   if (lines !== undefined && !whole(lines, 1, 99)) return null;
   if (day !== undefined && day !== null && !whole(day, 0, 99_999)) return null;
-  return { state: state ?? null, lines: lines ?? null, day };
+  if (quietDays !== undefined && quietDays !== null && !whole(quietDays, 1, 365)) return null;
+  return { state: state ?? null, lines: lines ?? null, day, quietDays };
 }
 
 /**
@@ -64,16 +68,19 @@ const taken = (stamp: string) => `EXISTS (SELECT 1 FROM door WHERE state = 'open
 /** A mark `c` is on the chat of the binding `row`, under any id it goes by. */
 const markOf = (row: string) =>
   `(c.id IN (${row}.conversation_id, ${row}.user_id) OR c.id IN (SELECT k.number FROM marks k WHERE k.user_id = ${row}.user_id))`;
-/** The mark that stands is the newest; at the same second the office's. */
-const NEWEST_MARK = "ORDER BY c.since DESC, c.whose = 'office' DESC LIMIT 1";
-const whose = (row: string) => `(SELECT c.whose FROM chats c WHERE ${markOf(row)} ${NEWEST_MARK})`;
+/** The mark that stands is the newest; at the same second the office's (or the owner's keep, which is one). */
+const NEWEST_MARK = "ORDER BY c.since DESC, c.whose = 'assistant' LIMIT 1";
+const SIDE = "IIF(c.whose = 'assistant', 'assistant', 'office')";
+const whose = (row: string, now: string) => `(SELECT ${SIDE} FROM chats c WHERE ${markOf(row)} AND ${counts(row, now)} ${NEWEST_MARK})`;
+/** The owner keeps the chat from the assistant by name: no word of the owner's gave it back since. */
+const kept = (row: string) => `COALESCE((SELECT c.whose = 'kept' FROM chats c WHERE ${markOf(row)} AND c.whose IN ('kept', 'assistant') ${NEWEST_MARK}), 0)`;
 
 /** What a send to the binding `who` would get at `now`: 'go', the code of its refusal, or NULL for no such binding. */
 const verdict = (who: string, now: string) =>
   `(SELECT CASE
       WHEN d.state <> 'open' THEN 'door_closed'
       WHEN NOT COALESCE(p.last_inbound_at > d.opened_at, 0) THEN 'no_line'
-      WHEN ${whose("p")} = 'office' THEN 'office_chat'
+      WHEN ${whose("p", now)} = 'office' THEN 'office_chat'
       WHEN ${now} >= p.last_inbound_at + ${WINDOW_SECONDS - WINDOW_MARGIN_SECONDS} THEN 'window_closed'
       WHEN (SELECT COUNT(*) FROM sends s WHERE s.conversation_id = p.conversation_id AND s.created_at >= p.last_inbound_at) >= d.lines THEN 'lines_spent'
       WHEN (SELECT COUNT(*) FROM sends s WHERE s.created_at > ${now} - ${DAY}) >= d.day THEN 'day_spent'
@@ -92,12 +99,34 @@ export function clientsMode(db: D1Database, { holder, stranger }: Identity) {
     return { code, extra: { words: WORDS[code](more.figure), ...more } };
   }
 
-  /** The conversation_id of the person an id names (a user id, a number, or that id itself); the id as it is when nobody is known by it. */
+  /**
+   * The conversation_id of the person an id names (a user id, a number, or that id itself). Of
+   * somebody the door has not taken: the user id Meta pairs the number with, else the id as it is.
+   */
   const chatId = (id: string) =>
-    `COALESCE(${holder(id)}, (SELECT p.conversation_id FROM marks k JOIN phones p ON p.user_id = k.user_id WHERE k.number = ${id}), ${id})`;
+    `COALESCE(${holder(id)}, (SELECT COALESCE(p.conversation_id, k.user_id) FROM marks k LEFT JOIN phones p ON p.user_id = k.user_id WHERE k.number = ${id}), ${id})`;
+  /** The people behind `ids`, a SELECT of such ids as `id`: the conversation_id and the user id their marks go by. */
+  const people = (ids: string) =>
+    `(SELECT n.id AS conversation_id, COALESCE((SELECT q.user_id FROM phones q WHERE q.conversation_id = n.id), n.id) AS user_id FROM (${ids}) n)`;
+  const person = (id: string) => people(`SELECT ${chatId(id)} AS id`);
+
+  /**
+   * One mark from `since` on, or ("client") the hour of the client's own line. Each kind keeps its
+   * own newest hour, so an older mark never undoes a newer one, whatever order they come in. `wamid`
+   * is the line a mark comes from, if any: a line this gateway sent itself makes none.
+   */
+  const markChat = (id: string, to: Whose | "kept" | "client", since: number, wamid = "") =>
+    db
+      .prepare(
+        `INSERT INTO chats (id, whose, since, wamid) SELECT ${chatId("?1")}, ?2, ?3, ?4
+         WHERE NOT EXISTS (SELECT 1 FROM sends WHERE wamid = ?4)
+         ON CONFLICT (id, whose, wamid) DO UPDATE SET since = MAX(chats.since, excluded.since)`,
+      )
+      .bind(id, to, since, wamid);
 
   return {
     refusal,
+    ...officeLines(db, { markChat, markOf, person, whose, kept }),
     /** Put behind a statement on a message of Meta's stamp `stamp`: only what the door takes. */
     onlyTaken: (stamp: string) => ` AND ${taken(stamp)}`,
     /** In place of a claim's VALUES: the claim of a send to `who`, made only while the verdict is 'go'. */
@@ -125,28 +154,51 @@ export function clientsMode(db: D1Database, { holder, stranger }: Identity) {
         .bind(wamid, stamp),
 
     /**
-     * Whose chat it is from `since` on. `id` is a user id, a conversation_id or a number, also of
-     * somebody who has not written yet; a known person's mark is kept under the conversation_id,
-     * which no change of number touches. An older mark never undoes a newer one, whatever order they
-     * come in, and at the same second the office's stands.
+     * The box's word on whose chat it is from `since` on. `id` is a user id, a conversation_id or a
+     * number, also of somebody who has not written yet; a known person's mark is kept under the
+     * conversation_id, which no change of number touches. A chat given back loses the owner's keep
+     * for good, so that no later clearing of old marks can bring the keep back to life.
      */
-    markChat: (id: string, to: Whose, since: number) =>
-      db
+    markedByBox: (id: string, to: Whose | "kept", since: number) => [
+      markChat(id, to, since),
+      ...(to === "assistant"
+        ? [
+            db
+              .prepare(
+                `DELETE FROM chats WHERE whose = 'kept' AND since < ?2
+                 AND id IN (SELECT c.id FROM ${person("?1")} p JOIN chats c ON c.id = ?1 OR ${markOf("p")})`,
+              )
+              .bind(id, since),
+          ]
+        : []),
+    ],
+
+    /** Every chat that is the office's now, the oldest mark first; `ends` is the number's last four digits, or Meta's id's when it shows no number. */
+    async officeChats(now: number) {
+      const { results } = await db
         .prepare(
-          `INSERT INTO chats (id, whose, since) VALUES (${chatId("?1")}, ?2, ?3)
-           ON CONFLICT (id) DO UPDATE SET whose = excluded.whose, since = excluded.since
-           WHERE excluded.since > chats.since OR (excluded.since = chats.since AND excluded.whose = 'office')`,
+          `SELECT t.conversation_id AS "to", ${kept("t")} AS kept,
+             substr(COALESCE((SELECT k.number FROM marks k WHERE k.user_id = t.user_id ORDER BY k.stamp DESC, k.number LIMIT 1), t.conversation_id), -4) AS ends,
+             (SELECT c.since FROM chats c WHERE ${markOf("t")} AND ${counts("t", "?1")} ${NEWEST_MARK}) AS since
+           FROM ${people(`SELECT DISTINCT ${chatId("c.id")} AS id FROM chats c WHERE c.whose IN ('office', 'kept')`)} t
+           WHERE ${whose("t", "?1")} = 'office' ORDER BY since, t.conversation_id`,
         )
-        .bind(id, to, since),
-    /** The mark that stands on the chat `id` names; null when there is none. */
-    chatOf: (id: string) =>
-      db
+        .bind(now)
+        .all<{ to: string; ends: string; kept: number; since: number }>();
+      return results.map((c) => ({ to: c.to, ends: c.ends, kept: c.kept === 1, since: c.since }));
+    },
+
+    /** The mark that stands on the chat `id` names, and whether the owner keeps it; null when there is none. */
+    async chatOf(id: string, now: number) {
+      const row = await db
         .prepare(
-          `SELECT c.whose, c.since FROM chats c LEFT JOIN phones p ON p.conversation_id = ${chatId("?1")}
-           WHERE c.id = ?1 OR ${markOf("p")} ${NEWEST_MARK}`,
+          `SELECT ${SIDE} AS whose, c.since, ${kept("p")} AS kept FROM ${person("?1")} p JOIN chats c ON c.id = ?1 OR ${markOf("p")}
+           WHERE ${counts("p", "?2")} ${NEWEST_MARK}`,
         )
-        .bind(id)
-        .first<{ whose: Whose; since: number }>(),
+        .bind(id, now)
+        .first<{ whose: Whose; since: number; kept: number }>();
+      return row && { whose: row.whose, since: row.since, ...(row.kept ? { kept: true } : {}) };
+    },
 
     /** Why a send to the binding `who` is refused now; null when it may go. */
     async refused(who: string, now: number): Promise<ReturnType<typeof refusal> | null> {
@@ -173,7 +225,7 @@ export function clientsMode(db: D1Database, { holder, stranger }: Identity) {
     async windows(cityId: string, now: number) {
       const { results } = await db
         .prepare(
-          `SELECT w.conversation_id, w.user_id, w.last_inbound_at, COALESCE(${whose("w")}, 'assistant') AS whose, ${verdict("w.conversation_id", "?2")} AS verdict
+          `SELECT w.conversation_id, w.user_id, w.last_inbound_at, COALESCE(${whose("w", "?2")}, 'assistant') AS whose, ${verdict("w.conversation_id", "?2")} AS verdict
            FROM phones w WHERE w.city_id = ?1 AND w.last_inbound_at > ?2 - ${DAY} ORDER BY w.last_inbound_at, w.conversation_id`,
         )
         .bind(cityId, now)
@@ -187,13 +239,13 @@ export function clientsMode(db: D1Database, { holder, stranger }: Identity) {
     async door(now: number) {
       const row = await db
         .prepare(
-          `SELECT state, opened_at, changed_at, why, dropped, lines, day,
+          `SELECT state, opened_at, changed_at, why, dropped, lines, day, quiet_days,
              (SELECT COUNT(*) FROM sends WHERE created_at > ?1 - ${DAY}) AS answers_last_day FROM door`,
         )
         .bind(now)
         .first<Record<string, unknown>>();
-      const { lines, day, ...rest } = row ?? {};
-      return { ...rest, figures: { lines, day } };
+      const { lines, day, quiet_days, ...rest } = row ?? {};
+      return { ...rest, figures: { lines, day, quiet_days } };
     },
     /**
      * One change of the door by its box. Opening an open door, or closing a closed one, changes
@@ -211,10 +263,11 @@ export function clientsMode(db: D1Database, { holder, stranger }: Identity) {
              dropped = CASE WHEN ${turns} AND ?1 = 'closed' THEN 0 ELSE dropped END,
              city_id = CASE WHEN ?1 = 'open' THEN ?3 ELSE city_id END,
              lines = COALESCE(?4, lines),
-             day = CASE WHEN ?5 THEN ?6 ELSE day END
+             day = CASE WHEN ?5 THEN ?6 ELSE day END,
+             quiet_days = CASE WHEN ?7 THEN ?8 ELSE quiet_days END
            WHERE COALESCE(city_id, ?3) = ?3 AND NOT (?1 IS 'open' AND state = 'held')`,
         )
-        .bind(c.state, now, cityId, c.lines, c.day === undefined ? 0 : 1, c.day ?? null)
+        .bind(c.state, now, cityId, c.lines, c.day === undefined ? 0 : 1, c.day ?? null, c.quietDays === undefined ? 0 : 1, c.quietDays ?? null)
         .run();
       return r.meta.changes === 1;
     },

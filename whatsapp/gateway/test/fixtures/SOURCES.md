@@ -61,6 +61,17 @@ The send to a BSUID puts the id in `recipient` with `to` omitted. When both are 
 (that page, "Send message requests"). The response's `contacts[0]` then carries `user_id`
 instead of `wa_id`.
 
+## A number that also lives in the WhatsApp Business app (gp-wotjw)
+
+Meta's own examples, read 2026-12-28. The tests replace the ids and the hours. The contact's name in
+app-contacts.json is ours ("A Client").
+
+| Fixture | Example |
+|---|---|
+| echo-text.json, echo-edit.json, echo-revoke.json | https://developers.facebook.com/documentation/business-messaging/whatsapp/webhooks/reference/smb_message_echoes ("Text message", "Edit message", "Revoke message"). Its field table calls the entry's `timestamp` the time "when the webhook was triggered", in the same words as for an ordinary message. |
+| app-contacts.json | https://developers.facebook.com/documentation/business-messaging/whatsapp/webhooks/reference/smb_app_state_sync |
+| app-history.json, app-history-media.json | https://developers.facebook.com/documentation/business-messaging/whatsapp/embedded-signup/onboarding-business-app-users ("chat history sharing approved", "media message asset"). The second has the files of old chats under `message_echoes`, in the field `history`. |
+
 The send-side shapes in `test/meta.test.ts` (text, reaction, template, mark-as-read with the
 typing indicator, the media URL mint and download) were read 2026-11-04 from the pages below.
 

@@ -1,5 +1,21 @@
 # Changelog
 
+## Unreleased (gp-wotjw)
+
+For the gateway on a customer's own number (`LINE_MODE` = `clients`):
+
+- When somebody of the office types in the WhatsApp Business app, that chat is
+  theirs and the assistant no longer answers there. This holds with the door
+  closed too, and for people who have not written yet.
+- The owner can have quiet chats come back to the assistant after so many days
+  (`quiet_days`, off at birth). A chat the owner keeps by name (`keep`) never
+  comes back by itself.
+- `GET /v1/chats` lists the chats the office has.
+- Contacts and old chats that Meta sends from the app are counted and dropped.
+
+The Dynasty number's gateway does nothing differently. `0011_office.sql` changes
+two tables that it never reads. No box changes.
+
 ## Unreleased (gp-qet27)
 
 - The gateway has a second mode, for a customer's own WhatsApp number: people
