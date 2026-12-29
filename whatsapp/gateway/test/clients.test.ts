@@ -917,7 +917,7 @@ describe("whose chat it is", () => {
       expect((await g.send(box, text(who.user))).status).toBe(200);
     });
 
-  it.each([["551135554321", "5511935554321"], ["351912345678", "3519912345678"], ["5531987654321", "5532987654321"]])("%s and %s are two numbers", async (marked, wa) => {
+  it.each([["551135554321", "5511935554321"], ["5511935554321", "551135554321"], ["351912345678", "3519912345678"], ["5531987654321", "5532987654321"]])("%s and %s are two numbers", async (marked, wa) => {
     const { g, box } = await openLine();
     const who = { wa, user: bsuid() };
     await chat(g, box, { to: marked, whose: "office" });
