@@ -2,8 +2,10 @@
 whatsapp-clients, `--line clients`, and an enrollment that writes this line's
 settings file and no other."""
 import os
+import pathlib
 import subprocess
 import tomllib
+from types import SimpleNamespace
 
 import pytest
 
@@ -175,6 +177,9 @@ def test_enroll_help_is_its_header_alone(city):
     (None, '--gateway'),
     ('https://whatsapp.dynasty.computer', "the Dynasty number's gateway"),
     ('https://WhatsApp.dynasty.computer.:443/', "the Dynasty number's gateway"),
+    ('https:///whatsapp.dynasty.computer', "the Dynasty number's gateway"),
+    ('https:whatsapp.dynasty.computer', "the Dynasty number's gateway"),
+    ('https://', 'must be a plain https address'),
     ('http://line.invalid', 'must be a plain https address'),
     ('https://line.invalid/$(touch x)', 'must be a plain https address'),
     ("https://line.invalid/'", 'must be a plain https address')])
@@ -182,6 +187,94 @@ def test_enroll_refuses_a_line_without_a_gateway_of_its_own(city, gateway, words
     result = enroll(city, *(('--gateway', gateway) if gateway else ()))
     assert result.returncode != 0 and words in result.stderr, result.stderr
     assert not os.path.exists(line_file(city))
+
+
+def test_the_gateway_address_that_was_checked_is_the_one_asked_and_saved(fake, city):
+    gateway = fake({'POST /v1/enroll': (200, {'city_id': 'c-1', 'credential': 'clients-credential'})})
+    result = enroll(city, '--gateway', gateway.url.replace('http://', 'HTTP:///') + '/')
+    assert result.returncode == 0, result.stderr
+    assert f'WHATSAPP_GATEWAY_URL={gateway.url}\n' in open(line_file(city)).read()
+
+
+@pytest.mark.parametrize('given', [('--gateway', ''), ('--gateway=',)])
+def test_a_gateway_given_empty_is_not_the_one_in_the_file(fake, city, given):
+    gateway = fake({'POST /v1/enroll': (200, {'city_id': 'c-1', 'credential': 'clients-credential'})})
+    os.makedirs(os.path.dirname(line_file(city)))
+    with open(line_file(city), 'w') as out:
+        out.write(f'WHATSAPP_GATEWAY_URL={gateway.url}\n')
+    result = enroll(city, *given)
+    assert result.returncode == 2 and '--gateway is empty' in result.stderr
+    assert gateway.requests == [] and open(line_file(city)).read() == f'WHATSAPP_GATEWAY_URL={gateway.url}\n'
+
+
+# A code is good once: whatever can fail on the box fails before it is sent.
+SETTINGS = 'WHATSAPP_POLL_MS=5000\n'
+
+
+@pytest.fixture(params=[(), ('--line', 'clients')], ids=['dynasty', 'clients'])
+def either(request, city, fake):
+    """An enrollment of either line with settings and no credential yet."""
+    answers = {'POST /v1/enroll': (200, {'city_id': 'c-1', 'credential': 'fixture-credential'})}
+    gateway = fake(answers)
+    file = pathlib.Path(line_file(city) if request.param else city['GC_WHATSAPP_ADAPTER_ENV'])
+    file.parent.mkdir(parents=True, exist_ok=True)
+    file.write_text(SETTINGS)
+    env = dict(city, WHATSAPP_GATEWAY_URL=gateway.url)
+    extra = ('--gateway', gateway.url) if request.param else ()
+    yield SimpleNamespace(gateway=gateway, answers=answers, file=file, run=lambda: enroll(env, *extra, line=request.param))
+    file.parent.chmod(0o700)
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason='root reads and writes everything')
+@pytest.mark.parametrize('fault', ['unreadable', 'folder read-only', 'a folder in its place'])
+def test_enroll_sends_no_code_when_the_settings_cannot_be_kept(either, fault):
+    if fault == 'unreadable':
+        either.file.chmod(0)
+    elif fault == 'folder read-only':
+        either.file.parent.chmod(0o500)
+    else:
+        either.file.unlink()
+        either.file.mkdir()
+    result = either.run()
+    assert result.returncode == 1 and 'the code was not sent' in result.stderr, result.stderr
+    assert either.gateway.requests == []
+    assert [entry.name for entry in either.file.parent.iterdir()] == ['env']
+    if either.file.is_file():
+        either.file.chmod(0o600)
+        assert either.file.read_text() == SETTINGS
+
+
+def test_a_refused_code_leaves_the_settings_as_they_were(either):
+    either.answers['POST /v1/enroll'] = (403, {'error': 'forbidden'})
+    result = either.run()
+    assert result.returncode == 1 and 'HTTP 403: forbidden' in result.stderr
+    assert either.file.read_text() == SETTINGS
+    assert [entry.name for entry in either.file.parent.iterdir()] == ['env']
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason='root reads and writes everything')
+def test_a_credential_that_cannot_be_saved_after_all_is_said_with_what_to_do(either):
+    class Closing(dict):  # the folder turns read-only while the gateway answers
+        def get(self, *args):
+            either.file.parent.chmod(0o500)
+            return super().get(*args)
+    either.gateway.answers = Closing(either.answers)
+    result = either.run()
+    assert result.returncode == 1 and 'Enrolled as' not in result.stdout
+    assert 'could not be saved' in result.stderr and 'a new code' in result.stderr
+    assert 'fixture-credential' not in result.stdout + result.stderr
+    assert either.file.read_text() == SETTINGS
+
+
+@pytest.mark.parametrize('named', [False, True])
+def test_the_dynasty_numbers_enrollment_writes_its_gateway_once(fake, city, named):
+    gateway = fake({'POST /v1/enroll': (200, {'city_id': 'c-1', 'credential': 'fixture-credential'})})
+    file = pathlib.Path(city['GC_WHATSAPP_ADAPTER_ENV'])
+    before = [f'WHATSAPP_GATEWAY_URL={gateway.url}', 'WHATSAPP_POLL_MS=5000'] if named else ['WHATSAPP_POLL_MS=5000']
+    file.write_text('\n'.join(before + ['WHATSAPP_GATEWAY_CREDENTIAL=', '']))
+    assert enroll(dict(city, WHATSAPP_GATEWAY_URL=gateway.url), line=()).returncode == 0
+    added = [] if named else [f'WHATSAPP_GATEWAY_URL={gateway.url}']
+    assert file.read_text().splitlines() == before + added + ["WHATSAPP_GATEWAY_CREDENTIAL='fixture-credential'"]
 
 
 @pytest.mark.parametrize('name', ['GC_CITY_NAME', 'GC_API_BASE_URL'])

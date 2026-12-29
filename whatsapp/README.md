@@ -560,7 +560,7 @@ not open a number to it before they are.
 | service, and the address of its commands | `whatsapp` | `whatsapp-clients` |
 | account in gc | `dynasty` | `clients` |
 | settings | `.gc/services/whatsapp/secrets/env` | `.gc/services/whatsapp-clients/secrets/env` |
-| state | `.gc/whatsapp`, `.gc/whatsapp-media` | `.gc/services/whatsapp-clients/data` (nothing is kept there yet) |
+| state | `.gc/whatsapp`, `.gc/whatsapp-media` | `.gc/services/whatsapp-clients/data`: `people.json` (who wrote, with their number and Meta's id, and how far each talk is read and answered), `talk/` (what each of them and the business wrote, word for word), `wake.json` (when the last wake went) |
 | process | `adapter/src/index.js` | `adapter/src/clients.js` |
 
 - **The service's name makes it a clients' line**, and gc sets that name. No
@@ -599,13 +599,20 @@ What it does with a message (`adapter/src/people.js`, `wake.js`):
   --line clients --json` counts it (`stuck`).
 - **No client's words, name, number or id go to gc**, whose store cannot give up one
   person's lines again. So 90 days after a person's last line, or on `gc whatsapp
-  forget`, everything that is kept of them here is one file and one entry less.
+  forget`, everything that is kept of them here is one file and one entry less. The
+  90 days are looked at only after the gateway has said what came in, for somebody can
+  have written again while the box was off. A line whose gateway answers no more
+  therefore forgets nobody by itself: `gc whatsapp forget --all`.
 - A person **waits** while a line of theirs has not been shown by a read and the
   gateway would let an answer go. So does somebody whose first message WhatsApp
   did not pass on (Meta's error 131060): it is kept as a line without words, and stands
   on the business's phone. A notice of that kind about nobody who is known here or can
-  be answered is confirmed, said in the log and not kept. Whose chat is the office's, who said stop, and
-  anybody at a closed door does not wait.
+  be answered is confirmed, said in the log and not kept.
+- Whose chat is the office's, who said stop, and anybody at a closed door does not
+  wait, and nothing of their talk is shown. A day after their last line the gateway
+  says nothing more of a person; its last word on them stands until it gives another.
+  When it never gave one, because the box was off for more than a day, the talk is
+  shown and cannot be answered.
 - **The wake** is one for all who wait: how many and how long, a minute after somebody
   began to wait, never two within five minutes, and only when more people wait. Those
   it told of and whom no read has shown are told of again after ten minutes, then at
