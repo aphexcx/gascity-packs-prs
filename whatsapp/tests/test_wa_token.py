@@ -352,6 +352,7 @@ def test_after_a_rollback_it_names_the_one_way_that_cloudflare_leaves(world, end
     assert ran.code == 1 and "the gateway got another version" in ran.screen
     ran = world.run(*command(ran, "First, and then the test message again"))
     assert ran.code == 1 and "an older version of the gateway answers than the newest" in ran.screen and world.secrets[HAS] == OLD
+    assert f"when that one is dead, {PHONE} is silent now" in ran.screen
     assert "with `wrangler deploy` and not with `wrangler rollback`" in ran.screen and "Once more" not in ran.screen and "not sure" not in ran.screen
     assert world.run("end", ELSE_NAME).code == 1 and "else" in world.alive()
     world.deploy(OLD)   # the newest version answers again, and may still have the wrong token
@@ -409,6 +410,10 @@ def test_a_line_that_goes_down_after_the_end_is_told_as_that(world):
     world.faults[REVOKE] = lambda query, body: world.tokens[OLD].update(valid=False) or world.faults.update({LOOK: (0, "")})
     ran = world.run("end", OLD_NAME, typed=[WORD])
     assert ran.code == 1 and "So it is not known here whether that token lives" in ran.screen and "nothing was ended" not in ran.screen
+    assert command(ran, "No answer, and an old token still lives") == ["set", "--held", "NAME"]
+    del world.faults[LOOK]
+    ran = world.run(*command(ran, f"Whether {OLD_NAME} is dead now"))
+    assert ran.code == 0 and f"{OLD_NAME} is dead already" in ran.screen
 
 
 def test_nothing_is_ended_when_the_copy_is_not_what_was_set(world):
@@ -542,6 +547,7 @@ def test_each_sieve_holds_alone(capsys):
     wa_token.say("it is our!short!key.")
     assert capsys.readouterr().out == "it is (a key).\n"
     assert wa_token.foreign("a our!short!key b " + "x" * 24 + "\x1b c") == "a (a key) b (...)  c"
+    assert wa_token.foreign("It isn't deployed.") == "It isn't deployed", "the sentence around it has a full stop of its own"
 
 
 def test_the_help_names_the_trap_the_way_back_and_every_key(world):

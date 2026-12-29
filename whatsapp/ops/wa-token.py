@@ -106,7 +106,7 @@ def say(text="", out=None):
 def foreign(text):
     """Words of another server, fit to be shown: no key, no long run of signs that might be one."""
     text = re.sub(r"[A-Za-z0-9_+/=.-]{24,}", "(...)", scrub(str(text)))
-    return "".join(c if c.isprintable() else " " for c in text)[-300:].strip()
+    return "".join(c if c.isprintable() else " " for c in text)[-300:].strip().rstrip(".")
 
 
 def one_key(value, what):
@@ -416,14 +416,14 @@ def held(settings, name):
 
 def well(meta, name, token):
     """The token the gateway runs on, looked at once more. When it is not well, that comes before everything else."""
+    ways = (f"No answer, and an old token still lives: {ME} set --held NAME",
+            f"No answer, and none lives: make a new token at Meta, then {ME} set --no-way-back")
     try:
         return until(lambda: meta.fit(name, token))
     except NoAnswer as stop:
-        raise Stop(f"{stop}. So it is not known here whether that token lives. Write to {meta.phone}: an answer says that it does") from None
+        raise Stop(f"{stop}. So it is not known here whether that token lives. Write to {meta.phone}: an answer says that it does", *ways) from None
     except Stop as stop:
-        raise Stop(f"{stop}. {meta.phone} MAY BE SILENT NOW. Write to it at once",
-                   f"No answer, and an old token still lives: {ME} set --held NAME",
-                   f"No answer, and none lives: make a new token at Meta, then {ME} set --no-way-back") from None
+        raise Stop(f"{stop}. {meta.phone} MAY BE SILENT NOW. Write to it at once", *ways) from None
 
 
 # -- the two acts ------------------------------------------------------------------------------------------
@@ -443,7 +443,7 @@ def set_one(args, settings):
         write_state(name, total, cloudflare.put(value))
     except NotTheNewest as refused:
         raise Stop(f"{refused}. That is so after a rollback: an older version of the gateway answers than the newest, and so long Cloudflare "
-                   "changes no secret. The gateway has the token of the version that answers",
+                   f"changes no secret. The gateway has the token of the version that answers; when that one is dead, {meta.phone} is silent now",
                    "First deploy the commit that should run, with `wrangler deploy` and not with `wrangler rollback`",
                    f"Then: {ME} set --held {name}") from None
     except (Stop, KeyboardInterrupt) as broken:
@@ -532,7 +532,10 @@ def after_the_call(name, old, live_name, live, meta):
         meta.end(old, live)
     except Stop as stop:
         fault = stop
-    well(meta, live_name, live)
+    try:
+        well(meta, live_name, live)
+    except Stop as stop:
+        raise Stop(str(stop), *stop.ways, f"Whether {name} is dead now: {ME} end {name}") from None
 
     def dead():
         if meta.look(old)["is_valid"]:

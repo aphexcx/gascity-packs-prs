@@ -738,11 +738,15 @@ in place. The deployment commands below are operator steps, not actions taken by
    first message id with no duplicate on the phone. This live proof, the
    deploy and city pin rolls are the mayor's work; lane tests use fakes only.
 4. If the checks fail, stop file publishes and restore each affected city's
-   previous pack pin and adapter env, then restart its adapter. From
-   `whatsapp/gateway/`, run `$PNPM exec wrangler rollback <previous-version-id>`
-   using the recorded Worker version and repeat the text check. When it asks about
-   a changed `META_ACCESS_TOKEN`, say no: that version has the old token, which may be
-   dead. Deploy the older commit instead ([`ops/wa-token.md`](../ops/wa-token.md)). Leave 0004
+   previous pack pin and adapter env, then restart its adapter. Then the Worker,
+   from `whatsapp/gateway/`. First `$PNPM exec wrangler versions list`: when a
+   "Secret Change" is newer than the recorded version, or that version is not on
+   the list, it may have an old Meta token that is dead, and a rollback would
+   silence the number. Then run no rollback: deploy the older commit with
+   `$PNPM exec wrangler deploy` ([`ops/wa-token.md`](../ops/wa-token.md) says why).
+   Only when the list shows the version and no such change after it, run
+   `$PNPM exec wrangler rollback <previous-version-id>`
+   using the recorded Worker version. Repeat the text check. Leave 0004
    and its upload rows in place: the previous Worker ignores the additive
    table. Preserve adapter journals and retry keys for recovery when files
    out is restored; do not resend an uncertain file under a fresh key.

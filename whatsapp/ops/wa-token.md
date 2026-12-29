@@ -81,17 +81,21 @@ goes wrong at step 4, a new token is one minute away.
 |---|---|---|
 | any `STOP` of `set` before "The new token is good" | nothing was changed. A new token that was refused lives on at Meta | what the line says |
 | "It is not sure which token the gateway has now" | Cloudflare refused the call or gave no clear answer. Every token lives, and none can be ended | one of the commands under the line. Should "Once more" stop with "shows no new version" each time: `set --held` with the old token, then `set --held` with the new one |
-| "an older version of the gateway answers than the newest" | nothing was set. Somebody rolled the gateway back | the next paragraph |
+| "an older version of the gateway answers than the newest" | nothing was set. Somebody rolled the gateway back, or uploaded a version without deploying it | the paragraph "If it was rolled back all the same" |
 | "the gateway got another version" | something was deployed or rolled back since `set`, and a rollback brings an old token back | `set --held` with the token that belongs there, the test again, then `end` |
 | "NAME still lives" | the old one was not ended, the new one is well | `end NAME` again |
+| "it is not known here whether that token lives" | Meta could not be reached. When nothing is said of "nothing was ended", the old one may be dead or not | write to the number; then the last command under the line says what became of the old one |
 | "MAY BE SILENT NOW" | the token the gateway runs on no longer answers as it should | write to the number at once; no answer: one of the commands under the line |
 
 **No `wrangler rollback` across a change of the token.** Cloudflare keeps a secret
 with the version it was set in, so a rollback to a version from before the `set`
 brings the old token back; after `end` that one is dead and the number is silent.
-`wrangler rollback` asks first, "The following secrets have changed", and names
-`META_ACCESS_TOKEN`: say no. To go back to older code, deploy its commit with
-`wrangler deploy`, which never deletes a secret.
+Look before the command: `wrangler versions list` shows each change of a secret as
+"Secret Change", for the ten newest versions. When one is newer than the version you
+want, or that version is not on the list, do not roll back: deploy the older commit
+with `wrangler deploy`, which never deletes a secret.
+Wrangler's own question ("The following secrets have changed") is no safeguard: in a
+shell without a terminal, an agent's for example, it answers itself with yes.
 
 If it was rolled back all the same, `set` cannot help at once: Cloudflare changes no
 secret while an older version answers than the newest. First `wrangler deploy` of the
