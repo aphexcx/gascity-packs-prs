@@ -230,7 +230,7 @@ export function createLine({ cfg, clock, log: say = log }) {
       // The gateway is asked who may be answered only when a wake would go.
       if (!wake.due(people.all().filter((p) => p.unread))) return;
       const told = waiting(await windows());
-      if (wake.due(told) && await wake.tell(told)) people.told(told.map((p) => p.id), now());
+      if (wake.due(told) && await wake.tell(told)) people.told(told, now());
     },
   };
 }

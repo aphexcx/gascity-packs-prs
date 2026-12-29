@@ -3,7 +3,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 
-import { CITY } from './fakes.js';
+import { CITY, waitFor } from './fakes.js';
 import { ANA, BEN, HOUR, MINUTE, NIL, clientsLine } from './clients-rig.js';
 
 test('a minute after the first, one wake for all who wait, into the line\'s one conversation, which is the session clients\'', async (t) => {
@@ -111,6 +111,25 @@ test('a wake whose answer never came is not sent twice within five minutes, not 
   assert.equal(r.gc.posts.length, 1);
   await r.runs(MINUTE / 2);
   assert.equal(r.gc.posts.length, 2);
+});
+
+test('who is read or forgotten while the wake is still on its way was not told of: their next line has a wake of its own', async (t) => {
+  const r = await clientsLine(t);
+  let arrives;
+  r.gc.policy = () => ({ replyAfter: new Promise((resolve) => { arrives = resolve; }) });
+  r.says(ANA); r.says(BEN); r.says(NIL);
+  const sent = r.runs(MINUTE, MINUTE);
+  await waitFor(() => arrives, { what: 'the wake' });
+  await r.read('p-1234');
+  await r.ask('POST /forget', { chat: 'p-5678' });
+  arrives();
+  await sent;
+  r.gc.policy = () => ({});
+  await r.read('p-aB9z');
+  r.clock.advance(4 * MINUTE);
+  r.says(ANA);
+  await r.runs(MINUTE);
+  assert.deepEqual(r.wakes(), [[1, '3'], [6, '1']]);
 });
 
 test('a box that was off tells of people at once when it is back', async (t) => {
