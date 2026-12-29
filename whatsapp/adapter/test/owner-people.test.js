@@ -243,16 +243,19 @@ test('stop: by the command, on both roads; allow only by the owner\'s own later 
   assert.match((await r.run('allow', { who: 'p-1234' })).out, /is not on the list/);
 });
 
-test('allow somebody whom only the linked road knows, by the digits the list prints', async (t) => {
-  const r = await doorRig(t);
-  await r.opened();
-  r.saidStop(BEN.number);
-  r.later(60);
-  assert.equal((await r.run('allow', { who: '5678' })).code, 4);
-  r.owner('allow 5678');
-  const { code, out } = await r.run('allow', { who: '5678' });
-  assert.equal(code, 0, out);
-  assert.equal(r.s.stops.get(stopKey(BEN.number)).stopped, false);
+test('allow somebody whom only the linked road knows, by the digits the list prints or by the whole number', async (t) => {
+  for (const who of ['5678', `+${BEN.number}`]) {
+    const r = await doorRig(t);
+    await r.opened();
+    r.saidStop(BEN.number);
+    r.later(60);
+    assert.equal((await r.run('allow', { who })).code, 4);
+    r.owner(`allow ${who}`);
+    const { code, out } = await r.run('allow', { who });
+    assert.equal(code, 0, out);
+    assert.match(out, /is off the list/);
+    assert.equal(r.stopped(BEN), false);
+  }
 });
 
 test('the owner takes an "allow" or a "give back" of somebody unknown here back by the last four digits', async (t) => {

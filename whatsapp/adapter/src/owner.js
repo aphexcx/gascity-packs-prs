@@ -334,7 +334,7 @@ export function openDoor(line, { gcAPIBase, city, stopFolder, random = crypto.ra
   // chat is the office's, who ever said stop on a number of this box. With 50 new people
   // a day the same four digits come up every few days, so whom they mean is looked up
   // among all of these. {id: here; to: what the gateway is given; number; signs: of
-  // Meta's id; ends: all that is known of the number; office, stop: the gateway's rows}
+  // Meta's id; key, ends: all that a stop tells of the number; office, stop: the gateway's rows}
   async function everybody() {
     await ask(() => line.take()); // somebody may have written a moment ago
     const [{ chats }, { stops }] = await Promise.all([ask(() => gateway.chats()), ask(() => gateway.stops())]);
@@ -343,7 +343,7 @@ export function openDoor(line, { gcAPIBase, city, stopFolder, random = crypto.ra
     const of = (name) => by.get(name) ?? [];
     const put = (p) => {
       all.push(p);
-      for (const name of new Set([p.id, p.user, p.to, p.number, p.number && stopKey(p.number)])) if (name) by.set(accountKey(name), [...of(accountKey(name)), p]);
+      for (const name of new Set([p.id, p.user, p.to, p.key, p.number, p.number && stopKey(p.number)])) if (name) by.set(accountKey(name), [...of(accountKey(name)), p]);
       return p;
     };
     const idSigns = (id) => (/^\d+$/.test(id) ? '' : id.replace(/[^0-9A-Za-z]/g, ''));
@@ -355,7 +355,7 @@ export function openDoor(line, { gcAPIBase, city, stopFolder, random = crypto.ra
     for (const row of stops) {
       const those = of(row.key);
       const hashed = /^[0-9a-f]{32}$/.test(row.key);
-      for (const p of those.length ? those : [put({ to: hashed ? undefined : row.key, number: null, signs: hashed ? '' : idSigns(row.key), ends: row.ends })]) p.stop = row;
+      for (const p of those.length ? those : [put({ ...(hashed ? { key: row.key, signs: '' } : { to: row.key, signs: idSigns(row.key) }), number: null, ends: row.ends })]) p.stop = row;
     }
     // By digits: the number's last ones, or a whole one in another spelling (without its
     // ninth digit, its country or its area). By the signs of Meta's id where people.js
