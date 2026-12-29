@@ -107,7 +107,7 @@ export function openDoor(line, { gcAPIBase, city, stopFolder }) {
       if (err instanceof No) throw err;
       const why = err.auth ? 'the gateway does not know this box: gc whatsapp enroll --line clients'
         : err.json?.error === 'other_box' ? 'the door of this number belongs to another box'
-          : err.status === 404 ? 'this gateway has no such list: it is not a clients\' line\'s, or an older one'
+          : [404, 405].includes(err.status) ? 'this gateway does not know this question: it is not a clients\' line\'s, or an older one'
             : err.status ? `the gateway said no (${err.json?.error ?? err.status})` : 'the gateway did not answer';
       throw Object.assign(new No(3, why), { status: err.status, json: err.json });
     }
@@ -425,13 +425,7 @@ export function openDoor(line, { gcAPIBase, city, stopFolder }) {
     },
 
     async list() {
-      const [d, { stops }] = await Promise.all([doorNow(), ask(() => gateway.stops())]);
-      let part = false;
-      const { chats } = await ask(() => gateway.chats()).catch(async (err) => {
-        if (err.status !== 404) throw err;
-        part = true;
-        return { chats: (await ask(() => gateway.window())).windows.filter((w) => w.whose === 'office').map((w) => ({ to: w.conversation_id, since: null })) };
-      });
+      const [d, { stops }, { chats }] = await Promise.all([doorNow(), ask(() => gateway.stops()), ask(() => gateway.chats())]);
       const said = stops.filter((s) => s.stopped);
       const here = new Map(people.all().map((p) => [p.id, p]));
       // One row a person: a Brazilian mobile was marked in both its spellings.
@@ -445,8 +439,7 @@ export function openDoor(line, { gcAPIBase, city, stopFolder }) {
                 : `the door of this number is closed since ${utc(d.changed_at)}${d.words ? `: ${d.words}` : ''}`,
         ...meta(d), limits(d),
         ...said.map((s) => `said stop: ${s.ends}, on ${day(s.since)} (${s.by === 'person' ? 'by their own word' : 'put there by the assistant'})`),
-        ...theirs.map((c) => `${c.kept ? 'your owner keeps' : 'the office\'s chat'}: ${ends(c)}${c.since ? `, since ${day(c.since)}` : ''}${c.kept && !here.has(c.to) ? '; also as soon as they write' : ''}`),
-        ...(part ? ['the list of chats is not whole: this gateway names only those of the last 24 hours'] : []),
+        ...theirs.map((c) => `${c.kept ? 'your owner keeps' : 'the office\'s chat'}: ${ends(c)}, since ${day(c.since)}${c.kept && !here.has(c.to) ? '; also as soon as they write' : ''}`),
         `done ${said.length} said stop (on all numbers of this box), ${theirs.length} chat(s) are the office's; nothing was opened`,
       ];
     },

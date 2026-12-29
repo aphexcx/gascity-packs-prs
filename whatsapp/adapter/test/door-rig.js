@@ -71,7 +71,7 @@ export async function doorRig(t, { joined = T0 - 3600 } = {}) {
       if (route === 'GET /v1/door') { const answer = structuredClone(s.door); await s.slow; return send(res, 200, answer); }
       if (route === 'POST /v1/door') return send(res, ...changeDoor(body));
       if (route === 'POST /v1/chats') return send(res, ...markChat(body));
-      if (route === 'GET /v1/chats' && s.noChats) return send(res, 404, { error: 'not_found' });
+      if (route === 'GET /v1/chats' && s.noChats) return send(res, 405, { error: 'method_not_allowed' });
       if (route === 'GET /v1/chats') return send(res, 200, { chats: [...s.chats].filter(([, m]) => m.whose === 'office').map(([to, m]) => ({ to, ends: to.slice(-4), kept: m.kept, since: m.since })) });
       if (route === 'GET /v1/window') return send(res, 200, { windows: people.all().map((p) => ({ conversation_id: p.id, last_inbound_at: p.last, whose: s.chats.get(p.id)?.whose ?? 'assistant', refused: s.chats.get(p.id)?.whose === 'office' ? 'office_chat' : null })) });
       if (route === 'GET /v1/stops') return send(res, 200, { stops: [...s.stops.values()] });

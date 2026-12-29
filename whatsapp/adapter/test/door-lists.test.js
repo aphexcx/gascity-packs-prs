@@ -27,10 +27,9 @@ test('the list: the door, the figures, who said stop and whose chats, by four di
     /the office's chat: 1234, since 2026-11-04/, /your owner keeps: 5678, since 2026-11-04/, /your owner keeps: 0199, since 2026-11-04.*as soon as they write/, /1 said stop.*3 chat/]) assert.match(out, want);
   assert.doesNotMatch(out, /8888/);
   assert.doesNotMatch(out, /\d{8}/, 'no whole number');
-  r.s.noChats = true; // a gateway without that list yet
-  const part = await r.run('list');
-  assert.match(part.out, /not whole/);
-  assert.match(part.out, /the office's chat: 1234/);
+  r.s.noChats = true; // an older gateway: never half a list that reads like a whole one
+  const none = await r.run('list');
+  assert.deepEqual([none.code, none.out.split('\n').length], [3, 1]);
 });
 
 // --- the shared stop list -------------------------------------------------------------------
