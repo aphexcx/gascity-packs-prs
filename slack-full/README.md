@@ -1602,9 +1602,14 @@ names a seat in one of three ways:
   ([docs/company-rooms.md](docs/company-rooms.md#routing-contract)).
 - A direct message reaches nobody else. Nor does a group direct message that a
   seat's own app is in: there the mention of an app wakes its seat, as before. In one
-  with the main app alone a name counts only with `@`.
+  with the main app alone a mention counts, and a typed name only with `@`.
+- A seat that lives in another city (its `bind-company-dm` names one) is not reached.
+- The first line ever in a channel reaches the city's default seat twice when it names
+  that seat: gc gives the channel to the seat only when it gets the line.
 - The adapter keeps gc's alias and name of a session beside its display name, so the
-  name goes on naming the seat when the session is replaced.
+  name goes on naming the seat when the session is replaced. When a seat is given up,
+  take its name away (`gc slack identity --session ID --remove`): else each line that
+  has the name is marked ⚠️, because it cannot be delivered.
 
 #### Mention-only rooms
 

@@ -46,7 +46,12 @@ type gcSessionIdentityRecord struct {
 	ID    string `json:"id"`
 	Alias string `json:"alias"`
 	Name  string `json:"session_name"`
+	// State is "closed" for a session that has ended. Its names can stay.
+	State string `json:"state"`
 }
+
+// live reports a session of gc's that has not ended.
+func (r gcSessionIdentityRecord) live() bool { return r.ID != "" && r.State != "closed" }
 
 // sessionIdentityAnswer is gc's answer about one session. Failed means gc gave
 // none (no connection, timeout, an error status, an unreadable body); neither
@@ -157,6 +162,7 @@ func askGCSessionIdentity(cfg config, session string, timeout time.Duration) ses
 	var bead struct {
 		ID       string            `json:"id"`
 		Type     string            `json:"issue_type"`
+		Status   string            `json:"status"`
 		Labels   []string          `json:"labels"`
 		Metadata map[string]string `json:"metadata"`
 	}
@@ -167,6 +173,7 @@ func askGCSessionIdentity(cfg config, session string, timeout time.Duration) ses
 			ID:    bead.ID,
 			Alias: strings.TrimSpace(bead.Metadata["alias"]),
 			Name:  strings.TrimSpace(bead.Metadata["session_name"]),
+			State: bead.Status,
 		}}
 	}
 

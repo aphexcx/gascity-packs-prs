@@ -185,7 +185,7 @@ func (g *companyGateway) observeArrival(env slackEventEnvelope, ev slackMessageE
 				// probe: a fresh cache entry or nothing. On a cold cache the
 				// worker starts this observation once it admits the wake.
 				if members, ok := g.cachedChannelMembers(msg.ChannelID); ok {
-					decision.Wakes = rosterDriftOverlay(decision, members)
+					decision.Wakes = append(rosterDriftOverlay(decision, members), decision.Named...)
 				}
 			}
 			if len(decision.Wakes) == 0 {

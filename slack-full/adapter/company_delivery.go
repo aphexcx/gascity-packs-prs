@@ -1427,7 +1427,7 @@ func (g *companyGateway) admitRosterDriftWakes(dir *CompanyDirectory, room *Comp
 	}
 	members, ok := g.liveChannelMembers(msg.ChannelID)
 	if !ok {
-		return nil // probe failed — keep today's fail-closed mentioned_no_eligible
+		return decision.Named // probe failed — keep today's fail-closed mentioned_no_eligible
 	}
 	out := rosterDriftOverlay(decision, members)
 	for _, w := range out {
@@ -1435,7 +1435,7 @@ func (g *companyGateway) admitRosterDriftWakes(dir *CompanyDirectory, room *Comp
 		log.Printf("company: roster-drift eligibility overlay admitted agent=%s bot_user_id=%s room=%s channel=%s (live channel member, directory roster stale — recapture declaratively)",
 			w.Agent.Name, w.Agent.BotUserID, room.Name, msg.ChannelID)
 	}
-	return out
+	return append(out, decision.Named...)
 }
 
 // rosterDriftOverlay is the overlay's decision alone: the mentioned overlay

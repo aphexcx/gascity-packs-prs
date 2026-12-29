@@ -3,6 +3,7 @@ package main
 import (
 	"cmp"
 	"log"
+	"maps"
 	"regexp"
 	"slices"
 	"strings"
@@ -138,6 +139,9 @@ func namesOfSeats(cfg config, g *companyGateway) (names []seatName) {
 		names = append(names, seatName{words: nameWords(name), atOnly: atOnly, ref: ref})
 	}
 	for id, rec := range cfg.identities.all() {
+		if lastingName(id, rec.Alias, rec.SessionName) == "" && cfg.identities.hasEnded(id) {
+			continue
+		}
 		ref := seatRef{claim: id, session: id, durable: lastingName(id, rec.Alias, rec.SessionName), others: []string{rec.SessionName}}
 		add(rec.Username, false, ref)
 		if name, _, titled := strings.Cut(rec.Username, ","); titled {
@@ -182,17 +186,21 @@ func knownSeat(cfg config, ref seatRef) seatRef {
 		return ref
 	}
 	ref.others = append(slices.Clone(ref.others), ref.session, rec.SessionName)
-	ref.session, ref.durable = id, cmp.Or(ref.durable, lastingName(id, rec.Alias, rec.SessionName))
+	ref.session, ref.durable = id, cmp.Or(lastingName(id, rec.Alias, rec.SessionName), ref.durable)
 	return ref
 }
 
 // agentSeat is the seat of a directory agent: the session its direct messages go
-// to, else the one that all its rooms name. A posts-only row wakes nobody.
+// to, else the one that all its rooms name. A posts-only row wakes nobody. A seat
+// whose direct messages go to another city lives there.
 func agentSeat(cfg config, g *companyGateway, agent string) (seatRef, bool) {
 	ours := func(city string) bool { return city == "" || city == cfg.cityName }
 	session := ""
 	if g.dmBindStore != nil {
-		if bd, ok := g.dmBindStore.Snapshot().BindingFor(agent); ok && ours(bd.City) {
+		if bd, ok := g.dmBindStore.Snapshot().BindingFor(agent); ok {
+			if !ours(bd.City) {
+				return seatRef{}, false
+			}
 			session = bd.Session
 		}
 	}
@@ -210,34 +218,37 @@ func agentSeat(cfg config, g *companyGateway, agent string) (seatRef, bool) {
 	return knownSeat(cfg, seatRef{claim: session, agent: agent, session: session, durable: session}), session != ""
 }
 
-// isGroupDM reports whether ev is a line of a group direct message. An app_mention
-// and a replayed line do not say so: then the adapter knows the group when it once
-// had to say which seats' apps are in it.
-func (g *companyGateway) isGroupDM(ev slackMessageEvent) bool {
-	if ev.ChannelType == "mpim" || g == nil {
-		return ev.ChannelType == "mpim"
+// groupDM reports whether ev is a line of a group direct message, and whether a
+// seat's own app is in it. An app_mention and a replayed line do not say so: then
+// the adapter knows a group when it once had to say which seats' apps are in it.
+func (g *companyGateway) groupDM(ev slackMessageEvent) (group, seatApp bool) {
+	group = ev.ChannelType == "mpim"
+	if g == nil {
+		return group, false
 	}
 	g.mpimMembersMu.Lock()
 	defer g.mpimMembersMu.Unlock()
-	for key := range g.mpimMembers {
+	for key, app := range g.mpimMembers {
 		if strings.HasPrefix(key, ev.Channel+"|") {
-			return true
+			group, seatApp = true, seatApp || app.member
 		}
 	}
-	return false
+	return group, seatApp
 }
 
 // seatsNamed lists the seats that ev names. It asks nobody. With mentions false
 // those by the mention of their app are left out.
 //
-// In a group direct message only an "@" counts: what people say there about a seat
-// is not for the seat. A mention reaches it there by its own app (company_mpim.go).
+// In a group direct message a typed name counts only with "@": what people say there
+// about a seat is not for the seat. Where a seat's own app is in the group, a mention
+// reaches its seat by that app (company_mpim.go).
 func seatsNamed(cfg config, g *companyGateway, ev slackMessageEvent, mentions bool) (refs []seatRef) {
 	if ev.BotID != "" || ev.User == "" {
 		return nil
 	}
-	word, group := 0, g.isGroupDM(ev)
-	if mentions && g != nil && !group {
+	word := 0
+	group, seatApp := g.groupDM(ev)
+	if mentions && g != nil && !seatApp {
 		dir := g.dirStore.Snapshot()
 		for _, id := range ExtractMentionIDs(ev.Blocks, ev.Text) {
 			agent, ok := dir.AgentByBotUserID(id)
@@ -246,7 +257,7 @@ func seatsNamed(cfg config, g *companyGateway, ev slackMessageEvent, mentions bo
 			}
 			ref, ok := agentSeat(cfg, g, agent.Name)
 			if !ok {
-				log.Printf("named seat: chan=%s ts=%s mentions agent %s, which no session is bound to", ev.Channel, ev.TS, agent.Name)
+				log.Printf("named seat: chan=%s ts=%s mentions agent %s, which has no one session in this city", ev.Channel, ev.TS, agent.Name)
 				continue
 			}
 			word--
@@ -336,6 +347,9 @@ func askLiveSeat(cfg config, ref seatRef) (seatRef, bool) {
 		ref.others = append(slices.Clone(ref.others), answer.rec.ID, answer.rec.Name, answer.rec.Alias)
 		return ref, true
 	}
+	if answer.found {
+		cfg.identities.end(answer.rec.ID)
+	}
 	if ref.durable != "" {
 		return ref, true
 	}
@@ -343,12 +357,6 @@ func askLiveSeat(cfg config, ref seatRef) (seatRef, bool) {
 		log.Printf("named seat: gc did not say whether session %s is alive, and no lasting name of its seat is on record; the seat gets no copy", ref.session)
 	}
 	return ref, false
-}
-
-// live reports a session that is not closed. gc takes the names off a closed one,
-// or calls it "s-" and its id.
-func (r gcSessionIdentityRecord) live() bool {
-	return r.Alias != "" || (r.Name != "" && r.Name != "s-"+r.ID)
 }
 
 // onlyPosts reports whether a posts-only row names the session.
@@ -382,7 +390,9 @@ func withNamedSeats(bindings []mentionOnlyBinding, seats []seatRef) []mentionOnl
 func namedSeatBindings(cfg config, msg slackMessageEvent, bindings []mentionOnlyBinding) []mentionOnlyBinding {
 	var seats []seatRef
 	for _, s := range liveSeats(cfg, cfg.companyGateway, seatsNamed(cfg, cfg.companyGateway, msg, true)) {
-		names := s.binding().identifiers()
+		// gc's binding of a room can name the agent. Until gc said how the session
+		// is called, the directory's name for it is the best guess.
+		names := append(s.binding().identifiers(), s.agent)
 		listens := slices.ContainsFunc(bindings, func(b mentionOnlyBinding) bool { return bindingMatchesAnyIdentifier(b, names) })
 		if !listens && sessionIsGCParticipantInRoom(cfg, names, msg.Channel) {
 			continue
@@ -414,10 +424,12 @@ func (g *companyGateway) namedOutsiders(ev slackMessageEvent, room *CompanyRoom,
 			registered = append(registered, b)
 		}
 	}
-	members := g.companyMemberSessions(room)
+	members := slices.Collect(maps.Keys(g.companyMemberSessions(room)))
 	var seats []seatRef
 	for _, s := range liveSeats(g.cfg, g, seatsNamed(g.cfg, g, ev, false)) {
-		if !isCompanyMemberBinding(s.binding(), members) {
+		// A member's line is its room session's, also when its direct messages go to
+		// another one.
+		if !slices.Contains(room.Members, s.agent) && !bindingMatchesAnyIdentifier(s.binding(), members) {
 			seats = append(seats, s)
 		}
 	}

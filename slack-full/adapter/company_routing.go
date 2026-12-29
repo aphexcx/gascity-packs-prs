@@ -160,6 +160,10 @@ type RouteDecision struct {
 	// candidate's bot is a genuine live channel member — never persisted, never
 	// broadening ambient, never a non-directory identity.
 	OverlayCandidates []CompanyAgent
+	// Named are the wakes of the members that such a line names beside its mention.
+	// They are due whoever of OverlayCandidates the overlay admits, and stand here so
+	// that an empty Wakes goes on saying that no mention found a listed member.
+	Named []WakeTarget
 }
 
 // companyMentionTokenRE matches a canonical Slack user mention token in
@@ -332,6 +336,7 @@ func ComputeWakeSet(dir *CompanyDirectory, msg CompanyMessage, selfBotUserID str
 	if len(companyMentions) > 0 {
 		// Exclusive mention routing: ambient is suppressed entirely, even
 		// when no mentioned agent turns out member+eligible.
+		listed := false
 		var driftCandidates []CompanyAgent
 		candidateSeen := make(map[string]bool)
 		for _, a := range companyMentions {
@@ -346,13 +351,15 @@ func ComputeWakeSet(dir *CompanyDirectory, msg CompanyMessage, selfBotUserID str
 				}
 				continue
 			}
+			listed = true
 			if seen[a.BotUserID] {
 				continue
 			}
 			seen[a.BotUserID] = true
 			dec.Wakes = append(dec.Wakes, WakeTarget{Agent: *a, Kind: wakeKindTargeted})
 		}
-		if len(dec.Wakes) == 0 {
+		if !listed {
+			dec.Named, dec.Wakes = dec.Wakes, nil
 			// Terminal mentioned_no_eligible — surface the drift candidates so the
 			// delivery worker can verify live membership before terminalizing.
 			dec.Reason = wakeReasonMentionedNoEligible

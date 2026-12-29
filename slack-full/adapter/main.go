@@ -332,6 +332,7 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"slices"
 	"regexp"
 	"strconv"
 	"strings"
@@ -5359,6 +5360,12 @@ func processSlackEvent(cfg config, aliasReg *handleAliasRegistry, threadReg *thr
 					inbound.Conversation.ConversationID, inbound.ProviderMessageID, len(o.failed), len(companyMentionOnlyRetryBackoff))
 			}
 		}(mentionOnlyInbound(inbound, msg.Files, filesBlock))
+		if !slices.ContainsFunc(targets, func(t mentionOnlyTarget) bool { return t.reason != mentionOnlyReasonNamed }) {
+			// The room does not wait for a seat that only the line's words
+			// name: a newer line would go ahead of this one. The lane sees to
+			// the seat's copy by itself.
+			return
+		}
 		select {
 		case failed := <-firstAttemptFailed:
 			if failed {
@@ -7211,6 +7218,9 @@ type identityRegistry struct {
 	byID     map[string]identityRecord
 	diskPath string
 	onSet    func(sessionID string) // set once, before the first request
+	// ended holds the sessions that gc called closed. Their records stay, and a
+	// line that has their name does not ask about them again.
+	ended map[string]bool
 }
 
 func newIdentityRegistry(diskPath string) (*identityRegistry, error) {
@@ -7244,6 +7254,7 @@ func (r *identityRegistry) Set(sessionID string, rec identityRecord) error {
 		rec.Alias, rec.SessionName = r.byID[sessionID].Alias, r.byID[sessionID].SessionName
 	}
 	r.byID[sessionID] = rec
+	delete(r.ended, sessionID)
 	if r.onSet != nil {
 		go r.onSet(sessionID)
 	}
@@ -7284,6 +7295,27 @@ func (r *identityRegistry) remember(rec gcSessionIdentityRecord) {
 	if err := r.saveLocked(); err != nil {
 		log.Printf("identity store: the names of session %s stay in memory only: %v", rec.ID, err)
 	}
+}
+
+func (r *identityRegistry) end(sessionID string) {
+	if r == nil {
+		return
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if _, ok := r.byID[sessionID]; !ok {
+		return
+	}
+	if r.ended == nil {
+		r.ended = make(map[string]bool)
+	}
+	r.ended[sessionID] = true
+}
+
+func (r *identityRegistry) hasEnded(sessionID string) bool {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	return r.ended[sessionID]
 }
 
 // sessionCalled finds the record of the session that has one of names.

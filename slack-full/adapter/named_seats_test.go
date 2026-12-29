@@ -1,6 +1,7 @@
 package main
 
 import (
+	"cmp"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -36,14 +37,24 @@ type namedLine struct {
 	posters     []string // sessions that posted in the thread
 	roomAgent   string   // the agent gc gives the room to, "" means mayor
 	silentGC    bool     // gc answers no question about a session
+	dmCity      string   // the city of the front desk's direct messages, "" means this one
 	tune        func(*config)
 }
 
-// namedCity is what gc says about a session's id. A closed one keeps its record
-// and loses its names.
+// namedCity is gc's alias and name of each session. The names do not tell a closed
+// one from a live one: gc calls a session without a name "s-" and its id, and a
+// closed one of a pool keeps the name it had.
 var namedCity = map[string][2]string{
 	"ci-front": {"boxes-intake", "front-desk"}, "ci-front-old": {"", ""},
 	"ci-back": {"back", "back-office"}, "ci-planner": {"planner", "planner"}, "ci-mayor": {"mayor", "mayor"},
+	"ci-adhoc": {"", "s-ci-adhoc"}, "ci-pool-old": {"", "worker-ci-pool-old"},
+}
+
+func namedState(id string) string {
+	if strings.HasSuffix(id, "-old") {
+		return "closed"
+	}
+	return "open"
 }
 
 func namedTestConfig(t *testing.T, line *namedLine) (config, *mentionOnlyGCStub) {
@@ -76,15 +87,11 @@ func namedTestConfig(t *testing.T, line *namedLine) (config, *mentionOnlyGCStub)
 				w.WriteHeader(http.StatusNotFound)
 				return
 			}
-			_, _ = fmt.Fprintf(w, `{"id":%q,"issue_type":"session","metadata":{"alias":%q,"session_name":%q}}`, last, names[0], names[1])
+			_, _ = fmt.Fprintf(w, `{"id":%q,"issue_type":"session","status":%q,"metadata":{"alias":%q,"session_name":%q}}`, last, namedState(last), names[0], names[1])
 		case strings.Contains(r.URL.Path, "/session/"):
 			for id, names := range namedCity {
 				if last == id || last == names[0] || last == names[1] {
-					name := names[1]
-					if name == "" {
-						name = "s-" + id // as gc names a closed one here
-					}
-					_, _ = fmt.Fprintf(w, `{"id":%q,"alias":%q,"session_name":%q}`, id, names[0], name)
+					_, _ = fmt.Fprintf(w, `{"id":%q,"state":%q,"alias":%q,"session_name":%q}`, id, namedState(id), names[0], cmp.Or(names[1], "s-"+id))
 					return
 				}
 			}
@@ -105,14 +112,16 @@ func namedTestConfig(t *testing.T, line *namedLine) (config, *mentionOnlyGCStub)
 	}
 	cfg.mentionOnly, cfg.bindingCheck = reg, newBindingCheckCache()
 	df := standardSeatDirectory()
-	bf := companyBindingsFile{SchemaVersion: 1, PostsOnly: []PostsOnlyRow{{Agent: "boxes-intake", Session: "back-office"}}}
-	dmf := dmBindingsFile{SchemaVersion: 1, DMBindings: []DMBinding{{Agent: "boxes-intake", Session: "front-desk"}}}
+	bf := companyBindingsFile{SchemaVersion: 1, Bindings: []CompanyBinding{{Room: "example-room", Agent: "boxes-intake", Session: "front-desk"}},
+		PostsOnly: []PostsOnlyRow{{Agent: "boxes-intake", Session: "back-office"}}}
+	dmf := dmBindingsFile{SchemaVersion: 1, DMBindings: []DMBinding{{Agent: "boxes-intake", Session: "front-desk", City: line.dmCity}}}
 	fix := newSeatPublishFixture(t, srv.URL, &df, &bf, &dmf, writeSecretsTokens(t, map[string]string{"boxes-intake": seatTestBoxesToken}))
 	cfg.companyGateway, cfg.companySecretsDir = fix.cfg.companyGateway, fix.secrets
 	if cfg.identities, err = newIdentityRegistry(filepath.Join(t.TempDir(), "identities.json")); err != nil {
 		t.Fatal(err)
 	}
-	for id, name := range map[string]string{"ci-front": namedFrontName, "ci-front-old": namedFrontName, "ci-back": namedBackName, "ci-planner": namedPlanner, "ci-mayor": namedDefault} {
+	for id, name := range map[string]string{"ci-front": namedFrontName, "ci-front-old": namedFrontName, "ci-back": namedBackName, "ci-planner": namedPlanner, "ci-mayor": namedDefault,
+		"ci-adhoc": "Wren", "ci-pool-old": namedPlanner} {
 		if err := cfg.identities.Set(id, identityRecord{Username: name}); err != nil {
 			t.Fatal(err)
 		}
@@ -226,12 +235,17 @@ func TestNamedSeat_OneRuleForEveryName(t *testing.T) {
 		"a handle without its sign":               {namedLine{text: "ops is down, the mayor knows, boxes-intake too"}, nil},
 		"a direct message":                        {namedLine{text: "tell @Robin about it", channel: "D_NAMED", channelType: "im"}, nil},
 		"a group direct message without a sign":   {namedLine{text: "Robin is slow today", channelType: "mpim"}, nil},
-		"a mention in a group direct message":     {namedLine{text: bot + " look at this", channelType: "mpim"}, nil},
-		"an app_mention of a known group": {namedLine{text: bot + " look at this", eventType: "app_mention", tune: func(c *config) {
+		"a mention in a group with the main app alone": {namedLine{text: bot + " look at this", channelType: "mpim", tune: func(c *config) {
+			c.companyGateway.noteMpimMember(namedRoom, seatTestBoxesAppID, false)
+		}}, front},
+		"a mention in a group that the seat's app is in": {namedLine{text: bot + " look at this", tune: func(c *config) {
 			c.companyGateway.noteMpimMember(namedRoom, seatTestBoxesAppID, true)
 		}}, nil},
-		"an app_mention of a channel": {namedLine{text: bot + " look at this", eventType: "app_mention"}, front},
-		"somebody else's app":         {namedLine{text: "<@U_OTHERBOT> look at this"}, nil},
+		"a seat without a lasting name":                                           {namedLine{text: "@Wren look at this"}, []string{"ci-adhoc"}},
+		"gc gives the room to the mentioned seat and is silent about its session": {namedLine{text: bot + " look at this", roomAgent: "boxes-intake", silentGC: true}, nil},
+		"the seat lives in another city":                                          {namedLine{text: bot + " and @boxes-intake, look at this", dmCity: "other-city"}, nil},
+		"an app_mention of a channel":                                             {namedLine{text: bot + " look at this", eventType: "app_mention"}, front},
+		"somebody else's app":                                                     {namedLine{text: "<@U_OTHERBOT> look at this"}, nil},
 		"a name with a sign that Slack escapes": {namedLine{text: "could the R&amp;D Desk look at this", tune: func(c *config) {
 			_ = c.identities.Set("ci-planner", identityRecord{Username: "R&D Desk"})
 		}}, planner},
@@ -308,8 +322,9 @@ func TestIdentityStore_KeepsTheSeatsNames(t *testing.T) {
 	}
 	told := make(chan string, 4)
 	reg.onSet = func(session string) { told <- session }
-	for id, name := range map[string]string{"ci-1": "Robin, Trainee", "ci-2": namedFrontName} {
-		if err := reg.Set(id, identityRecord{Username: name}); err != nil {
+	for _, row := range [][2]string{{"ci-1", "Robin, Trainee"}, {"ci-2", namedFrontName}} {
+		id := row[0]
+		if err := reg.Set(id, identityRecord{Username: row[1]}); err != nil {
 			t.Fatal(err)
 		}
 		if got := <-told; got != id {
@@ -330,7 +345,7 @@ func TestIdentityStore_KeepsTheSeatsNames(t *testing.T) {
 		"ci-1": {Username: "Robin, Trainee"},
 		"ci-2": {Username: namedFrontName, IconEmoji: "bell", Alias: "boxes-intake", SessionName: "front-desk"},
 	}
-	if got := again.all(); len(got) != 2 || got["ci-2"] != want["ci-2"] || got["ci-1"].Username != want["ci-1"].Username {
+	if got := again.all(); len(got) != 2 || got["ci-2"] != want["ci-2"] || got["ci-1"] != want["ci-1"] {
 		t.Fatalf("store = %+v, want %+v", got, want)
 	}
 	if id, _, ok := again.sessionCalled([]string{"", "front-desk"}); !ok || id != "ci-2" {
@@ -338,14 +353,58 @@ func TestIdentityStore_KeepsTheSeatsNames(t *testing.T) {
 	}
 }
 
-// gc keeps the record of a closed session, without its names or as "s-" and its id.
-func TestSessionIdentity_Live(t *testing.T) {
-	for rec, want := range map[gcSessionIdentityRecord]bool{
-		{ID: "ci-1", Alias: "boxes"}: true, {ID: "ci-1", Name: "front-desk"}: true, {ID: "ci-1", Name: "worker-ci-1"}: true,
-		{ID: "ci-1"}: false, {ID: "ci-1", Name: "s-ci-1"}: false,
-	} {
-		if got := rec.live(); got != want {
-			t.Errorf("live(%+v) = %v, want %v", rec, got, want)
+// gc is asked once about a closed session that has no lasting name. It can register
+// a name again when gc has opened it once more.
+func TestNamedSeat_AClosedSessionIsAskedAboutOnce(t *testing.T) {
+	cfg, _ := namedTestConfig(t, &namedLine{})
+	knows := func() bool {
+		return slices.ContainsFunc(namesOfSeats(cfg, nil), func(n seatName) bool { return n.ref.session == "ci-pool-old" })
+	}
+	if !knows() {
+		t.Fatal("the record is not there to begin with")
+	}
+	liveSeats(cfg, nil, seatsNamed(cfg, nil, slackMessageEvent{User: "U1", Text: "@Quill"}, true))
+	if knows() {
+		t.Error("the next line asks gc about the closed session again")
+	}
+	if _, kept := cfg.identities.Get("ci-pool-old"); !kept {
+		t.Error("the display name of the closed session is gone from the store")
+	}
+	if err := cfg.identities.Set("ci-pool-old", identityRecord{Username: namedPlanner}); err != nil {
+		t.Fatal(err)
+	}
+	if !knows() {
+		t.Error("a session that registered again is still taken for closed")
+	}
+}
+
+// A seat that is slow to take its copy does not hold up the room's, whether the room
+// gets the line at once or from its buffer.
+func TestNamedSeat_ASlowSeatDoesNotHoldTheRoomsCopy(t *testing.T) {
+	for _, text := range []string{"@Quill look at this", "could Quill look at this"} {
+		line := namedLine{text: text}
+		cfg, gc := namedTestConfig(t, &line)
+		gate := make(chan struct{})
+		gc.streamGate = gate
+		cfg.coalescer = newInboundCoalescer(time.Hour, nil)
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			processSlackEvent(cfg, cfg.handleAliases, nil, nil, nil, nil, line.envelope(t, "Ev-slow"), func() {})
+		}()
+		select {
+		case <-done:
+		case <-time.After(mentionOnlyConfirmHold / 2):
+			t.Errorf("%q: the room's copy waits for the seat", text)
+		}
+		close(gate)
+		<-done
+		dispatchInflightWG.Wait()
+		if in, _ := gc.snapshot(); len(in) != 1 && !cfg.coalescer.pendingContains(namedRoom, namedMessageTS) {
+			t.Errorf("%q: the room has no copy", text)
+		}
+		if got := namedSessions(gc); !slices.Equal(got, []string{"ci-planner"}) {
+			t.Errorf("%q: direct copies = %v, want one to the planner", text, got)
 		}
 	}
 }
@@ -447,6 +506,50 @@ func TestNamedSeat_InADirectoryRoom(t *testing.T) {
 				t.Errorf("%q: the room woke %v and copies went to %v; want %v and %v", c.text, wakes, copies, c.wakes, c.copies)
 			}
 		})
+	}
+}
+
+// The agent's direct messages go to one session and the room's lines to another. A
+// line of the room is the second one's.
+func TestNamedSeat_AMembersOtherSessionGetsNoCopy(t *testing.T) {
+	h, gc := namedRoomHarness(t, func(_ *companyDirectoryFile, bf *companyBindingsFile) { bf.Bindings[1].Session = "teams.riley" })
+	h.gw.dmBindStore = loadDMBindingsStore(t, h, dmBindingsFile{SchemaVersion: 1, DMBindings: []DMBinding{{Agent: "riley", Session: "riley-dm"}}})
+	if err := h.gw.cfg.identities.Set("ci-riley", identityRecord{Username: namedFrontName, Alias: "riley", SessionName: "teams__riley"}); err != nil {
+		t.Fatal(err)
+	}
+	for i, text := range []string{"@riley look at this", "@Robin look at this"} {
+		ev := humanMessage(fmt.Sprintf("1700000000.00930%d", i), text)
+		admitCompanyRoomMessage(t, h, ev)
+		h.wait()
+		wakes, copies := roomOutcome(t, h, gc, ev.TS)
+		if !slices.Equal(wakes, []string{"ollie ambient", "riley targeted"}) || len(copies) != 0 {
+			t.Errorf("%q: the room woke %v and copies went to %v; want ollie and riley, and no copy", text, wakes, copies)
+		}
+	}
+}
+
+// The room's row is out of date: quinn's app sits in the room. A name beside the
+// mention takes nothing from quinn, and is not lost when Slack does not say who is
+// in the room.
+func TestNamedSeat_BesideAMentionThatTheRowOmits(t *testing.T) {
+	for _, c := range []struct {
+		quinnIn, answered bool
+		want              []string
+	}{
+		{true, true, []string{"quinn targeted", "riley targeted"}}, {false, true, []string{"riley targeted"}}, {true, false, []string{"riley targeted"}},
+	} {
+		h, gc := namedRoomHarness(t, func(df *companyDirectoryFile, _ *companyBindingsFile) {
+			df.Agents = append(df.Agents, CompanyAgent{Name: "quinn", AppID: "A0AAAAAA3", BotUserID: "U0AAAAAA3"})
+		})
+		h.gw.dmBindStore = loadDMBindingsStore(t, h, dmBindingsFile{SchemaVersion: 1, DMBindings: []DMBinding{{Agent: "quinn", Session: "quinn-dm"}}})
+		var calls int32
+		h.gw.channelMembersProbe = countingMembersProbe(map[string]bool{"U0AAAAAA3": c.quinnIn}, c.answered, &calls)
+		ev := humanMessage("1700000000.009400", "<@U0AAAAAA3> ask Robin")
+		admitCompanyRoomMessage(t, h, ev)
+		h.wait()
+		if wakes, copies := roomOutcome(t, h, gc, ev.TS); !slices.Equal(wakes, c.want) || len(copies) != 0 {
+			t.Errorf("quinn in the room %v, Slack answered %v: woke %v, copies %v; want %v", c.quinnIn, c.answered, wakes, copies, c.want)
+		}
 	}
 }
 
