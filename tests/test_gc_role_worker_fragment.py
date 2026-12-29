@@ -580,8 +580,8 @@ def shipped_recipe() -> str:
 # From look number FROM on, `gc bd show` answers THEN; an empty THEN is a failed read.
 RECIPE_GC = """#!/bin/sh
 printf '%s\\n' "$*" >>"$LOG"
-[ "$1 $2" = "bd show" ] || exit 0
-[ "$(grep -c '^bd show' "$LOG")" -lt "$FROM" ] || { printf '%s' "$THEN"; [ -n "$THEN" ]; exit; }
+[ "$2" = show ] || exit 0
+[ "$(grep -c '^[a-z]* show ' "$LOG")" -lt "$FROM" ] || { printf '%s' "$THEN"; [ -n "$THEN" ]; exit; }
 printf '%s' "$FIRST"
 """
 RECIPE_GIT = """#!/bin/sh
@@ -611,8 +611,8 @@ def run_shipped_recipe(
     log.touch()
     result = subprocess.run(["sh", "-c", recipe or shipped_recipe()], env=env, cwd=folder,
                             capture_output=True, text=True, check=False)
-    names = {"bd show": "look", "gc provenance": "record", "bd update": "update", "bd close": "close"}
-    calls = [" ".join(line.split(" ")[:2]) for line in log.read_text(encoding="utf-8").splitlines()]
+    names = {"show": "look", "provenance": "record"}
+    calls = [line.split(" ")[1] for line in log.read_text(encoding="utf-8").splitlines()]
     return result.returncode, [names.get(call, call) for call in calls]
 
 
