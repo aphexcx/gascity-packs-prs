@@ -780,7 +780,7 @@ that `RED`: the door is held for it again only after Meta has given another mark
 
 | Route (the operator's bearer) | What |
 |---|---|
-| `GET /v1/admin/line` | `{door: {state, why, changed_at}, health, no_training, key, waba_id, joined_at, overrides, subscribed}`. The last five are the sign-up's. |
+| `GET /v1/admin/line` | `{door: {state, why, changed_at}, health, no_training, commit, key, waba_id, joined_at, overrides, subscribed}`. `commit` is the var `LINE_COMMIT`, the commit this gateway runs (null when it is not set): after a deploy the version before may still answer for some seconds. The last five are the sign-up's. |
 | `POST /v1/admin/line {no_training}` | Keeps the day (`YYYY-MM-DD`) on which we last saw that the AI account of the line's box does not train on what it reads. The box reads it in `GET /v1/door` and cannot set it. Answers as the GET does. |
 | `POST /v1/admin/door {state}` | `held` stops the line at once, from any state. `closed` lets go of a held door and changes nothing on another. Answers as the GET does. |
 

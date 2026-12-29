@@ -14,6 +14,7 @@ export interface Env {
   CITY_WAKE?: DurableObjectNamespace<CityWake>;
   WAKE?: string;
   LINE_MODE?: string;
+  LINE_COMMIT?: string;
   META_ACCESS_TOKEN: string;
   META_APP_SECRET: string;
   META_VERIFY_TOKEN: string;
@@ -37,6 +38,7 @@ function gateway(env: Env) {
       graphVersion: env.GRAPH_VERSION,
       displayName: env.DISPLAY_NAME,
       lineMode: env.LINE_MODE,
+      lineCommit: env.LINE_COMMIT,
     },
     now: () => Math.floor(Date.now() / 1000),
     fetch: (input, init) => fetch(input, init),

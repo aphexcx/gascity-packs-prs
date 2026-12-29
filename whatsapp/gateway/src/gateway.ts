@@ -136,6 +136,8 @@ export interface GatewayConfig {
   displayName: string;
   /** "clients": a customer's own number (src/clients.ts). Not set, or empty: the Dynasty number's mode. */
   lineMode?: string;
+  /** The commit a clients' gateway runs, as its deployer names it: how one version is told from the next. */
+  lineCommit?: string;
   graphBase?: string;
 }
 
@@ -1480,6 +1482,8 @@ export function createGateway(deps: Deps) {
 
   type Health = NonNullable<typeof health>;
 
+  const lineNow = async (line: Health) => json({ ...(await line.forUs()), commit: cfg.lineCommit || null });
+
   async function adminLine(request: Request, line: Health): Promise<Response> {
     await requireAdmin(request);
     if (request.method === "POST") {
@@ -1489,7 +1493,7 @@ export function createGateway(deps: Deps) {
       await line.keepNoTraining(seen);
       log({ event: "no_training_marked" });
     }
-    return json(await line.forUs());
+    return lineNow(line);
   }
 
   /** Our switch on a clients' line: 'held' closes the door for its box too, 'closed' lets go of it. */
@@ -1498,7 +1502,7 @@ export function createGateway(deps: Deps) {
     const { state, ...more } = await readJson(request);
     if ((state !== "held" && state !== "closed") || Object.keys(more).length) throw new HttpError(400, "bad_request");
     await (state === "held" ? line.hold() : line.letGo());
-    return json(await line.forUs());
+    return lineNow(line);
   }
 
   async function mintEnrollCode(request: Request): Promise<Response> {

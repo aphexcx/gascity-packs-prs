@@ -525,7 +525,7 @@ describe("our switch", () => {
     const facts = { key: "held", waba_id: WABA, joined_at: T0, overrides: "set", subscribed: true };
     const health = { checked_at: null, fault: null, mark: null, card_missing: false, last_notice_at: null };
     const at = g.clock.now;
-    const held = { door: { state: "held", why: "us", changed_at: at }, health, no_training: null, ...facts };
+    const held = { door: { state: "held", why: "us", changed_at: at }, health, no_training: null, commit: null, ...facts };
     expect(await we("held")).toEqual(held);
     expect(await door()).toMatchObject({ state: "held", why: "us", words: WORDS.us });
     expect((await door({ state: "open" })).status).toBe(409);
@@ -536,6 +536,18 @@ describe("our switch", () => {
     expect(await we("closed")).toEqual({ ...held, door: { state: "closed", why: "let_go", changed_at: at + 60 } });
     expect(await door()).toMatchObject({ state: "closed", why: "let_go", words: WORDS.let_go });
     expect(await door({ state: "open" })).toMatchObject({ status: 200, state: "open", why: "owner", words: null });
+  });
+
+  it("every answer to us names the commit this gateway runs, from the var LINE_COMMIT", async () => {
+    const commit = "0123456789abcdef0123456789abcdef01234567";
+    const ask = async (method: string, path: string, body?: unknown, more = {}) => {
+      const request = new Request(`https://line.test${path}`, { method, headers: { authorization: `Bearer ${env.ADMIN_TOKEN}` }, body: body ? JSON.stringify(body) : undefined });
+      return ((await (await worker.fetch(request, { ...env, DB: db, LINE_MODE: "clients", ...more } as unknown as Env)).json()) as any).commit;
+    };
+    expect(await ask("GET", "/v1/admin/line", undefined, { LINE_COMMIT: commit })).toBe(commit);
+    expect(await ask("POST", "/v1/admin/line", { no_training: "2026-12-29" }, { LINE_COMMIT: commit })).toBe(commit);
+    expect(await ask("POST", "/v1/admin/door", { state: "closed" }, { LINE_COMMIT: commit })).toBe(commit);
+    expect(await ask("GET", "/v1/admin/line")).toBeNull();
   });
 
   it("counts the lines not taken from the stop on", async () => {
@@ -610,6 +622,7 @@ describe("a line that is not signed up", () => {
       door: { state: "closed", why: "never_opened", changed_at: null },
       health: { checked_at: null, fault: null, mark: null, card_missing: false, last_notice_at: null },
       no_training: null,
+      commit: null,
       key: "none", waba_id: null, joined_at: null, overrides: "none", subscribed: false,
     });
   });
