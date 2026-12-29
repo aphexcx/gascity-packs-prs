@@ -48,7 +48,8 @@ export async function handoverLine(t) {
     door, marks, stops, mark, sec,
     chatsDown: 0, // so many calls to /v1/chats that the gateway answers with 503
     published: [],
-    publishing: [], // what the Dynasty number's adapter answers next, in place of delivered
+    publishing: [], // what the Dynasty number's adapter answers next, in place of delivered: a reason, or an HTTP status
+    asked: [], // every key and text that /publish was asked with, also when it did not answer
   });
   r.gw.more = (route, body) => {
     if (route === 'GET /v1/door') return r.doorDown ? [503, { error: 'internal' }] : [200, door];
@@ -60,7 +61,9 @@ export async function handoverLine(t) {
   };
   r.gc.more = (route, body) => {
     if (route !== 'POST /svc/whatsapp/publish') return null;
+    r.asked.push([body.idempotency_key, body.text]);
     const refusal = r.publishing.shift();
+    if (typeof refusal === 'number') return [refusal, { error: 'service unavailable' }];
     if (refusal) return [200, { delivered: false, error: refusal, metadata: { reason: refusal } }];
     r.published.push(body);
     return [200, { delivered: true, message_id: `wamid.dyn.${r.published.length}` }];

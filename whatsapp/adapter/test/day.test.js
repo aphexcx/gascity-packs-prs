@@ -80,7 +80,7 @@ test('one that did not go out is tried again for twelve hours, and the command s
   r.publishing.push('window_closed', 'window_closed');
   r.later(3 * HOUR);
   await r.turn();
-  assert.match((await r.day()).text, /TODAY'S DID NOT GO OUT YET: window_closed/);
+  assert.match((await r.day()).text, /THE LAST ONE DID NOT GO OUT YET, and it is tried again: your owner has not written for 24 hours/);
   for (let i = 0; i < 29; i += 1) { r.later(MINUTE); await r.turn(); }
   assert.equal(r.published.length, before);
   r.later(MINUTE);
@@ -94,6 +94,72 @@ test('one that did not go out is tried again for twelve hours, and the command s
   late.restart();
   await late.turn();
   assert.equal(late.runs().length, n, 'the box was off: a line of last evening does not come in the morning');
+});
+
+test('the Dynasty number does not answer at the hour: the same line, under the same key, until it did', async (t) => {
+  for (const down of [503, 'gateway_unavailable']) {
+    const r = await busy(t, { road: 'dynasty' });
+    const before = [r.published.length, r.asked.length];
+    r.publishing.push(down, down, down);
+    r.later(3 * HOUR);
+    for (let i = 0; i < 6; i += 1) { await r.turn(); r.later(15 * MINUTE); if (i === 1) r.restart(); }
+    assert.deepEqual([r.published.length, r.asked.length], [before[0] + 1, before[1] + 4], String(down));
+    assert.equal(new Set(r.asked.slice(before[1]).map(String)).size, 1);
+  }
+});
+
+test('a restart in the middle of the send: the line goes at once again, and the linked road\'s tool says when it had gone', async (t) => {
+  for (const [ends, runs] of [[[], 1], [['2 ERR this same text went to this chat 40 seconds ago (Enter was pressed then)'], 1]]) {
+    const r = await handoverLine(t);
+    r.owned({ hour: 18 });
+    await r.set('tz', { value: 'UTC' });
+    await r.turn();
+    r.later(3 * HOUR);
+    const slot = r.sec();
+    const state = r.notes();
+    Object.assign(state.day, { tried: slot, letter: { slot, gc: false, key: `day-${slot}`, text: EN.empty, month: null } });
+    fs.writeFileSync(`${r.dir}/handover.json`, JSON.stringify(state));
+    r.restart();
+    r.ends(...ends);
+    r.later(MINUTE);
+    for (let i = 0; i < 5; i += 1) { await r.turn(); r.later(15 * MINUTE); }
+    assert.deepEqual(r.runs().map((x) => x.text), Array(runs).fill(EN.empty));
+  }
+});
+
+test('what was tried in vain for twelve hours is said, and not as if it were still tried', async (t) => {
+  const r = await busy(t);
+  r.ends(...Array(60).fill('3 ERR busy'));
+  r.later(3 * HOUR);
+  for (let i = 0; i < 52; i += 1) { await r.turn(); r.later(15 * MINUTE); }
+  const said = (await r.day()).text;
+  assert.match(said, /THE LAST ONE DID NOT GO OUT: ERR busy/);
+});
+
+test('another zone, or another hour, brings no line at once and no second one that day', async (t) => {
+  const r = await handoverLine(t); // 15:00 UTC, midnight in Tokyo
+  r.owned({ hour: 18 });
+  await r.set('tz', { value: 'UTC' });
+  await r.turn();
+  await r.set('tz', { value: 'Asia/Tokyo' });
+  await r.turn();
+  assert.deepEqual(r.runs(), []);
+  r.later(18 * HOUR);
+  await r.turn();
+  assert.equal(r.runs().length, 1, '18:00 in Tokyo');
+  assert.equal((await r.ask('POST /door/set', { name: 'hour', value: '22' })).json.code, 0);
+  for (let i = 0; i < 8; i += 1) { r.later(HOUR); await r.turn(); }
+  assert.equal(r.runs().length, 1);
+  for (let i = 0; i < 20; i += 1) { r.later(HOUR); await r.turn(); }
+  assert.equal(r.runs().length, 2);
+});
+
+test('a thumb is no answer', async (t) => {
+  const r = await handoverLine(t);
+  r.owned();
+  await r.ready('How much is it?');
+  await r.run('react', { chat: 'p-1234', id: r.line.people.talk(ANA.id)[0].id, emoji: '👍' });
+  assert.match((await r.day()).text, /People who wrote: 1\. Answered by me: 0\./);
 });
 
 test('an hour that is said just now begins with the next one; without an hour nothing goes out', async (t) => {
@@ -176,7 +242,11 @@ test('the answers of this month: ours to everybody, without those that Meta coul
   r.gw.addDelivery({ kind: 'status', conversation_id: ANA.id, user_id: ANA.id, wa_id: ANA.number, message: { id: 'wamid.out.2', status: 'failed', timestamp: String(r.sec()), errors: [{ code: 131026 }] } });
   await r.line.pass();
   assert.match((await r.day()).text, /My answers this month: 1\./);
-  r.later(27 * DAY);
+  r.later(25 * HOUR);
+  r.says(BEN, 'hello');
+  await r.line.pass();
+  assert.match((await r.day()).text, /People who wrote: 1\. Answered by me: 0\.\n.*month: 1\./, 'whoever wrote yesterday is not of this day');
+  r.later(26 * DAY);
   await r.ready('again');
   await r.send('three');
   assert.match((await r.day()).text, /My answers this month: 1\./);

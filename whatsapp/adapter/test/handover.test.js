@@ -260,6 +260,75 @@ test('nobody to tell: the command says it, and the owner\'s assistant hears of i
   assert.match(r.news()[0], /knows neither the team's group nor your owner's chat/);
 });
 
+test('the Dynasty number does not answer: the same notice, under the same key, until it did', async (t) => {
+  for (const down of [503, 'gateway_unavailable', 'in_flight']) {
+    const r = await handoverLine(t);
+    r.owned({ road: 'dynasty' });
+    await r.ready();
+    r.publishing.push(...Array(8).fill(down));
+    await r.hand();
+    for (let i = 0; i < 9; i += 1) { await r.turn(); r.later(5 * MINUTE); if (i === 1) r.restart(); }
+    assert.equal(r.published.length, 1, String(down));
+    assert.equal(new Set(r.asked.map(String)).size, 1);
+    assert.equal(r.news().length, 1, 'half an hour is long enough to tell the owner\'s assistant');
+    for (let i = 0; i < 4; i += 1) { await r.turn(); r.later(5 * MINUTE); }
+    assert.equal(r.asked.length, 9);
+  }
+  const r = await handoverLine(t);
+  r.owned({ road: 'dynasty' });
+  await r.ready();
+  r.publishing.push('outcome_unknown', 'outcome_unknown', 'outcome_unknown');
+  await r.hand();
+  for (let i = 0; i < 6; i += 1) { await r.turn(); r.later(5 * MINUTE); }
+  assert.deepEqual([r.asked.length, new Set(r.asked.map(([key]) => key)).size], [2, 2], 'nobody will ever know: once more, as a new one');
+});
+
+test('a tool that cannot even be started has sent nothing', async (t) => {
+  const r = await handoverLine(t);
+  r.owned();
+  await r.ready();
+  const { PATH } = process.env;
+  process.env.PATH = '/nonexistent';
+  try {
+    await r.hand();
+    for (let i = 0; i < 4; i += 1) { await r.turn(); r.later(5 * MINUTE); }
+  } finally { process.env.PATH = PATH; }
+  await r.turn();
+  assert.equal(r.runs().length, 1);
+});
+
+test('four digits and no more go over the Dynasty number, also when two people share them', async (t) => {
+  const r = await handoverLine(t);
+  r.owned({ road: 'dynasty', hour: 18 });
+  await r.set('tz', { value: 'UTC' });
+  await r.turn();
+  r.says(ANA, 'hi');
+  r.says({ id: 'US.1000000000000999', number: '15550191234' }, 'hi');
+  await r.line.pass();
+  await r.read('p-01234');
+  assert.equal((await r.hand('p-01234')).exit, 0);
+  await r.turn();
+  r.later(3 * HOUR);
+  await r.turn();
+  assert.equal(r.published.length, 2);
+  assert.match(r.published[0].text, / 1234\.$/);
+  assert.match(r.published[1].text, /ending in: 1234$/m);
+  assert.ok(!JSON.stringify([r.published, r.gc.posts]).includes('01234'));
+});
+
+test('a mark that never comes is told to the owner\'s assistant, also while the gateway does not say how the door stands', async (t) => {
+  const r = await handoverLine(t);
+  r.owned();
+  await r.ready();
+  r.chatsDown = Infinity;
+  r.doorDown = true;
+  await r.hand();
+  for (let i = 0; i < 9; i += 1) { await r.turn(); r.later(5 * MINUTE); }
+  assert.equal(r.news().length, 1);
+  assert.match(r.news()[0], /^1 chat was to go to the office more than 30 minutes ago, and the gateway does not take it/);
+  assert.deepEqual([gone(r), r.runs()], [[PT.handover], []]);
+});
+
 test('a notice of which nobody can say whether it went out goes once more, and then no more', async (t) => {
   for (const end of ['5 UNSURE', 'dies in the middle']) {
     const r = await handoverLine(t);
@@ -270,6 +339,13 @@ test('a notice of which nobody can say whether it went out goes once more, and t
     for (let i = 0; i < 8; i += 1) { await r.turn(); r.later(5 * MINUTE); }
     assert.equal(r.runs().length, 2, end);
   }
+  const sure = await handoverLine(t);
+  sure.owned();
+  await sure.ready();
+  sure.ends('3 ERR busy', '5 UNSURE', '5 UNSURE', '5 UNSURE');
+  await sure.hand();
+  for (let i = 0; i < 8; i += 1) { await sure.turn(); sure.later(5 * MINUTE); }
+  assert.equal(sure.runs().length, 3, 'one that surely did not go out does not count');
   const r = await handoverLine(t);
   r.owned();
   await r.ready();
@@ -291,6 +367,9 @@ test('the office was faster than the notice, or the owner gave the chat back: no
     r.later(5 * MINUTE);
     await r.turn();
     assert.equal(r.runs().length, 1, whose);
+    r.says(BEN, 'hi');
+    await r.read('p-5678');
+    assert.doesNotMatch((await r.hand('p-5678')).text, /DID NOT GO OUT/, 'that one is over');
   }
 });
 
@@ -389,6 +468,10 @@ test('a held door, a mark that falls, and the end of it: one wake each for the o
   r.owned();
   const pass = async (n = 1) => { for (let i = 0; i < n; i += 1) { await r.turn(); r.later(5 * MINUTE); } return r.news(); };
   assert.deepEqual(await pass(3), []);
+  const looks = () => r.calls('GET /v1/door').length;
+  assert.equal(looks(), 3);
+  for (let i = 0; i < 20; i += 1) { await r.turn(); r.later(MINUTE / 2); }
+  assert.equal(looks(), 5, 'every five minutes');
   const { health } = r.door;
   health.mark = 'YELLOW';
   assert.equal((await pass(3)).length, 1);

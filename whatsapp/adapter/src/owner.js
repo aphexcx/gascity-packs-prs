@@ -287,7 +287,8 @@ export function openDoor(line, { gcAPIBase, city, stopFolder }) {
         body: { session_id: session || 'whatsapp-clients', conversation: conversationRef(city, state.owner.conversation_id), text, idempotency_key: key },
       }));
     } catch (err) { throw Object.assign(new No(3, `the Dynasty number did not answer (${err.message})`), { notSent: err.notSent || err.status < 500 }); }
-    if (!answer.delivered) throw Object.assign(new No(3, String(answer.error)), { notSent: NOT_SENT.has(answer.metadata?.reason) });
+    const reason = answer.metadata?.reason;
+    if (!answer.delivered) throw Object.assign(new No(3, String(answer.error)), { reason, notSent: NOT_SENT.has(reason) });
   }
 
   async function question(session) {

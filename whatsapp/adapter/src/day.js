@@ -36,7 +36,7 @@ export function countDay({ people, fixed, door, stops, handed, to, tz }) {
     const first = talk.find((l) => wants(l) && l.at >= from && l.at < to);
     if (!first) continue;
     wrote += 1;
-    if (ours.some((l) => l.n > first.n && !fixed.has(l.text))) answered += 1;
+    if (ours.some((l) => l.n > first.n && l.type !== 'reaction' && !fixed.has(l.text))) answered += 1;
   }
   return {
     wrote, answered, month: sent, door,

@@ -696,8 +696,9 @@ model's turn.
   by the linked road's `wa.py send`, when `gc whatsapp handover team` named one; else into
   the owner's own chat (`gc whatsapp door owner`). The last four digits and one line on
   the matter, one notice for all who wait, five minutes apart at least. One that did not
-  go out is tried again; one of which nobody can say goes once more. After half an hour
-  the owner's assistant is told.
+  go out is tried again. When the Dynasty number does not answer, the same words go again
+  under the same key, and it sends them once; over the linked road one of which nobody can
+  say goes once more. After half an hour the owner's assistant is told.
 - **What a client's matter is never goes over the Dynasty number**, whose lines stay in
   gc's record for good: there the notice has the digits alone, and the line of the day
   the number of open questions.
@@ -713,7 +714,8 @@ model's turn.
   the process binds to that session first.
 - **The line of the day** goes to the owner at their hour (`gc whatsapp door set hour`, in
   the zone of `gc whatsapp day tz`): counted by the tool, never remembered. One that did
-  not go out is tried again for twelve hours, and never sent twice.
+  not go out is tried again for twelve hours. Another hour or zone counts from its next
+  turn, and two lines are never closer than twelve hours.
 - `data/handover.json` holds the settings and the chats handed over in the last seven
   days, each with its matter. `forget` takes a person out of it too.
 
