@@ -84,6 +84,10 @@ LEFT_OUT = {
         f"{NO_IMPORT}; the project lead surfaces a human decision as a "
         "severity:escalate rollup bead, not as a report or a mail"
     ),
+    "whatsapp-clients/agents/clients/prompt.template.md": (
+        f"{NO_IMPORT}; this session answers a business's clients: it has no ticket, "
+        "reports to nobody and mails nobody"
+    ),
 }
 # Agent prompt templates outside the `*prompt.template.md` glob: a city names
 # them in its own config. Each one is left out, with the reason.
