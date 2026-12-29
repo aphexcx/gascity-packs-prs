@@ -295,8 +295,11 @@ export function main() {
   }
   void turn();
 
+  let stopping = false;
   for (const signal of ['SIGTERM', 'SIGINT']) {
     process.on(signal, () => {
+      if (stopping) return;
+      stopping = true;
       log(`${signal}: stopping`);
       clearTimeout(timer);
       // gc kills what still runs after two seconds: a request that is being
