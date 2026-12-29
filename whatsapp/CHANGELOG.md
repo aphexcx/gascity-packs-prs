@@ -28,6 +28,13 @@ that it never reads (`0009_signup.sql`). No box changes.
 The Dynasty number's gateway does nothing differently. Its store gets two tables
 that it never reads and two indexes (`0007_clients.sql`). No box changes.
 
+## Unreleased (gp-s2kf)
+
+The gateway keeps the original inbound send time after acknowledgment.
+Health checks now report late arrivals and missing or future timestamps
+for the past hour. Administrators can see the same counts per hosted box.
+Apply migration 0006 before deploying the gateway.
+
 ## Unreleased (gp-e9hdv)
 
 - When an owner sends several pictures at once, WhatsApp first sends a
