@@ -43,7 +43,10 @@ In mention-only mode, only @mentions of your bot user, messages addressed to
 your handle, and replies in threads you posted in reach you. Read the rest of
 the room on demand with `gc slack read --conversation-id <channel>`. A human's
 message that names you by your own app, your display name or your `@handle` reaches
-you in the same form from any channel, also one you are not bound to.
+you in the same form from any channel, also one you are not bound to. It then says
+`Targeted: this message names you.` In a channel you are bound to, the note stands
+before the text and has your handle: `[Targeted: this message names @handle]`. Take
+either as a `targeted` turn.
 
 These deliveries name the sender, channel, message ts and thread ts, followed
 by the message and a reply command. The thread ts is the root to reply under;

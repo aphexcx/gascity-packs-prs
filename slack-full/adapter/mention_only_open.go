@@ -438,6 +438,56 @@ func runMentionOnlyLane(cfg config, lane mentionOnlyLane, targets []mentionOnlyT
 type mentionOnlyOrder struct {
 	mu   sync.Mutex
 	open map[string]map[string]openLine
+	// names leads from what a record calls a session to the name that the lane posts
+	// to. A line that waits for gc to say whose a name is holds the newer ones for the
+	// seat by it (named_seat_lane.go).
+	names map[string]string
+}
+
+// link notes that name is the session that the lane calls to.
+func (m *mentionOnlyOrder) link(name, to string) {
+	if m == nil || name == "" || name == to {
+		return
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.names == nil {
+		m.names = map[string]string{}
+	}
+	delete(m.names, to)
+	for other, old := range m.names {
+		if old == name {
+			m.names[other] = to
+		}
+	}
+	m.names[name] = to
+	for ts, line := range m.open[name] {
+		if m.open[to] == nil {
+			m.open[to] = map[string]openLine{}
+		}
+		if _, there := m.open[to][ts]; !there {
+			m.open[to][ts] = line
+		}
+	}
+	delete(m.open, name)
+}
+
+// nameLocked is the name that the session's lines are on record under.
+func (m *mentionOnlyOrder) nameLocked(session string) string {
+	if to, ok := m.names[session]; ok {
+		return to
+	}
+	return session
+}
+
+// same reports whether two names are one session's on this record.
+func (m *mentionOnlyOrder) same(a, b string) bool {
+	if m == nil || a == b {
+		return a == b
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.nameLocked(a) == m.nameLocked(b)
 }
 
 type openLine struct {
@@ -458,6 +508,7 @@ func (m *mentionOnlyOrder) set(session, ts string, open bool) {
 	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	session = m.nameLocked(session)
 	if !open {
 		delete(m.open[session], ts)
 		if len(m.open[session]) == 0 {
@@ -482,6 +533,7 @@ func (m *mentionOnlyOrder) setTyped(session, ts string, typed openLine) {
 	m.set(session, ts, true)
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	session = m.nameLocked(session)
 	if line, open := m.open[session][ts]; open {
 		typed.spoken = line.spoken
 		m.open[session][ts] = typed
@@ -497,7 +549,7 @@ func (m *mentionOnlyOrder) older(session, ts string) (holds bool, typed map[stri
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	typed = map[string]openLine{}
-	for other, line := range m.open[session] {
+	for other, line := range m.open[m.nameLocked(session)] {
 		if compareSlackTS(other, ts) >= 0 {
 			continue
 		}
@@ -541,7 +593,7 @@ func (m *mentionOnlyOrder) behind(session, ts string) (out []ReceiptOrigin) {
 	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	for other := range m.open[session] {
+	for other := range m.open[m.nameLocked(session)] {
 		if compareSlackTS(other, ts) > 0 {
 			out = append(out, ReceiptOrigin{TS: other})
 		}
@@ -555,6 +607,7 @@ func (m *mentionOnlyOrder) speakFor(session string, lines []ReceiptOrigin) {
 	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	session = m.nameLocked(session)
 	for _, line := range lines {
 		if l, open := m.open[session][line.TS]; open {
 			l.spoken = true
@@ -569,5 +622,5 @@ func (m *mentionOnlyOrder) spokenFor(session, ts string) bool {
 	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	return m.open[session][ts].spoken
+	return m.open[m.nameLocked(session)][ts].spoken
 }

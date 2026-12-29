@@ -3,11 +3,11 @@ package main
 import (
 	"cmp"
 	"log"
-	"maps"
 	"regexp"
 	"slices"
 	"strings"
 	"sync"
+	"time"
 	"unicode"
 	"unicode/utf8"
 )
@@ -27,55 +27,112 @@ import (
 //
 // The seat gets a copy of its own on the mention-only lane, in every channel the
 // adapter reads. Everybody else gets the line as before. A seat that has the line
-// already (gc gives it the room, a handle address reaches it, it is a member of the
-// directory room) gets no second one. In a directory room a member that is named
-// is woken as targeted, and a mention keeps the rules it has there
-// (company_routing.go).
+// already (gc gives it the room, a handle address reaches it, the directory room
+// woke it) gets no second one. In a directory room a member that is named is woken
+// as targeted, and a mention keeps the rules it has there (company_routing.go).
+//
+// The adapter's records say which names there are. Whose a name is, gc says: a
+// session can end, and its alias can go to another one. What nobody could say yet
+// when the line came in stays with the lane (named_seat_lane.go).
 
-// seatRef is a seat that a line names, by what the adapter's own records say.
+// seatRef is a seat that a line names.
 type seatRef struct {
-	agent   string // the directory agent, for a mention or the agent's name
-	session string // gc's id of a session, or a name of it
-	// durable is a name that outlives the session (lastingName): gc finds the
-	// seat's present session by it. The line is posted to it.
+	// claim is the session as the record names it that gave the ref, by its id or by
+	// a name. Slack's two copies of a line claim the seat by it, so it takes nothing
+	// from gc: gc can answer for one copy and be silent for the other.
+	claim string
+	// session is what gc is asked about: the claim, or the id that the display names'
+	// store has for it. gc answers by id at once, and by name in seconds.
+	session string
+	// durable is a name that outlives the session (lastingName): gc finds the seat's
+	// present session by it. The line is posted to it.
 	durable string
 	others  []string // further names of the session
+	name    string   // as the record has it, for a note about the line
+	agent   string   // the directory agent, for a mention or the agent's name
+	member  bool     // the agent is a member of the line's directory room
+	worker  bool     // a session without a lasting name
+	live    bool     // gc said whose the name is: session, durable and others are its words
+	bare    bool     // typed without "@"
 	word    int      // the refs of one name in the line share it
-	// claim is the session as the record names it that gave the ref. Slack's two
-	// copies of a line claim the seat by it, so it takes nothing from gc: gc can
-	// answer for one copy and be silent for the other.
-	claim string
+	// beside holds the other refs of the same name, while gc has not answered about
+	// this one: who of them goes first is settled when it has (goesFirst).
+	beside []seatRef
+}
+
+// names lists what the session is called. Of a ref that gc has said nothing about,
+// only what the record itself says counts: its other names can be somebody else's
+// by now.
+func (r seatRef) names() []string {
+	names := []string{r.claim}
+	if r.live {
+		names = append([]string{cmp.Or(r.durable, r.session), r.session}, r.others...)
+	}
+	if r.agent != "" {
+		names = append(names, r.agent)
+	}
+	return slices.DeleteFunc(names, func(n string) bool { return n == "" })
 }
 
 func (r seatRef) binding() mentionOnlyBinding {
+	if !r.live {
+		return mentionOnlyBinding{SessionID: r.claim, namedAs: r.claim}
+	}
 	b := mentionOnlyBinding{SessionID: cmp.Or(r.durable, r.session), namedAs: r.claim}
 	return mergeBindingIdentifiers(b, append([]string{r.session}, r.others...))
 }
 
+// by takes gc's word for who the session is, and drops every name it had before.
+func (r seatRef) by(rec gcSessionIdentityRecord) seatRef {
+	r.session, r.others, r.live = rec.ID, []string{rec.Alias, rec.Name}, true
+	r.durable = lastingName(rec.ID, rec.Alias, rec.Name)
+	r.worker = r.durable == ""
+	return r
+}
+
 // seatName is one name a seat answers to.
 type seatName struct {
-	words  []string
-	atOnly bool // a handle
-	ref    seatRef
+	words      []lineWord
+	head, tail string // signs before its first word and after its last one, as in "C++"
+	atOnly     bool   // a handle
+	ref        seatRef
 }
 
 // slackTokenRE matches what Slack puts in angle brackets: mentions, channels and
 // links, with their labels. An "<" that a person typed arrives as "&lt;".
 var slackTokenRE = regexp.MustCompile(`<[^<>]*>`)
 
+// slackToken stands in the text where such a token was. No name has it, so no name
+// goes on across a mention or a link.
+const slackToken = "\x00"
+
 var slackUnescape = strings.NewReplacer("&lt;", "<", "&gt;", ">", "&amp;", "&")
 
 type lineWord struct {
-	text string
-	at   bool // "@" stands before it
+	text       string
+	at         bool   // "@" stands before it
+	gap        string // the signs between the word before and this one (signsOf)
+	start, end int
 }
 
 func inWord(r rune) bool { return unicode.IsLetter(r) || unicode.IsDigit(r) || unicode.IsMark(r) }
+
+// signsOf is what stands between two words without the spaces and Slack's marks for
+// bold and the like. The end of a line counts as a sign.
+func signsOf(s string) string {
+	return strings.Map(func(r rune) rune {
+		if r != '\n' && (unicode.IsSpace(r) || strings.ContainsRune("*_~`", r)) {
+			return -1
+		}
+		return r
+	}, s)
+}
 
 // lineWords cuts text into words. One of the signs in "ops-lead", "ops_lead",
 // "Robin's" and "robin.example" does not end a word, so that a name inside a
 // longer word is none. The host of "x@robin" is left empty.
 func lineWords(text, prefix string) (words []lineWord) {
+	last := 0
 	for i := 0; i < len(text); {
 		r, size := utf8.DecodeRuneInString(text[i:])
 		if !inWord(r) {
@@ -95,54 +152,78 @@ func lineWords(text, prefix string) (words []lineWord) {
 			}
 			end += size
 		}
-		w := lineWord{text: text[start:end]}
+		w := lineWord{text: text[start:end], start: start, end: end}
+		before := text[last:start]
 		for _, sign := range []string{"@", prefix} {
-			if before, found := strings.CutSuffix(text[:start], sign); found && sign != "" {
-				if last, _ := utf8.DecodeLastRuneInString(before); inWord(last) {
+			if cut, found := strings.CutSuffix(before, sign); found && sign != "" && !w.at {
+				if r, _ := utf8.DecodeLastRuneInString(text[:last+len(cut)]); inWord(r) {
 					w.text = ""
 				}
-				w.at = true
+				w.at, before = true, cut
 			}
 		}
+		w.gap = signsOf(before)
 		words = append(words, w)
-		i = end
+		last, i = end, end
 	}
 	return words
 }
 
-func nameWords(name string) (words []string) {
-	for _, w := range lineWords(name, "") {
-		words = append(words, w.text)
+func newSeatName(name string, atOnly bool, ref seatRef) seatName {
+	n := seatName{words: lineWords(name, ""), atOnly: atOnly, ref: ref}
+	if len(n.words) > 0 {
+		n.head = strings.TrimSpace(strings.TrimSuffix(name[:n.words[0].start], "@"))
+		n.tail = strings.TrimSpace(strings.TrimRight(name[n.words[len(n.words)-1].end:], " .,!?"))
 	}
-	return words
+	return n
 }
 
-// at reports whether the line has this name at words[i:]. After an "@" the case of
-// the letters does not matter. Without one the name is written as registered:
-// "robin" is a bird.
-func (n seatName) at(words []lineWord, i int) bool {
+// at reports where the name ends in text when it stands at words[i:], and whether it
+// is written there just as it was registered. After an "@" the case of the letters
+// does not matter; without one it does: "robin" is a bird. The comma of "Name,
+// Title" may be left out. Every other sign tells two names apart, and an address
+// that begins inside the name is another seat's.
+func (n seatName) at(text string, words []lineWord, i int) (end int, exact bool) {
 	if len(n.words) == 0 || len(words)-i < len(n.words) || (n.atOnly && !words[i].at) {
-		return false
+		return 0, false
 	}
+	exact = true
 	for j, want := range n.words {
-		got := words[i+j].text
-		if got != want && !(words[i].at && strings.EqualFold(got, want)) {
-			return false
+		got := words[i+j]
+		if got.text != want.text {
+			if !words[i].at || !strings.EqualFold(got.text, want.text) {
+				return 0, false
+			}
+			exact = false
 		}
-	}
-	return true
-}
-
-// namesOfSeats lists every name the seats of this city answer to.
-func namesOfSeats(cfg config, g *companyGateway) (names []seatName) {
-	add := func(name string, atOnly bool, ref seatRef) {
-		names = append(names, seatName{words: nameWords(name), atOnly: atOnly, ref: ref})
-	}
-	for id, rec := range cfg.identities.all() {
-		if lastingName(id, rec.Alias, rec.SessionName) == "" && cfg.identities.hasEnded(id) {
+		if j == 0 {
 			continue
 		}
-		ref := seatRef{claim: id, session: id, durable: lastingName(id, rec.Alias, rec.SessionName), others: []string{rec.SessionName}}
+		if got.at || strings.ReplaceAll(got.gap, ",", "") != strings.ReplaceAll(want.gap, ",", "") {
+			return 0, false
+		}
+		exact = exact && got.gap == want.gap
+		end = got.end
+	}
+	end = words[i+len(n.words)-1].end
+	if !strings.HasPrefix(text[end:], n.tail) || (n.head != "" && !strings.HasSuffix(strings.TrimSpace(text[:words[i].start]), n.head)) {
+		return 0, false
+	}
+	return end + len(n.tail), exact
+}
+
+// namesOfSeats lists every name the seats of this city answer to in room, which is
+// nil outside the company directory's rooms.
+func namesOfSeats(cfg config, g *companyGateway, room *CompanyRoom) (names []seatName) {
+	add := func(name string, atOnly bool, ref seatRef) {
+		ref.name = name
+		names = append(names, newSeatName(name, atOnly, ref))
+	}
+	for id, rec := range cfg.identities.all() {
+		ref := seatRef{claim: id, session: id}.called(rec.Alias, rec.SessionName)
+		if ref.durable == "" && cfg.identities.hasEnded(id) {
+			continue
+		}
 		add(rec.Username, false, ref)
 		if name, _, titled := strings.Cut(rec.Username, ","); titled {
 			add(name, false, ref)
@@ -156,12 +237,12 @@ func namesOfSeats(cfg config, g *companyGateway) (names []seatName) {
 	}
 	for _, bindings := range cfg.mentionOnly.All() {
 		for _, b := range bindings {
-			add(b.Handle, true, knownSeat(cfg, seatRef{claim: b.SessionID, session: b.SessionID, durable: lastingName(b.SessionID, "", b.SessionName), others: b.identifiers()}))
+			add(b.Handle, true, knownSeat(cfg, registeredSeat(b)))
 		}
 	}
 	if g != nil {
 		for _, a := range g.dirStore.Snapshot().Agents() {
-			if ref, ok := agentSeat(cfg, g, a.Name); ok {
+			if ref, ok := agentSeat(cfg, g, room, a.Name); ok {
 				add(a.Name, true, ref)
 			}
 		}
@@ -169,37 +250,59 @@ func namesOfSeats(cfg config, g *companyGateway) (names []seatName) {
 	return names
 }
 
-// lastingName is the name of a session that its successor bears too. A worker's
-// session name holds its id: the display name it posts under ends with it, also when
-// the next worker gets its alias.
-func lastingName(id, alias, name string) string {
-	if id != "" && strings.Contains(name, id) {
-		return ""
-	}
-	return cmp.Or(alias, name)
+// registeredSeat is the seat of a mention-only registration, by every name that
+// bind-room wrote into it.
+func registeredSeat(b mentionOnlyBinding) seatRef {
+	return seatRef{claim: b.SessionID, session: b.SessionID}.called(append([]string{b.SessionName}, b.Aliases...)...)
 }
 
-// knownSeat puts the session's id and lasting name into ref when the display names'
-// store has them, so that a seat is the same one by whichever name a line has it.
+// lastingName is the first name of a session that its successor bears too. The name
+// of a worker's session holds its id: such a session has none, whatever else it is
+// called, because its alias goes to the next worker.
+func lastingName(id string, names ...string) (lasting string) {
+	for _, n := range names {
+		if id != "" && n != id && strings.Contains(n, id) {
+			return ""
+		}
+		lasting = cmp.Or(lasting, n)
+	}
+	return lasting
+}
+
+// called sets what the records say about the session's names.
+func (r seatRef) called(names ...string) seatRef {
+	r.durable = lastingName(r.session, names...)
+	r.worker = r.durable == "" && slices.ContainsFunc(names, func(n string) bool { return n != "" })
+	return r
+}
+
+// knownSeat finds the id of the session that a record names, when the display names'
+// store has it. gc says later whether the name is still that session's.
 func knownSeat(cfg config, ref seatRef) seatRef {
-	id, rec, ok := cfg.identities.sessionCalled(append([]string{ref.session, ref.durable}, ref.others...))
+	id, rec, ok := cfg.identities.sessionCalled([]string{ref.claim})
 	if !ok {
 		return ref
 	}
-	ref.others = append(slices.Clone(ref.others), ref.session, rec.SessionName)
-	ref.session, ref.durable = id, cmp.Or(lastingName(id, rec.Alias, rec.SessionName), ref.durable)
+	known := seatRef{session: id}.called(rec.Alias, rec.SessionName)
+	if ref.session = id; known.durable != "" || known.worker {
+		ref.durable, ref.worker = known.durable, known.worker
+	}
 	return ref
 }
 
-// agentSeat is the seat of a directory agent: the session its direct messages go
-// to, else the one that all its rooms name. A posts-only row wakes nobody. A seat
-// whose direct messages go to another city lives there.
-func agentSeat(cfg config, g *companyGateway, agent string) (seatRef, bool) {
-	ours := func(city string) bool { return city == "" || city == cfg.cityName }
+// agentSeat is the seat of a directory agent. In a directory room a member's seat is
+// the one that the room's own row names, and the company road finds it. Elsewhere it
+// is the session its direct messages go to, else the one that all its rooms name. A
+// posts-only row wakes nobody. A seat whose direct messages go to another city lives
+// there.
+func agentSeat(cfg config, g *companyGateway, room *CompanyRoom, agent string) (seatRef, bool) {
+	if room != nil && slices.Contains(room.Members, agent) {
+		return seatRef{agent: agent, member: true, claim: agent}, true
+	}
 	session := ""
 	if g.dmBindStore != nil {
 		if bd, ok := g.dmBindStore.Snapshot().BindingFor(agent); ok {
-			if !ours(bd.City) {
+			if g.farCity(bd.City) != "" {
 				return seatRef{}, false
 			}
 			session = bd.Session
@@ -207,7 +310,7 @@ func agentSeat(cfg config, g *companyGateway, agent string) (seatRef, bool) {
 	}
 	if rows := g.bindStore; session == "" && rows != nil && rows.Snapshot() != nil {
 		for _, bd := range rows.Snapshot().byPair {
-			if bd.Agent != agent || !ours(bd.City) {
+			if bd.Agent != agent || g.farCity(bd.City) != "" {
 				continue
 			}
 			if session != "" && canonicalSessionKey(session) != canonicalSessionKey(bd.Session) {
@@ -216,73 +319,81 @@ func agentSeat(cfg config, g *companyGateway, agent string) (seatRef, bool) {
 			session = bd.Session
 		}
 	}
-	return knownSeat(cfg, seatRef{claim: session, agent: agent, session: session, durable: session}), session != ""
+	return knownSeat(cfg, seatRef{claim: session, agent: agent, session: session}.called(session)), session != ""
 }
 
-// groupDM reports whether ev is a line of a group direct message, and whether a
-// seat's own app is in it. An app_mention and a replayed line do not say so: then
-// the adapter knows a group when it once had to say which seats' apps are in it.
-func (g *companyGateway) groupDM(ev slackMessageEvent) (group, seatApp bool) {
-	group = ev.ChannelType == "mpim"
-	if g == nil {
-		return group, false
-	}
-	g.mpimMembersMu.Lock()
-	defer g.mpimMembersMu.Unlock()
-	for key, app := range g.mpimMembers {
-		if strings.HasPrefix(key, ev.Channel+"|") {
-			group, seatApp = true, seatApp || app.member
+// agentsOf lists the directory agents that the session with these names works for in
+// this city, by the rows of their rooms and of their direct messages.
+func (g *companyGateway) agentsOf(ref seatRef) (agents []string) {
+	names := ref.names()
+	add := func(agent, city, session string) {
+		if session != "" && g.farCity(city) == "" && !slices.Contains(agents, agent) &&
+			slices.ContainsFunc(names, func(n string) bool { return canonicalSessionKey(n) == canonicalSessionKey(session) }) {
+			agents = append(agents, agent)
 		}
 	}
-	return group, seatApp
+	if ref.agent != "" {
+		agents = append(agents, ref.agent)
+	}
+	if g.dmBindStore != nil && g.dmBindStore.Snapshot() != nil {
+		for _, bd := range g.dmBindStore.Snapshot().byAgent {
+			add(bd.Agent, bd.City, bd.Session)
+		}
+	}
+	if g.bindStore != nil && g.bindStore.Snapshot() != nil {
+		for _, bd := range g.bindStore.Snapshot().byPair {
+			add(bd.Agent, bd.City, bd.Session)
+		}
+	}
+	slices.Sort(agents)
+	return agents
 }
 
-// seatsNamed lists the seats that ev names. It asks nobody. With mentions false
-// those by the mention of their app are left out.
-//
-// In a group direct message a typed name counts only with "@": what people say there
-// about a seat is not for the seat. Where a seat's own app is in the group, a mention
-// reaches its seat by that app (company_mpim.go).
-func seatsNamed(cfg config, g *companyGateway, ev slackMessageEvent, mentions bool) (refs []seatRef) {
+// seatsNamed lists the seats that ev names in room. It asks nobody. With mentions
+// false those by the mention of their app are left out.
+func seatsNamed(cfg config, g *companyGateway, room *CompanyRoom, ev slackMessageEvent, mentions bool) (refs []seatRef) {
 	if ev.BotID != "" || ev.User == "" {
 		return nil
 	}
 	word := 0
-	group, seatApp := g.groupDM(ev)
-	if mentions && g != nil && !seatApp {
+	if mentions && g != nil {
 		dir := g.dirStore.Snapshot()
 		for _, id := range ExtractMentionIDs(ev.Blocks, ev.Text) {
 			agent, ok := dir.AgentByBotUserID(id)
 			if !ok {
 				continue
 			}
-			ref, ok := agentSeat(cfg, g, agent.Name)
+			ref, ok := agentSeat(cfg, g, room, agent.Name)
 			if !ok {
 				log.Printf("named seat: chan=%s ts=%s mentions agent %s, which has no one session in this city", ev.Channel, ev.TS, agent.Name)
 				continue
 			}
 			word--
-			ref.word = word
+			ref.word, ref.name = word, agent.Name
 			refs = append(refs, ref)
 		}
 	}
-	words := lineWords(slackUnescape.Replace(slackTokenRE.ReplaceAllString(ev.Text, " ")), cfg.handlePrefix)
+	text := slackUnescape.Replace(slackTokenRE.ReplaceAllString(ev.Text, slackToken))
+	words := lineWords(text, cfg.handlePrefix)
 	if len(words) == 0 {
 		return refs
 	}
-	names := namesOfSeats(cfg, g)
+	names := namesOfSeats(cfg, g, room)
 	for i := 0; i < len(words); {
-		longest := 0
+		// The longest name decides, and of two as long the one that is written as it
+		// was registered.
+		longest, best := 0, false
 		var here []seatRef
 		for _, n := range names {
-			if (group && !words[i].at) || len(n.words) < longest || !n.at(words, i) {
+			end, exact := n.at(text, words, i)
+			if end == 0 || end < longest || (end == longest && best && !exact) {
 				continue
 			}
-			if len(n.words) > longest {
-				longest, here = len(n.words), nil
+			if end > longest || exact != best {
+				longest, best, here = end, exact, nil
 			}
 			ref := n.ref
-			ref.word = i
+			ref.word, ref.bare = i, !words[i].at
 			here = append(here, ref)
 		}
 		// The names come out of maps. Slack's two copies of a line must find the
@@ -291,79 +402,143 @@ func seatsNamed(cfg config, g *companyGateway, ev slackMessageEvent, mentions bo
 			return cmp.Or(cmp.Compare(a.claim, b.claim), cmp.Compare(a.agent, b.agent))
 		})
 		refs = append(refs, here...)
-		i += max(longest, 1)
+		for i++; i < len(words) && words[i].start < longest; i++ {
+		}
 	}
 	return refs
 }
 
-// liveSeats asks gc which of refs have a session, and gives each seat once, under
-// every name its session has. A display name is on record under the session that
-// registered it, and stays there when that session ends: such a record names the
-// seat only when it has a name that outlives the session.
+// liveSeats asks gc whose the names are, and gives each seat once. A display name is
+// on record under the session that registered it, and stays there when that session
+// ends: such a record names the seat only when it has a name that outlives the
+// session. A seat that gc did not answer about is given too, not live.
 func liveSeats(cfg config, g *companyGateway, refs []seatRef) (seats []seatRef) {
-	type answered struct {
-		ref  seatRef
-		keep bool
-	}
-	answers := make([]answered, len(refs))
+	answers, words := make([]seatRef, len(refs)), make([]seatWord, len(refs))
 	var wg sync.WaitGroup
 	for i, ref := range refs {
+		if answers[i] = ref; ref.member {
+			continue // the room's own row says whose it is
+		}
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			answers[i].ref, answers[i].keep = askLiveSeat(cfg, ref)
+			answers[i], words[i] = whoseName(cfg, ref, seatSessionLookupTimeout)
 		}()
 	}
 	wg.Wait()
 	refs = nil
-	for _, a := range answers {
-		if a.keep {
-			refs = append(refs, a.ref)
+	for i, r := range answers {
+		if words[i] != seatGone {
+			refs = append(refs, r)
 		}
 	}
-	// One name can belong to several seats ("Robin" to two titles). A worker that
-	// posts under a seat's name leaves the line to the seat, and a seat that only
-	// posts by another one's app leaves it to the others.
-	postsOnly := func(r seatRef) bool { return g.onlyPosts(r.binding().identifiers()) }
 	for _, r := range refs {
-		if slices.ContainsFunc(refs, func(o seatRef) bool {
-			if o.word != r.word || (o.durable == "") != (r.durable == "") {
-				return o.word == r.word && r.durable == ""
+		var beside []seatRef
+		for _, o := range refs {
+			if o.word == r.word && o.claim != r.claim {
+				beside = append(beside, o)
 			}
-			return postsOnly(r) && !postsOnly(o)
-		}) {
+		}
+		if slices.ContainsFunc(beside, func(o seatRef) bool { return g.goesFirst(o, r) }) {
 			continue
 		}
-		same := func(o seatRef) bool { return bindingMatchesAnyIdentifier(o.binding(), r.binding().identifiers()) }
-		if !slices.ContainsFunc(seats, same) {
-			seats = append(seats, r)
+		if !r.live {
+			r.beside = beside
 		}
+		i := slices.IndexFunc(seats, r.sameSeat)
+		if i < 0 {
+			seats = append(seats, r)
+			continue
+		}
+		// One seat under two names. The first one's claim stays, and what either knows
+		// about the seat.
+		first := seats[i]
+		if r.live && !first.live {
+			seats[i] = r
+			seats[i].claim, seats[i].word = first.claim, first.word
+		}
+		seats[i].agent = cmp.Or(first.agent, r.agent)
+		seats[i].bare = first.bare && r.bare
 	}
 	return seats
 }
 
-func askLiveSeat(cfg config, ref seatRef) (seatRef, bool) {
+// goesFirst says to whom a line is that has a name of two seats ("Robin" of two
+// titles). A worker that posts under a seat's name leaves the line to the seat, and a
+// seat that only posts by another one's app leaves it to the others.
+func (g *companyGateway) goesFirst(o, r seatRef) bool {
+	postsOnly := func(r seatRef) bool { return !r.member && g.onlyPosts(append(r.names(), r.durable)) }
+	return (r.worker && !o.worker) || (r.worker == o.worker && postsOnly(r) && !postsOnly(o))
+}
+
+// sameSeat reports that two refs name one session, as far as gc or the records say so.
+func (r seatRef) sameSeat(o seatRef) bool {
+	if r.member || o.member {
+		return r.member && o.member && r.agent == o.agent
+	}
+	if r.claim == o.claim || (r.session != "" && r.session == o.session) {
+		return true
+	}
+	return r.live && o.live && bindingMatchesAnyIdentifier(o.binding(), r.binding().identifiers())
+}
+
+// seatWord is what gc said about a name.
+type seatWord int
+
+const (
+	seatLives  seatWord = iota // the ref has the session's present names
+	seatSilent                 // gc did not say
+	seatGone                   // the session has ended, and nobody has its name
+)
+
+// whoseName asks gc whose the ref's name is now.
+func whoseName(cfg config, ref seatRef, wait time.Duration) (seatRef, seatWord) {
 	if cfg.gcAPIBase == "" || cfg.cityName == "" {
-		return ref, true
+		ref.live = true
+		return ref, seatLives
 	}
-	// gc answers a question by id at once, and one by name in seconds (knownSeat).
-	answer := askGCSessionIdentity(cfg, ref.session, seatSessionLookupTimeout)
-	if answer.found && answer.rec.live() {
-		cfg.identities.remember(answer.rec)
-		ref.durable = cmp.Or(ref.durable, lastingName(answer.rec.ID, answer.rec.Alias, answer.rec.Name))
-		ref.others = append(slices.Clone(ref.others), answer.rec.ID, answer.rec.Name, answer.rec.Alias)
-		return ref, true
+	lives := func(rec gcSessionIdentityRecord) (seatRef, seatWord) {
+		cfg.identities.remember(rec)
+		was := []string{ref.claim, ref.session}
+		ref = ref.by(rec)
+		for _, name := range append(was, rec.ID) {
+			cfg.mentionOnlyOrder.link(name, ref.binding().SessionID)
+		}
+		return ref, seatLives
 	}
-	if !answer.failed {
+	answer := askGCSessionIdentity(cfg, ref.session, wait)
+	switch {
+	case answer.failed:
+		return ref, seatSilent
+	case !answer.found || !answer.rec.live():
 		cfg.identities.end(ref.session)
+	case ref.claim == ref.session || slices.ContainsFunc([]string{answer.rec.ID, answer.rec.Alias, answer.rec.Name}, func(n string) bool {
+		return n != "" && canonicalSessionKey(n) == canonicalSessionKey(ref.claim)
+	}):
+		return lives(answer.rec)
+	default:
+		cfg.identities.remember(answer.rec) // the name went to another session
 	}
-	if ref.durable != "" {
-		return ref, true
+	name := ref.durable
+	if ref.claim != ref.session {
+		name = ref.claim
 	}
-	if answer.failed {
-		log.Printf("named seat: gc did not say whether session %s is alive, and no lasting name of its seat is on record; the seat gets no copy", ref.session)
+	if name == "" {
+		return ref, seatGone
 	}
-	return ref, false
+	if name != ref.session {
+		answer = askGCSessionIdentity(cfg, name, wait)
+		if answer.failed {
+			return ref, seatSilent
+		}
+		if answer.found && answer.rec.live() {
+			return lives(answer.rec)
+		}
+	}
+	// Nobody has the name at the moment. gc starts the seat's session for the line, or
+	// says that it knows none, and then the line is told about.
+	ref.session, ref.durable, ref.others, ref.live = name, name, nil, true
+	return ref, seatLives
 }
 
 // onlyPosts reports whether a posts-only row names the session.
@@ -373,98 +548,6 @@ func (g *companyGateway) onlyPosts(names []string) bool {
 	}
 	rows := g.bindStore.Snapshot().postsOnly
 	return slices.ContainsFunc(names, func(n string) bool { return rows[canonicalSessionKey(n)] != "" })
-}
-
-// withNamedSeats marks the bindings whose seat the line names, and adds one for
-// each named seat that has none in the channel.
-func withNamedSeats(bindings []mentionOnlyBinding, seats []seatRef) []mentionOnlyBinding {
-	out := slices.Clone(bindings)
-	for _, s := range seats {
-		b := s.binding()
-		i := slices.IndexFunc(out, func(o mentionOnlyBinding) bool { return bindingMatchesAnyIdentifier(o, b.identifiers()) })
-		if i < 0 {
-			out = append(out, b)
-		} else if out[i].namedAs == "" {
-			out[i] = mergeBindingIdentifiers(out[i], b.identifiers())
-			out[i].namedAs = b.namedAs
-		}
-	}
-	return out
-}
-
-// namedSeatBindings is withNamedSeats for a channel that is no directory room. A
-// seat that gc gives the room to has the room's own copy.
-func namedSeatBindings(cfg config, msg slackMessageEvent, bindings []mentionOnlyBinding) []mentionOnlyBinding {
-	var seats []seatRef
-	for _, s := range liveSeats(cfg, cfg.companyGateway, seatsNamed(cfg, cfg.companyGateway, msg, true)) {
-		// gc's binding of a room can name the agent. Until gc said how the session
-		// is called, the directory's name for it is the best guess.
-		names := append(s.binding().identifiers(), s.agent)
-		listens := slices.ContainsFunc(bindings, func(b mentionOnlyBinding) bool { return bindingMatchesAnyIdentifier(b, names) })
-		if !listens && sessionIsGCParticipantInRoom(cfg, names, msg.Channel) {
-			continue
-		}
-		log.Printf("named seat: chan=%s ts=%s names session=%s", msg.Channel, msg.TS, cmp.Or(s.durable, s.session))
-		seats = append(seats, s)
-	}
-	return withNamedSeats(bindings, seats)
-}
-
-// lineBindings returns the channel's mention-only bindings and the seats that a
-// directory room's line names, by the adapter's own records alone: admission asks
-// for them while Slack waits for its answer (namedOutsiders asks gc).
-func (g *companyGateway) lineBindings(ev slackMessageEvent) []mentionOnlyBinding {
-	return withNamedSeats(g.cfg.mentionOnly.ForChannel(ev.Channel), seatsNamed(g.cfg, g, ev, false))
-}
-
-// namedOutsiders settles, for a directory room's line, which of the bindings that
-// lineBindings added are for a live seat that is no member of the room.
-func (g *companyGateway) namedOutsiders(ev slackMessageEvent, room *CompanyRoom, bindings []mentionOnlyBinding) []mentionOnlyBinding {
-	if !slices.ContainsFunc(bindings, func(b mentionOnlyBinding) bool { return b.namedAs != "" }) {
-		return bindings
-	}
-	here := g.cfg.mentionOnly.ForChannel(ev.Channel)
-	registered := bindings[:0:0]
-	for _, b := range bindings {
-		if slices.ContainsFunc(here, b.sameSession) {
-			b.namedAs = ""
-			registered = append(registered, b)
-		}
-	}
-	members := slices.Collect(maps.Keys(g.companyMemberSessions(room)))
-	var seats []seatRef
-	for _, s := range liveSeats(g.cfg, g, seatsNamed(g.cfg, g, ev, false)) {
-		// A member's line is its room session's, also when its direct messages go to
-		// another one.
-		if !slices.Contains(room.Members, s.agent) && !bindingMatchesAnyIdentifier(s.binding(), members) {
-			seats = append(seats, s)
-		}
-	}
-	return withNamedSeats(registered, seats)
-}
-
-// namedMembers lists the members of a directory room that a person's line names
-// without a mention.
-func (g *companyGateway) namedMembers(dir *CompanyDirectory, msg CompanyMessage) (agents []string) {
-	room, ok := dir.RoomByChannel(msg.TeamID, msg.ChannelID)
-	if !ok || isBotAuthored(msg) {
-		return nil
-	}
-	ev := slackMessageEvent{User: msg.UserID, Text: msg.Text, Channel: msg.ChannelID, TS: msg.TS}
-	seats := liveSeats(g.cfg, g, seatsNamed(g.cfg, g, ev, false))
-	if len(seats) == 0 {
-		return nil
-	}
-	for _, agent := range room.Members {
-		bd, bound := g.bindStore.Snapshot().BindingFor(room.Name, agent)
-		here := bound && (bd.City == "" || bd.City == g.cfg.cityName)
-		if slices.ContainsFunc(seats, func(s seatRef) bool {
-			return s.agent == agent || (here && bindingMatchesAnyIdentifier(s.binding(), []string{bd.Session}))
-		}) {
-			agents = append(agents, agent)
-		}
-	}
-	return agents
 }
 
 // learnSeat puts the names gc has for a session beside its display name.

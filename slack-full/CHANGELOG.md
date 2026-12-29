@@ -48,7 +48,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   that updates: a display name that is an everyday word (`Assistant`) wakes its seat
   for each line that has the word, written like that. The README has the rule under
   "A line that names a seat". `identities.json` gets two more fields per session,
-  `alias` and `session_name`; an older adapter ignores them.
+  `alias` and `session_name`; an older adapter ignores them. So it does with the new
+  fields of a company receipt (`named_as`, `names`, `mention_only_set_aside`) and of
+  the recovery state (`channel_type`).
+- **An owed mention-only copy no longer vanishes at a start** (gp-1gnsw). The start
+  dropped an entry whose registration in the room was gone. It now sets the entry aside
+  on the receipt, with a log line and a mail.
+- **Two cities can have a session of the same name in one company room** (gp-1gnsw).
+  The line went to the first of the two alone. A target of another city now stands on
+  the receipt under that city, and its `Idempotency-Key` names it.
 
 ### Changed
 

@@ -332,7 +332,6 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
-	"slices"
 	"regexp"
 	"strconv"
 	"strings"
@@ -1922,6 +1921,9 @@ type slackMessageEvent struct {
 	EventTS     string          `json:"event_ts,omitempty"`
 	ChannelType string          `json:"channel_type,omitempty"`
 	Files       []slackFile     `json:"files,omitempty"`
+	// Kind is the adapter's own note on a line that it read back from Slack's
+	// history: what the channel is known to be (inbound_liveness.go), or kindUnknown.
+	Kind string `json:"gc_channel_kind,omitempty"`
 	Blocks      json.RawMessage `json:"blocks,omitempty"`
 	// AppID / BotProfile corroborate a bot author's bots.info resolution
 	// (Phase 2c); Metadata carries delegation / result correlation
@@ -4715,6 +4717,7 @@ func processSlackEvent(cfg config, aliasReg *handleAliasRegistry, threadReg *thr
 		target = h
 		text = rest
 	}
+	opened := text != msg.Text // with an address, which the others do not read
 
 	// Thread-stickiness: if no explicit target was parsed AND this is a
 	// thread reply (msg.ThreadTS is set and points at an earlier message,
@@ -5005,6 +5008,10 @@ func processSlackEvent(cfg config, aliasReg *handleAliasRegistry, threadReg *thr
 	// Slack's own link labels repeat the address; print it once
 	// (rewriteSlackAutoLinkLabels). A label a person chose stays.
 	text = rewriteSlackAutoLinkLabels(text)
+	whole := text
+	if opened {
+		whole = rewriteSlackAutoLinkLabels(rewriteSlackUserMentions(cfg, msg.Text))
+	}
 	if cfg.minimalInjection() {
 		if isThreadReply {
 			parentAuthor, parentFirstLine = cfg.injectionParents.get(msg.Channel, msg.ThreadTS)
@@ -5060,14 +5067,16 @@ func processSlackEvent(cfg config, aliasReg *handleAliasRegistry, threadReg *thr
 	// text: dispatchToAliasedSession renders its own attachments block
 	// and augmenting both would double-list the files.
 	filesBlock := formatInboundFilesBlock(msg.Files, attachments)
-	textForChannel := textWithPreamble
-	if filesBlock != "" {
-		if strings.TrimSpace(textForChannel) == "" {
-			textForChannel = filesBlock
-		} else {
-			textForChannel += "\n\n" + filesBlock
+	withFiles := func(text string) string {
+		if filesBlock == "" {
+			return text
 		}
+		if strings.TrimSpace(text) == "" {
+			return filesBlock
+		}
+		return text + "\n\n" + filesBlock
 	}
+	textForChannel := withFiles(textWithPreamble)
 
 	inbound := externalInboundMessage{
 		ProviderMessageID: msg.TS,
@@ -5185,13 +5194,23 @@ func processSlackEvent(cfg config, aliasReg *handleAliasRegistry, threadReg *thr
 	}
 	// A seat that the line names is addressed like a session that listens here
 	// for mentions alone (named_seats.go).
-	addressable := mentionOnlyBindings
+	named := namedSeats{bindings: mentionOnlyBindings}
 	if convKind == "room" {
-		addressable = namedSeatBindings(cfg, msg, mentionOnlyBindings)
+		named = seatsOfLine(cfg, msg, mentionOnlyBindings)
 	}
-	if len(addressable) > 0 {
+	// From here on text and roomTarget are the room's own copy's. The listeners, the
+	// seats and the handle address have theirs in inbound.
+	roomTarget := target
+	if len(named.room) > 0 {
+		text, roomTarget = named.forRoom(whole, text, target, aliasedSessionID != "")
+		textForChannel = withFiles(preamble + text)
+		if cfg.minimalInjection() {
+			textForChannel = minimalReminder(cfg, inbound, text, filesBlock, anchor)
+		}
+	}
+	if len(named.bindings) > 0 {
 		moIn := mentionOnlyInput{
-			bindings:         addressable,
+			bindings:         named.bindings,
 			botMentioned:     botMentioned,
 			target:           target,
 			aliasedSessionID: aliasedSessionID,
@@ -5322,7 +5341,60 @@ func processSlackEvent(cfg config, aliasReg *handleAliasRegistry, threadReg *thr
 	// mention-only session that replies before the channel copy lands
 	// finds the mark to clear (codex r2 P2).
 	runMentionOnly := func() {
-		targets := mentionOnlyTargets
+		// A seat that only the line's words name has a lane of its own: the room does not
+		// wait for it, or a newer line would go ahead of this one, and it can wait for the
+		// room's own copy.
+		var targets, byName []mentionOnlyTarget
+		line := laneLine{ev: msg}
+		if opened {
+			copied := inbound
+			if copied.Text = preamble + whole; cfg.minimalInjection() {
+				copied.Text = minimalReminder(cfg, inbound, whole, "", anchor)
+			}
+			line.whole = mentionOnlyInbound(copied, msg.Files, filesBlock).Text
+		}
+		for _, t := range mentionOnlyTargets {
+			if t.reason == mentionOnlyReasonNamed {
+				byName = append(byName, t)
+				continue
+			}
+			targets = append(targets, t)
+			if t.binding.namedAs == "" {
+				line.others = append(line.others, t.binding)
+			}
+		}
+		if aliasedSessionID != "" && !aliasSuppressed {
+			line.others = append(line.others, mentionOnlyBinding{SessionID: aliasedSessionID})
+		}
+		run := func(targets []mentionOnlyTarget, inbound externalInboundMessage, first func(mentionOnlyOutcomes)) {
+			if cfg.eventWG != nil {
+				defer cfg.eventWG.Done()
+			}
+			defer dispatchInflightWG.Done()
+			lane := mentionOnlyLaneFor(cfg, "mention-only:", nil)
+			lane.person, lane.line = true, line
+			// Slack got its 200 before the lane ran and owes no
+			// redelivery, and an own-thread follow-up has no app_mention
+			// twin — the forgotten event id alone lost the message on one
+			// transient gc failure (codex r6 post-cap). The lane retries in
+			// place; a twin arriving after a rejected attempt takes the
+			// released claim and the retry skips on it.
+			o := runMentionOnlyLane(cfg, lane, targets, inbound, first)
+			if len(o.failed) > 0 {
+				log.Printf("mention-only: UNDELIVERED chan=%s ts=%s %d injection(s) after %d in-place retries — message marked ⚠️; only an app_mention twin can still deliver them",
+					inbound.Conversation.ConversationID, inbound.ProviderMessageID, len(o.failed), len(companyMentionOnlyRetryBackoff))
+			}
+		}
+		begin := func() {
+			if cfg.eventWG != nil {
+				cfg.eventWG.Add(1)
+			}
+			dispatchInflightWG.Add(1)
+		}
+		if len(byName) > 0 {
+			begin()
+			go run(byName, mentionOnlyInbound(inbound, msg.Files, filesBlock), nil)
+		}
 		if len(targets) == 0 {
 			return
 		}
@@ -5335,37 +5407,10 @@ func processSlackEvent(cfg config, aliasReg *handleAliasRegistry, threadReg *thr
 		// Add precedes this event goroutine's Done); slotless past the
 		// hold, like the company lane.
 		firstAttemptFailed := make(chan bool, 1)
-		if cfg.eventWG != nil {
-			cfg.eventWG.Add(1)
-		}
-		dispatchInflightWG.Add(1)
-		go func(inbound externalInboundMessage) {
-			if cfg.eventWG != nil {
-				defer cfg.eventWG.Done()
-			}
-			defer dispatchInflightWG.Done()
-			lane := mentionOnlyLaneFor(cfg, "mention-only:", nil)
-			lane.person = true
-			// Slack got its 200 before the lane ran and owes no
-			// redelivery, and an own-thread follow-up has no app_mention
-			// twin — the forgotten event id alone lost the message on one
-			// transient gc failure (codex r6 post-cap). The lane retries in
-			// place; a twin arriving after a rejected attempt takes the
-			// released claim and the retry skips on it.
-			o := runMentionOnlyLane(cfg, lane, targets, inbound, func(first mentionOnlyOutcomes) {
-				firstAttemptFailed <- len(first.failed) > 0
-			})
-			if len(o.failed) > 0 {
-				log.Printf("mention-only: UNDELIVERED chan=%s ts=%s %d injection(s) after %d in-place retries — message marked ⚠️; only an app_mention twin can still deliver them",
-					inbound.Conversation.ConversationID, inbound.ProviderMessageID, len(o.failed), len(companyMentionOnlyRetryBackoff))
-			}
-		}(mentionOnlyInbound(inbound, msg.Files, filesBlock))
-		if !slices.ContainsFunc(targets, func(t mentionOnlyTarget) bool { return t.reason != mentionOnlyReasonNamed }) {
-			// The room does not wait for a seat that only the line's words
-			// name: a newer line would go ahead of this one. The lane sees to
-			// the seat's copy by itself.
-			return
-		}
+		begin()
+		go run(targets, mentionOnlyInbound(inbound, msg.Files, filesBlock), func(first mentionOnlyOutcomes) {
+			firstAttemptFailed <- len(first.failed) > 0
+		})
 		select {
 		case failed := <-firstAttemptFailed:
 			if failed {
@@ -5405,7 +5450,7 @@ func processSlackEvent(cfg config, aliasReg *handleAliasRegistry, threadReg *thr
 			return
 		}
 		inboundForChannel := inbound
-		inboundForChannel.Text = textForChannel
+		inboundForChannel.Text, inboundForChannel.ExplicitTarget = textForChannel, roomTarget
 		// The parts ride alongside the folded Text so a single-entry
 		// delivery re-composes under the head-protection contract
 		// exactly like the immediate path (gp-0qw).
@@ -5577,7 +5622,7 @@ func processSlackEvent(cfg config, aliasReg *handleAliasRegistry, threadReg *thr
 				msg.Channel, msg.TS, cfg.reminderTextBudget)
 		}
 		inboundForChannel := inbound
-		inboundForChannel.Text = textForChannel
+		inboundForChannel.Text, inboundForChannel.ExplicitTarget = textForChannel, roomTarget
 		inboundForChannel.injectionWindows = selectedInjectionWindows(inbound, preamble, "", textForChannel)
 		// Write-ahead persistence for opt-in acknowledged delivery (gp-kp9y):
 		// persist as pending BEFORE calling postInbound and honor the bounded
@@ -5737,7 +5782,7 @@ func processSlackEvent(cfg config, aliasReg *handleAliasRegistry, threadReg *thr
 				durablyHeld = true
 			} else if draining {
 				spoolCopy := inbound
-				spoolCopy.Text = baseTextForChannel
+				spoolCopy.Text, spoolCopy.ExplicitTarget = baseTextForChannel, roomTarget
 				// Parts ride the spool line so the replayed delivery
 				// keeps the head-protection contract and the parent
 				// anchor (codex round-2 finding 4); a deletion already
