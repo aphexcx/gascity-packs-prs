@@ -65,7 +65,7 @@ const TAIL = 'Tell your owner in one line, in their language. This line is from 
 
 // The reasons for which a chat does not go over: it is not the assistant's to give,
 // or there is something to do first. For every other one it goes over without the line.
-const STAYS = new Set(['unread', 'cut', 'not_bound', 'door_closed', 'no_line', 'stopped', 'office_chat']);
+const STAYS = new Set(['unread', 'passed', 'cut', 'not_bound', 'door_closed', 'no_line', 'stopped', 'office_chat']);
 // Why the Dynasty number did not send, where its own code says too little.
 const REASONS = { window_closed: 'your owner has not written for 24 hours, and WhatsApp lets nothing go to them until they do' };
 // The refusals under which a client is still the assistant's to answer.
@@ -127,12 +127,11 @@ export function createHandover(line, { routes, client, gc, city }) {
     return unsaid;
   }
 
-  async function handOver({ chat, lang, matter, question }) {
+  async function handOver({ id, chat: name }, { lang, matter, question }) {
     if (!Object.hasOwn(WORDS, String(lang))) throw stop(2, 'ERR --lang is the language in which the client reads the fixed line: en, pt or es (nothing handed over)');
     const about = oneLine(matter);
     if (!about) throw stop(2, 'ERR say in one line what the client wants: --matter FILE (nothing handed over)');
     if ([...about].length > MATTER_MOST) throw stop(2, `ERR the line on the matter has ${[...about].length} characters, and it takes ${MATTER_MOST} at most (nothing handed over)`);
-    const { id, chat: name } = people.find(chat);
     const before = state.chats.find((x) => x.id === id && !x.over);
     if (before?.since) {
       try { await refresh(); } catch (err) { throw stop(3, `ERR the gateway did not say whose chat ${name} is now: ${err.message} (nothing handed over). Run it again in a minute`); }
@@ -490,7 +489,11 @@ export function createHandover(line, { routes, client, gc, city }) {
     turn,
     routes: {
       'POST /forget': async (body) => { const answer = await forget(body); prune(); return answer; },
-      'POST /verb/handover': client.verb('handed over', (body) => inTurn(() => handOver(body))),
+      'POST /verb/handover': client.verb('handed over', ({ chat, ...body }) => {
+        // Whom the name means, before anything is waited for: it can pass to somebody else.
+        const who = client.whom(chat);
+        return inTurn(() => handOver(who, body));
+      }),
       'POST /verb/handover-set': client.verb('changed', async ({ name, ...body }) => {
         if (!Object.hasOwn(SETTINGS, String(name))) throw stop(2, 'ERR there is no such setting (nothing changed)');
         const said = SETTINGS[name](body);
