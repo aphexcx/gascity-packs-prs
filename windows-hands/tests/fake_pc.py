@@ -28,7 +28,7 @@ Desktop 1
     Opened Windows:
     Name    Depth  Status      Width    Height    Handle
 ------  -------  --------  -------  --------  --------
-%(behind)s        %(behind_depth)d  Minimized      900       600     70001
+%(behind)s        %(behind_depth)d  %(behind_status)s      900       600     70001
 
 
 UI Tree:
@@ -110,7 +110,7 @@ class FakePC:
     def __init__(self):
         self.front, self.seen, self.scale = "Demo Clinic - Register", "DEMO DATA", "2.0"
         self.behind, self.can_be_seen, self.looks_at_the_line = "Notepad", True, 0
-        self.behind_depth = 4  # less than depth: it lies on top of the one in front, as a dialog does
+        self.behind_depth, self.behind_status = 4, "Minimized"  # less than depth: it lies on top of the one in front, as a dialog does
         self.depth, self.form, self.limit, self.in_time = 1, None, 500, True  # form: what the window in front holds (has), in place of the words in seen
         self.recorded, self.reason = None, None  # an answer in place of every look; the program's own words for why it cannot work
         self.behind_a_look = lambda: None  # what happens right after the program has looked

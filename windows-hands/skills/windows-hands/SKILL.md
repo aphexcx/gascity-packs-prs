@@ -39,7 +39,7 @@ You work on that PC as a person would: you look at a picture, you do a few steps
 
 `gc windows-hands count` says how much of the window in front Windows gives as text, and never a word of it (`count --help`). Run it when a person asks for it. A word behind `--field` is one that a person typed into a made-up record and told you. Never the name of a real person, not even to see whether it stands there.
 
-Who asks for numbers gets no picture. When it says that another window is in front, tell the person which window has to be there and wait. Never `look` or `do front` for it: both end with a picture. Each count is a request of its own, passed on with `go-on`, because the person has been at the PC to fill in the form.
+Who asks for numbers gets no picture. When it says that another window is in front, tell the person which window has to be there and wait. Never `look` or `do front` for it: both end with a picture. Each count is a request of its own, passed on with `go-on`, because the person has been at the PC to fill in the form. A request is written down word for word: when it holds what stands in a field, leave the words of the fields out of `--words` and write "(a word)" in their place. A new `go-on` also ends your leave to `empty` a field that you typed wrong, so do that before.
 
 ## When it stops
 

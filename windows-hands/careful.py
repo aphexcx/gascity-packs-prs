@@ -289,6 +289,8 @@ class Careful:
             state, why = self._who_has_it()
         if state == "ready":
             return
+        if self.numbers_only:
+            self._check()  # a stop that came meanwhile gave the PC back, and it keeps its own words
         done = "My last step (%s) may have landed in the wrong place. " % tool if tool else "Nothing was pressed or typed. "
         if state in ("user", "takeover_pending"):
             self._stop("Somebody is working at the PC. " + done + OFF)
