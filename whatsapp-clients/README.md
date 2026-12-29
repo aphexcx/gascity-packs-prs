@@ -13,8 +13,9 @@ gateway. `gc whatsapp` stays the one command; `--line clients` names this line.
 It writes each line into the file of the person who wrote it, in its own folder, and
 wakes the session `clients` with a count when somebody waits. No client's words go to
 gc. `gc whatsapp people`, `read`, `send`, `send-file` and `react --chat` read and answer
-them. **That session itself, and the commands with which the owner opens the door, are
-not here yet: until they are, do not open a number to it.**
+them, `gc whatsapp handover` gives a chat to the office, `gc whatsapp door` is the owner's
+yes, and `gc whatsapp day` their one line a day. **That session itself is not here yet:
+until it is, do not open a number to it.**
 
 `city-fragment.toml` belongs into the city's `include` list.
 

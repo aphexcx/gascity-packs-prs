@@ -1,0 +1,80 @@
+{
+  "en": {
+    "client": {
+      "handover": "I am passing your message to our team. Someone from the team will answer you here.",
+      "again": "Your first message did not arrive complete here. Could you write it again, please?"
+    },
+    "team": {
+      "one": "A chat on the business's WhatsApp is waiting for your team. The number ends in",
+      "many": "{n} chats on the business's WhatsApp are waiting for your team. The numbers end in",
+      "waited_one": "1 person has waited more than 15 minutes for an answer.",
+      "waited_many": "{n} people have waited more than 15 minutes for an answer."
+    },
+    "day": {
+      "title": "The business's WhatsApp, the last 24 hours",
+      "people": "People who wrote: {wrote}. Answered by me: {answered}.",
+      "office": "Waiting for your team, the numbers ending in: {list}",
+      "stops": "Asked us to stop, the numbers ending in: {list}",
+      "month": "My answers this month: {n}. Meta charges for each one after the first 1,000.",
+      "mark": { "YELLOW": "Meta's rating of the number is yellow. Green is the good one.", "RED": "Meta's rating of the number is red, the lowest one." },
+      "held": "The assistant is stopped on this number and answers nobody. Messages that came in meanwhile: {n}. They are all on the phone.",
+      "closed": "The door is closed, so I answer nobody. Messages that came in meanwhile: {n}. They are all on the phone.",
+      "questions": "Questions I had no answer for:",
+      "questions_count": "Questions I had no answer for: {n}. Ask me for them.",
+      "training": "On {date} we checked that the AI account does not train on your clients' messages. Is it still the same account?",
+      "empty": "Nobody wrote to the business's WhatsApp in the last 24 hours."
+    }
+  },
+  "pt": {
+    "client": {
+      "handover": "Vou passar a sua mensagem para a nossa equipe. Alguém da equipe responde por aqui.",
+      "again": "Sua primeira mensagem não chegou completa aqui. Pode escrever de novo, por favor?"
+    },
+    "team": {
+      "one": "Uma conversa no WhatsApp da empresa está esperando a equipe. O número termina em",
+      "many": "{n} conversas no WhatsApp da empresa estão esperando a equipe. Os números terminam em",
+      "waited_one": "1 pessoa está esperando uma resposta há mais de 15 minutos.",
+      "waited_many": "{n} pessoas estão esperando uma resposta há mais de 15 minutos."
+    },
+    "day": {
+      "title": "WhatsApp da empresa, últimas 24 horas",
+      "people": "Pessoas que escreveram: {wrote}. Respondidas por mim: {answered}.",
+      "office": "Esperando a equipe, números com final: {list}",
+      "stops": "Pediram para parar, números com final: {list}",
+      "month": "Minhas respostas neste mês: {n}. A Meta cobra por cada uma depois das primeiras 1.000.",
+      "mark": { "YELLOW": "A avaliação da Meta para o número está amarela. A boa é a verde.", "RED": "A avaliação da Meta para o número está vermelha, a mais baixa." },
+      "held": "O assistente está parado neste número e não responde a ninguém. Mensagens que chegaram enquanto isso: {n}. Todas estão no celular.",
+      "closed": "A porta está fechada, então não respondo a ninguém. Mensagens que chegaram enquanto isso: {n}. Todas estão no celular.",
+      "questions": "Perguntas para as quais eu não tinha resposta:",
+      "questions_count": "Perguntas para as quais eu não tinha resposta: {n}. Peça que eu mostro.",
+      "training": "Em {date} conferimos que a conta de IA não treina com as mensagens dos seus clientes. Ainda é a mesma conta?",
+      "empty": "Ninguém escreveu para o WhatsApp da empresa nas últimas 24 horas."
+    }
+  },
+  "es": {
+    "client": {
+      "handover": "Voy a pasar tu mensaje a nuestro equipo. Alguien del equipo te responde por aquí.",
+      "again": "Tu primer mensaje no llegó completo aquí. ¿Puedes escribirlo de nuevo, por favor?"
+    },
+    "team": {
+      "one": "Un chat en el WhatsApp del negocio está esperando al equipo. El número termina en",
+      "many": "{n} chats en el WhatsApp del negocio están esperando al equipo. Los números terminan en",
+      "waited_one": "1 persona lleva más de 15 minutos esperando una respuesta.",
+      "waited_many": "{n} personas llevan más de 15 minutos esperando una respuesta."
+    },
+    "day": {
+      "title": "WhatsApp del negocio, últimas 24 horas",
+      "people": "Personas que escribieron: {wrote}. Respondidas por mí: {answered}.",
+      "office": "Esperando al equipo, números que terminan en: {list}",
+      "stops": "Pidieron que paremos, números que terminan en: {list}",
+      "month": "Mis respuestas este mes: {n}. Meta cobra por cada una después de las primeras 1.000.",
+      "mark": { "YELLOW": "La calificación de Meta para el número está en amarillo. La buena es la verde.", "RED": "La calificación de Meta para el número está en rojo, la más baja." },
+      "held": "El asistente está detenido en este número y no responde a nadie. Mensajes que llegaron mientras tanto: {n}. Todos están en el teléfono.",
+      "closed": "La puerta está cerrada, así que no respondo a nadie. Mensajes que llegaron mientras tanto: {n}. Todos están en el teléfono.",
+      "questions": "Preguntas para las que no tenía respuesta:",
+      "questions_count": "Preguntas para las que no tenía respuesta: {n}. Pídeme que te las muestre.",
+      "training": "El {date} comprobamos que la cuenta de IA no entrena con los mensajes de tus clientes. ¿Sigue siendo la misma cuenta?",
+      "empty": "Nadie escribió al WhatsApp del negocio en las últimas 24 horas."
+    }
+  }
+}

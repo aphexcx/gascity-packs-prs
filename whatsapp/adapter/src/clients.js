@@ -38,6 +38,7 @@ import { createClock } from './clock.js';
 import { createDoor } from './door.js';
 import { createGatewayClient, readWholeInbox } from './gateway.js';
 import { createGcClient } from './gc.js';
+import { createHandover } from './handover.js';
 import { ladderDelay } from './http.js';
 import { HEAR_MS, openDoor } from './owner.js';
 import { notPassedOn, openPeople } from './people.js';
@@ -255,6 +256,10 @@ export function createLine({ cfg, clock, log: say = log }) {
   line.door = openDoor(line, cfg);
   Object.assign(routes, line.door.routes);
 
+  line.handover = createHandover(line, { routes, client: door, gc, city: cfg.city });
+  Object.assign(routes, line.handover.routes);
+  line.owed = line.handover.owed;
+
   Object.assign(routes, statusRoutes(line, routes));
 
   // Whom the gateway refused at the last look, and when that was.
@@ -308,7 +313,7 @@ export function main() {
     timer = setTimeout(turn, next);
   }
   void turn();
-  const hearing = setInterval(() => void line.door.turn(), HEAR_MS);
+  const hearing = setInterval(() => { void line.door.turn(); void line.handover.turn(); }, HEAR_MS);
 
   for (const signal of ['SIGTERM', 'SIGINT']) {
     process.on(signal, () => {

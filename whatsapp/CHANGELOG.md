@@ -1,5 +1,16 @@
 # Changelog
 
+## Unreleased (gp-vy8jq)
+
+- A chat of the clients' line can be given to the office: `gc whatsapp handover p-1234
+  --lang pt --matter FILE`. The client reads one fixed line, the chat is the office's and
+  stays unread on its phone, and the team reads one notice for all who wait, in its own
+  WhatsApp group or else in the owner's chat. `gc whatsapp day` is the owner's one line a
+  day, counted by the tool, at the owner's hour. Without a model's turn the team also hears
+  once an hour that people have waited longer than 15 minutes, and the owner's assistant
+  hears when the door is held or Meta's mark falls. What a client wants never goes over the
+  Dynasty number.
+
 ## Unreleased (gp-dwqhe)
 
 - The clients' line can be read and answered: `gc whatsapp people`, `read`, `send`,

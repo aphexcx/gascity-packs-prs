@@ -43,7 +43,7 @@ export async function doorLine(t) {
     },
     // One that ended before the answer came: gc's proxy or the command itself was gone.
     unheard: async (verb, body) => {
-      const { status, json } = await r.line.routes[verb === 'people' ? 'GET /verb/people' : `POST /verb/${verb}`](body);
+      const { status, json } = await r.line.routes[['people', 'day'].includes(verb) ? `GET /verb/${verb}` : `POST /verb/${verb}`](body);
       assert.equal(status, 200);
       assert.ok(json.out.every((l) => !l.includes('\n')), 'a line is one line');
       return { ...json, text: json.out.join('\n') };

@@ -311,7 +311,8 @@ export async function startFakeGateway({ clock } = {}) {
       if (g.mediaFailures > 0) { g.mediaFailures -= 1; return send(res, 503, { error: 'graph unavailable' }); }
       return send(res, 200, item.bytes, { 'Content-Type': item.mime });
     }
-    return send(res, 404, { error: `no route ${route}` });
+    const more = g.more?.(route, body);
+    return more ? send(res, ...more) : send(res, 404, { error: `no route ${route}` });
   });
   g.server = server;
   const { attachWakeServer } = await import('./wake-server.js');
@@ -608,7 +609,8 @@ export async function startFakeGc({ clock, city = CITY } = {}) {
       }
       return send(res, 200, { id, template: 'mayor', provider: 'claude', format: 'conversation', turns: [] });
     }
-    return send(res, 404, { title: `no route ${req.method} ${p}` });
+    const more = f.more?.(`${req.method} ${p}`, body);
+    return more ? send(res, ...more) : send(res, 404, { title: `no route ${req.method} ${p}` });
   });
   f.server = server;
   f.url = await listen(server);
