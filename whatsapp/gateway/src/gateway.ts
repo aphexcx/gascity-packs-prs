@@ -46,6 +46,7 @@ import {
 import { clientsMode, doorChange, isLine, isWithheld, type Refusal } from "./clients.js";
 import { forgetPeople, NOT_OF_THE_KEPT } from "./forget.js";
 import { createSignup, NotSignedUp } from "./signup.js";
+import { stopChange } from "./stops.js";
 import { movesWindow, windowClosesAt, windowOpen } from "./window.js";
 import { isMediaKind, upload, validFilename } from "./uploads.js";
 
@@ -987,6 +988,8 @@ export function createGateway(deps: Deps) {
         }
         if (previousUserId === null) plan.noPreviousId += 1;
       }
+      // A stop word counts whatever the door did with the line.
+      if (clients) for (const s of await clients.stops.heard(m, at)) push(s);
       if (!clients && !owned && !m.change && user !== null && code === null) {
         // A stranger hears the canned line at its user id at most once per 7 days, claimed before
         // it is sent. A code text has an answer of its own, so it neither hears the canned line
@@ -1486,6 +1489,16 @@ export function createGateway(deps: Deps) {
     return json(await line.chatOf(to));
   }
 
+  async function stops(request: Request, line: Line): Promise<Response> {
+    await theBox(request, line);
+    if (request.method === "GET") return json({ stops: await line.stops.all() });
+    const body = await readJson(request);
+    const change = stopChange(body, body.to === undefined ? null : parseTo(body.to), deps.now());
+    if (!change) throw new HttpError(400, "bad_request");
+    log({ event: "stop_changed", stop: change.stop });
+    return json(await line.stops.change(change));
+  }
+
   // ---------------------------------------------------------------- Operator side
 
   async function mintEnrollCode(request: Request): Promise<Response> {
@@ -1583,6 +1596,7 @@ export function createGateway(deps: Deps) {
       ? {
           "/v1/door": { GET: (r: Request) => door(r, clients), POST: (r: Request) => door(r, clients) },
           "/v1/chats": { POST: (r: Request) => chats(r, clients) },
+          "/v1/stops": { GET: (r: Request) => stops(r, clients), POST: (r: Request) => stops(r, clients) },
         }
       : { "/v1/invites": { POST: (r: Request) => invites(r) } }),
     "/v1/inbox": { GET: inbox },

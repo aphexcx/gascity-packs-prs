@@ -409,7 +409,7 @@ export async function legacyBind(db: D1Database, cityId: string, wa: string, at 
 /** The store of a customer's own line as it was born: every table empty but the two of one row. */
 export async function emptyLine(db: D1Database): Promise<void> {
   const tables = ["credentials", "enroll_codes", "invite_codes", "phones", "deliveries", "media", "sends", "orphan_statuses",
-    "unknown_senders", "stats", "links", "unbinds", "marks", "code_attempt_wamids", "uploads", "chats", "door", "signup", "cities"];
+    "unknown_senders", "stats", "links", "unbinds", "marks", "code_attempt_wamids", "uploads", "chats", "stops", "door", "signup", "cities"];
   await db.batch([
     ...tables.map((t) => db.prepare(`DELETE FROM ${t}`)),
     db.prepare("INSERT INTO door (one) VALUES (1)"),
