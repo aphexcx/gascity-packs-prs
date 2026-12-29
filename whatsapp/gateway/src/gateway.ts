@@ -325,6 +325,9 @@ const floorOf = (id: string) =>
       UNION
       SELECT CASE WHEN l.old_id = comp.id THEN l.new_id ELSE l.old_id END FROM comp JOIN links l ON l.old_id = comp.id OR l.new_id = comp.id)
     SELECT MAX(u.unbound_at) FROM comp JOIN unbinds u ON u.user_id = comp.id)`;
+/** The last id the links from a user id lead to, itself when there are none (a clients' line alone asks it). */
+const newestId = (id: string) =>
+  `(${walkFrom(id)} SELECT walk.id FROM walk WHERE NOT EXISTS (SELECT 1 FROM links l WHERE l.old_id = walk.id) LIMIT 1)`;
 /**
  * The binding a message routes to: the one answering to its user id at Meta's stamp, or NULL. The
  * stamp is at or after the binding's invite text and after the id's last unbind, and at or before
@@ -457,7 +460,7 @@ interface Plan {
 export function createGateway(deps: Deps) {
   const { db, config: cfg } = deps;
   const log = (e: LogEvent) => deps.log(e);
-  const clients = cfg.lineMode === "clients" ? clientsMode(db, { holder, stranger }) : null;
+  const clients = cfg.lineMode === "clients" ? clientsMode(db, { holder, newestId, stranger }) : null;
   /** A LINE_MODE that is no mode answers 503: a slip of the pen must not run a customer's number as the Dynasty number. */
   const noSuchMode = Boolean(cfg.lineMode) && !clients;
 
@@ -846,6 +849,7 @@ export function createGateway(deps: Deps) {
         }
         push(clients.countDropped(m.wamid, stamp));
       }
+      if (clients && user !== null && !m.change) push(clients.bringMark(user));
       // The message itself, routed to the binding answering to its user id when Meta stamped it,
       // as the tables stand inside this transaction (point 1). After a bind by this very text its
       // wamid is already the joined row's, so this is one row. A wamid any city already holds is
@@ -922,6 +926,7 @@ export function createGateway(deps: Deps) {
           // newest id no other binding answers to. A link waiting for its old id's own notice is
           // reached when that one lands, by this same statement.
           push(db.prepare(REKEY).bind(previousUserId));
+          if (clients) push(clients.moveMark(previousUserId, userId, wa));
         }
         // The mark: the new number shows the new id from the notice's stamp, the old number shows
         // nobody, each unless Meta already paired it later (point 4).
@@ -1229,7 +1234,7 @@ export function createGateway(deps: Deps) {
     const claim = await db
       .prepare(
         `INSERT INTO sends (city_id, idempotency_key, wamid, state, type, created_at, conversation_id, activity_attempt_id)
-         ${clients ? `SELECT ?1, ?2, NULL, 'claimed', ?3, ?4, ?5, ?6${clients.onlyGo("?5", "?4")}` : "VALUES (?1, ?2, NULL, 'claimed', ?3, ?4, ?5, ?6)"}
+         ${clients?.claim ?? "VALUES (?1, ?2, NULL, 'claimed', ?3, ?4, ?5, ?6)"}
          ON CONFLICT (city_id, idempotency_key) DO NOTHING`,
       )
       .bind(cityId, key, req.type, now, owner.conversation_id, activityAttempt)
@@ -1252,7 +1257,11 @@ export function createGateway(deps: Deps) {
         if (!(e instanceof GraphError) || !("context" in req && req.context)
           || e.status < 400 || e.status >= 500 || e.status === 429 || e.code === META_OUTSIDE_WINDOW) throw e;
         // A definite refusal sent nothing. Retry plain once within this claim;
-        // ambiguous outcomes never enter this branch.
+        // ambiguous outcomes never enter this branch. On a clients' line Meta's first answer can
+        // have taken seconds: with the door shut or the chat the office's by now, its refusal stands.
+        // (The rules on how much would count this very claim.)
+        const byNow = await clients?.refused(owner.conversation_id, now);
+        if (byNow && clients?.outOfTheChat(byNow.code)) throw e;
         const { context: _context, ...plain } = req;
         quoted = "false";
         quoteReason = "meta_refused";
@@ -1264,7 +1273,7 @@ export function createGateway(deps: Deps) {
       if (e.status >= 400 && e.status < 500) {
         // Meta answered and refused: nothing was sent, so the key is free for a retry.
         await db
-          .prepare("DELETE FROM sends WHERE city_id = ? AND idempotency_key = ? AND state = 'claimed' AND created_at = ?")
+          .prepare(`DELETE FROM sends WHERE city_id = ? AND idempotency_key = ? AND state = 'claimed' AND created_at ${clients ? ">=" : "="} ?`)
           .bind(cityId, key, now)
           .run();
         if (e.code === META_OUTSIDE_WINDOW) throw new HttpError(422, "window_closed");
@@ -1335,6 +1344,12 @@ export function createGateway(deps: Deps) {
       const [person] = await namedBy(parseTo(body.to), cityId);
       const forbidden = person ? await clients.refused(person.conversation_id, deps.now()) : clients.refusal("not_bound");
       if (forbidden && clients.outOfTheChat(forbidden.code)) throw forbiddenBy("read", forbidden);
+      // A message in another chat than the one it names. After the ack no row says whose it was.
+      const another = await db
+        .prepare("SELECT 1 AS one FROM deliveries WHERE wamid = ? AND conversation_id <> ? LIMIT 1")
+        .bind(messageId, person?.conversation_id ?? "")
+        .first();
+      if (another) throw new HttpError(404, "not_found");
     }
     const known = await db
       .prepare("SELECT 1 AS one FROM deliveries WHERE city_id = ? AND wamid = ? AND kind IN ('message', 'joined') LIMIT 1")

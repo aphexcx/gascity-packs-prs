@@ -61,11 +61,26 @@ export const isLine = (type: string): boolean => movesWindow(type) && type !== "
 /** The door takes a line Meta stamped at `stamp`: it is open, and was opened before that second. */
 const taken = (stamp: string) => `EXISTS (SELECT 1 FROM door WHERE state = 'open' AND ${stamp} > opened_at)`;
 
-/** A mark `c` is on the chat of the binding `row`, under any id it goes by. */
-const markOf = (row: string) =>
-  `(c.id IN (${row}.conversation_id, ${row}.user_id) OR c.id IN (SELECT k.number FROM marks k WHERE k.user_id = ${row}.user_id))`;
+/**
+ * A number's other spelling: a Brazilian mobile number with or without the ninth digit. WhatsApp
+ * still names many of them without it, and an owner reads them with it. Only what follows with 6 to
+ * 9 existed before the ninth digit did; a landline has no other spelling, nor has any other number.
+ */
+const twin = (n: string) =>
+  `(CASE WHEN substr(${n}, 1, 2) <> '55' THEN ${n}
+         WHEN length(${n}) = 13 AND substr(${n}, 5, 1) = '9' AND substr(${n}, 6, 1) >= '6' THEN substr(${n}, 1, 4) || substr(${n}, 6)
+         WHEN length(${n}) = 12 AND substr(${n}, 5, 1) >= '6' THEN substr(${n}, 1, 4) || '9' || substr(${n}, 5)
+         ELSE ${n} END)`;
+/** The numbers Meta pairs with a user id now, in both spellings. */
+const numbersOf = (user: string) =>
+  `(SELECT k.number FROM marks k WHERE k.user_id = ${user} UNION ALL SELECT ${twin("k.number")} FROM marks k WHERE k.user_id = ${user})`;
+/** A mark `c` is on the chat of the binding `row`, under any id it goes by now. */
+const markOf = (row: string) => `(c.id IN (${row}.conversation_id, ${row}.user_id) OR c.id IN ${numbersOf(`${row}.user_id`)})`;
 /** The mark that stands is the newest; at the same second the office's. */
 const NEWEST_MARK = "ORDER BY c.since DESC, c.whose = 'office' DESC LIMIT 1";
+/** Behind an INSERT INTO chats: an older mark never undoes a newer one, whatever order they come in. */
+const UNLESS_NEWER = `ON CONFLICT (id) DO UPDATE SET whose = excluded.whose, since = excluded.since
+           WHERE excluded.since > chats.since OR (excluded.since = chats.since AND excluded.whose = 'office')`;
 const whose = (row: string) => `(SELECT c.whose FROM chats c WHERE ${markOf(row)} ${NEWEST_MARK})`;
 
 /** What a send to the binding `who` would get at `now`: 'go', the code of its refusal, or NULL for no such binding. */
@@ -80,28 +95,40 @@ const verdict = (who: string, now: string) =>
       ELSE 'go' END
     FROM door d JOIN phones p ON p.conversation_id = ${who})`;
 
-/** gateway.ts's own SQL on who a user id is: the binding it answers to, and whether it is a stranger's at a stamp. */
+/**
+ * gateway.ts's own SQL on who a user id is: the binding it answers to, the last id its changes of
+ * number lead to, and whether it is a stranger's at a stamp.
+ */
 export interface Identity {
   holder(id: string): string;
+  newestId(id: string): string;
   stranger(id: string, stamp: string): string;
 }
 
-export function clientsMode(db: D1Database, { holder, stranger }: Identity) {
+export function clientsMode(db: D1Database, { holder, newestId, stranger }: Identity) {
   /** The answer to a refused send: the code, and beside it the words and the figure they name. */
   function refusal(code: Refusal, more: { figure?: number; [k: string]: unknown } = {}) {
     return { code, extra: { words: WORDS[code](more.figure), ...more } };
   }
 
-  /** The conversation_id of the person an id names (a user id, a number, or that id itself); the id as it is when nobody is known by it. */
+  /**
+   * What a mark on `id` is kept under: the conversation_id of the person that id names (a user id, a
+   * number, or that id itself); for somebody not known yet, the newest of their ids, or the number.
+   */
   const chatId = (id: string) =>
-    `COALESCE(${holder(id)}, (SELECT p.conversation_id FROM marks k JOIN phones p ON p.user_id = k.user_id WHERE k.number = ${id}), ${id})`;
+    `COALESCE(${holder(id)}, (SELECT p.conversation_id FROM marks k JOIN phones p ON p.user_id = k.user_id WHERE k.number IN (${id}, ${twin(id)}) LIMIT 1), ${newestId(id)}, ${id})`;
 
   return {
     refusal,
     /** Put behind a statement on a message of Meta's stamp `stamp`: only what the door takes. */
     onlyTaken: (stamp: string) => ` AND ${taken(stamp)}`,
-    /** In place of a claim's VALUES: the claim of a send to `who`, made only while the verdict is 'go'. */
-    onlyGo: (who: string, now: string) => ` WHERE ${verdict(who, now)} = 'go'`,
+    /**
+     * The claim of a send, in place of its VALUES and of the same six (?4 the time, ?5 the binding),
+     * made only while the verdict is 'go'. It is dated by the person's last line when that came in
+     * after the time was read: the send stands after that line, and counts so.
+     */
+    claim: `SELECT ?1, ?2, NULL, 'claimed', ?3, MAX(?4, COALESCE((SELECT p.last_inbound_at FROM phones p WHERE p.conversation_id = ?5), 0)), ?5, ?6
+         WHERE ${verdict("?5", "?4")} = 'go'`,
 
     /**
      * A stranger's line, as the door stands inside the webhook's own transaction: taken, it makes
@@ -127,17 +154,36 @@ export function clientsMode(db: D1Database, { holder, stranger }: Identity) {
     /**
      * Whose chat it is from `since` on. `id` is a user id, a conversation_id or a number, also of
      * somebody who has not written yet; a known person's mark is kept under the conversation_id,
-     * which no change of number touches. An older mark never undoes a newer one, whatever order they
-     * come in, and at the same second the office's stands.
+     * which no change of number touches.
      */
     markChat: (id: string, to: Whose, since: number) =>
+      db.prepare(`INSERT INTO chats (id, whose, since) VALUES (${chatId("?1")}, ?2, ?3) ${UNLESS_NEWER}`).bind(id, to, since),
+    /**
+     * With each message of a person: the mark that stands goes under their conversation_id. One made
+     * under their number or user id before they were known would be lost with that id otherwise.
+     */
+    bringMark: (user: string) =>
       db
         .prepare(
-          `INSERT INTO chats (id, whose, since) VALUES (${chatId("?1")}, ?2, ?3)
-           ON CONFLICT (id) DO UPDATE SET whose = excluded.whose, since = excluded.since
-           WHERE excluded.since > chats.since OR (excluded.since = chats.since AND excluded.whose = 'office')`,
+          `INSERT INTO chats (id, whose, since) SELECT p.conversation_id, c.whose, c.since
+           FROM phones p JOIN chats c ON ${markOf("p")} WHERE p.user_id = ?1 ${NEWEST_MARK} ${UNLESS_NEWER}`,
         )
-        .bind(id, to, since),
+        .bind(user),
+    /**
+     * With Meta's notice that the user id `was` is `now`, before the old number stops naming them:
+     * the mark that stands under the old ids goes to the new one, known or not, also where the
+     * notice links nothing because a first line under the new id came before it. The old number
+     * counts unless Meta pairs it with somebody else.
+     */
+    moveMark: (was: string, now: string, number: string | null) =>
+      db
+        .prepare(
+          `INSERT INTO chats (id, whose, since) SELECT ${chatId("?2")}, c.whose, c.since FROM chats c
+           WHERE c.id IN (?1, ${holder("?1")}) OR c.id IN ${numbersOf("?1")}
+             OR (c.id IN (?3, ${twin("?3")}) AND NOT EXISTS (SELECT 1 FROM marks k WHERE k.number = ?3 AND k.user_id <> ?1))
+           ${NEWEST_MARK} ${UNLESS_NEWER}`,
+        )
+        .bind(was, now, number),
     /** The mark that stands on the chat `id` names; null when there is none. */
     chatOf: (id: string) =>
       db
