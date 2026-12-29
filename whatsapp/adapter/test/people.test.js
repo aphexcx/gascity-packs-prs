@@ -224,6 +224,49 @@ test('a first message that WhatsApp did not pass on is a line without words, and
   assert.equal((await r.talk('p-1234')).state, 'waits');
 });
 
+const NOTICE = { type: 'unsupported', errors: [{ code: 131060, title: 'This message is unavailable' }] };
+
+test('the full message that follows such a notice is kept, also under the same id, at once or after the notice was read', async (t) => {
+  for (const between of [async () => {}, async (r) => { await r.read('p-1234'); }]) {
+    const r = await clientsLine(t);
+    r.says(ANA, null, { ...NOTICE, id: 'wamid.same' });
+    await between(r);
+    r.says(ANA, 'What does it cost?', { id: 'wamid.same' });
+    r.says(ANA, 'What does it cost?', { id: 'wamid.same' }); // Meta's own second copy
+    const { state, lines } = await r.talk('p-1234');
+    assert.equal(state, 'waits');
+    assert.deepEqual(lines.map((l) => [l.n, l.type, l.id, l.text]), [[1, 'unsupported', 'wamid.same', undefined], [2, 'text', 'wamid.same', 'What does it cost?']]);
+  }
+});
+
+test('whether a notice is somebody\'s first line goes by the gateway\'s clock; one about nobody known is said and not kept', async (t) => {
+  const r = await clientsLine(t);
+  r.says(ANA, null, { ...NOTICE, timestamp: String(r.clock.now() / 1000 + 1) }); // Meta's clock is a second ahead
+  r.clock.advance(15000);
+  assert.equal((await r.people()).waiting, 1);
+  r.says(BEN, null, NOTICE);
+  r.clock.advance(25 * 60 * MINUTE); // the box was off, and nobody is answered after a day
+  await r.runs(MINUTE);
+  assert.equal(r.line.people.all().length, 1);
+  assert.match(r.logs.join('\n'), /1 notice of a message that WhatsApp did not pass on/);
+});
+
+test('while the gateway does not say who may be answered, a notice and what came with it wait there and are counted', async (t) => {
+  const r = await clientsLine(t);
+  const real = globalThis.fetch;
+  let down = true;
+  t.mock.method(globalThis, 'fetch', (url, init) => (down && String(url).endsWith('/v1/window')
+    ? Promise.reject(Object.assign(new TypeError('fetch failed'), { cause: { code: 'ECONNRESET' } })) : real(url, init)));
+  r.restart();
+  const held = [r.says(ANA, null, NOTICE), r.says(BEN)];
+  await assert.rejects(r.line.pass());
+  assert.ok(held.every((id) => r.gw.held(id)));
+  assert.equal((await r.ask('GET /status')).json.stuck, 2);
+  down = false;
+  assert.equal((await r.people()).waiting, 2);
+  assert.equal((await r.ask('GET /status')).json.stuck, 0);
+});
+
 // --- who is who ------------------------------------------------------------------
 
 test('a person is called by four signs, by more where two end alike, and never guessed', async (t) => {

@@ -33,7 +33,7 @@ export const KEPT_SECONDS = 90 * 24 * 60 * 60;
 // make nobody wait.
 const WANTS = new Set(['text', 'image', 'audio', 'video', 'document', 'sticker', 'location', 'contacts', 'interactive', 'button', 'order']);
 const NOT_PASSED_ON = 131060;
-export const notPassedOn = ({ message }) => message?.errors?.[0]?.code === NOT_PASSED_ON;
+export const notPassedOn = ({ kind, message }) => kind === 'message' && message?.errors?.[0]?.code === NOT_PASSED_ON;
 
 const SAYS = {
   text: (m) => m.body,
@@ -116,15 +116,18 @@ export function openPeople({ dir, now }) {
     try { return lines.map((line) => JSON.parse(line)); } catch { throw new Error('a talk cannot be read; it is left as it is'); }
   }
 
-  // Puts lines behind the talk, each id once, in one write; the number of each.
+  // Puts lines behind the talk, each message once, in one write; the number of
+  // each. The full message can follow the notice that it was not passed on under
+  // the same id, and is no copy of it.
   function add(id, person, lines) {
-    const had = new Map(talk(id).map((l) => [l.id, l.n]));
+    const key = (l) => (l.code === NOT_PASSED_ON ? `${l.id}:notice` : l.id);
+    const had = new Map(talk(id).map((l) => [key(l), l.n]));
     let last = Math.max(person.n, ...had.values());
     let text = '';
     const numbers = lines.map((line) => {
-      if (line.id && had.has(line.id)) return had.get(line.id);
+      if (line.id && had.has(key(line))) return had.get(key(line));
       last += 1;
-      had.set(line.id, last);
+      had.set(key(line), last);
       text += `${JSON.stringify({ n: last, ...line })}\n`;
       return last;
     });
@@ -202,10 +205,10 @@ export function openPeople({ dir, now }) {
     // What the gateway delivered, each into its person's own file. The ids of
     // those that are safe there when this returns: only they may be confirmed.
     // What cannot be written stays at the gateway and holds up nobody else.
-    // counted(id, at): whether the gateway took what came at that second for a line
-    // of theirs. Somebody who was forgotten is unknown here and known there, and a
-    // notice about them is no first message.
-    take(deliveries, { counted = () => false, onFault = () => {} } = {}) {
+    // counted(delivery): whether the gateway took it for a line of theirs. Somebody
+    // who was forgotten is unknown here and known there, and a notice about them is
+    // no first message.
+    take(deliveries, { counted = () => false, onFault = () => {}, onNotice = () => {} } = {}) {
       const safe = [];
       const came = new Map();
       for (const delivery of deliveries) {
@@ -221,7 +224,7 @@ export function openPeople({ dir, now }) {
         try {
           // Only a line makes somebody known: a report or a reaction about a talk
           // that is forgotten says nothing.
-          const first = those.map(({ line }) => line).find((l) => wants(l) || (l.by === 'them' && l.code === NOT_PASSED_ON && counted(id, l.at)));
+          const first = those.find(({ delivery, line }) => wants(line) || (notPassedOn(delivery) && counted(delivery)))?.line;
           if (first?.code === NOT_PASSED_ON && !people.has(id)) first.first = true;
           if (people.has(id) || first) {
             const person = people.get(id) ?? { number: null, user_id: null, first: first.at, last: first.at, n: 0, in: 0, seen: 0, done: 0, since: null, unread: 0, told: null };
@@ -235,7 +238,7 @@ export function openPeople({ dir, now }) {
             });
             count(id, person);
             people.set(id, person);
-          }
+          } else if (those.some(({ delivery }) => notPassedOn(delivery))) onNotice();
           safe.push(...those.map(({ delivery }) => delivery.id));
         } catch (err) { onFault(err); }
       }

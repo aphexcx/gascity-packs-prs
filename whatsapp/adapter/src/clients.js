@@ -121,13 +121,17 @@ export function createLine({ cfg, clock, log: say = log }) {
   async function takeAll() {
     try {
       const deliveries = await readWholeInbox(gateway);
-      const word = deliveries.some(notPassedOn) ? await windows() : new Map();
       stuck = deliveries.length; // until they are written down
+      const word = deliveries.some(notPassedOn) ? await windows() : new Map();
+      let notices = 0;
       const safe = people.take(deliveries, {
-        counted: (id, at) => word.get(id)?.last_inbound_at >= at,
+        // The gateway moves this second to a line, never ahead of its own clock.
+        counted: ({ conversation_id: id, message, received_at: received }) => word.get(id)?.last_inbound_at >= Math.min(Number(message.timestamp) || received, received),
+        onNotice: () => { notices += 1; },
         onFault: (err) => say(`messages stay at the gateway, they cannot be written down: ${err.code ?? err.message}`),
       });
       stuck -= safe.length;
+      if (notices) say(`${notices} notice of a message that WhatsApp did not pass on, about nobody who is known here or can be answered: not kept`);
       for (let i = 0; i < safe.length; i += ACK_IDS) await gateway.ack(safe.slice(i, i + ACK_IDS));
       auth = 'ok';
       took = now();

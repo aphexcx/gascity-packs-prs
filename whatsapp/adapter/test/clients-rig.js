@@ -54,6 +54,8 @@ export async function clientsLine(t) {
       const line = !['reaction', 'edit', 'revoke', 'unsupported'].includes(message.type) || (before === undefined && message.errors?.[0].code === 131060);
       if (!line && before) gw.lastInbound.set(who.id, before);
       else if (!line) { gw.lastInbound.delete(who.id); gw.bound.delete(who.id); }
+      // Never ahead of the gateway's own clock.
+      else gw.lastInbound.set(who.id, Math.max(before ?? 0, Math.min(gw.lastInbound.get(who.id), clock.now())));
       return id;
     },
     // A pass at every step, as long as is said.
