@@ -553,16 +553,17 @@ they stay there. Nothing it does reaches gc or a person.
 | service, and the address of its commands | `whatsapp` | `whatsapp-clients` |
 | account in gc | `dynasty` | `clients` |
 | settings | `.gc/services/whatsapp/secrets/env` | `.gc/services/whatsapp-clients/secrets/env` |
-| state | `.gc/whatsapp`, `.gc/whatsapp-media` | `.gc/services/whatsapp-clients/data` |
+| state | `.gc/whatsapp`, `.gc/whatsapp-media` | `.gc/services/whatsapp-clients/data` (nothing is kept there yet) |
 | process | `adapter/src/index.js` | `adapter/src/clients.js` |
 
 - **The service's name makes it a clients' line**, and gc sets that name. No
   setting changes it. The window-keeper, never-silent, arrival reactions, voice
   notes and the mail about given-up messages are not in its process at all.
-- **Neither line reads the other's files.** `run.sh` drops every `WHATSAPP_*`
-  and `NEVER_SILENT*` value of the supervisor's environment before it reads the
-  clients' line's own file; `GC_WHATSAPP_ADAPTER_ENV`, `WHATSAPP_STATE_DIR` and
-  `WHATSAPP_MEDIA_DIR` have no meaning there.
+- **Neither line reads the other's files.** Before `run.sh` reads the clients'
+  line's own file it drops what the supervisor's environment holds for the
+  Dynasty number: every `WHATSAPP_*`, `NEVER_SILENT*`, `ACK_*` and `JEV_*` value,
+  `ELEVENLABS_API_KEY` and `GC_WHATSAPP_ADAPTER_ENV`. `WHATSAPP_STATE_DIR` and
+  `WHATSAPP_MEDIA_DIR` have no meaning on this line.
 - **It has a gateway of its own.** There is no default, and the Dynasty number's
   address is refused at the enrollment and at the start.
 - **`--line clients`, as a command's first words, names it:** `gc whatsapp

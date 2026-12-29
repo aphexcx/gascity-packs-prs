@@ -13,8 +13,8 @@
 // `clients`: the route that every box has gives all accounts of whatsapp to
 // the owner's session, and gc keeps the first one that a conversation got.
 //
-// Env (run.sh sources it from this line's own file; it first drops what the
-// supervisor's environment holds for the Dynasty number):
+// Env (run.sh sources it from this line's own file; before that it drops the
+// Dynasty number's values from the supervisor's environment, by name):
 //   GC_CITY_NAME, GC_API_BASE_URL     the gc city and its API
 //   WHATSAPP_GATEWAY_URL              this line's own gateway
 //   WHATSAPP_GATEWAY_CREDENTIAL       what `gc whatsapp enroll --line clients` got from it
