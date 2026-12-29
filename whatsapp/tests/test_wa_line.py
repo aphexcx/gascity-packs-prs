@@ -119,7 +119,7 @@ def test_a_making_that_stops_leaves_nothing_unlisted_and_can_be_finished_or_remo
     assert done.returncode == 1
     (line, row), = world.lines()["lines"].items()
     assert row["state"] == "making" and standing(world) <= {line} and line in done.all
-    assert world.run("ticket", line).returncode == 1
+    assert world.run("ticket", line, "--name", "Padaria São João").returncode == 1
     world.faults.clear()
     again = world.run("make", "--again", line, "--commit", world.commits[0])
     assert again.returncode == 0, again.all
@@ -206,7 +206,7 @@ def test_a_store_two_customers_might_share_stops_the_deploy(world, tmp_path_fact
 
 @pytest.mark.parametrize("args", [
     ["make", "--box", "new", "--contact", "c", "--commit", "COMMIT"], ["mark", "LINE", "--by", "x", "--day", "DAY", "--how", "switch"],
-    ["ticket", "LINE"], ["enroll", "LINE"], ["status"], ["status", "LINE"], ["close", "LINE"], ["close", "--all"], ["open", "LINE"],
+    ["ticket", "LINE", "--name", "A Business"], ["enroll", "LINE"], ["status"], ["status", "LINE"], ["close", "LINE"], ["close", "--all"], ["open", "LINE"],
     ["roll", "LINE", "--commit", "COMMIT"], ["roll", "--all", "--commit", "COMMIT"], ["remove", "LINE", "LINE"]])
 def test_a_dry_run_touches_nothing_and_opens_no_key(world, args):
     line = make(world)
@@ -235,11 +235,11 @@ def test_a_ticket_is_given_only_on_a_young_no_training_mark(world, ago, given):
         mark(world, line, 0)
         world.edit(lambda data: data["lines"][line]["mark"].update(day=day(ago)))
     calls = len(world.calls)
-    done = world.run("ticket", line)
+    done = world.run("ticket", line, "--name", "Padaria São João")
     assert (done.returncode == 0) is given, done.all
     assert world.gateways[line]["tickets"] == (1 if given else 0)
     if given:
-        assert done.stdout == f"https://example.com/whatsapp/connect#{line[3:]}.{1:043d}\n"
+        assert done.stdout == f"For Padaria São João:\nhttps://example.com/whatsapp/connect#{line[3:]}.{1:043d}\n"
     else:
         assert len(world.calls) == calls and "no-training" in done.all and done.stdout == ""
 
@@ -275,12 +275,39 @@ def test_no_mark_without_a_gateway_that_stands(world):
     assert done.returncode == 1 and world.lines()["lines"][line]["mark"] is None
 
 
+@pytest.mark.parametrize("name, word", [(None, "--name"), ("", "--name"), ("x" * 81, "80"), ("two\nlines", "one plain line")])
+def test_a_ticket_wants_the_name_of_the_business(world, name, word):
+    line = make(world)
+    mark(world, line)
+    calls = len(world.calls)
+    for dry in ([], ["--dry"]):
+        done = world.run("ticket", line, *([] if name is None else ["--name", name]), *dry)
+        assert done.returncode == 1 and word in done.all and done.stdout == "" and len(world.calls) == calls
+
+
+@pytest.mark.parametrize("kept", [{}, {"name": "Another Business"}])
+def test_no_link_when_the_gateway_did_not_keep_the_name(world, kept):
+    """A gateway of an older version takes the call and drops the name without a word."""
+    line = make(world)
+    mark(world, line)
+    world.faults["POST /v1/admin/signup-tickets"] = (200, {"ticket": "t" * 43, "expires_at": 1, **kept})
+    done = world.run("ticket", line, "--name", "A Business")
+    assert done.returncode == 1 and "t" * 43 not in done.all and "did not keep the name" in done.all
+
+
+def test_white_space_in_the_name_is_folded(world):
+    line = make(world)
+    mark(world, line)
+    done = world.run("ticket", line, "--name", "  A   Business ")
+    assert done.returncode == 0 and done.stdout.startswith("For A Business:\n"), done.all
+
+
 def test_a_key_in_the_place_of_the_ticket_is_not_printed(world):
     line = make(world)
     mark(world, line)
     key = world.gateways[line]["secrets"]["ADMIN_TOKEN"]
-    world.faults["POST /v1/admin/signup-tickets"] = (200, {"ticket": key, "expires_at": 1})
-    done = world.run("ticket", line)
+    world.faults["POST /v1/admin/signup-tickets"] = (200, {"ticket": key, "expires_at": 1, "name": "Padaria São João"})
+    done = world.run("ticket", line, "--name", "Padaria São João")
     assert len(key) == 43 and done.returncode == 1 and key not in done.all
 
 
@@ -288,7 +315,7 @@ def test_no_ticket_for_a_line_that_has_its_number(world):
     line = make(world)
     mark(world, line)
     world.join(line)
-    done = world.run("ticket", line)
+    done = world.run("ticket", line, "--name", "Padaria São João")
     assert done.returncode == 1 and "signed_up" in done.all and done.stdout == ""
 
 
@@ -415,10 +442,12 @@ sys.exit(1)
     done = world.run("enroll", line)
     assert done.returncode == 1 and len(seen) == 1 and 0 < seen[0][0][0] <= 600
     assert store.execute(live).fetchone() == (0,)
-    # A code that could not be cut short goes to no box.
+    # A code that could not be cut short goes to no box, and that is what is said.
     world.faults[r"POST /client/v4/.*/query"] = (500, "no")
     runs = len(world.tools("runner"))
-    assert world.run("enroll", line).returncode == 1 and len(world.tools("runner")) == runs
+    done = world.run("enroll", line)
+    assert done.returncode == 1 and len(world.tools("runner")) == runs
+    assert "was sent to no box" in done.all and "ten minutes" not in done.all
 
 
 def test_a_code_that_could_not_be_ended_does_not_turn_a_good_enroll_into_a_fault(world):
@@ -430,7 +459,7 @@ def test_a_code_that_could_not_be_ended_does_not_turn_a_good_enroll_into_a_fault
     world.faults[r"POST /client/v4/.*/query"] = fails_after_the_box_came
     done = world.run("enroll", line)
     assert done.returncode == 0 and "holds its one key" in done.stdout and "could not be ended" in done.all, done.all
-    assert len(asked) == 3
+    assert len(asked) == 3 and "ten minutes" in done.all
 
 
 def test_what_the_runner_says_is_passed_on_without_the_code_and_the_owners_yes_goes_to_it(world):
@@ -595,7 +624,7 @@ def test_a_leaving_that_stops_keeps_the_door_shut_and_goes_on_where_it_stopped(w
     assert done.returncode == 1 and world.lines()["lines"][line]["state"] == "leaving"
     if line in world.gateways:
         assert world.gateways[line]["door"]["state"] == "held"
-    assert world.run("open", line).returncode == 1 and world.run("ticket", line).returncode == 1
+    assert world.run("open", line).returncode == 1 and world.run("ticket", line, "--name", "Padaria São João").returncode == 1
     world.faults.clear()
     done = world.run("remove", line, line)
     assert done.returncode == 0, done.all
@@ -688,6 +717,23 @@ def test_a_run_that_stopped_after_the_key_was_wiped_is_finished_by_the_next(worl
     assert standing(world) == set() and world.lines()["left"][0]["at_meta"] == "not taken back: overrides (refused)"
 
 
+def test_a_key_that_is_wiped_already_is_not_asked_to_be_opened(world):
+    line, failed = make(world), []
+    world.join(line)
+
+    def unreadable(method, path, body):
+        if body["step"] != "key":
+            return 200, {"step": body["step"], "result": "key_unreadable"}
+        world.gateways[line].update(key="wiped")
+        return 200, {"step": "key", "result": "gone"}
+    world.faults[r"POST /v1/admin/leave"] = unreadable
+    world.faults[r"GET /v1/admin/line"] = lambda method, path, body: (
+        failed.append(1) or (500, "no")) if world.gateways[line]["key"] == "wiped" and not failed else None
+    assert world.run("remove", line, line, "--without-meta").returncode == 1 and failed
+    done = world.run("remove", line, line)
+    assert done.returncode == 0 and "WRAP_KEY" not in done.all, done.all
+
+
 @pytest.mark.parametrize("answer", [(404, {"error": "not_found"}), (500, "no"), (0, "")])
 def test_a_fault_that_is_not_metas_is_no_reason_to_go_on_without_meta(world, answer):
     line = make(world)
@@ -696,6 +742,7 @@ def test_a_fault_that_is_not_metas_is_no_reason_to_go_on_without_meta(world, ans
     for more in ([], ["--without-meta"]):
         done = world.run("remove", line, line, *more)
         assert done.returncode == 1 and "never gives a clear answer" not in done.all, done.all
+        assert (f"roll {line} --commit" in done.all) is (answer[0] != 0)   # a gateway that answers may be of a version without a way out
         assert world.gateways[line]["key"] == "held"
 
 
@@ -853,7 +900,7 @@ def test_status_says_what_is_wrong_with_a_line(world):
 
 ACTS = {
     "make": ["make", "--box", "new", "--contact", "c", "--commit", "COMMIT"], "roll": ["roll", "LINE", "--commit", "COMMIT"],
-    "mark": ["mark", "LINE", "--by", "x", "--day", day(), "--how", "plan"], "ticket": ["ticket", "LINE"], "enroll": ["enroll", "LINE"], "status": ["status"], "close": ["close", "LINE"], "close all": ["close", "--all"],
+    "mark": ["mark", "LINE", "--by", "x", "--day", day(), "--how", "plan"], "ticket": ["ticket", "LINE", "--name", "A Business"], "enroll": ["enroll", "LINE"], "status": ["status"], "close": ["close", "LINE"], "close all": ["close", "--all"],
     "open": ["open", "LINE"], "remove": ["remove", "LINE", "LINE"]}
 
 

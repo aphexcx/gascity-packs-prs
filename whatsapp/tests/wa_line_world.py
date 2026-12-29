@@ -396,8 +396,10 @@ class World:
         if path == "/v1/admin/signup-tickets":
             if gateway["key"] == "held":
                 return 409, {"error": "signed_up"}
+            if not re.fullmatch(r"\S(.{0,78}\S)?", body.get("name", "")):
+                return 400, {"error": "bad_request"}
             gateway["tickets"] += 1
-            return 200, {"ticket": f"{gateway['tickets']:043d}", "expires_at": int(time.time()) + 3600}
+            return 200, {"ticket": f"{gateway['tickets']:043d}", "expires_at": int(time.time()) + 3600, "name": body["name"]}
         if path == "/v1/admin/leave":
             step = body["step"]
             if door["state"] != "held":

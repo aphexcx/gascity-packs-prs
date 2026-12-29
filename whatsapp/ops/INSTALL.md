@@ -95,7 +95,7 @@ says `0 on the list, 0 wrong`. That is one read at Cloudflare and one in the vau
 | `make --again LINE --commit SHA` | goes on with a making that stopped |
 | `enroll LINE` | gives the box its key to the gateway, and looks at the gateway whether the box holds it |
 | `mark LINE --by WHO --day DAY --how plan\|switch` | writes down who saw, and when, that the box's AI account does not train on what it reads |
-| `ticket LINE [--lang pt\|en]` | prints the owner's sign-up link, good once. It refuses without a mark, or with one older than 31 days. |
+| `ticket LINE --name BUSINESS [--lang pt\|en]` | prints the owner's sign-up link, good once, under the name of the business. The owner's page shows that name before the button, so that two links cannot be mixed up unseen. It refuses without the name, without a mark, or with a mark older than 31 days. |
 | `status [LINE]` | each line, what is wrong with it, and what stands at Cloudflare on no list. It writes down the account's id and the day when a number has joined. |
 | `close LINE`, `close --all` | holds the door. The box cannot open it. `--all` tries every line, whatever happens to the others. |
 | `open LINE` | takes our hold off. The door is then closed, and the box opens it by the owner's word. |

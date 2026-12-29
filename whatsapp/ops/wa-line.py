@@ -649,9 +649,11 @@ def enroll(args, settings, data):
     if not isinstance(code, str) or not re.fullmatch(r"[0-9A-Z]{4}(-[0-9A-Z]{4}){3}", code):
         raise Stop("the gateway gave no enrolment code as it should be")
     hide(code)
+    sent = False
     try:
         # The box runner keeps the text of each command for good, and the code stands in it.
         cloudflare.limit_codes(args.line, CODE_SECONDS)
+        sent = True
         fault = hand_over(args, settings, row, code)
         # What counts is the gateway: a key is out only when the box itself came and fetched it.
         holds = gateway.box_keys()
@@ -659,7 +661,9 @@ def enroll(args, settings, data):
         try:
             cloudflare.limit_codes(args.line, 0)
         except Stop as stop:   # what became of the box's key is said below, whatever happens here
-            say(f"The code could not be ended ({stop}). When it was not used it ends by itself: ten minutes after it was sent to the box.", sys.stderr)
+            say(f"The code could not be ended ({stop}). " + (
+                "When it was not used it ends by itself, ten minutes after it was sent to the box." if sent else
+                "It was sent to no box, and it ends by itself in three days."), sys.stderr)
     if fault or holds != [row["box"]]:
         raise Stop(f"{fault or 'the box says yes'}, and at the gateway {len(holds)} key(s) are out where one should be. "
                    "Look on the box: gc whatsapp status --line clients")
@@ -726,6 +730,11 @@ def mark_age(row):
 
 def ticket(args, settings, data):
     row = the_row(data, args.line)
+    if args.name is None:
+        raise Stop('no ticket: for which business is it? --name "BUSINESS". The owner reads that name before the button')
+    if len(args.name) > 80:
+        raise Stop("--name must have at most 80 signs")
+    name = " ".join(plain("--name", args.name).split())
     age = mark_age(row)
     if row["state"] != "standing":
         raise Stop(f"{args.line} is {row['state']}: no ticket")
@@ -734,15 +743,17 @@ def ticket(args, settings, data):
     if not 0 <= age <= MARK_DAYS:
         raise Stop(f"no ticket: the no-training mark is of {row['mark']['day']}, and it holds {MARK_DAYS} days. Look again, then: mark")
     if args.dry:
-        say(f"would ask {args.line} for one sign-up ticket and print the owner's link")
+        say(f"would ask {args.line} for one sign-up ticket for {name} and print the owner's link")
         return 0
-    answer = Gateway(row, Vault(settings).admin_key(args.line)).ask("POST", "/v1/admin/signup-tickets", {})
+    answer = Gateway(row, Vault(settings).admin_key(args.line)).ask("POST", "/v1/admin/signup-tickets", {"name": name})
     paper, ends = answer.get("ticket"), answer.get("expires_at")
     if not isinstance(paper, str) or not re.fullmatch(r"[A-Za-z0-9_-]{43}", paper) or not isinstance(ends, int) or scrub(paper) != paper:
         raise Stop("the gateway gave no ticket as it should be")
+    if answer.get("name") != name:
+        raise Stop("no link: the gateway did not keep the name of the business, so the owner could not see a mix-up. Is its version new enough?")
     say(f"Good once, until {datetime.fromtimestamp(ends, timezone.utc):%Y-%m-%d %H:%M} UTC. For the owner alone:", sys.stderr)
     # The one thing of this kind that is printed: the owner must get it. It opens this line's sign-up and nothing else.
-    print(f"{settings['signup_page']}{'?lang=' + args.lang if args.lang else ''}#{args.line[3:]}.{paper}", flush=True)
+    print(f"For {name}:\n{settings['signup_page']}{'?lang=' + args.lang if args.lang else ''}#{args.line[3:]}.{paper}", flush=True)
     return 0
 
 
@@ -1028,10 +1039,12 @@ def leave(settings, cloudflare, vault, line, row, without_meta):
             # Only Meta's silence can be passed over. The steps after it are then out of order, and the key goes with the gateway and its store.
             metas = isinstance(stop, Refused) and stop.code in ("meta_error", "out_of_order")
             if not (metas and without_meta):
-                raise Stop(f"{stop}" + (f". When Meta never gives a clear answer: remove {line} {line} --without-meta" if metas else "")) from None
+                way = f". When Meta never gives a clear answer: remove {line} {line} --without-meta" if metas else \
+                    f". When its version has no way out yet: roll {line} --commit ..., then again" if isinstance(stop, Refused) and stop.code != "busy" else ""
+                raise Stop(f"{stop}{way}") from None
             answer = {"result": "no_answer"}
         result = answer.get("result")
-        if result == "key_unreadable" and not without_meta:
+        if result == "key_unreadable" and seen["key"] == "held" and not without_meta:
             raise Stop("the gateway cannot open the customer's key: its WRAP_KEY is another one than at the sign-up, so Meta was not asked. "
                        f"Set the right one and run it again. When it is lost for good: remove {line} {line} --without-meta")
         if result not in ("gone", "none") and (result not in NOT_TAKEN_BACK or step == "key" and result != "no_answer"):
@@ -1102,6 +1115,7 @@ def words():
     one.add_argument("--how", required=True, choices=["plan", "switch"], help="plan: business or by key; switch: the training switch was seen off")
     one = act("ticket", ticket, "the owner's sign-up link, good once; it needs a no-training mark that still holds")
     one.add_argument("line", metavar="LINE")
+    one.add_argument("--name", metavar="BUSINESS", help="the business the link is for; the owner reads it before the button")
     one.add_argument("--lang", choices=["pt", "en"])
     one = act("status", status, "each line, what stands of it, and what stands at Cloudflare on no list")
     one.add_argument("line", metavar="LINE", nargs="?")
