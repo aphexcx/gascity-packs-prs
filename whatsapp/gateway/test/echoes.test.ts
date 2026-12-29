@@ -804,6 +804,33 @@ describe("the store", () => {
     expect([await answered(g, box, who), await answered(g, box, other)]).toEqual(["office_chat", "office_chat"]);
   });
 
+  it("a line writes as many rows as the one before it, however many the office typed that day", async () => {
+    let written = 0;
+    const counting = {
+      prepare: (q: string) => db.prepare(q),
+      batch: async (s: D1PreparedStatement[]) => {
+        const done = await db.batch(s);
+        written += done.reduce((n, r) => n + r.meta.changes, 0);
+        return done;
+      },
+    } as unknown as D1Database;
+    const g = setup({ db: counting, config: { lineMode: "clients" } });
+    await door(g, await g.enrollCity(), { state: "open" });
+    const cost = async (act: () => Promise<unknown>) => {
+      g.clock.now += 1;
+      written = 0;
+      await act();
+      return written;
+    };
+    const who = person();
+    const typed = () => cost(() => officeTypes(g, who));
+    const said = () => cost(() => g.sayAs(who, "and?"));
+    await said();
+    const before = [await typed(), await said()];
+    for (let i = 0; i < 5; i++) await typed();
+    expect([await typed(), await said()]).toEqual(before);
+  });
+
   it("migration 0011 keeps every mark and figure from before it", async () => {
     const old = env.MIGRATION_DB;
     const all = env.TEST_MIGRATIONS;

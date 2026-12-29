@@ -156,13 +156,14 @@ export function clientsMode(db: D1Database, { holder, newestId, stranger }: Iden
 
   /**
    * The rows of the ids `from` (a SELECT) go to the id that the chat of `to` is kept under, each kind
-   * by itself. A chat of another binding keeps its own beside them: a send can still name it.
+   * by itself; a row that lies there already is not written again. A chat of another binding keeps its
+   * own beside them: a send can still name it.
    */
   const gather = (from: string, to: string, ...ids: Array<string | number | null>) => [
     db
       .prepare(
         `INSERT INTO chats (id, whose, since, wamid, heard) SELECT ${chatId(to)}, c.whose, c.since, c.wamid, c.heard
-         FROM chats c WHERE c.id IN (${from}) ${UNLESS_NEWER}`,
+         FROM chats c WHERE c.id IN (${from}) AND c.id <> ${chatId(to)} ${UNLESS_NEWER}`,
       )
       .bind(...ids),
     db

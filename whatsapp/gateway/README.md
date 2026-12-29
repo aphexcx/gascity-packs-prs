@@ -782,6 +782,12 @@ The counters of `GET /v1/admin/cities` say how many notices came: `dropped_conta
 and beside them `office_lines` (reported lines, one that Meta reports twice counted twice) and
 `unreadable_office_lines` (without an id or a person: they marked nothing).
 
+**After migration 0011, never deploy a version from before it on a gateway in this mode.** On the new
+`chats` that version answers 500 to every message and can send into chats that are the office's. No
+statement that turns the table back is written; one would lose which chats the owner keeps, the quiet
+days and the hour of each client's last line. When something is wrong, close the door (that holds in
+the older version too) and deploy a newer version.
+
 ### What holds back a send
 
 One SQL expression holds the rules, in this order. It is asked before the send and again inside the
