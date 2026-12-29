@@ -20,7 +20,7 @@ asks for it.
    sign-up, `gc whatsapp door open` opens at once, and from then on clients are answered: run
    it when the owner said to begin, not to see what it says. After a close it sends them one
    question with a code, and only their own line with that code opens the door. When they
-   wrote, run it again.
+   wrote, run it again. A "no" or a "wait" of theirs once the door is open means close.
 3. **Only after the owner's own line**, alone in a message: `gc whatsapp door back p-1234`
    ("give back 1234"), `gc whatsapp door allow p-1234` ("allow 1234"),
    `gc whatsapp door set lines 5`, `gc whatsapp door set day 800`,
@@ -33,8 +33,9 @@ asks for it.
    they want none on a day without anything, and
    `gc whatsapp handover hours "Mon-Fri 08:00-18:00"` for the hours in which the team wants to
    hear that people wait. Somebody who has not written yet is named by the whole number,
-   with + and its country code; ask the owner for it when the command says that four digits
-   fit nobody, or two people.
+   with + and its country code. Give a number to `keep` as the owner wrote it, and ask them for
+   the whole one when the command says that it fits nobody, fits two people, or is somebody
+   else's by now. After `door move` ask in the same way for those whom it names.
 5. **Tell them what the command says** of Meta's mark for the number or of a missing card, in
    one line: `gc whatsapp door list` prints it, and so does the `open` that they asked for.
    The same when a script's line about that number wakes you (its door, Meta's mark,
@@ -45,8 +46,8 @@ asks for it.
 7. Every line to the owner is short and in their language, without the command's name.
 
 Never run `people`, `read` or `send` for a client: what you read counts as read, so nobody
-is woken for that client any more. Some `door` commands end with a line that says to read
-a chat next: that is for the session `clients`, which is woken by itself. When the owner
+is woken for that client any more. Some `door` commands say to read a chat next, or
+first: that is for the session `clients`, which is woken by itself, and never for you. When the owner
 asks what somebody wrote, it stands on the business's phone.
 
 ## What clients are told
