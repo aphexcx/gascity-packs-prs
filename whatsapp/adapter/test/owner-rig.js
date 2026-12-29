@@ -1,4 +1,4 @@
-// door-rig.js — the door of a clients' line (src/owner.js) inside the test's own
+// owner-rig.js — the door of a clients' line (src/owner.js) inside the test's own
 // process, over real HTTP against one stand-in for both sides: the line's gateway
 // (its door, marks and stops, by the rules of gateway/README.md) and gc (its record
 // of the owner's chat on the Dynasty number, and that adapter's /publish). The
@@ -74,6 +74,8 @@ export async function doorRig(t, { joined = T0 - 3600 } = {}) {
       if (route === 'GET /v1/chats' && s.noChats) return send(res, 405, { error: 'method_not_allowed' });
       if (route === 'GET /v1/chats') return send(res, 200, { chats: [...s.chats].filter(([, m]) => m.whose === 'office').map(([to, m]) => ({ to, ends: to.slice(-4), kept: m.kept, since: m.since })) });
       if (route === 'GET /v1/window') return send(res, 200, { windows: people.all().map((p) => ({ conversation_id: p.id, last_inbound_at: p.last, whose: s.chats.get(p.id)?.whose ?? 'assistant', refused: s.chats.get(p.id)?.whose === 'office' ? 'office_chat' : null })) });
+      if (route === 'POST /v1/send') return send(res, 200, { message_id: 'wamid.sent' });
+      if (route === 'POST /v1/read') return send(res, 200, { ok: true });
       if (route === 'GET /v1/stops') return send(res, 200, { stops: [...s.stops.values()] });
       if (route === 'POST /v1/stops') return send(res, ...markStop(body));
     }
@@ -106,8 +108,8 @@ export async function doorRig(t, { joined = T0 - 3600 } = {}) {
   const logs = [];
   const stopFolder = path.join(dir, 'home', '.whatsapp-stopped');
   const open = () => {
-    const line = { gateway: createGatewayClient({ url, credential: 'c' }), people, clock: () => now * 1000, log: (...a) => logs.push(a.join(' ')), dir: data };
-    return openDoor(line, { gcAPIBase: url, city: CITY, stopFolder });
+    r.line = { gateway: createGatewayClient({ url, credential: 'c' }), people, clock: () => now * 1000, log: (...a) => logs.push(a.join(' ')), dir: data };
+    return openDoor(r.line, { gcAPIBase: url, city: CITY, stopFolder });
   };
   let seq = 0;
   let wamid = 0;

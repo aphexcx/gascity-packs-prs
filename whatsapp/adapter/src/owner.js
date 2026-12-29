@@ -22,8 +22,8 @@
 //                             lines, when a command asks. Nothing listens there.
 //
 // CLOSING HOLDS FROM THE FIRST MOMENT. It is written down before the gateway is
-// asked, `closing` says so to whatever sends, and it is tried until the gateway has
-// it. An opening and a closing never overlap, and a closing wins.
+// asked, this process sends nothing from then on, and it is tried until the gateway
+// has it. An opening and a closing never overlap, and a closing wins.
 //
 // data/door.json is this file's own: where the owner's chat is, how far it is read,
 // the standing question, the last yes and what it rested on, the hour of the day's
@@ -58,6 +58,12 @@ const FIGURES = {
 
 const utc = (at) => `${new Date(at * 1000).toISOString().slice(0, 19)}Z`;
 const day = (at) => utc(at).slice(0, 10);
+// A whole day after that second, and not one that ends on a Saturday or a Sunday.
+function aWorkingDayAfter(at) {
+  let end = at;
+  do end += 24 * 60 * 60; while ([0, 6].includes(new Date(end * 1000).getDay()));
+  return end;
+}
 const seconds = (text) => (/^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ$/.test(text ?? '') ? Math.floor(Date.parse(text) / 1000) : NaN);
 
 // What a command answers when it did not do what was asked. code: 2 it cannot be
@@ -128,6 +134,17 @@ export function openDoor(line, { gcAPIBase, city, stopFolder }) {
     // A disk that takes nothing keeps no door open.
     try { save(); } catch (err) { log(`door: the closing is not written down (${err.message}); it is carried out all the same`); }
   }
+  // Until the gateway has the closing it would still let an answer go. So no send and
+  // no read leaves this process, whichever piece asks. 403, as for all that is refused
+  // before a send's key is looked up: it says nothing of an earlier try with that key.
+  for (const name of ['send', 'read']) {
+    const call = gateway[name];
+    gateway[name] = async (...args) => {
+      if (!state.closing) return call(...args);
+      const words = 'The door is closed: nobody is answered on this number until it is opened again. Nothing was sent.';
+      throw Object.assign(new Error(words), { status: 403, json: { error: 'door_closed', words } });
+    };
+  }
   const settle = () => inTurn(async () => {
     if (!state.closing) return;
     await ask(() => gateway.door({ state: 'closed' }));
@@ -160,8 +177,8 @@ export function openDoor(line, { gcAPIBase, city, stopFolder }) {
   };
   // A line that this very person sent. The window-keeper and Meta's reports on
   // our own sends stand in the same record.
-  const isOwners = (r) => r.Kind === 'inbound' && r.Actor?.id === r.Conversation?.conversation_id
-    && r.Actor.id === state.owner.conversation_id && !r.Actor.is_bot && !String(r.ProviderMessageID).includes(':status:');
+  const isOwners = (r) => r.Kind === 'inbound' && r.Actor?.id === state.owner.conversation_id && !r.Actor.is_bot
+    && !String(r.ProviderMessageID).includes(':status:');
   const lineOf = (r) => ({
     at: Math.floor(Date.parse(r.CreatedAt) / 1000), // Meta's stamp of the message (inbound.js posts it as received_at)
     id: r.ProviderMessageID,
@@ -402,7 +419,10 @@ export function openDoor(line, { gcAPIBase, city, stopFolder }) {
       if (d.state === 'held') throw new No(2, `the door is held, and no yes opens it now: ${d.words ?? d.why}`);
       if (d.opened_at === null && !state.shut && (state.moved?.yes || d.joined_at)) {
         const answer = await opens({ at: now(), by: state.moved?.yes ? 'the yes on the linked road' : 'the sign-up sitting' }, before);
-        return [...isOpen(answer), limits(answer), ...(state.owner?.road === 'dynasty' ? [] : [state.owner ? NO_EAR : NOBODY])];
+        // Between the sitting and the yes the gateway notes where the office answers.
+        const early = !state.moved && now() < aWorkingDayAfter(d.joined_at)
+          ? ['the sign-up is less than one working day old, so the gateway may not have seen yet whom your office is in the middle of a talk with. Tell your owner in one line: name those people with keep, or have a colleague write one line there'] : [];
+        return [...isOpen(answer), limits(answer), ...early, ...(state.owner?.road === 'dynasty' ? [] : [state.owner ? NO_EAR : NOBODY])];
       }
       if (!state.owner) throw new No(2, NOBODY);
       if (!state.ask) return question(session);

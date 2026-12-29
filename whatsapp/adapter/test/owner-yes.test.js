@@ -6,7 +6,7 @@
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import { test } from 'node:test';
-import { ANA, OTHER, OWNER, T0, doorRig } from './door-rig.js';
+import { ANA, OTHER, OWNER, T0, doorRig } from './owner-rig.js';
 
 const words = JSON.parse(fs.readFileSync(new URL('../../door-words.json', import.meta.url), 'utf8'));
 
@@ -35,6 +35,24 @@ test('the first yes is the sitting: the door opens at once and nothing is asked'
   assert.equal(r.s.published.length, 0);
   assert.match((await r.run('open')).out, /is open since 2026-11-04T15:00:05Z/);
   assert.equal(r.posts('/v1/door').length, 1);
+});
+
+test('an opening less than one working day after the sitting says so, and opens all the same', async (t) => {
+  const HOUR = 3600;
+  // T0 is a Wednesday, 15:00 UTC.
+  for (const [ago, opensAt, says] of [[1 * HOUR, 0, true], [23 * HOUR, 0, true], [25 * HOUR, 0, false],
+    [1 * HOUR, 5 * 24 * HOUR - 2 * HOUR, false], // days later
+    [70 * HOUR, 5 * 24 * HOUR - 4 * HOUR, true], // from Friday afternoon to Monday morning
+    [74 * HOUR, 5 * 24 * HOUR, false]]) {
+    const joined = opensAt && ago > 24 * HOUR ? T0 + opensAt - ago : T0 - ago;
+    const r = await doorRig(t, { joined });
+    await r.named();
+    r.later(opensAt);
+    const { code, out } = await r.run('open');
+    assert.equal(code, 0, out);
+    assert.equal(r.s.door.state, 'open');
+    assert.equal(/less than one working day old/.test(out), says, `${new Date(joined * 1000).toISOString()} to ${new Date(r.now() * 1000).toISOString()}`);
+  }
 });
 
 for (const [why, joined] of [['before the sitting', null], ['when the gateway does not say', undefined]]) {
@@ -259,6 +277,24 @@ test('a close the gateway does not hear stands, is said, and is tried until it i
   r.s.down = false;
   await r.turn();
   assert.deepEqual([r.s.door.state, r.door.closing], ['closed', false]);
+});
+
+test('until a close is carried out this process lets no answer and no read out, whoever asks for one', async (t) => {
+  const r = await doorRig(t);
+  await r.opened();
+  assert.ok((await r.line.gateway.send({ to: ANA.id, type: 'text', text: 'x', idempotency_key: 'k1' })).message_id);
+  r.s.down = true;
+  await r.run('close');
+  r.s.down = false; // it is back, and does not know of the close yet
+  for (const act of [() => r.line.gateway.send({ to: ANA.id, type: 'text', text: 'x', idempotency_key: 'k2' }), () => r.line.gateway.read('wamid.1', ANA.id)]) {
+    // The words of a closed door, but 403 and not 422: the gateway has not looked the key
+    // up, so for a repeat it says nothing of what became of the first try.
+    await assert.rejects(act, (err) => err.status === 403 && err.json.error === 'door_closed' && /^The door is closed: .* Nothing was sent\.$/.test(err.json.words));
+  }
+  assert.equal(r.posts('/v1/send').length, 1);
+  assert.equal(r.posts('/v1/read').length, 0);
+  await r.turn();
+  assert.equal(r.s.door.state, 'closed');
 });
 
 test('the owner\'s own close is held the same way, and nothing opens while it waits', async (t) => {

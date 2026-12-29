@@ -596,8 +596,8 @@ whatsapp door`, its help has each word):
   `wa.py ask FILE` types the question, `wa.py asked --after UTC` answers with the
   owner's lines since then, `{"lines": [{"id", "utc", "text"}]}`, the oldest first.
 - **A close is written down before the gateway is asked**, and is tried every five
-  seconds until the gateway has it. Whatever sends here asks `line.door.closing`
-  first and sends nothing while it is true.
+  seconds until the gateway has it. Until then this process lets no send and no read
+  out, whichever command asks: they are refused as at a closed door.
 - **Who said stop** is one list for all numbers of the box: the linked road's folder
   `~/.whatsapp-stopped` and the gateway are held equal, the newer time wins on both
   sides (`adapter/stop-list.py`, in Python for that folder's lock). It is looked at

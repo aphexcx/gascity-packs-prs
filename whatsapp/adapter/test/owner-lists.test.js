@@ -5,7 +5,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import { test } from 'node:test';
-import { ANA, BEN, BIA, T0, doorRig, stopKey } from './door-rig.js';
+import { ANA, BEN, BIA, T0, doorRig, stopKey } from './owner-rig.js';
 
 const words = JSON.parse(fs.readFileSync(new URL('../../door-words.json', import.meta.url), 'utf8'));
 

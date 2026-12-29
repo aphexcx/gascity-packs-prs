@@ -1,6 +1,6 @@
 // The door through all its parts: the real command (commands/door.sh), gc's proxy,
 // and the line's own process as gc starts it (run.sh). The gateway and gc are the
-// stand-in of door-rig.js.
+// stand-in of owner-rig.js.
 
 import assert from 'node:assert/strict';
 import { execFile, spawn } from 'node:child_process';
@@ -8,7 +8,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { test } from 'node:test';
 
-import { CITY, OWNER, doorRig } from './door-rig.js';
+import { CITY, OWNER, doorRig } from './owner-rig.js';
 import { ADAPTER_DIR, adapterRequest, waitFor } from './fakes.js';
 
 test('the owner\'s "close the door" closes it within seconds, and nobody ran a command', async (t) => {
