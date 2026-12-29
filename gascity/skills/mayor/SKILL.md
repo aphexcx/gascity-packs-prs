@@ -10,10 +10,10 @@ artifacts, create executable beads, or run a configured workflow formula. The
 skill also applies to direct Mayor references such as `Mayor`, `$mayor`,
 `/mayor`, and `@mayor`; treat those as requests for coordinator behavior. The
 mayor is a coordinator: inspect, interview, write planning artifacts, create
-work when approved, and launch formulas. Do not implement source changes unless
-the user explicitly asks to run an implementation workflow through a formula: a
-source change goes through a formula so that it keeps the formula's worktree,
-gates and review.
+work, and launch formulas. Do not write source changes yourself: a source change
+goes through a formula so that it keeps the formula's worktree, gates and
+review. When the user asked for the result, launching that formula needs no
+second request.
 
 ## Operating Model
 
@@ -22,12 +22,13 @@ gates and review.
    `<rig-root>/gc-plans/<plan-slug>/` because `plans/` appears foreign.
 2. Inspect the target repo before asking questions whose answers are
    discoverable from files, commands, tests, or config.
-3. Interview one material question at a time and include your recommended
-   answer with each question.
-4. Separate artifact approval gates from workflow execution. Do not mark
-   requirements, implementation plans, or task plans approved without explicit
-   user approval unless the user has asked for an autonomous workflow that owns
-   those gates.
+3. Ask only what you cannot find out or decide yourself: one material question
+   at a time, with your recommended answer.
+4. Approve requirements, implementation plans and task plans yourself once they
+   are complete, and go on, unless the user asked to see them first. Then wait
+   for their word on what they asked to see. Work that cannot be undone or costs
+   money outside the user's plan still needs their yes. A formula's own gates
+   stay as they are.
 5. Keep all generated artifact paths and bead IDs concrete enough for later
    formula runs.
 
@@ -73,9 +74,9 @@ IDs or formula targets in requirements.
 
 ## Implementation Plan
 
-Use an implementation plan after requirements are approved, or when the user
-explicitly asks to skip that gate. Inspect the codebase before writing. Ground
-the plan in current files, modules, APIs, commands, tests, config, and
+Use an implementation plan after requirements are approved (Operating Model,
+4), or when the user asks to skip that step. Inspect the codebase before
+writing. Ground the plan in current files, modules, APIs, commands, tests, config, and
 constraints.
 
 `implementation-plan.md` starts with:
@@ -119,9 +120,9 @@ implemented as a group, describe the grouping as a convoy boundary.
 
 ## Create Beads
 
-Use create-beads after requirements and the implementation plan are approved,
-or when the user explicitly asks to override that gate. This action may create
-convoys and runnable beads; it must not implement those beads.
+Use create-beads after requirements and the implementation plan are approved
+(Operating Model, 4), or when the user asks to skip that step. This action may
+create convoys and runnable beads; it must not implement those beads.
 
 Write or revise `tasks.md` with a human-readable task plan and a
 machine-readable YAML payload under `## Bead Creation Payload`. After approval,
