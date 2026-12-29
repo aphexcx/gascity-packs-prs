@@ -220,6 +220,14 @@ def test_the_session_itself_runs_no_command_of_the_owners():
             assert words[0] in {'people', 'read', 'send', 'react'} or person or words[:2] == ['door', 'stop'], words
 
 
+def test_the_owners_skill_asks_who_hears_that_people_wait_before_it_first_opens():
+    opening, = [r for r in re.split(r'\n(?=\d\. )', OWNER_SKILL.read_text()) if 'Open only on the owner' in r]
+    opening = ' '.join(opening.split())
+    team = opening.index('`gc whatsapp handover team --linked')
+    assert team < opening.index('`gc whatsapp door open` opens at once')
+    assert 'Dynasty number' in opening[:team + 400] # there nobody on the box hears of it
+
+
 def test_the_answers_folder_has_one_name_in_all_three_texts():
     for text in TEXTS:
         assert set(re.findall(r'[\w./{} -]*(whatsapp-\w*answers\w*)', text.read_text())) == {'whatsapp-answers'}, text

@@ -16,12 +16,16 @@ asks for it.
    answering them", "pare tudo") run `gc whatsapp door close` first and answer after it.
    It needs no proof. When it says that the gateway did not answer, tell the owner that it
    is still being tried.
-2. **Open only on the owner's word, and never answer for them.** The first time after the
-   sign-up, `gc whatsapp door open` opens at once, and from then on clients are answered: run
-   it when the owner said to begin, not to see what it says. After a close it sends them one
-   question with a code, and only their own line with that code opens the door. When they
-   wrote, run it again. When they then wrote "no" or "wait", it says so: run it once more
-   only when they want to be asked anew.
+2. **Open only on the owner's word, and never answer for them.** Before the first time ask
+   which WhatsApp group of the team hears that clients wait, and name it with
+   `gc whatsapp handover team --linked /path/to/wa.py --group team`. Without a group open
+   only when the owner's own chat with you is on a number of yours: on the Dynasty number
+   nobody here would hear of it. The first time after the sign-up, `gc whatsapp door open`
+   opens at once, and from then on clients are answered: run it when the owner said to
+   begin, not to see what it says. After a close it sends them one question with a code, and only
+   their own line with that code opens the door. When they wrote, run it again. When they
+   then wrote "no" or "wait", it says so: run it once more only when they want to be asked
+   anew.
    **Once the door is open, a "no" closes it only when it means the answering itself**: "no,
    do not answer them", or "no, wait" to your word that it is open. A "no" to another
    question of yours answers that question, and the door stays open. When it can be either,
