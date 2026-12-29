@@ -36,7 +36,7 @@ import { createClock } from './clock.js';
 import { createGatewayClient, readWholeInbox } from './gateway.js';
 import { createGcClient } from './gc.js';
 import { ladderDelay } from './http.js';
-import { notPassedOn, openPeople } from './people.js';
+import { notPassedOn, openPeople, OURS } from './people.js';
 import { ACCOUNT, createWake } from './wake.js';
 
 const MAX_BODY_BYTES = 1024 * 1024;
@@ -45,9 +45,6 @@ const ACK_IDS = 500; // the gateway's most in one call
 const REFUSED_POLL_MS = 5 * 60 * 1000;
 const MINUTE = 60; // the times of the files and of the gateway are seconds
 const DAY = 24 * 60 * MINUTE;
-// Refusals that say the assistant has no part in the chat, not only that no
-// line may go now: nothing of such a chat is shown.
-const NOT_OURS = new Set(['not_bound', 'door_closed', 'no_line', 'stopped', 'office_chat']);
 
 export function loadConfig(env = process.env) {
   const missing = ['GC_CITY_NAME', 'GC_CITY_PATH', 'GC_API_BASE_URL', 'WHATSAPP_GATEWAY_URL', 'GC_SERVICE_SOCKET'].filter((name) => !env[name]);
@@ -97,13 +94,21 @@ function log(...args) {
   console.log(new Date().toISOString(), ...args);
 }
 
+// Whether the gateway's last word on a person was asked for after the newest that they said.
+const upToDate = (person) => person.word?.on >= person.said;
+
 // What a chat is now: the gateway's word on it (w, its entry in GET /v1/window),
 // then ours on what is still open. When the last line is a day old the gateway says
-// nothing more: no line may go, and a chat that was not ours is not ours yet.
+// nothing more, and its last word stands: a no until it gives another, a yes only when
+// nothing has come since, for the office can have taken the chat over.
 function stateOf(person, w) {
-  const refused = w ? w.refused : NOT_OURS.has(person.word) ? person.word : 'window_closed';
+  const told = w?.refused !== undefined;
+  const word = told ? w.refused : person.word?.code;
+  const refused = !OURS.has(word) ? word ?? 'not_known'
+    : !upToDate(person) ? 'not_known'
+      : told ? word : w ? 'not_told' : 'window_closed';
   if (refused === 'office_chat') return { state: 'office', refused };
-  if (refused !== null) return { state: 'refused', refused: refused ?? 'not_told' };
+  if (refused !== null) return { state: 'refused', refused };
   return { state: person.unread ? 'waits' : person.in > person.done ? 'read' : 'quiet', refused };
 }
 
@@ -152,9 +157,12 @@ export function createLine({ cfg, clock, log: say = log }) {
   }
 
   // By person, the gateway's word on everybody whose last line is less than a day old.
-  async function windows() {
+  // Asked once more when somebody wrote meanwhile: the answer does not speak for that line.
+  async function windows(once = false) {
+    const asked = new Map(people.all().map((p) => [p.id, p.said]));
     const { windows: list } = await gateway.window();
-    people.heard(list);
+    people.heard(list, asked);
+    if (!once && people.all().some((p) => p.said !== asked.get(p.id))) return windows(true);
     return new Map(list.map((w) => [w.conversation_id, w]));
   }
   const waiting = (word) => people.all().filter((p) => stateOf(p, word.get(p.id)).state === 'waits');
@@ -202,7 +210,8 @@ export function createLine({ cfg, clock, log: say = log }) {
     },
     'GET /people': async () => {
       const word = await fresh();
-      const list = people.all().filter((p) => word.has(p.id))
+      // Beside them whoever wrote something of which the gateway can say nothing any more.
+      const list = people.all().filter((p) => word.has(p.id) || (p.unread && stateOf(p).refused === 'not_known'))
         .map((p) => ({ chat: people.nameOf(p.id), ...stateOf(p, word.get(p.id)), since: p.since, unread: p.unread, first: p.first, last: p.last }))
         .sort((a, b) => (a.since ?? Infinity) - (b.since ?? Infinity) || b.last - a.last);
       return { status: 200, json: { waiting: list.filter((p) => p.state === 'waits').length, people: list } };
@@ -212,7 +221,11 @@ export function createLine({ cfg, clock, log: say = log }) {
       const word = await fresh();
       const person = people.find(chat);
       const standing = stateOf(person, word.get(person.id));
-      const all = NOT_OURS.has(standing.refused) ? [] : people.talk(person.id);
+      if (standing.refused === 'not_known') {
+        throw Object.assign(new Error(`it is not known whose chat ${person.chat} is: the gateway has not said it since they last wrote, and the office may have it. `
+          + 'Nothing of it is shown. Hand this person over, or wait for their next message'), { status: 409 });
+      }
+      const all = OURS.has(standing.refused) || standing.refused === 'not_told' ? people.talk(person.id) : [];
       // The newest lines, and always from the first one on that no read has shown.
       const unread = person.unread ? all.findIndex((l) => l.n > person.seen) : all.length;
       const from = Math.max(0, Math.min(all.length - most, unread));
@@ -256,10 +269,12 @@ export function createLine({ cfg, clock, log: say = log }) {
       const old = people.forgetOld();
       if (old) say(`forgot ${old} whose last line is 90 days old`);
       // The gateway is asked who may be answered only when a wake would go, and once
-      // a minute about those whom it refused. After a day nobody is answered.
+      // a minute about those whom it refused, or of whom it has said nothing since they
+      // last wrote. After a day nobody is answered, and it says nothing more.
       const lately = now() >= notNow.at && now() < notNow.at + MINUTE;
       const open = people.all().filter((p) => p.unread && p.last > now() - DAY);
-      if (wake.due(open.filter((p) => !(lately && notNow.ids.has(p.id))))) {
+      const unsaid = !lately && people.all().some((p) => p.last > now() - DAY && !upToDate(p));
+      if (unsaid || wake.due(open.filter((p) => !(lately && notNow.ids.has(p.id))))) {
         const told = waiting(await windows());
         const may = new Set(told.map((p) => p.id));
         notNow = { at: now(), ids: new Set(open.map((p) => p.id).filter((id) => !may.has(id))) };

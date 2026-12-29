@@ -14,7 +14,9 @@
 // Every line of a talk has a number n. A person's entry says how far each side
 // is: `in` is their last line that wants an answer, `seen` how far a read has
 // shown, `done` how far it is answered. Whoever has a line behind `seen` waits.
-// `word` is what the gateway last said of a send to them.
+// `said` is their last line that says something new. `word` is what the gateway last
+// said of a send to them ({code, on}), `on` what `said` was when it was asked: a word
+// does not speak for a line that came after it.
 // Times are Unix seconds, as at the gateway.
 
 import crypto from 'node:crypto';
@@ -36,6 +38,11 @@ const WANTS = new Set(['text', 'image', 'audio', 'video', 'document', 'sticker',
 const NOT_PASSED_ON = 131060;
 export const notPassedOn = ({ kind, message }) => kind === 'message' && message?.errors?.[0]?.code === NOT_PASSED_ON;
 
+// The gateway's words by which the chat is the assistant's: a line may go, or none may
+// go now for its number or its hour alone, which the gateway looks at last. With any
+// other word, and with none, nothing of the chat is shown.
+export const OURS = new Set([null, 'window_closed', 'lines_spent', 'day_spent']);
+
 const SAYS = {
   text: (m) => m.body,
   order: (m) => m.text,
@@ -47,6 +54,8 @@ const SAYS = {
 };
 
 export const wants = (line) => line.by === 'them' && (WANTS.has(line.type) || line.first === true);
+// Beside those a new wording; a reaction and a deletion say nothing new.
+const says = (line) => wants(line) || (line.by === 'them' && line.type !== 'reaction' && Boolean(line.text));
 const refuse = (status, message) => Object.assign(new Error(message), { status });
 
 // One delivery as a line of a talk; null for a report that says nothing new.
@@ -239,6 +248,7 @@ export function openPeople({ dir, now }) {
               person.number = numberOf(delivery) || person.number;
               person.user_id = delivery.user_id ?? person.user_id;
               if (wants(line)) person.in = Math.max(person.in, numbers[i]);
+              if (says(line)) person.said = Math.max(person.said ?? 0, numbers[i]);
             });
             count(id, person);
             people.set(id, person);
@@ -274,10 +284,12 @@ export function openPeople({ dir, now }) {
     settled: (id) => change(id, (p) => Object.assign(p, { seen: p.n, done: p.n, told: null })),
 
     // Their last line waits again, to be looked at: the chat was given back, and
-    // what the gateway had said of it before holds no more.
+    // what the gateway had said of it before holds no more: it took that change. Only of
+    // the office's chat does that say whose it is now.
     owed: (id) => change(id, (p) => {
       const before = Math.max(p.in - 1, 0);
-      Object.assign(p, { seen: Math.min(p.seen, before), done: Math.min(p.done, before), told: null, word: null });
+      const word = p.word?.code === 'office_chat' ? { code: null, on: p.said } : OURS.has(p.word?.code) ? p.word : undefined;
+      Object.assign(p, { seen: Math.min(p.seen, before), done: Math.min(p.done, before), told: null, word });
     }),
 
     // A wake told of these people, as all() gave them when it went. Whoever was
@@ -294,11 +306,14 @@ export function openPeople({ dir, now }) {
     // code a send would be refused with, or null. After that it says nothing more of
     // them, and the last word still tells whose chat it was. It is only remembered
     // here, for a command that asks must write nothing; the loop calls keep().
-    heard(windows) {
-      for (const { conversation_id: id, refused = null } of windows) {
+    // asked: by person, what `said` was when it was asked. An answer that leaves the code
+    // out is no word.
+    heard(windows, asked) {
+      for (const { conversation_id: id, refused } of windows) {
         const person = people.get(id);
-        if (!person || person.word === refused) continue;
-        person.word = refused;
+        const on = asked.get(id);
+        if (!person || refused === undefined || (person.word?.code === refused && person.word.on === on)) continue;
+        person.word = { code: refused, on };
         unkept = true;
       }
     },

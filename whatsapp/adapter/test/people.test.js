@@ -352,6 +352,158 @@ test('whose chat it was stands after a day too, when the gateway says nothing mo
   }
 });
 
+const EDIT = { type: 'edit', edit: { original_message_id: 'wamid.in.1', message: { type: 'text', text: { body: 'other words' } } } };
+const SHUT = /^it is not known whose chat p-1234 is.*[Hh]and this person over, or wait for their next message/;
+
+test('somebody who wrote while the box was off for more than a day: nobody has said whose chat it is, so nothing is shown, and the list says the same', async (t) => {
+  const ours = [null, 'window_closed', 'lines_spent', 'day_spent'];
+  for (const code of ['office_chat', 'stopped', 'door_closed', 'no_line', 'not_bound', ...ours]) { // what the gateway would answer, and cannot say here
+    const r = await clientsLine(t);
+    r.says(ANA);
+    if (code) r.refused.set(ANA.id, code);
+    r.clock.advance(DAY + 60 * MINUTE);
+    await r.runs(2 * MINUTE);
+    const talk = await r.ask('POST /talk', { chat: 'p-1234' });
+    assert.equal(talk.status, 409, String(code));
+    assert.match(talk.json.error, SHUT);
+    assert.ok(!JSON.stringify(talk).includes(WORDS));
+    const { waiting, people } = await r.people();
+    assert.deepEqual([waiting, people.map((p) => [p.chat, p.state, p.refused, p.unread])], [0, [['p-1234', 'refused', 'not_known', 1]]]);
+    assert.deepEqual(await r.line.standing(ANA.id), { state: 'refused', refused: 'not_known', closes: null });
+    assert.deepEqual(r.gc.requests, [], 'nobody is woken for a chat that may be the office\'s');
+    // Handed over they are off the list; their talk stays shut.
+    r.line.people.settled(ANA.id);
+    assert.deepEqual((await r.people()).people, []);
+    assert.equal((await r.ask('POST /talk', { chat: 'p-1234' })).status, 409);
+    // Their next message brings the gateway's word.
+    r.says(ANA, 'one more');
+    const now = await r.talk('p-1234');
+    assert.deepEqual([now.refused, now.lines.length], [code, ours.includes(code) ? 2 : 0], String(code));
+  }
+});
+
+test('a yes that is older than their newest message does not cover it: the office can have taken the chat over while the box was off', async (t) => {
+  for (const [body, message] of [['a second one'], [null, EDIT]]) {
+    for (const code of ['office_chat', null]) {
+      const r = await clientsLine(t);
+      r.says(ANA);
+      assert.equal((await r.talk('p-1234')).state, 'waits');
+      await r.line.pass();
+      r.restart(); // and then it is off
+      r.clock.advance(MINUTE);
+      r.says(ANA, body, message);
+      if (code) r.refused.set(ANA.id, code);
+      r.clock.advance(DAY);
+      assert.match((await r.talk('p-1234')).error, SHUT);
+      assert.deepEqual((await r.people()).people.map((p) => p.refused), ['not_known']);
+      await r.line.pass();
+      r.restart();
+      assert.match((await r.talk('p-1234')).error, SHUT, 'nor after a restart');
+      r.says(ANA, 'one more');
+      const now = await r.talk('p-1234');
+      assert.deepEqual([now.refused, now.lines.length], [code, code ? 0 : 3]);
+    }
+  }
+});
+
+test('a chat that is the assistant\'s by a word on their newest message stays open: after a restart, after a day, after an answer and a reaction to it', async (t) => {
+  // The word came with a wake, with a command, or by the loop alone: a new wording wakes nobody.
+  for (const last of [[], ['two'], [null, EDIT]]) {
+    const r = await clientsLine(t);
+    r.says(ANA, 'one');
+    await r.read('p-1234');
+    r.line.people.wrote(ANA.id, { id: 'wamid.out.1', type: 'text', text: 'Good morning' });
+    if (last.length) r.says(ANA, ...last);
+    await r.runs(2 * MINUTE);
+    r.restart(); // and nobody asks before the day is over
+    const open = async () => { const talk = await r.talk('p-1234'); return [talk.refused, talk.lines?.length]; };
+    const n = last.length ? 3 : 2;
+    r.clock.advance(DAY);
+    assert.deepEqual(await open(), ['window_closed', n]);
+    r.says(ANA, null, { type: 'reaction', reaction: { message_id: 'wamid.out.1', emoji: '👍' } });
+    await r.line.pass();
+    r.restart();
+    assert.deepEqual(await open(), ['window_closed', n + 1]);
+    r.clock.advance(30 * DAY);
+    assert.deepEqual(await open(), ['window_closed', n + 1]);
+  }
+});
+
+test('a message that comes in while the gateway is being asked is not covered by its answer', async (t) => {
+  const r = await clientsLine(t);
+  const real = globalThis.fetch;
+  let onAnswer;
+  t.mock.method(globalThis, 'fetch', async (url, init) => {
+    const answer = await real(url, init);
+    if (String(url).endsWith('/v1/window')) await onAnswer?.();
+    return answer;
+  });
+  r.restart();
+  r.says(ANA, 'one');
+  await r.line.take();
+  // It is asked once more, and even then somebody can write.
+  onAnswer = async () => { r.says(ANA, 'two'); await r.line.take(); };
+  assert.equal((await r.line.standing(ANA.id)).refused, 'not_known');
+  onAnswer = null;
+  assert.equal(r.line.people.talk(ANA.id).length, 3);
+  r.clock.advance(DAY);
+  assert.match((await r.talk('p-1234')).error, SHUT);
+  // Nor is it shown by the command that asked.
+  r.says(ANA, 'three');
+  onAnswer = async () => { onAnswer = null; r.refused.set(ANA.id, 'office_chat'); r.says(ANA, 'four'); await r.line.take(); };
+  const talk = await r.talk('p-1234');
+  assert.deepEqual([talk.refused, talk.unread, talk.lines.length], ['office_chat', 5, 0]);
+});
+
+test('that a stop was lifted does not say whose chat it is, and what was not known stays so', async (t) => {
+  const r = await clientsLine(t);
+  r.says(ANA);
+  r.refused.set(ANA.id, 'stopped'); // which the gateway says first, also when the office has the chat
+  await r.talk('p-1234');
+  r.clock.advance(DAY);
+  r.line.people.owed(ANA.id);
+  assert.match((await r.talk('p-1234')).error, SHUT);
+  r.refused.delete(ANA.id);
+  r.says(ANA, 'one more');
+  assert.equal((await r.talk('p-1234')).lines.length, 2);
+  await r.line.pass();
+  r.says(ANA, 'while the box was off');
+  r.clock.advance(DAY);
+  await r.line.take();
+  r.line.people.owed(ANA.id);
+  assert.match((await r.talk('p-1234')).error, SHUT);
+});
+
+test('an answer that leaves out whether a send would go changes nothing: a no stays a no, and no word stays none', async (t) => {
+  const r = await clientsLine(t);
+  const plain = r.gw.windowFor;
+  const silent = (id) => { const { refused, ...rest } = plain(id); return rest; };
+  r.gw.windowFor = silent;
+  r.says(ANA);
+  assert.match((await r.talk('p-1234')).error, SHUT);
+  assert.deepEqual((await r.people()).people.map((p) => [p.state, p.refused]), [['refused', 'not_known']]);
+  r.gw.windowFor = plain;
+  r.refused.set(ANA.id, 'office_chat');
+  assert.equal((await r.talk('p-1234')).lines.length, 0);
+  r.gw.windowFor = silent;
+  const shut = async () => { const { state, refused, lines } = await r.talk('p-1234'); return [state, refused, lines.length]; };
+  assert.deepEqual(await shut(), ['office', 'office_chat', 0]);
+  await r.line.pass();
+  r.restart();
+  r.clock.advance(DAY);
+  assert.deepEqual(await shut(), ['office', 'office_chat', 0]);
+  // A yes on their newest message holds, and nobody is answered by it.
+  r.gw.windowFor = plain;
+  r.refused.delete(ANA.id);
+  r.says(ANA, 'two');
+  assert.equal((await r.talk('p-1234')).state, 'waits');
+  r.gw.windowFor = silent;
+  assert.deepEqual(await shut(), ['refused', 'not_told', 2]);
+  // And a refusal that this version does not know is no yes.
+  r.gw.windowFor = (id) => ({ ...plain(id), refused: 'a_new_one' });
+  assert.deepEqual(await shut(), ['refused', 'a_new_one', 0]);
+});
+
 test('who asks writes nothing: the loop alone writes the gateway\'s word down, and after a full disk as soon as it can', async (t) => {
   const r = await clientsLine(t);
   r.says(ANA);

@@ -9,7 +9,9 @@
   minutes. The line binds its conversation to that session itself, so that a
   missing route can never give it to the owner's session. What is kept of a person
   goes 90 days after their last line, and at once by the new command `gc whatsapp
-  forget`. There is no command yet to read or to answer.
+  forget`. A talk is shown to the session only when the gateway has said, for the
+  newest message in it, that the chat is the assistant's. There is no command yet to
+  read or to answer.
 
 ## Unreleased (gp-3th9g)
 
