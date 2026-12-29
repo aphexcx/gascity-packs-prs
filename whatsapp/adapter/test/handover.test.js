@@ -905,27 +905,43 @@ test('what was told is known only when gc says that it is in the session', async
   assert.equal(kept.mark, 'YELLOW', 'written down before it goes: a process that ends here knows its id');
   assert.equal(r.notes().door.mark, 'GREEN');
   r.gc.conclude(receipt(), { status: 'held', delivered_bytes: 0, expected_bytes: 10, members: [] });
-  assert.equal(await look(), 2, 'the session\'s input line was taken: it goes again');
-  r.gc.conclude(receipt(), { status: 'pending', terminal: true, delivered_bytes: 0, expected_bytes: 10, members: [] });
-  assert.equal(pasted(), 0);
   types = true;
-  assert.equal(await look(), 3, 'given up with nothing typed: it goes again');
+  assert.equal(await look(), 2, 'the session\'s input line was taken: it goes again');
   assert.equal(new Set(r.gc.posts.map((p) => p.pmid)).size, 1, 'under the same id');
   assert.equal(new Set(r.news()).size, 1);
   r.restart();
   r.gc.conclude(receipt(), { status: 'pending', terminal: true, delivered_bytes: 10, expected_bytes: 10, members: [] });
-  assert.deepEqual([await look(), await look()], [3, 3], 'all of it stands there, and only its turn was not seen');
+  assert.deepEqual([await look(), await look()], [2, 2], 'all of it stands there, and only its turn was not seen');
   assert.equal(pasted(), 1);
   assert.equal(r.notes().door.mark, 'YELLOW');
   r.door.health.mark = 'GREEN';
-  assert.equal(await look(), 4);
+  assert.equal(await look(), 3);
   assert.notEqual(r.gc.posts.at(-1).pmid, r.gc.posts[0].pmid);
   // It is over before gc said how the last one ended: both are told, one after the other.
   r.door.health.mark = 'RED';
-  assert.equal(await look(), 4);
+  assert.equal(await look(), 3);
   r.gc.conclude(receipt(), { status: 'delivered', delivered_bytes: 10, expected_bytes: 10, members: [] });
-  assert.equal(await look(), 5);
-  assert.match(r.news()[4], /RED now\. It was GREEN/);
+  assert.equal(await look(), 4);
+  assert.match(r.news()[3], /RED now\. It was GREEN/);
+});
+
+test('a wake that gc keeps for a session that is starting is told, and so is the end of it', async (t) => {
+  // As gc 868f574dec answers then: pending and concluded at once, not a byte typed yet, and
+  // the same message once more is not taken (internal/extmsg/inbound_member.go, Queued).
+  for (const terminal of [undefined, true]) {
+    const r = await handoverLine(t);
+    r.owned();
+    r.gc.dedupFanout = true;
+    r.gc.policy = () => ({ verdict: 'pending', concludedPending: true, deliveredBytes: 0, terminal });
+    const look = async () => { r.later(5 * MINUTE); await r.turn(); return r.news().length; };
+    await r.turn();
+    Object.assign(r.door, { state: 'held', why: 'us', words: 'We stopped the assistant.' });
+    assert.deepEqual([await look(), await look(), await look()], [1, 1, 1]);
+    assert.deepEqual([r.notes().door.why, r.notes().door.wake], ['us', null]);
+    Object.assign(r.door, { state: 'open', why: 'owner', words: null });
+    assert.equal(await look(), 2);
+    assert.match(r.news()[1], /is not held any more/);
+  }
 });
 
 test('what cannot be seen while a wake is on its way is no end of the news that it carries', async (t) => {
