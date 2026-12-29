@@ -6,20 +6,20 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 
-import { accountKey, alone, closes, exampleOf, figureSaid, named, numbers, speaksOf, spellings, takesBack, withCountry } from '../src/owner-words.js';
+import { accountKey, alone, closes, exampleOf, figureSaid, named, numbers, speaksOf, spellings, takesBack, unsaysYes, withCountry } from '../src/owner-words.js';
 
 const WHOLE = '12025550123';
 const said = (line) => figureSaid(alone(line));
 
 test('what closes the door: the words anywhere in a line, or "stop everything" alone in one', () => {
   for (const text of ['Close the door', 'please close the door now!', 'FECHE A PORTA', 'cierra la puerta por favor', 'close the door\nI\'ll answer them myself',
-    'Enough for today\nclose the door', 'please close\nthe door', 'stop everything', 'Pare tudo!', 'pare com tudo, por favor', 'thanks\nplease stop everything', 'clo​se the door']) {
+    'Enough for today\nclose the door', 'please close\nthe door', 'stop everything', 'Pare tudo!', 'pare com tudo, por favor', 'thanks\nplease stop everything', 'Pare tudo aqui', 'stop everything here', 'Para todo aquí, por favor', 'clo​se the door']) {
     assert.equal(closes(text), true, text);
   }
 });
 
 test('what does not close it', () => {
-  for (const text of ['is the door still open?', 'para tudo', 'stop everything?', 'stop everything you do on the report', 'open the door', 'the door', '']) {
+  for (const text of ['is the door still open?', 'para tudo', 'para todo', 'stop everything?', 'stop everything here?', 'stop everything you do on the report', 'open the door', 'the door', '']) {
     assert.equal(closes(text), false, text);
   }
 });
@@ -28,7 +28,8 @@ test('whom a line names', () => {
   for (const [word, line, want] of [
     ['keep', 'keep 1234', ['1234']], ['keep', 'Please keep p-1234!', ['1234']], ['keep', 'Keep the chats 1234, 5678 and 91011 please', ['1234', '5678', '91011']],
     ['keep', 'I\'ll keep 1234 myself', ['1234']], ['keep', 'fico com o 1234', ['1234']], ['keep', 'Me quedo con el 1234.', ['1234']],
-    ['keep', 'keep 1234 5678', ['1234', '5678', '12345678']], ['keep', 'keep +1 202 555-0123', [WHOLE]],
+    // Pieces with a gap between them are one number, for a local one is written so.
+    ['keep', 'keep 1234 5678', ['12345678']], ['keep', 'fico com 98765 0123', ['987650123']], ['keep', 'keep +1 202 555-0123', [WHOLE]],
     ['allow', 'permite 1234', ['1234']], ['allow', 'allow 1234', ['1234']], ['allow', 'allow +55 11 98765-0123', ['5511987650123']],
     ['back', 'give back p-1234 and p-5678', ['1234', '5678']], ['back', 'Devolvo o 1234', ['1234']], ['back', 'devuelvo 1234 y 5678', ['1234', '5678']],
     ['back', 'give back 98765 0123', ['987650123']],
@@ -118,4 +119,18 @@ test('a line that takes a figure back: it names a figure, a limit or a no', () =
   ]) assert.equal(takesBack(name, text), true, text);
   for (const [name, text] of [['day', 'thanks'], ['day', '5 lines'], ['lines', '60 answers a day'], ['lines', 'which lines?'], ['quiet-days', '5 lines'], ['day', 'ok, obrigado'], ['day', 'gracias'], ['day', 'yes please'],
     ['day', 'give back 1234'], ['day', 'allow 1234'], ['day', 'A2B3']]) assert.equal(takesBack(name, text), false, text);
+});
+
+test('a line that takes the yes to the door back', () => {
+  // As the whole line, or as its beginning.
+  for (const text of ['no', 'No, don\u2019t open', 'Don\u2019t open', 'Wait!', 'stop', 'cancel', 'not yet', 'not now, please', 'hold on', 'Hang on a second', 'one moment', 'later', 'never mind', 'close it', 'pause', 'please wait',
+    'não', 'Não, espera', 'espera', 'peraí', 'calma', 'aguarda', 'segura aí', 'agora não', 'ainda não', 'depois', 'desisto', 'cancela', 'fecha isso',
+    'un momento', 'ahora no', 'todavía no', 'luego', 'ciérralo', 'detente', 'pausa', 'close the door', 'pare tudo aqui', '\u{1F44E}', '[reaction \u{1F44E} to wamid.1]', 'ok\nno, wait']) {
+    assert.equal(unsaysYes(text), true, text);
+  }
+  for (const text of ['A2B3', 'thanks', 'obrigado', 'gracias', 'ok', 'ok, tomorrow I am away', 'see you at 3', 'amanhã viajo', 'give back 1234', 'allow 1234', '5 lines', 'no limit of answers', 'no quiet days',
+    'keep 1234', 'fico com 1234', 'keep 1234\nkeep 5678', 'Hello\nkeep 5678', 'Please keep p-1234!', 'keep +1 202 555\u20110123',
+    // What the Dynasty number's adapter writes for a photo, a place, an album and a thumb up.
+    '[1 WhatsApp file attached]\n  1. wamid.2-image.jpg (image/jpeg) saved to /x/no/wamid.2-image.jpg; Read that path to view it', '[1 WhatsApp file attached]\n  1. image not saved: too large',
+    '[location 1.5, 2.5]', '[album: media usually follows; it may not arrive]', '[reaction \u{1F44D} to wamid.2]']) assert.equal(unsaysYes(text), false, text);
 });

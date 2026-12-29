@@ -602,11 +602,18 @@ whatsapp door`, its help has each word):
   it itself, in the owner's own chat; no word of the assistant's is taken for one. The
   lines count by their own time, not by their arrival, and at the same second the one
   that shuts. A figure is taken back by any newer line with a number, a limit or a no.
+  The yes to the question is taken back, until the door has opened, by a line that is or
+  begins with one of a short list of words ("no", "wait", "espera") or by a thumb down.
+  The code is used up then. Any other word lets the door open.
 - **Whom four digits mean** is looked up among all whom the box and the gateway know,
   after the inbox was fetched once: who wrote, whose chat is the office's, who was kept
   before they wrote, who said stop on any number of the box. Two that fit, and nobody is
-  touched. A number with its + is that number and no other, a Brazilian mobile in both
-  its spellings; the signs of Meta's id count letter by letter.
+  touched. Somebody of whom only four digits are known is never picked by a longer number
+  that ends in them, and stands in its way; whoever was allowed again and is known by
+  nothing else stands in nobody's way. A number with its + is that number and no other,
+  a Brazilian mobile in both its spellings; one written with a gap ("98765 0123") is one
+  number. The signs of Meta's id count letter by letter. `stop` and `keep` by a name do
+  nothing when a read under it had shown somebody else.
 - **Where that chat is** has to be said once: `gc whatsapp door owner`. On the Dynasty
   number the process reads gc's own record of that one conversation every five
   seconds; "close the door", "keep 1234" and the code act by themselves there, a
@@ -638,9 +645,10 @@ whatsapp door`, its help has each word):
 null, figures: {lines}, chats: [{number, kept, since}], kept: [{digits, since}],
 stops: [{key, ends, utc, off, by}]}`, each time as `2026-01-31T12:00:00Z`. `chats` are
 the office's now, `kept` those whom the owner keeps before they ever wrote: they are
-marked as they stand, and named for the owner to be asked once more, for a number
-without its country code names nobody here. `key` is a stop file's name. `yes` is not
-read: nobody can tell here on which number it was given. The move opens nothing.
+only named, by four digits, for the owner to be asked once more. None is marked, for the
+file does not say which has its country code, and one without it names nobody here. `key`
+is a stop file's name. `yes` is not read: nobody can tell here on which number it was
+given. The move opens nothing.
 
 What it does with a message (`adapter/src/people.js`, `wake.js`):
 

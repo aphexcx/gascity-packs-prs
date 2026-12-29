@@ -23,7 +23,10 @@ people who write to the business's own number are answered.
 - **`open`** The first time, after the sign-up sitting, it opens at once: run it on
   your owner's word. Every later time it sends one question with a code into the
   owner's own chat. They say yes by answering with that code alone. When they wrote,
-  run `open` again: it looks for that line itself. Never answer for them.
+  run `open` again: it looks for that line itself. Never answer for them. A line of
+  theirs after the code that begins with "no" or "wait", before the door has opened,
+  uses the code up. `open` says so once, and asks them anew only when you run it again
+  a minute later. A "no" that comes once the door is open means `close`.
 - **`close`** needs no proof. Run it at once on any word that means it, and ask
   afterwards. On the Dynasty number the owner's own "close the door" (or a line with
   nothing but "stop everything" or "pare tudo") closes it by itself, within seconds
@@ -38,13 +41,15 @@ Last digits are looked up among all who wrote, whom the office or your owner kee
 who said stop. **When they fit two people nobody is touched**, neither by a command nor by
 the owner's own line, and the command asks for the whole number, with + and its country
 code: `+55 11 98765-0123`. That one is this number and no other. Somebody who has not
-written yet is known by it alone.
+written yet is known by it alone. A number with a gap in it, "keep 98765 0123", is one
+number and not two people: give it to `keep` as your owner wrote it. When it fits nobody,
+ask them for the whole number.
 
 | Command | The owner's own line that it looks for |
 | --- | --- |
 | `keep WHO` | none. Their "keep 1234" on the Dynasty number does it by itself; run it all the same, for it says when these digits fit nobody, or two people |
 | `back WHO` | `give back 1234` |
-| `stop WHO` | none. For somebody who asks in other words not to be written to. The name under which `gc whatsapp read` showed them is enough, also when somebody who is known from the stops alone has the same digits |
+| `stop WHO` | none. For somebody who asks in other words not to be written to. The name under which `gc whatsapp read` showed them is enough, also when somebody who is known from the stops alone has the same digits. When that name is somebody else's by now, nobody is stopped (nor kept, by `keep`): read first, and then again |
 | `allow WHO` | `allow 1234`. Never ask your owner to write it |
 | `set lines 5` | `5 lines` |
 | `set day 800`, `set day none` | `800 answers a day`, `no limit of answers` |
@@ -67,8 +72,10 @@ written yet is known by it alone.
 **`move FILE`** takes the lists that the linked road's tool wrote, once: who said
 stop, whose chat is whose, the figure of lines. It opens nothing and brings no yes
 along: the sign-up sitting is the first one. It names, by four digits, whom the owner
-keeps and who has not written yet: ask the owner for those numbers once more, for the
-list does not say whether they have their country code.
+keeps and who has not written yet. These are NOT kept here, for the list does not say
+whether their numbers have the country code, and they are answered like everybody. Tell
+the owner so before the door is opened: for each they write `keep` and the whole number,
+and you run `keep` with it.
 
 Exit: 0 done; 2 it cannot be asked so; 3 it could not be done; 4 no line of the
 owner's says it.

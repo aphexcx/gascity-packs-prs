@@ -135,14 +135,31 @@ test('the move takes the linked road\'s lists once, says what it took, and opens
   assert.equal(code, 0, out);
   assert.equal(r.s.chats.get(ANA.number).kept, true);
   assert.equal(r.s.chats.get(BIA.number).kept, false);
-  assert.equal(r.s.chats.get('12025550199').kept, true);
   assert.equal(r.s.stops.get(stopKey(BEN.number)).stopped, true);
   assert.equal(r.s.door.figures.lines, 5);
-  for (const want of [/1 who said stop/, /2 chat/, /5 lines/, /ending in 0199, 7788/, /with \+ and the country code/, /number ending in 4321/, /No yes came along/, /gc whatsapp door open/]) assert.match(out, want);
+  for (const want of [/1 who said stop/, /2 chat/, /5 lines/, /NOT KEPT HERE YET.*ending in 0199, 7788/, /"keep" and the whole number, with \+ and the country code/, /number ending in 4321/, /No yes came along/, /gc whatsapp door open/]) assert.match(out, want);
   assert.equal(r.s.door.state, 'closed');
   const calls = r.s.calls.length;
   assert.match((await r.run('move', { file })).out, /taken already at 2026-11-04T15:00:00Z/);
   assert.equal(r.s.calls.length, calls);
+});
+
+test('a kept number whose country code nobody confirmed is not marked at the gateway, and stands in nobody\'s way', async (t) => {
+  const r = await doorRig(t);
+  const file = path.join(r.dir, 'move.json');
+  const since = '2026-11-02T10:00:00Z';
+  fs.writeFileSync(file, JSON.stringify({ ...MOVE, chats: [], stops: [], kept: [{ digits: '11987650123', since }, { digits: '5550101234', since }] }));
+  const { code, out } = await r.run('move', { file });
+  assert.equal(code, 0, out);
+  assert.match(out, /NOT KEPT HERE YET.*ending in 0123, 1234.*BEFORE THE DOOR IS OPENED tell your owner.*answered like everybody.*they write "keep" and the whole number.*gc whatsapp door keep NUMBER/);
+  assert.ok(!/\d{8}/.test(out.replaceAll(since.slice(0, 4), '')), 'no whole number is printed');
+  assert.equal(r.s.chats.size, 0);
+  await r.opened();
+  for (const who of [ANA, BIA]) r.writes(who);
+  r.owner('keep 0123');
+  await r.turn();
+  assert.equal((await r.run('stop', { who: 'p-1234' })).code, 0);
+  assert.deepEqual([[...r.s.chats.keys()], r.stopped(ANA)], [[BIA.id], true]);
 });
 
 test('a yes in the linked road\'s file opens nothing here: nobody can tell that it was given on this number', async (t) => {
@@ -288,6 +305,27 @@ test('on the linked road the newest line wins too, and the figures and words com
   lines('give back 1234', '5 lines');
   assert.equal((await r.run('back', { who: '1234' })).code, 0);
   assert.equal((await r.run('set', { name: 'lines', value: '5' })).code, 0);
+});
+
+test('on the linked road a line after the code that takes it back keeps the door shut too', async (t) => {
+  for (const no of ['no, don\'t open', 'espera', '\u{1F44E}']) {
+    const { r, lines } = await linked(t);
+    await r.run('open');
+    const old = r.code();
+    r.later(60);
+    lines('no?', old, no, old);
+    const { code, out } = await r.run('open');
+    assert.equal(code, 4, out);
+    assert.match(out, /took it back.*no question stands any more/);
+    assert.deepEqual([r.s.door.state, r.file().ask], ['closed', null], no);
+    assert.equal((await r.run('open')).code, 4, 'and nobody is asked again in that minute');
+    r.later(60);
+    assert.equal((await r.run('open')).code, 0);
+    r.later(60);
+    lines('no?', r.code(), 'keep 1234');
+    assert.equal((await r.run('open')).code, 0);
+    assert.equal(r.s.door.state, 'open', 'a no before the code is none after it');
+  }
 });
 
 // --- its file ------------------------------------------------------------------------------------
