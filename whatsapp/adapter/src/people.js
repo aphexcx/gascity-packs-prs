@@ -28,11 +28,12 @@ export const KEPT_SECONDS = 90 * 24 * 60 * 60;
 // (gateway/src/clients.ts isLine), and somebody's first message when Meta says
 // that it could not pass it on (NOT_PASSED_ON): it stands on the business's phone,
 // and here it is a line without words. Only their first: the same notice comes
-// when an old device of theirs receives a line of ours, and would answer each
-// answer. A reaction, an edit, a deletion and what else Meta calls unsupported
+// when an old device of theirs receives a line of the business, and would answer
+// each answer. A reaction, an edit, a deletion and what else Meta calls unsupported
 // make nobody wait.
 const WANTS = new Set(['text', 'image', 'audio', 'video', 'document', 'sticker', 'location', 'contacts', 'interactive', 'button', 'order']);
 const NOT_PASSED_ON = 131060;
+export const notPassedOn = ({ message }) => message?.errors?.[0]?.code === NOT_PASSED_ON;
 
 const SAYS = {
   text: (m) => m.body,
@@ -162,7 +163,7 @@ export function openPeople({ dir, now }) {
   }
 
   function nameOf(id) {
-    const own = ending('').find((p) => p.id === id).signs;
+    const own = (ending('').find((p) => p.id === id) ?? entry(id)).signs;
     let k = 4;
     while (k < own.length && ending(own.slice(-k)).length > 1) k += 1;
     return `p-${own.slice(-k)}`;
@@ -201,7 +202,10 @@ export function openPeople({ dir, now }) {
     // What the gateway delivered, each into its person's own file. The ids of
     // those that are safe there when this returns: only they may be confirmed.
     // What cannot be written stays at the gateway and holds up nobody else.
-    take(deliveries, onFault = () => {}) {
+    // counted(id, at): whether the gateway took what came at that second for a line
+    // of theirs. Somebody who was forgotten is unknown here and known there, and a
+    // notice about them is no first message.
+    take(deliveries, { counted = () => false, onFault = () => {} } = {}) {
       const safe = [];
       const came = new Map();
       for (const delivery of deliveries) {
@@ -217,7 +221,7 @@ export function openPeople({ dir, now }) {
         try {
           // Only a line makes somebody known: a report or a reaction about a talk
           // that is forgotten says nothing.
-          const first = those.map(({ line }) => line).find((l) => wants(l) || (l.by === 'them' && l.code === NOT_PASSED_ON));
+          const first = those.map(({ line }) => line).find((l) => wants(l) || (l.by === 'them' && l.code === NOT_PASSED_ON && counted(id, l.at)));
           if (first?.code === NOT_PASSED_ON && !people.has(id)) first.first = true;
           if (people.has(id) || first) {
             const person = people.get(id) ?? { number: null, user_id: null, first: first.at, last: first.at, n: 0, in: 0, seen: 0, done: 0, since: null, unread: 0, told: null };

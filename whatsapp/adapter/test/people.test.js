@@ -98,6 +98,7 @@ test('a full disk confirms nothing that is not whole on it, and leaves the list 
   const disk = fullDisk(t);
   await r.line.pass().catch(() => {});
   assert.ok(r.gw.held(id));
+  assert.equal((await r.ask('GET /status')).json.stuck, 1);
   assert.equal(r.file('people.json'), list);
   disk.restore();
   r.says(ANA, 'three');
@@ -117,6 +118,17 @@ test('a look that begins while an older one still confirms takes what has come s
   r.gw.hung.pop().writeHead(200, { 'Content-Type': 'application/json' }).end('{"ok": true}');
   await Promise.all([older, newer]);
   assert.equal(r.line.people.all().length, 2);
+});
+
+test('a list that cannot be written, with a talk that can, is counted too', async (t) => {
+  const r = await clientsLine(t);
+  r.says(ANA);
+  fs.mkdirSync(path.join(r.dir, 'people.json.new')); // in the way of the list alone
+  await assert.rejects(r.line.pass());
+  assert.equal((await r.ask('GET /status')).json.stuck, 1);
+  fs.rmdirSync(path.join(r.dir, 'people.json.new'));
+  await r.line.pass();
+  assert.deepEqual([(await r.ask('GET /status')).json.stuck, (await r.talk('p-1234')).unread], [0, 1]);
 });
 
 test('more than a page and more than one confirmation takes are taken in one pass', async (t) => {
@@ -356,6 +368,15 @@ test('what still lay at the gateway is forgotten too; when it does not answer, t
   assert.deepEqual(r.talks(), []);
 });
 
+test('a forget does not say that all is gone while a line of theirs could not be taken in', async (t) => {
+  const r = await clientsLine(t);
+  r.says(ANA);
+  await r.line.pass();
+  fs.writeFileSync(path.join(r.dir, 'talk', r.talks()[0]), 'no line of ours\n');
+  r.says(ANA, 'one more');
+  assert.deepEqual((await r.ask('POST /forget', { chat: 'p-1234' })).json, { forgotten: 1, whole: false });
+});
+
 test('a forget that could not write the list says so, and can be said again', async (t) => {
   const r = await clientsLine(t);
   r.says(ANA);
@@ -377,9 +398,11 @@ test('on the owner\'s word a person\'s talk is gone at once, or everybody\'s; wh
   const disk = () => r.file('people.json') + r.talks().map((f) => r.file(`talk/${f}`)).join('');
   assert.ok(!disk().includes('secret') && !disk().includes(ANA.id) && !disk().includes(ANA.number));
   // What Meta still reports about it brings nobody back.
+  r.clock.advance(1000);
   r.gw.addDelivery({ kind: 'status', conversation_id: ANA.id, wa_id: ANA.number, message: { id: 'wamid.out.1', status: 'failed' } });
   r.says(ANA, null, { type: 'reaction', reaction: { message_id: 'wamid.out.1', emoji: '👍' } });
-  await r.line.pass();
+  r.says(ANA, null, { type: 'unsupported', errors: [{ code: 131060, title: 'This message is unavailable' }] });
+  await r.runs(2 * MINUTE);
   assert.equal(r.line.people.all().length, 1);
   assert.equal((await r.ask('POST /talk', { chat: 'p-1234' })).status, 404);
   r.says(ANA, 'a new one');
