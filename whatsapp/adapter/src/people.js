@@ -242,11 +242,12 @@ export function openPeople({ dir, now }) {
       Object.assign(p, { seen: Math.min(p.seen, before), done: Math.min(p.done, before), told: null });
     }),
 
-    // A wake told of these people.
-    told(ids, at) {
-      for (const id of ids) {
-        const person = entry(id);
-        person.told = { at, times: (person.told?.times ?? 0) + 1 };
+    // A wake told of these people, as all() gave them when it went. Whoever was
+    // read or forgotten while it was on its way was not told of.
+    told(those, at) {
+      for (const { id, seen } of those) {
+        const person = people.get(id);
+        if (person?.seen === seen) person.told = { at, times: (person.told?.times ?? 0) + 1 };
       }
       save();
     },
