@@ -38,6 +38,10 @@ class Stopped(Exception):
     """The caller has stopped. The words are for the assistant and the person it works for."""
 
 
+class StoppedBefore(Stopped):
+    """The stop was there already, or came from elsewhere: its words are not of this caller."""
+
+
 class Busy(Exception):
     """Another caller has not ended its turn. Nothing was called."""
 
@@ -123,6 +127,7 @@ class Careful:
         self.stopped = None  # the same stop in memory, for a disk that does not take it
         self.last_file = stop_file + ".last"  # what the next caller has to know of the last one, see _last
         self.last = None  # the same in memory, only while the disk does not take it
+        self.numbers_only = False  # True: a look is all there is, without a picture; and a stop's words hold no window's title and nothing of the program's own
         for name in (".turn", ".note"):
             with open(self.stop_file + name, "a"):
                 pass  # a folder that is not there is refused here, not at the first stop
@@ -151,7 +156,7 @@ class Careful:
         except (OSError, ValueError, KeyError, TypeError):
             line = line or self._unreadable()
         if line:
-            raise Stopped(line)
+            raise StoppedBefore(line)
 
     @staticmethod
     def _unreadable():
@@ -213,7 +218,8 @@ class Careful:
         if seen.kind == "locked":
             self._stop(("The PC was locked while I worked. " if tool else "The PC is locked. ") + done + UNLOCK)
         if seen.kind == "covered":
-            self._stop("One window lies over the whole screen (%s): the PC is probably locked. %s%s" % (front_window(seen.text).name or "it has no name", done, LOOK_AT_IT))
+            title = front_window(seen.text).name or "it has no name"
+            self._stop("One window lies over the whole screen%s: the PC is probably locked. %s%s" % ("" if self.numbers_only else " (%s)" % title, done, LOOK_AT_IT))
         if seen.kind == "blind" and "No active window found" in seen.text:
             self._stop("No window is in front: the PC is probably locked, waits for a sign-in, or somebody has clicked on the empty desktop. " + done + LOOK_AT_IT)
         if seen.kind == "blind" and "screen grab failed" not in text:
@@ -283,6 +289,8 @@ class Careful:
             state, why = self._who_has_it()
         if state == "ready":
             return
+        if self.numbers_only:
+            self._check()  # a stop that came meanwhile gave the PC back, and it keeps its own words
         done = "My last step (%s) may have landed in the wrong place. " % tool if tool else "Nothing was pressed or typed. "
         if state in ("user", "takeover_pending"):
             self._stop("Somebody is working at the PC. " + done + OFF)
@@ -291,7 +299,7 @@ class Careful:
                         "Somebody seems to have been at the PC since my last step; or it was locked, a step of mine broke off, or the program there had a fault. ") + done + OFF)
         if state == "unavailable":
             self._look(tool)  # a lock that shows is said in better words
-            because = "It says: %s. " % why if why else "The PC is probably locked, or Windows is asking something. "
+            because = "It says: %s. " % why if why and not self.numbers_only else "The PC is probably locked, or Windows is asking something. "
             self._stop("The program on the PC cannot work now. " + because + done + LOOK_AT_IT)
         if state == "disabled":
             self._stop("The program on the PC is set not to watch for people, so I cannot work beside one. %sSomebody has to change that setting ([control] enabled) and say \"go on\"." % done)
@@ -313,14 +321,15 @@ class Careful:
 
     def look(self):
         """After a "go on" it waits for the person's hands, as act does. Else it asks before and behind the look only to keep the count: in the
-        program's setting "strict" a look takes the PC too. A person who was there is said before the next act."""
+        program's setting "strict" a look takes the PC too. A person who was there is said before the next act. For numbers only there is no next
+        act, and without a picture a look can succeed at a locked screen: there both answers are a stop."""
         with self._at_the_pc():
-            if self._last()["left"] is None:
+            if self.numbers_only or self._last()["left"] is None:
                 self._nobody_at_work(ours=0)
             else:
                 self._who_has_it(ours=0)
             seen = self._look()
-            self._who_has_it()
+            (self._nobody_at_work if self.numbers_only else self._who_has_it)()
             return seen
 
     def act(self, tool, args):

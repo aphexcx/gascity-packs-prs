@@ -42,6 +42,7 @@ gc windows-hands setup --print SHA256:...
 | `gc windows-hands state` | what is set, whether it may work, who has the PC |
 | `gc windows-hands go-on` | passes on a person's request, or their go on after a stop |
 | `gc windows-hands look` | one picture |
+| `gc windows-hands count` | numbers of what Windows gives as text of the window in front, and no word of it |
 | `gc windows-hands do` | up to six steps, then a picture |
 | `gc windows-hands stop` | holds at once, until a person says go on |
 | `gc windows-hands end` | closes the road for good, deletes key and pictures, says what comes off the PC |
@@ -75,6 +76,29 @@ gc windows-hands setup --print SHA256:...
 
 It is slow. A typed field takes thirteen acts, about 25 seconds by our reckoning. Neither that nor the proof of an empty field by its picture has been tried on a PC yet.
 
+## Numbers only: `count`
+
+These hands work by picture. Whether they could work by text in a certain program, without a picture, depends on what that program gives to Windows. `count` answers that with one line of numbers:
+
+```
+window in front: 9 elements; 9 with a name; 2 with a value; kinds: button 3, document 1, edit 2, region 1, text 2; 3 names occur once; cursor: yes; look: whole; dialogs of its own are counted with it; other windows listed above it: 0; field 1: as a name 0, as a value 1 (edit 1); every-field
+```
+
+It asks for no picture, presses nothing, and stops where `look` stops: a person at the PC, a locked screen, Windows' question for more rights. It also stops for a person who has been there since the last step, which `look` leaves to the next step. So each count needs a new request. No name, value or title that the look found is in what it prints or writes down, so its line does not pass through `eyes.py`. It does not ask for the words that mark the made-up data, because a program that gives no text cannot show them.
+
+What it cannot tell:
+
+1. Whose record is open. With `--field` it says whether a word stands there, and for the name of a real person that is an answer about them. Only words of a made-up record, typed by a person.
+2. That a program has no text to give, when it says `none` or `cursor-only`. The program on the PC leaves out a field without a name, a field that is switched off and one that is out of sight. Of a field without a name only its words are there, as elements of the kind `word`, and on a web page nothing. That is also why nearly every element that it counts has a name. An area that scrolls gets one from the program when it has none. And a value is passed on only for text fields, lists to choose from, pictures and sliders, not for the cells of many tables. Some programs give the text of such a field letter by letter, and Chinese, Japanese and Korean always come that way: then the word is not found in it.
+3. A field that is empty from one that could not be read. Both show no value. The password box of our test page showed none either, but the program on the PC does not hold one back.
+4. Whether typing works there, or what a program shows a moment later. It is one look.
+5. A value that the program writes its own way, like a date. Only a whole value counts, letter by letter. For an edit field the last word is then `unclear`, and the numbers say more. For a list to choose from or a text of several lines it can be `none` or `cursor-only`, although the value is there.
+6. A field of the form from any other edit field in that window. The cells of a list and the address bar of a browser are edit fields too. So `every-field` can come from a list that shows the record, and with an address bar in the window `--form-empty` is never 0, and `none` and `cursor-only` never come. A dialog comes together with the window that opened it, and its fields are counted as that window's. In many programs the form is such a dialog, so it is counted, and the line says so each time. `other windows listed above it` is mostly not 0 then, but the program on the PC does not list every dialog, so 0 is no proof. A window of another program can lie above it as well; its fields are not counted.
+7. What lies beyond the first 500 elements. There the program on the PC stops, and the line says `look: cut-off`. The numbers can then be too small, and neither `none` nor `cursor-only` is said. In a program's window mostly the top is missing, on a web page the end.
+8. The kinds of a Windows in another language. They count as `other`, and so does every kind that is not on the list in `count.py`. Edit fields are then not known as such: `--form-empty` says 0, and that means nothing.
+
+It has been tried on recorded answers of the real program, not on a PC yet. Of the stops, only the sign-in screen is recorded without a picture. That a count stops for a person, a locked screen or Windows' question for more rights rests on the program's code. It is asked whether it can work right before the look and right behind it.
+
 ## Tests
 
 ```sh
@@ -82,4 +106,4 @@ python3 -m pytest windows-hands/tests -q
 python3 -B windows-hands/tests/mutants.py    # by hand, about half an hour
 ```
 
-`tests/recorded/` holds what Windows-MCP 0.9.1 answered on a test laptop (Windows 10 Pro, English) on 2026-12-25. Taken out for this repository: the time of each answer, and in the UI tree everything below a window except the lock screen's own lines. One program's name in a window title is replaced by an invented one of the same length. `tests/fake_pc.py` stands in for the PC, `tests/test_road.py` runs a real SSH server with the sheet's own settings. The two blocks of the sheets ran on a throwaway Windows Server 2025 on 2026-12-25: one door opened; another port, a command, files, another key, another user, a door back, a named pipe and a socket file back were refused; a block with a mistake in it left the old settings standing; the second block took everything off, also when it ran twice. On the same Windows without the server the first block fetched it in 17 minutes, started it and printed its line; port 22 was shut for others all that time. `mutants.py` plants one fault at a time; each has to turn the tests red.
+`tests/recorded/` holds what Windows-MCP 0.9.1 answered on a test laptop (Windows 10 Pro, English) on 2026-12-25. Taken out for this repository: the time of each answer, and in the UI tree everything below a window except the lock screen's own lines. One program's name in a window title is replaced by an invented one of the same length. Three answers keep all lines of the window in front, because `count` is tested on them: `look_notepad_no_picture` from the same laptop, `look_page_with_fields` and `look_save_window` from a throwaway Windows Server 2025. What stands in their fields is our own test text and that server's folder names; two paths and one long link are replaced. `tests/fake_pc.py` stands in for the PC, `tests/test_road.py` runs a real SSH server with the sheet's own settings. The two blocks of the sheets ran on a throwaway Windows Server 2025 on 2026-12-25: one door opened; another port, a command, files, another key, another user, a door back, a named pipe and a socket file back were refused; a block with a mistake in it left the old settings standing; the second block took everything off, also when it ran twice. On the same Windows without the server the first block fetched it in 17 minutes, started it and printed its line; port 22 was shut for others all that time. `mutants.py` plants one fault at a time; each has to turn the tests red.

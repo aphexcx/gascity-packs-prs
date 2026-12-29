@@ -23,22 +23,26 @@ Desktop 1
     Focused Window:
     Name    Depth  Status      Width    Height    Handle
 ------  -------  --------  -------  --------  --------
-%(front)s        1  Normal         900       600     70000
+%(front)s        %(depth)d  Normal         900       600     70000
 
     Opened Windows:
     Name    Depth  Status      Width    Height    Handle
 ------  -------  --------  -------  --------  --------
-%(behind)s        4  Minimized      900       600     70001
+%(behind)s        %(behind_depth)d  %(behind_status)s      900       600     70001
 
 
 UI Tree:
 desktop
-├── window "%(front)s"
-│   └── text "%(seen)s"
-├── window "Taskbar"
+%(branch)s├── window "Taskbar"
 │   └── button "%(behind)s"
 └── window ""
 """
+CUT = ("\n\n... [truncated: reached the %d-element capture limit — some elements were not visited. Narrow the view (filter by window, scroll to the area of "
+       "interest, use_dom=True for a browser page) or raise WINDOWS_MCP_MAX_TREE_ELEMENTS for a complete tree.]")
+LEFT_OUT = ('\n\n... [incomplete: 1 window failed UI Automation capture ("%s" (handle 70000)) — elements from unresponsive or busy windows are omitted. Retry once '
+            "the window finishes loading, raise WINDOWS_MCP_UIA_TRANSACTION_TIMEOUT_MS, or set WINDOWS_MCP_EXCLUDE_PROCESSES to skip it.]")
+ACTIONS = {"edit": "fill", "check box": "toggle", "combo box": "select", "radio button": "select", "slider": "slide", "document": "scroll"}
+NO_PLACE = ("group", "menu bar", "pane", "region", "tab", "text", "tool bar")  # what only holds others, and a page's own text
 PICTURE = b"\x89PNG the screen"
 SAFE = ["App", "Click", "Clipboard", "ControlStatus", "Move", "Screenshot", "Shortcut", "Snapshot", "Type"]
 
@@ -51,10 +55,65 @@ def png(row, height=2):
     return b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", len(row), height, 8, 0, 0, 0, 0)) + chunk(b"IDAT", zlib.compress(data)) + chunk(b"IEND", b"")
 
 
+def has(kind, name="", value="", *marks, words=None, inside=()):
+    """One thing of a form as Windows has it. words: those of its text that can be seen, each of them an element for the program; a page's fields give none."""
+    if words is None:
+        words = value.split() if kind in ("edit", "document") and "password" not in marks else ()
+    return {"kind": kind, "name": name, "value": value, "marks": marks, "words": words, "inside": inside}
+
+
+def rows(things):
+    """What Windows-MCP 0.9.1 makes of them (tests/recorded, and its tree/service.py and tree/views.py): a thing without a name has no line of its own, only
+    its words and what it holds do; what only holds others is left out when it holds nothing; an empty value is not shown. The value of a password box is
+    whatever Windows gives, nothing in the recorded page."""
+    out = []
+    for t in things:
+        words = [('[#0] (5,5) word "%s"  [action: click]' % word, ()) for word in t["words"]]
+        first = [m for m in t["marks"] if m in ("focused", "password")]
+        value = ['value:"%s"' % t["value"].strip()] if t["value"].strip() else []
+        marks = first + value + [m for m in t["marks"] if m not in first]
+        line = '%s "%s"' % (t["kind"], t["name"].strip())
+        if t["kind"] not in NO_PLACE:
+            line = "[#0] (5,5) %s  [action: %s]%s" % (line, ACTIONS.get(t["kind"], "click"), "".join("  [%s]" % m for m in marks))
+        inside, holds = rows(t["inside"]), t["kind"] in NO_PLACE and t["kind"] != "text"
+        if holds and t["name"].strip():
+            out += [(line, inside)] if inside else []
+        else:  # what it holds and its words stand before it
+            out += inside + words + ([(line, ())] if t["name"].strip() else [])
+    return out
+
+
+def within(these, limit):
+    """What the program has when it stops: it walks from the last to the first, and what only holds others does not count. And how many that are."""
+    kept, n = [], 0
+    for line, inside in reversed(these):
+        if n >= limit:
+            break
+        more = 1
+        if inside:
+            inside, more = within(inside, limit - n)
+        kept.append((line, inside))
+        n += more
+    return kept[::-1], n
+
+
+def draw(these, before="│   "):
+    out = []
+    for i, (line, inside) in enumerate(these):
+        last = i == len(these) - 1
+        out.append(before + ("└── " if last else "├── ") + line.replace("\r", "\\r").replace("\n", "\\n") + "\n")
+        out += draw(inside, before + ("    " if last else "│   "))
+    return out
+
+
 class FakePC:
     def __init__(self):
         self.front, self.seen, self.scale = "Demo Clinic - Register", "DEMO DATA", "2.0"
         self.behind, self.can_be_seen, self.looks_at_the_line = "Notepad", True, 0
+        self.behind_depth, self.behind_status = 4, "Minimized"  # less than depth: it lies on top of the one in front, as a dialog does
+        self.depth, self.form, self.limit, self.in_time = 1, None, 500, True  # form: what the window in front holds (has), in place of the words in seen
+        self.recorded, self.reason = None, None  # an answer in place of every look; the program's own words for why it cannot work
+        self.behind_a_look = lambda: None  # what happens right after the program has looked
         self.fields = {(100, 100): "", (100, 200): "", (100, 300): ""}
         self.tools, self.policy, self.idle, self.enabled = list(SAFE), "strict", 30.0, True
         self.state, self.count, self.clipboard, self.can_copy = "ready", 1, "", True
@@ -113,6 +172,20 @@ class FakePC:
         if state != self.state:
             self.state, self.count = state, self.count + 1
 
+    def look(self, picture):
+        if self.recorded:
+            return self.say(self.recorded)
+        these = rows(self.form) if self.form is not None else [('text "%s"' % self.seen, ())]
+        kept, n = within(these, self.limit)
+        cut = self.in_time and n >= self.limit
+        text = LOOK % {**vars(self), "branch": '├── window "%s"\n%s' % (self.front, "".join(draw(kept))) if self.in_time else ""}
+        if cut:  # it comes to no other window then
+            text = text.partition("├── window")[0] + '└── window "%s"\n%s' % (self.front, "".join(draw(kept, "    ")))
+        text = text.replace("Coordinate Scale: None\n", "").rstrip("\n") + (CUT % self.limit if cut else "") + ("" if self.in_time else LEFT_OUT % self.front)
+        if picture:
+            return self.say(text, picture=PICTURE)
+        return self.say(json.dumps(["\n" + "\n".join(line for line in text.split("\n") if not line.startswith("Coordinate Scale: "))]))
+
     def answer(self, method, params):
         if method == "initialize":
             return {"serverInfo": {"name": "windows-mcp"}}
@@ -128,12 +201,14 @@ class FakePC:
             if a.get("release") and self.state == "ai":
                 self.now("ready")
             return self.say(json.dumps({"state": self.state, "generation": self.count, "enabled": self.enabled, "policy": self.policy,
-                                        "idle_timeout_seconds": self.idle}))
-        if self.state == "user":
-            return self.say("%s: USER_CONTROL: user" % tool, error=True)
+                                        "idle_timeout_seconds": self.idle, **({"reason": self.reason} if self.reason else {})}))
+        if self.state in ("user", "unavailable") and not self.recorded:  # unavailable: the PC is locked, or Windows asks for more rights
+            return self.say("%s: %s: %s" % (tool, "USER_CONTROL" if self.state == "user" else "CONTROL_UNAVAILABLE", self.state), error=True)
         self.now("ai")
         if tool == "Snapshot":
-            return self.say((LOOK % vars(self)).replace("Coordinate Scale: None\n", ""), picture=PICTURE)
+            said = self.look(a.get("use_vision"))
+            self.behind_a_look()
+            return said
         if tool == "Screenshot":
             if not self.can_be_seen:
                 return self.say("Error capturing screenshot: screen grab failed. Please try again.")

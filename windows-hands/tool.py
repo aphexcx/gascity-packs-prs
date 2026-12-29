@@ -4,6 +4,7 @@ import argparse
 import contextlib
 import fcntl
 import http.client
+import io
 import ipaddress
 import json
 import os
@@ -12,6 +13,7 @@ import sys
 from datetime import datetime, timedelta, timezone
 
 import careful
+import count as numbers
 import eyes
 import road
 import sheet
@@ -65,7 +67,7 @@ def alone(folder):
         try:
             fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError:
-            raise NotSafe("Another look, do or go-on is running on this PC. Wait until it has ended.")
+            raise NotSafe("Another look, do or go-on, or a count, is running on this PC. Wait until it has ended.")
         yield
 
 
@@ -341,6 +343,58 @@ def work(folder, words):
         return STOPPED
 
 
+STOPPED_BEFORE = "STOPPED, nothing was counted. gc windows-hands state says why."
+
+
+class Unseen:
+    """What careful.py calls for a count: a look without a picture. Its text is kept here for the numbers and goes nowhere else."""
+
+    def __init__(self, line):
+        self.line, self.text = line, ""
+
+    def __call__(self, tool, args):
+        error, text, _ = self.line.call(tool, {"use_vision": False} if tool == "Snapshot" else args)
+        if tool == "Snapshot":
+            self.text = careful.plain(text)
+        return error, text
+
+
+def count(folder, a):
+    """One look, and one line of numbers. Nothing of the screen may stand in what this says or writes down, so it passes on no words but fixed ones:
+    not those of a stop from before, nor those in which the program refuses. That is why its line does not leave through eyes.py."""
+    words = [w if isinstance(w, str) else "" for w in a.field]  # Python 3.9 makes an empty list of the word --
+    if any(not w or w != w.strip() or CONTROL.search(w) for w in words) or len(set(words)) < len(words):
+        raise SystemExit("REFUSED, nothing was done: one line of text behind each --field, not an empty one, none twice, and no blank at its ends.")
+    s = settings(folder)
+    with alone(folder):
+        if stop_note(folder):
+            print(STOPPED_BEFORE)
+            return STOPPED
+        try:
+            line, _ = connect(folder, s)
+            eye = Unseen(line)
+            c = caller(folder, eye)
+            c.numbers_only = True
+            c.look()
+            if not careful.front_window(eye.text).name.startswith(tuple(s["windows"])):
+                print("Another window than the agreed ones is in front, so nothing was counted.")
+                return WRONG_WINDOW
+            print(numbers.line(eye.text, words, a.form_empty))
+            return 0
+        except careful.StoppedBefore:
+            print(STOPPED_BEFORE)
+            return STOPPED
+        except careful.Stopped as e:
+            print("STOPPED, nothing was counted. %s" % e)
+            return STOPPED
+        except numbers.NotCounted as e:
+            print("NOT COUNTED: %s" % e)
+            return FAILED
+        except BROKEN:
+            print("THE LINE BROKE, nothing was counted. Somebody has to look at the PC and its program.")
+            return NOT_SAFE
+
+
 def set_up(folder, a):
     if a.print:
         s = settings(folder)
@@ -481,6 +535,10 @@ def arguments():
     q.add_argument("--print", help="the line SHA256:... that the person at the PC reads out")
     v.add_parser("state", help="what is set, whether it may work, who has the PC")
     v.add_parser("look", help="one picture")
+    q = v.add_parser("count", help="numbers of what Windows gives as text of the window in front, no picture and no word of it")
+    q.add_argument("--field", action="append", default=[], metavar="WORD",
+                   help="what a person typed into a field of a made-up record: where it stands, without saying it; again for each")
+    q.add_argument("--form-empty", action="store_true", help="a person says that the form in front is empty: how many edit fields show a value all the same")
     q = v.add_parser("do", help="steps in order, then one picture")
     q.add_argument("steps", nargs=argparse.REMAINDER, help="click X Y | type X Y TEXT | empty X Y | key CHORD | front")
     q = v.add_parser("go-on", help="a person's request, or their go on after a stop")
@@ -496,8 +554,20 @@ def arguments():
     return p
 
 
+def understood(words):
+    """argparse repeats a word that it does not understand. For a count that can be the word of a field, so there it is not said."""
+    hush = contextlib.redirect_stderr(io.StringIO()) if words[:1] == ["count"] else contextlib.nullcontext()
+    try:
+        with hush:
+            return arguments().parse_args(words)
+    except SystemExit as e:
+        if e.code and words[:1] == ["count"]:
+            print("REFUSED, nothing was done: count takes --field WORD, again for each, and --form-empty.", file=sys.stderr)
+        raise
+
+
 def main(words):
-    a = arguments().parse_args(words)
+    a = understood(words)
     os.umask(0o077)  # everything written here is for this user alone
     folder = home()
     try:
@@ -506,7 +576,7 @@ def main(words):
         if a.verb in ("look", "do", "go-on"):
             with alone(folder):
                 return go_on(folder, a) if a.verb == "go-on" else work(folder, a.steps if a.verb == "do" else [])
-        return {"setup": set_up, "state": state, "stop": stop, "end": end}[a.verb](folder, a)
+        return {"setup": set_up, "state": state, "stop": stop, "end": end, "count": count}[a.verb](folder, a)
     except (NotSafe, road.NoRoad) as e:
         print("NOTHING WAS DONE: %s" % e)
         return NOT_SAFE

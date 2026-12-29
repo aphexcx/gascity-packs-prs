@@ -1,0 +1,2 @@
+description = "Count what Windows gives as text of the window in front, without a word of it"
+run = "run.sh"

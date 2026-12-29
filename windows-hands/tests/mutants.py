@@ -6,7 +6,7 @@ import tempfile
 from pathlib import Path
 
 PACK = Path(__file__).resolve().parents[1]
-TESTS = {"careful.py": "test_careful", "tool.py": "test_tool", "sheet.py": "test_road", "road.py": "test_road", "strip.py": "test_strip", "wire.py": "test_tool"}
+TESTS = {"careful.py": "test_careful", "tool.py": "test_tool", "count.py": "test_count", "careful.py: count": "test_count", "tool.py: count": "test_count", "sheet.py": "test_road", "road.py": "test_road", "strip.py": "test_strip", "wire.py": "test_tool"}
 
 
 def copy_to(folder):
@@ -62,13 +62,13 @@ M = [
  ("nobody asks after a failed act (the fifth reader's)", 'may be half done, " % tool)\n            self._nobody_at_work(tool)\n', 'may be half done, " % tool)\n            if is_error:\n                raise Failed(text)\n            self._nobody_at_work(tool)\n'),
  ("the look comes before the giving back", '            self._nobody_at_work(tool)\n            self._look(tool)\n', '            self._look(tool)\n            self._nobody_at_work(tool)\n'),
  ("what we hold is not given back", '            self.call("ControlStatus", {"release": True})\n            state, count', '            state, count'),
- ("what we hold counts as free", 'if state == "ready":\n            return\n        done', 'if state in ("ready", "ai"):\n            return\n        done'),
+ ("what we hold counts as free", 'if state == "ready":\n            return\n        if self.numbers_only', 'if state in ("ready", "ai"):\n            return\n        if self.numbers_only'),
  ("given back, and not asked again", '            state, count, why = self._ask()\n        else', '            state = "ready"\n        else'),
  ("an error counts as an answer (the fourth reader's)", 'd = {} if is_error else json.loads(text)', 'd = json.loads(text)'),
  ("no answer is a free PC (the fourth reader's)", 'return "no answer", None, None', 'return "ready", None, None'),
  ("a take-over that has begun is no person", 'state in ("user", "takeover_pending")', 'state == "user"'),
  ("a program that cannot work is not looked at", '            self._look(tool)  # a lock that shows is said in better words\n', ''),
- ("a program that cannot work is worked with", 'if state == "ready":\n            return\n        done', 'if state in ("ready", "unavailable"):\n            return\n        done'),
+ ("a program that cannot work is worked with", 'if state == "ready":\n            return\n        if self.numbers_only', 'if state in ("ready", "unavailable"):\n            return\n        if self.numbers_only'),
  ("a step in the wrong place is not said", 'if tool else "Nothing was pressed or typed. "\n        if state in', 'if False else "Nothing was pressed or typed. "\n        if state in'),
  ("a person at work is always waited for", 'min(HANDS_WAIT, max(0, last["go_on"] + HANDS_WAIT - self.clock())) if last["left"] is None else 0', 'HANDS_WAIT'),
  ("waits for a person who came after our look (the fifth reader's)", ' if last["left"] is None else 0', ''),
@@ -78,7 +78,7 @@ M = [
  ("a record nobody can read fits any PC", '"left": -9}', '"left": None}'),
  ("the record only on the disk", '            self.last = new\n', '            pass\n'),
  ("the record in memory outlives the disk's (the fifth reader's)", '            self.last = None\n        except OSError', '            self.last = new\n        except OSError'),
- ("goes ahead after the wait (the third reader's)", 'if state == "ready":\n            return\n        done', 'if state == "ready" or seconds:\n            return\n        done'),
+ ("goes ahead after the wait (the third reader's)", 'if state == "ready":\n            return\n        if self.numbers_only', 'if state == "ready" or seconds:\n            return\n        if self.numbers_only'),
  ("does not wait at all", 'range(int(seconds) // 2)', 'range(0)'),
  ("asks thirty times in one second (the fifth reader's)", 'self.sleep(2)', 'self.sleep(0)'),
  ("waits again after our look (the fifth reader's)", ' if last["left"] is None else 0', ''),
@@ -87,8 +87,8 @@ M = [
  ("our own look in strict counts as somebody", '    def _who_has_it(self, ours=2):', '    def _who_has_it(self, ours=0):'),
  ("a hold of a broken act passes for ours (the fifth reader's)", '        with self._at_the_pc():\n            self._nobody_at_work(ours=0)', '        with self._at_the_pc():\n            self._nobody_at_work()'),
  ("a look covers up a broken act", '                self._who_has_it(ours=0)\n', '                pass\n'),
- ("a look does not wait for a person's hands", 'if self._last()["left"] is None:\n                self._nobody', 'if False:\n                self._nobody'),
- ("a look says a person who was there", 'if self._last()["left"] is None:\n                self._nobody', 'if True:\n                self._nobody'),
+ ("a look does not wait for a person's hands", 'if self.numbers_only or self._last()["left"] is None:\n                self._nobody', 'if False:\n                self._nobody'),
+ ("a look says a person who was there", 'if self.numbers_only or self._last()["left"] is None:\n                self._nobody', 'if True:\n                self._nobody'),
  ("a stop while it waits is not seen", '            self._check()  # a stop that came meanwhile\n', ''),
  ("a stop during the look is not seen", '            self._check()  # the look took', '            pass  # the look took'),
  ("two windows of one title vouch for each other", 'own if (branches + behind).count(front.name) == 1 else []', 'own'),
@@ -100,10 +100,10 @@ M = [
  ("only a lower count is somebody", 'count != left + ours', 'count < left + ours'),
  ("the count is not kept", '            self._remember(left=count)\n', '            pass\n'),
  ("a go on does not forgive what the person did", 'go_on=int(self.clock()), left=None)', 'go_on=int(self.clock()))'),
- ("a look keeps the PC (the fifth reader's)", '            seen = self._look()\n            self._who_has_it()\n', '            seen = self._look()\n'),
+ ("a look keeps the PC (the fifth reader's)", '            (self._nobody_at_work if self.numbers_only else self._who_has_it)()\n', ''),
  ("a call that breaks off keeps the PC (the fifth reader's)", '                with contextlib.suppress(Exception):\n                    self.call("ControlStatus", {"release": True})\n                raise', '                raise'),
  ("the giving back hides the first error", '                with contextlib.suppress(Exception):\n                    self.call("ControlStatus", {"release": True})\n                raise', '                self.call("ControlStatus", {"release": True})\n                raise'),
- ("the program's own reason is not said (the fifth reader's)", 'if why else "The PC', 'if False else "The PC'),
+ ("the program's own reason is not said (the fifth reader's)", 'if why and not self.numbers_only else "The PC', 'if False else "The PC'),
  ("a program set not to watch is not named", 'if state == "disabled":', 'if False:'),
  ("a memory stop outlives go on (the third reader's)", '            self.stopped = None\n            self._remember', '            self._remember'),
  ("a refused look blames the screen (the third reader's)", '        self._stop_if_no_control(is_error, text, half)\n        seen', '        seen'),
@@ -186,6 +186,73 @@ M = [("careful.py", *m) for m in M] + [("tool.py", *m) for m in [
  ("the end keeps the pictures", '        os.remove(os.path.join(pictures, name))', '        pass'),
  ("the program's words go round the eyes", '        eyes.words("Step %d of %d FAILED', '        print("Step %d of %d FAILED'),
  ("the stop's words go round the eyes", '    eyes.words("stopped%s: %s"', '    print("stopped%s: %s"'),
+]] + [("careful.py: count", *m) for m in [
+ ("a count's stop says the title of the window that covers all", '"" if self.numbers_only else " (%s)" % title', '" (%s)" % title'),
+ ("a count's stop says the program's own reason", 'if why and not self.numbers_only else "The PC', 'if why else "The PC'),
+ ("who comes with the look of a count is not noticed (the gate's)", '(self._nobody_at_work if self.numbers_only else self._who_has_it)()', 'self._who_has_it()'),
+ ("who was there since the last count is not noticed (the gate's)", 'if self.numbers_only or self._last()', 'if self._last()'),
+ ("a stop that comes with the look loses its words (the gate's)", '            self._check()  # a stop that came meanwhile gave', '            pass  # a stop that came meanwhile gave'),
+ ("a stop from elsewhere is said as our own (the gate's)", '            raise StoppedBefore(line)', '            raise Stopped(line)'),
+]] + [("tool.py: count", *m) for m in [
+ ("a count asks for a picture", '{"use_vision": False}', '{"use_vision": True}'),
+ ("a count does not go through careful.py", '            c.look()\n            if not careful', '            eye("Snapshot", {})\n            if not careful'),
+ ("a count's stop may say a title", '            c.numbers_only = True\n', ''),
+ ("a count reads the stop from before out", '        if stop_note(folder):\n            print(STOPPED_BEFORE)', '        if stop_note(folder):\n            print(stop_note(folder)[1])'),
+ ("a count does not see the stop from before", '        if stop_note(folder):\n            print(STOPPED_BEFORE)', '        if False:\n            print(STOPPED_BEFORE)'),
+ ("a count of any window", 'if not careful.front_window(eye.text).name.startswith(tuple(s["windows"])):', 'if False:'),
+ ("a count says the words of a broken line", '        except BROKEN:\n            print("THE LINE BROKE, nothing', '        except BROKEN as e:\n            print(e, "THE LINE BROKE, nothing'),
+ ("a count beside a do", '    with alone(folder):\n        if stop_note', '    with contextlib.nullcontext():\n        if stop_note'),
+ ("a wrong command line of a count is repeated", 'if words[:1] == ["count"] else contextlib.nullcontext()', 'if False else contextlib.nullcontext()'),
+ ("a count of an empty word", 'if any(not w or w != w.strip()', 'if any(w != w.strip()'),
+ ("a count of a word with a line break", ' or CONTROL.search(w) for w in words) or len(set', ' for w in words) or len(set'),
+ ("a count of a word with a blank at its end (the gate's)", ' or w != w.strip()', ''),
+ ("a count of the same word twice", ' or len(set(words)) < len(words):', ':'),
+]] + [("count.py", *m) for m in [
+ ("a kind of the program's own is said", 'kind if kind in KINDS else OTHER', 'kind'),
+ ("a look that was cut off is whole", 'cut = any(note.startswith("... [truncated: ") for note in notes.split("\\n"))', 'cut = False'),
+ ("a dialog on top is not said (the gate's)", 'sum(int(depth) < front.depth and status != "Minimized" for _, depth, status in others)', '0'),
+ ("a minimized window lies above (the gate's)", ' and status != "Minimized"', ''),
+ ("the line does not say that dialogs are counted (the gate's)", '"dialogs of its own are counted with it",', ''),
+ ("every other window lies on top", 'int(depth) < front.depth', 'True'),
+ ("what looks like a mark ends a value (the gate's)", """        if '"]' in behind:""", '        if False:'),
+ ("a real selection is a part of the value", '        if chosen and chosen[:SELECTION] in value:', '        if False:'),
+ ("what stands before a real selection is not looked at (the gate's)", 'placed.group(3)[marks.end(2) + 2:marks.start(3)] + ', ''),
+ ("a value that can end in two places is a match (the gate's)", 'if e.value == w and e.sure] for w in words]', 'if e.value == w] for w in words]'),
+ ("a name that can end in two places (the gate's)", ' or placed and any(MARKS.fullmatch(placed.group(3), again.end()) for again in ACTION.finditer(placed.group(3))):', ':'),
+ ("half a mark in a value refuses all (the gate's)", 'any(MARKS.fullmatch(placed.group(3), again.end()) for again in ACTION.finditer(placed.group(3)))', """'"  [action: ' in placed.group(3)"""),
+ ("a line break hides the word behind it (the gate's)", ' + re.findall(r"\\w+", re.sub(r"\\\\[rn]", " ", s))', ''),
+ ("a window that did not answer is an empty one", '    if front.name not in branches or', '    if'),
+ ("an empty window of its title answers for the one in front (the reader's)", ' or re.search(r"\\bhandle %s\\b" % handle, notes):', ':'),
+ ("any window that did not answer is the one in front", 'r"\\bhandle %s\\b" % handle', '"handle"'),
+ ("a window behind answers for the one in front (the reader's)", '    if front.name not in branches or re.search(r"\\bhandle %s\\b" % handle, notes):', '    if front.name not in branches + behind:'),
+ ("two windows of one title", '    if (branches + behind).count(front.name) > 1:', '    if False:'),
+ ("a title behind does not count", 'head.partition("Opened Windows:")[2], re.M)', '"", re.M)'),
+ ("a line that nobody understands is an element", '        raise NotCounted("the program on the PC answers', '        return Element(OTHER, "", None, False)\n        raise NotCounted("the program on the PC answers'),
+ ("a value ends at a line break of another kind", 'tree.split("\\n")', 'tree.splitlines()'),
+ ("the elements of the other windows are counted", '        elif ours:', '        else:'),
+ ("a mark in a value is a mark", 'bool(marks and marks.group(1))', '"[focused]" in line'),
+ ("a quote ends a value", '\\[value:"(.*?)"\\]', '\\[value:"([^"]*)"\\]'),
+ ("a quote ends a name", '\\) ([^"]+) "(.*?)"  ', '\\) ([^"]+) "([^"]*)"  '),
+ ("a part of a name is the name", 'if e.name == w]), how_many', 'if w in e.name]), how_many'),
+ ("a part of a value is the value", 'how_many([e for e in elements if e.value == w and e.sure])', 'how_many([e for e in elements if w in (e.value or "")])'),
+ ("a name of two elements occurs once", 'n == 1 for name', 'n >= 1 for name'),
+ ("every kind is a field of the empty form", 'sum(e.kind == "edit" and bool(e.value) for', 'sum(bool(e.value) for'),
+ ("every kind is an edit field", 'if e.kind == "edit" and e.value]', 'if e.value]'),
+ ("the field with the cursor is every field", ' and any(not e.cursor for found in stands for e in found):', ':'),
+ ("one word is every word", '    if all(stands) and any(not', '    if any(stands) and any(not'),
+ ("a cut look says none", '    if cut or elsewhere', '    if elsewhere'),
+ ("a word that stands elsewhere is hidden (the reader's)", '    if cut or elsewhere or', '    if cut or'),
+ ("a value of another kind is no answer (the reader's)", 'for s in (e.name, e.value or "")', 'for s in (e.name,)'),
+ ("the words of a field without a name are no answer (the reader's)", 'for s in (e.name, e.value or "")', 'for s in (e.value or "",)'),
+ ("a text in other pieces is no answer (the reader's)", 'seen.issuperset(re.findall(r"\\w+", w) or [w])', 'w in seen'),
+ ("a whole line is one word (the reader's)", '[s] + re.findall(r"\\w+", s)', '[s]'),
+ ("a word without letters stands everywhere", 're.findall(r"\\w+", w) or [w]', 're.findall(r"\\w+", w)'),
+ ("a kind that nobody knows is no field", ' or any(e.kind == OTHER and e.value for e in elements):', ':'),
+ ("one word speaks for the other fields (the reader's)", 'any(stands) and not all(stands) and', 'any(stands) and'),
+ ("other fields show a value, and still the cursor's only", ' and all(e.cursor for e in shown) else', ' else'),
+ ("a value that is none of the words is the cursor's", 'if any(stands) and not all', 'if not all'),
+ ("no word found is no value", '    if not shown:', '    if not any(stands):'),
+ ("nobody asked, and it answers", '    if not words:', '    if False:'),
 ]] + [("wire.py", *m) for m in [
  ("an answer of another shape is a crash", 'except (AttributeError, KeyError, TypeError) as e:', 'except ZeroDivisionError as e:'),
 ]] + [("strip.py", *m) for m in [
@@ -209,7 +276,7 @@ M = [("careful.py", *m) for m in M] + [("tool.py", *m) for m in [
  ("any key", "'AuthorizedKeysFile __PROGRAMDATA__/ssh/windows_hands_key'", "'AuthorizedKeysFile none'"),
 ]]
 ONLY = sys.argv[1:]  # none = all; a file's name = all of that file
-M = [m for m in M if not ONLY or m[0] in ONLY or any(o in m[1] for o in ONLY)]
+M = [m for m in M if not ONLY or m[0] in ONLY or m[0].partition(":")[0] in ONLY or any(o in m[1] for o in ONLY)]
 left = 0
 with tempfile.TemporaryDirectory() as whole:  # one copy for the whole run: a change meanwhile must not colour it
     copy_to(whole)
@@ -217,14 +284,15 @@ with tempfile.TemporaryDirectory() as whole:  # one copy for the whole run: a ch
     if any(run(file, whole) for file in sorted({m[0] for m in M})):
         sys.exit("NOT GREEN WITHOUT A FAULT: this run would prove nothing")
     for file, name, a, b in M:
-        src = (PACK / file).read_text(encoding="utf-8")
+        path = file.partition(":")[0]
+        src = (PACK / path).read_text(encoding="utf-8")
         if src.count(a) != 1:
             print("NOT PLANTED (%d places): %s: %s" % (src.count(a), file, name), flush=True)
             left += 1
             continue
         with tempfile.TemporaryDirectory() as d:
             copy_to(d)
-            Path(d, file).write_text(src.replace(a, b), encoding="utf-8")
+            Path(d, path).write_text(src.replace(a, b), encoding="utf-8")
             try:
                 red = run(file, d) != 0
             except subprocess.TimeoutExpired:
