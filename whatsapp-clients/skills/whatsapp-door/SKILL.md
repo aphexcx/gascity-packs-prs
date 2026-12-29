@@ -66,12 +66,14 @@ owner's own words and language, a few lines, nothing in it that a client may not
 On the first day ask the owner, one question at a time, and make a file of each answer:
 
 1. What is the business called, and under what name do you answer its clients?
-2. When are you open, and when not (holidays, lunch)?
+2. When are you open, and when not (holidays, lunch)? Write the time zone of the place into
+   the same file, as `America/Sao_Paulo`: the session counts "tomorrow" by it.
 3. Where are you, and how does one get there?
 4. What do you offer, and what do people often ask for that you do not?
 5. Which prices may be said? Every other price goes to the team.
 6. How does somebody book or order, and who confirms it?
-7. What must always go to a person? And which number do your clients call in an emergency?
+7. What must always go to a person?
+8. Which number do your clients call in an emergency?
 
 An empty folder is no fault: then every client is greeted, asked and handed over.
 
