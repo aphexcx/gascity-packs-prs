@@ -1,0 +1,266 @@
+// people.js — the people who write to a clients' line, and the talk with each.
+//
+//   data/people.json          by person: who they are and how far their talk is
+//   data/talk/<hash>.jsonl    one person's talk, both sides, a line each
+//
+// This is the only place on the box that holds a client's words: none of them
+// goes to gc, whose store cannot give up one person's lines again. So to
+// forget a person is to remove one file and one entry. The process is the one
+// writer; a command asks it.
+//
+// A person's key is the id the gateway files them under (render.js
+// conversationOf). It is never shown: a command names somebody p-1234.
+//
+// Every line of a talk has a number n. A person's entry says how far each side
+// is: `in` is their last line that wants an answer, `seen` how far a read has
+// shown, `done` how far it is answered. Whoever has a line behind `seen` waits.
+// Times are Unix seconds, as at the gateway.
+
+import crypto from 'node:crypto';
+import fs from 'node:fs';
+import path from 'node:path';
+
+import { conversationOf, numberOf } from './render.js';
+
+export const KEPT_SECONDS = 90 * 24 * 60 * 60;
+
+// What wants an answer: the types that open the 24 hours at the gateway
+// (gateway/src/clients.ts isLine). A reaction, an edit, a deletion and what Meta
+// calls unsupported stand in the talk and make nobody wait.
+const WANTS = new Set(['text', 'image', 'audio', 'video', 'document', 'sticker', 'location', 'contacts', 'interactive', 'button', 'order']);
+
+const SAYS = {
+  text: (m) => m.body,
+  reaction: (m) => m.emoji,
+  button: (m) => m.text,
+  interactive: (m) => (m.button_reply ?? m.list_reply)?.title,
+  location: (m) => [m.name, m.address, [m.latitude, m.longitude].join(', ')].filter(Boolean).join(', '),
+  edit: (m) => m.message?.text?.body ?? m.message?.[m.message?.type]?.caption,
+};
+
+const wants = (line) => line.by === 'them' && WANTS.has(line.type);
+const refuse = (status, message) => Object.assign(new Error(message), { status });
+
+// One delivery as a line of a talk; null for a report that says nothing new.
+function lineOf({ kind, message = {}, received_at: received }, now) {
+  const at = Math.min(Number(message.timestamp) || received || now, now);
+  if (kind === 'status') {
+    if (message.status !== 'failed') return null;
+    return { at, by: 'meta', type: 'failed', id: `${message.id}:failed`, of: message.id, code: message.errors?.[0]?.code };
+  }
+  const type = String(message.type ?? 'unknown');
+  const said = message[type] ?? {};
+  const text = SAYS[type] ? SAYS[type](said) : said.caption;
+  // An empty field is left out: JSON.stringify drops what is undefined.
+  return {
+    at, by: 'them', type, id: message.id, text: text || undefined, name: said.filename,
+    of: said.message_id ?? said.original_message_id ?? message.context?.id,
+  };
+}
+
+function sync(fd) {
+  try { fs.fsyncSync(fd); } finally { fs.closeSync(fd); }
+}
+
+// The whole file or the old one, never a half, also after a power cut.
+export function saveJSON(file, value) {
+  const fd = fs.openSync(`${file}.new`, 'w', 0o600);
+  try { fs.writeSync(fd, JSON.stringify(value)); } finally { sync(fd); }
+  fs.renameSync(`${file}.new`, file);
+  sync(fs.openSync(path.dirname(file), 'r'));
+}
+
+export function loadJSON(file, fallback) {
+  let text;
+  try { text = fs.readFileSync(file, 'utf8'); } catch (err) {
+    if (err.code === 'ENOENT') return fallback;
+    throw err;
+  }
+  // Never the parser's own words, which quote the file.
+  try { return JSON.parse(text); } catch { throw new Error(`${file} cannot be read; it is left as it is`); }
+}
+
+// now: () => Unix seconds
+export function openPeople({ dir, now }) {
+  const file = path.join(dir, 'people.json');
+  const talks = path.join(dir, 'talk');
+  fs.mkdirSync(talks, { recursive: true, mode: 0o700 });
+  const people = new Map(Object.entries(loadJSON(file, { people: {} }).people));
+
+  const save = () => saveJSON(file, { form: 1, people: Object.fromEntries(people) });
+  const talkFile = (id) => path.join(talks, `${crypto.createHash('sha256').update(id).digest('hex').slice(0, 32)}.jsonl`);
+
+  function talk(id) {
+    let text;
+    try { text = fs.readFileSync(talkFile(id), 'utf8'); } catch (err) {
+      if (err.code === 'ENOENT') return [];
+      throw err;
+    }
+    // What stands behind the last line's end was cut off by a crash: nobody was
+    // told that we have it, so it comes again.
+    const lines = text.slice(0, text.lastIndexOf('\n') + 1).split('\n').filter(Boolean);
+    try { return lines.map((line) => JSON.parse(line)); } catch { throw new Error('a talk cannot be read; it is left as it is'); }
+  }
+
+  // Puts lines behind the talk, each id once, in one write; the number of each.
+  function add(id, person, lines) {
+    const had = new Map(talk(id).map((l) => [l.id, l.n]));
+    let last = Math.max(person.n, ...had.values());
+    let text = '';
+    const numbers = lines.map((line) => {
+      if (line.id && had.has(line.id)) return had.get(line.id);
+      last += 1;
+      had.set(line.id, last);
+      text += `${JSON.stringify({ n: last, ...line })}\n`;
+      return last;
+    });
+    if (text) {
+      const fd = fs.openSync(talkFile(id), 'a+', 0o600);
+      try {
+        const whole = fs.readFileSync(fd).lastIndexOf(0x0a) + 1;
+        if (whole < fs.fstatSync(fd).size) fs.ftruncateSync(fd, whole);
+        fs.writeSync(fd, text);
+      } finally { sync(fd); }
+    }
+    person.n = last;
+    return numbers;
+  }
+
+  // Who still waits, after a line came or a read or an answer moved a mark.
+  function count(id, person) {
+    const open = person.in > person.seen ? talk(id).filter((l) => wants(l) && l.n > person.seen) : [];
+    Object.assign(person, { unread: open.length, since: open[0]?.at ?? null });
+  }
+
+  function entry(id) {
+    const person = people.get(id);
+    if (!person) throw refuse(404, 'nothing is kept of this person any more');
+    return person;
+  }
+
+  // The signs a person is named by: the number's, or those of Meta's id.
+  const signs = (id, person) => person.number ?? id.replace(/[^0-9A-Za-z]/g, '');
+  const ending = (end) => [...people].filter(([id, person]) => signs(id, person).endsWith(end));
+
+  function nameOf(id) {
+    const own = signs(id, entry(id));
+    let k = 4;
+    while (k < own.length && ending(own.slice(-k)).length > 1) k += 1;
+    return `p-${own.slice(-k)}`;
+  }
+
+  function change(id, how) {
+    const person = entry(id);
+    how(person);
+    count(id, person);
+    save();
+    return person;
+  }
+
+  function forget(ids) {
+    // The words first: a crash in between leaves an entry, never a talk that
+    // nobody finds again.
+    for (const id of ids) {
+      fs.rmSync(talkFile(id), { force: true });
+      people.delete(id);
+    }
+    if (ids.length) save();
+    return ids.length;
+  }
+
+  return {
+    talk,
+    nameOf,
+    all: () => [...people].map(([id, person]) => ({ id, ...person })),
+
+    // What the gateway delivered, each into its person's own file. The ids of
+    // those that are safe there when this returns: only they may be confirmed.
+    // What cannot be written stays at the gateway and holds up nobody else.
+    take(deliveries, onFault = () => {}) {
+      const safe = [];
+      const came = new Map();
+      for (const delivery of deliveries) {
+        try {
+          const line = lineOf(delivery, now());
+          const id = conversationOf(delivery);
+          if (!line) safe.push(delivery.id);
+          else if (!id) throw new Error('it names no person');
+          else came.set(id, [...(came.get(id) ?? []), { delivery, line }]);
+        } catch (err) { onFault(err); }
+      }
+      for (const [id, those] of came) {
+        try {
+          // Only a line makes somebody known: a report or a reaction about a talk
+          // that is forgotten says nothing.
+          const first = those.find(({ line }) => wants(line))?.line;
+          if (people.has(id) || first) {
+            const person = people.get(id) ?? { number: null, user_id: null, first: first.at, last: first.at, n: 0, in: 0, seen: 0, done: 0, since: null, unread: 0, told: null };
+            const numbers = add(id, person, those.map(({ line }) => line));
+            those.forEach(({ delivery, line }, i) => {
+              if (line.by !== 'them') return;
+              person.number = numberOf(delivery) || person.number;
+              person.user_id = delivery.user_id ?? person.user_id;
+              person.last = Math.max(person.last, line.at);
+              if (wants(line)) person.in = Math.max(person.in, numbers[i]);
+            });
+            count(id, person);
+            people.set(id, person);
+          }
+          safe.push(...those.map(({ delivery }) => delivery.id));
+        } catch (err) { onFault(err); }
+      }
+      if (safe.length) save();
+      return safe;
+    },
+
+    // The one person a name means, or why there is none.
+    find(chat) {
+      const end = /^p-([0-9A-Za-z]{4,})$/.exec(String(chat ?? ''))?.[1];
+      if (!end) throw refuse(400, 'a person is named p- and the last four signs or more, as gc whatsapp people prints them');
+      const [one, two] = ending(end).map(([id]) => id);
+      if (!one) throw refuse(404, 'nobody with these last signs has written here: gc whatsapp people lists who has. Nobody is written to who did not write first');
+      if (two) throw refuse(409, `more than one person has these last signs: say ${ending(end).map(([id]) => nameOf(id)).join(' or ')}`);
+      return { id: one, chat: nameOf(one), ...entry(one) };
+    },
+
+    // A read has shown the talk as far as line n.
+    seen: (id, n) => change(id, (p) => Object.assign(p, { seen: Math.max(p.seen, Math.min(n, p.n)), told: null })),
+
+    // A line of ours that the gateway took. It answers what a read had shown; a
+    // line that came in since then waits on.
+    wrote: (id, line) => change(id, (p) => {
+      add(id, p, [{ at: now(), by: 'us', ...line }]);
+      p.done = Math.max(p.done, p.seen);
+    }),
+
+    // Nobody waits there any more: the chat was handed over.
+    settled: (id) => change(id, (p) => Object.assign(p, { seen: p.n, done: p.n, told: null })),
+
+    // Their last line waits again, to be looked at: the chat was given back.
+    owed: (id) => change(id, (p) => {
+      const before = Math.max(p.in - 1, 0);
+      Object.assign(p, { seen: Math.min(p.seen, before), done: Math.min(p.done, before), told: null });
+    }),
+
+    // A wake told of these people.
+    told(ids, at) {
+      for (const id of ids) {
+        const person = entry(id);
+        person.told = { at, times: (person.told?.times ?? 0) + 1 };
+      }
+      save();
+    },
+
+    forget,
+    forgetAll() {
+      const n = people.size;
+      fs.rmSync(talks, { recursive: true, force: true });
+      fs.mkdirSync(talks, { mode: 0o700 });
+      people.clear();
+      save();
+      return n;
+    },
+    // 90 days after a person's last line.
+    forgetOld: () => forget([...people].filter(([, p]) => p.last < now() - KEPT_SECONDS).map(([id]) => id)),
+  };
+}

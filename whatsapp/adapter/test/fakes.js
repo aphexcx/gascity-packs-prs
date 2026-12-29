@@ -361,6 +361,8 @@ export async function startFakeGc({ clock, city = CITY } = {}) {
     registrations: [],
     registrationStatus: 200,
     outbound: [],
+    binds: [],
+    bindStatus: 200, // 400: no such agent; 409: somebody else has the conversation
     requests: [],
     withheld: [],
   };
@@ -512,6 +514,10 @@ export async function startFakeGc({ clock, city = CITY } = {}) {
 
     if (req.method === 'POST' && p === '/extmsg/inbound') return inbound(req, res, body);
     if (req.method === 'POST' && p === '/extmsg/adapters') { f.registrations.push(body); return send(res, f.registrationStatus, { status: f.registrationStatus === 200 ? 'registered' : 'unavailable' }); }
+    if (req.method === 'POST' && p === '/extmsg/bind') {
+      f.binds.push(body);
+      return send(res, f.bindStatus, f.bindStatus === 200 ? { Conversation: body.conversation, AgentName: body.agent_name } : { title: 'refused', detail: 'the reason gc gives' });
+    }
     if (req.method === 'POST' && p === '/extmsg/outbound') {
       f.outbound.push(body);
       return send(res, 200, f.recordOutbounds ? { TranscriptEntry: { id: f.outbound.length } } : { ok: true });
