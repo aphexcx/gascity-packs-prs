@@ -678,8 +678,9 @@ retention, logs", Marks). Every opening starts afresh: who wrote before it has t
 
 A line is text, a picture, voice, a video, a file, a sticker, a place, a contact card, a button's
 answer or an order. A reaction, an edit, a deletion and a type Meta marks unsupported are no lines.
-From somebody known they go to the box, but give neither new hours nor new answers; from a stranger
-they are counted as `unrouted_messages`.
+With the door open they go to the box from somebody known, but give neither new hours nor new answers,
+and from a stranger they are counted as `unrouted_messages`. With the door shut they are dropped and
+not counted.
 
 ### Whose chat it is
 
@@ -687,8 +688,10 @@ they are counted as `unrouted_messages`.
 `conversation_id` or a whole number, also of somebody who has not written yet. `since` is the second
 the word was given (now when left out, never ahead of now). It answers the mark that stands,
 `{whose, since}`: **the newest wins**, whatever order they arrive in, and at the same second the
-office's. A mark made under a number holds only while Meta names that person with exactly that number;
-some Brazilian numbers have a ninth digit that Meta leaves out.
+office's. The mark stays with the person when they change the number, known to the gateway or not. A
+Brazilian mobile number is the same with and without its ninth digit; every other number has to be
+written as Meta writes it. **Somebody who has not written yet and whom Meta then shows without a number
+is not found by a mark made under their number.**
 
 ### The check and the switch
 
@@ -756,7 +759,8 @@ outcome is unknown does. A repeated `idempotency_key` gets its first answer what
 
 `POST /v1/read` needs `to` beside `message_id` and is held back by the rules on who may be answered
 (`not_bound`, `door_closed`, `no_line`, `office_chat`): it shows "typing" and takes the chat's unread
-mark away.
+mark away. A message of another person's chat is 404 `not_found`, until the box has acknowledged it:
+after that no row says whose it was.
 
 `GET /v1/window` lists only the people whose last line is less than 24 hours old, each with `whose` and
 with `refused`: null, or the code a send would get now.
@@ -1039,10 +1043,12 @@ Admin calls carry `Authorization: Bearer $ADMIN_TOKEN`.
   UPDATE media SET city_id = '<new>' WHERE city_id = '<old>';
   UPDATE uploads SET city_id = '<new>' WHERE city_id = '<old>';
   UPDATE sends SET city_id = '<new>' WHERE city_id = '<old>';
-  UPDATE door SET city_id = '<new>' WHERE city_id = '<old>'; -- a clients' line; elsewhere no row
   DELETE FROM invite_codes WHERE city_id = '<old>' AND used_at IS NULL;
   UPDATE credentials SET revoked_at = unixepoch() WHERE city_id = '<old>' AND revoked_at IS NULL
   ```
+
+  On a clients' line one statement more goes with them, or the new box gets 403 `other_box`:
+  `UPDATE door SET city_id = '<new>' WHERE city_id = '<old>';`
 
   The new city is fresh, so no row collides. The box re-reads every held delivery from
   `after=0`. Moving upload grants and claims keeps a restored outbound journal's
