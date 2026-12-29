@@ -57,7 +57,7 @@ jobs:
             slack-full/cli/go.sum
 
       - name: Install Python test dependencies
-        run: python3 -m pip install PyYAML pytest jsonschema
+        run: python3 -m pip install PyYAML pytest pytest-xdist jsonschema
 
       # No `if`: the Python pack tests run this test too, but a mistyped part
       # name there would skip the suite and the test together. The command is a
@@ -82,6 +82,11 @@ jobs:
 
       - name: Run Python pack tests
         if: matrix.part == 'python'
+        # Four workers, one for each CPU of the runner. They are asked for here
+        # and not on the command, which tests/test_verify_skill.py holds equal to
+        # the one in the verify skill, where pytest-xdist may be missing.
+        env:
+          PYTEST_ADDOPTS: -n 4
         run: python3 -m pytest tests contributing-to-gascity/tests gascity/tests discord/tests github/tests oversight-rig/tests slack-full/tests slack-channel/tests pr-pipeline/tests profiler/tests whatsapp/tests gchat/tests imessage/tests scripts/tests follow-through/tests marketplace/tests goals/tests gmail-watch/tests teams/tests -q
 
       - name: Run follow-through Node tests on Linux
@@ -109,7 +114,7 @@ jobs:
             "$GC_BIN" lint "$pack"
           done
           GC_TEST_BIN="$GC_BIN" python3 -m pytest oversight-rig/tests/test_order_scopes.py -q
-          GC_TEST_BIN="$GC_BIN" python3 -m pytest tests/test_gc_role_prompt_integration.py tests/test_pack_composition_warnings.py -q
+          GC_TEST_BIN="$GC_BIN" python3 -m pytest tests/test_gc_role_prompt_integration.py tests/test_pack_composition_warnings.py -q -n 4
 
       # Installed, not parsed. `gc lint` above reads each pack on its own and
       # the per-pack suites read their own TOML; neither can say what gc does
