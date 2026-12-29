@@ -219,6 +219,30 @@ test('a second stop signal changes nothing: the request that is being answered s
   assert.equal(clients.log().split('SIGTERM: stopping').length, 2, clients.log());
 });
 
+test('what a command has just learned of a chat outlives a stop before the next turn: the office\'s stays shut after a day, one given back stays open', async (t) => {
+  for (const words of [['office_chat'], ['office_chat', null]]) {
+    const city = await twoLines(t, { clientsSettings: { WHATSAPP_POLL_MS: '600000' } }); // one turn at the start, and no other
+    const plain = city.clients.windowFor;
+    let refused;
+    city.clients.windowFor = (id) => ({ ...plain(id), refused });
+    const message = city.clients.addText(CLIENT, 'wamid.client-1', 'What does it cost?');
+    const talk = async (line) => { const { json } = await line.ask('POST', '/talk', { chat: 'p-0002' }); return [json.refused, json.lines.length]; };
+    for (const word of words) {
+      refused = word;
+      const clients = city.start('whatsapp-clients');
+      await clients.up();
+      await waitFor(() => !city.clients.held(message), { what: 'the client\'s message to be confirmed' });
+      assert.deepEqual(await talk(clients), [word, word ? 0 : 1]);
+      assert.equal((await clients.stop()).code, 0);
+    }
+    city.clock.advance(24 * 60 * 60 * 1000);
+    city.clients.bound.delete(CLIENT); // the gateway lists nobody after a day
+    const later = city.start('whatsapp-clients');
+    await later.up();
+    assert.deepEqual(await talk(later), words.at(-1) ? ['office_chat', 0] : ['window_closed', 1]);
+  }
+});
+
 test('a clients\' line without a credential of its own is not enrolled, though the environment holds the Dynasty number\'s', async (t) => {
   const city = await twoLines(t, { settings: ({ WHATSAPP_GATEWAY_CREDENTIAL, ...rest }) => rest });
   const clients = city.start('whatsapp-clients');
