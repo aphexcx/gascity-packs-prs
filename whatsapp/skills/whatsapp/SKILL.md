@@ -314,8 +314,10 @@ with a secret, credential or key file.
 - A file that helps the owner needs no asking: send it to the owner, and say
   in the caption what it is. Audio takes no caption, so send that line as a
   message of its own.
-- To anybody else, send only a file that is about their own part of the work,
-  or that the owner wants them to have.
+- To anybody else, send a file only when it is about their own part of the work
+  and shows nothing the owner would keep inside the business, such as costs,
+  margins, pay or another person's matters; or when the owner wants them to
+  have it.
 
 ## When the door needs an operator
 
