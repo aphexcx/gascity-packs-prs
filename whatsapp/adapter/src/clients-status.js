@@ -10,18 +10,23 @@
 //     count, since  how many have a line that no read has shown, in a chat that is
 //                   the assistant's, and since when the first of them waits
 //     spent         how many of them get no answer because the day's figure is spent
-//     missed        how many of the last 7 days waited until their 24 hours were
-//                   over; nobody can answer them here any more
+//     unwoken       how many of them wait and no wake for the session has landed since
+//     missed        how many of the last 7 days wrote more than 24 hours ago, were not
+//                   read, and nobody else had their chat; nobody can answer them here
+//                   any more
 //   owed        {count, since}: who is owed an answer for more than 15 minutes, in
 //               the hours the owner named; there once line.owed counts them
 //
-// Counts and a time, and nothing of a client.
+// Counts and times, and nothing of a client.
 
-const HOUR = 60 * 60;
-const DAY = 24 * HOUR;
+const MINUTE = 60;
+const DAY = 24 * 60 * MINUTE;
 const ERRORS = { 401: 'not_enrolled', 403: 'other_box', 404: 'not_ours' };
 // The gateway's refusals that hold a line back and leave the chat the assistant's.
 const HELD_BACK = new Set(['window_closed', 'lines_spent', 'day_spent']);
+// A wake goes a minute after somebody began to wait, five minutes after the one
+// before it, and lands when the session has started (wake.js).
+const WAKE = 7 * MINUTE;
 
 async function theDoor(gateway) {
   const began = Date.now();
@@ -35,30 +40,28 @@ async function theDoor(gateway) {
   }
 }
 
-async function whoWaits(ask, everybody, now) {
-  let list;
-  try { list = (await ask()).json.people; } catch { return null; }
+function whoWaits(list, everybody, wake, now) {
   const waits = list.filter((p) => p.state === 'waits' || (p.unread && HELD_BACK.has(p.refused)));
-  // Who waits is told of again at least once an hour (wake.js), and who said stop
-  // or was answered by the office is not: so the last wake for a person says
-  // whether they still waited when their 24 hours ended.
-  const missed = everybody.filter((p) => p.unread && p.last <= now - DAY && p.last > now - 7 * DAY && p.told?.at > p.last + DAY - 2 * HOUR);
   return {
     count: waits.length,
     since: waits.length ? Math.min(...waits.map((p) => p.since)) : null,
     spent: waits.filter((p) => p.refused === 'day_spent').length,
-    missed: missed.length,
+    unwoken: waits.filter((p) => p.state === 'waits' && p.since < now - WAKE && wake?.last < p.since).length,
+    // `word` is the gateway's last one on them (people.js). There is none when the
+    // line did not run in their 24 hours: then nobody read them here either.
+    missed: everybody.filter((p) => p.unread && p.last <= now - DAY && p.last > now - 7 * DAY && (p.word == null || HELD_BACK.has(p.word))).length,
   };
 }
 
 // routes: the line's own, whose GET /status this one stands in front of.
 export function statusRoutes(line, routes) {
-  const { gateway, clock, people } = line;
-  const { 'GET /status': files, 'GET /people': ask } = routes;
+  const { 'GET /status': files, 'GET /people': people } = routes;
   return {
     'GET /status': async () => {
-      const [door, waiting] = await Promise.all([theDoor(gateway), whoWaits(ask, people.all(), Math.floor(clock() / 1000))]);
+      const door = await theDoor(line.gateway);
+      const list = door.door_error === 'no_answer' ? null : await people().then(({ json }) => json.people, () => null);
       const { json } = await files(); // last, so that it tells what the two have just learned
+      const waiting = list && whoWaits(list, line.people.all(), json.wake, Math.floor(line.clock() / 1000));
       return { status: 200, json: { ...json, ...door, waiting, ...(line.owed && { owed: line.owed() }) } };
     },
   };

@@ -17,7 +17,6 @@ const LOOK_SECONDS = 60 * 60; // the gateway looks at Meta every 15 minutes
 const MARK_DAYS = 31; // the owner is asked about training once a month
 const WAIT_SECONDS = 10 * 60;
 const DAY_SECONDS = 24 * 60 * 60;
-const WAKE_SECONDS = 2 * 60; // gc answers a wake when the session has started
 
 const ago = (seconds) => Math.max(0, Math.floor(Date.now() / 1000) - seconds);
 const at = (seconds) => (Number.isFinite(seconds) ? `${new Date(seconds * 1000).toISOString().slice(0, 16).replace('T', ' ')}Z` : 'an unknown time');
@@ -78,12 +77,12 @@ const ofTheLine = {
     const last = look.checked_at ?? door.joined_at; // both null before the sign-up
     if (last && ago(last) > LOOK_SECONDS) return [2, `not looked at since ${at(last)}: the check does not run, or Meta does not answer it`];
     if (!look.checked_at) return [1, 'not looked at yet: that begins with the sign-up'];
+    const notice = look.last_notice_at === undefined ? null : look.last_notice_at ?? door.joined_at;
     const found = [
       look.fault && `the last look found a fault (${plain(look.fault)})`,
       look.card_missing && 'there is no card at Meta (WhatsApp Manager)',
       look.mark && look.mark !== 'GREEN' && `Meta's mark for the number is ${plain(look.mark)}`,
-      look.last_notice_at && ago(look.last_notice_at) > DAY_SECONDS
-        && `Meta has sent nothing since ${at(look.last_notice_at)} (a quiet day, or a line that Meta has cut off)`,
+      notice && ago(notice) > DAY_SECONDS && `Meta has sent nothing since ${at(notice)} (a quiet day, or a line that Meta has cut off)`,
     ].filter(Boolean);
     if (found.length) return [1, found.join('; ')];
     return [0, `in order, looked at ${minutes(look.checked_at)} ago, ${look.mark ? `mark ${look.mark}` : 'no mark yet'}`];
@@ -97,17 +96,15 @@ const ofTheLine = {
     if (age > MARK_DAYS) return [1, `does not train, but that was seen on ${seen}: ask the owner again`];
     return [0, `does not train, seen on ${seen}`];
   },
-  waiting({ waiting, wake, door, owed, stuck }) {
+  waiting({ waiting, door, owed, stuck }) {
     if (stuck) return [2, `not known in full: ${stuck} message${stuck === 1 ? '' : 's'} cannot be written down on this box (the service's log says why)`];
     if (!waiting) return null;
-    const { count, since, spent, missed } = waiting;
-    // The line's last try to wake the session did not land, and is not under way.
-    const asleep = wake?.tried > wake?.last && ago(wake.tried) > WAKE_SECONDS && (count || ago(wake.tried) < DAY_SECONDS);
+    const { count, since, spent, unwoken, missed } = waiting;
     const wrong = [
       owed?.count && `${people(owed.count)} ${owed.count === 1 ? 'has' : 'have'} waited more than 15 minutes for an answer`,
       spent && `the owner's figure of ${plain(door?.figures?.day)} answers a day is spent`,
-      asleep && "the session clients was not woken (the service's log says why)",
-      missed && `${people(missed)} had no answer within the 24 hours in the last 7 days`,
+      unwoken && "the session clients was not woken (the service's log says why)",
+      missed && `${people(missed)} had no answer from the assistant within 24 hours (in the last 7 days)`,
     ].filter(Boolean);
     const who = count ? `${people(count)},${count === 1 ? '' : ' the longest'} for ${minutes(since)}` : `nobody${wrong.length ? ' now' : ''}`;
     return [wrong.length || (count && ago(since) > WAIT_SECONDS) ? 1 : 0, [who, ...wrong].join('; ')];
