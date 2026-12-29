@@ -406,8 +406,8 @@ test('a yes that is older than their newest message does not cover it: the offic
   }
 });
 
-test('whoever had an old no and wrote while the box was off is on the list with it, and their talk stays shut', async (t) => {
-  for (const [code, state] of [['office_chat', 'office'], ['door_closed', 'refused']]) {
+test('a no that is older than their newest message is no word either: their talk stays shut, and the list does not say that the door is closed', async (t) => {
+  for (const code of ['office_chat', 'door_closed']) {
     const r = await clientsLine(t);
     r.says(ANA);
     r.refused.set(ANA.id, code);
@@ -417,8 +417,8 @@ test('whoever had an old no and wrote while the box was off is on the list with 
     r.says(ANA, 'one more');
     r.refused.delete(ANA.id);
     r.clock.advance(DAY);
-    assert.deepEqual((await r.people()).people.map((p) => [p.state, p.refused, p.unread]), [[state, code, 2]]);
-    assert.equal((await r.talk('p-1234')).lines.length, 0);
+    assert.deepEqual((await r.people()).people.map((p) => [p.state, p.refused, p.unread]), [['refused', 'not_known', 2]]);
+    assert.match((await r.talk('p-1234')).error, SHUT);
   }
 });
 

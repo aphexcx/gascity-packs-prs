@@ -99,14 +99,13 @@ const upToDate = (person) => person.word_on >= person.said;
 
 // What a chat is now: the gateway's word on it (w, its entry in GET /v1/window),
 // then ours on what is still open. When the last line is a day old the gateway says
-// nothing more, and its last word stands: a no until it gives another, a yes only when
-// nothing has come since, for the office can have taken the chat over.
+// nothing more, and its last word stands while nothing has come since: the office can
+// have taken the chat over, or given it back.
 function stateOf(person, w) {
   const told = w?.refused !== undefined;
   const word = told ? w.refused : person.word;
-  const refused = !OURS.has(word) ? word ?? 'not_known'
-    : !upToDate(person) ? 'not_known'
-      : told ? word : w ? 'not_told' : 'window_closed';
+  const refused = !upToDate(person) && (!told || OURS.has(word)) ? 'not_known'
+    : told || !OURS.has(word) ? word : w ? 'not_told' : 'window_closed';
   if (refused === 'office_chat') return { state: 'office', refused };
   if (refused !== null) return { state: 'refused', refused };
   return { state: person.unread ? 'waits' : person.in > person.done ? 'read' : 'quiet', refused };
