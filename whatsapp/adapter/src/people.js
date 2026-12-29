@@ -15,8 +15,8 @@
 // is: `in` is their last line that wants an answer, `seen` how far a read has
 // shown, `done` how far it is answered. Whoever has a line behind `seen` waits.
 // `said` is their last line that says something new. `word` is what the gateway last
-// said of a send to them ({code, on}), `on` what `said` was when it was asked: a word
-// does not speak for a line that came after it.
+// said of a send to them, `word_on` what `said` was when it was asked: a word does not
+// speak for a line that came after it.
 // Times are Unix seconds, as at the gateway.
 
 import crypto from 'node:crypto';
@@ -288,8 +288,9 @@ export function openPeople({ dir, now }) {
     // the office's chat does that say whose it is now.
     owed: (id) => change(id, (p) => {
       const before = Math.max(p.in - 1, 0);
-      const word = p.word?.code === 'office_chat' ? { code: null, on: p.said } : OURS.has(p.word?.code) ? p.word : undefined;
-      Object.assign(p, { seen: Math.min(p.seen, before), done: Math.min(p.done, before), told: null, word });
+      if (p.word === 'office_chat') Object.assign(p, { word: null, word_on: p.said });
+      else if (!OURS.has(p.word)) delete p.word;
+      Object.assign(p, { seen: Math.min(p.seen, before), done: Math.min(p.done, before), told: null });
     }),
 
     // A wake told of these people, as all() gave them when it went. Whoever was
@@ -312,8 +313,8 @@ export function openPeople({ dir, now }) {
       for (const { conversation_id: id, refused } of windows) {
         const person = people.get(id);
         const on = asked.get(id);
-        if (!person || refused === undefined || (person.word?.code === refused && person.word.on === on)) continue;
-        person.word = { code: refused, on };
+        if (!person || refused === undefined || (person.word === refused && person.word_on === on)) continue;
+        Object.assign(person, { word: refused, word_on: on });
         unkept = true;
       }
     },

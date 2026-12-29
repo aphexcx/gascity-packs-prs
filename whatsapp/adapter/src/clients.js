@@ -95,7 +95,7 @@ function log(...args) {
 }
 
 // Whether the gateway's last word on a person was asked for after the newest that they said.
-const upToDate = (person) => person.word?.on >= person.said;
+const upToDate = (person) => person.word_on >= person.said;
 
 // What a chat is now: the gateway's word on it (w, its entry in GET /v1/window),
 // then ours on what is still open. When the last line is a day old the gateway says
@@ -103,7 +103,7 @@ const upToDate = (person) => person.word?.on >= person.said;
 // nothing has come since, for the office can have taken the chat over.
 function stateOf(person, w) {
   const told = w?.refused !== undefined;
-  const word = told ? w.refused : person.word?.code;
+  const word = told ? w.refused : person.word;
   const refused = !OURS.has(word) ? word ?? 'not_known'
     : !upToDate(person) ? 'not_known'
       : told ? word : w ? 'not_told' : 'window_closed';

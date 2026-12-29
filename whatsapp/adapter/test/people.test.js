@@ -421,7 +421,7 @@ test('a chat that is the assistant\'s by a word on their newest message stays op
     r.clock.advance(DAY);
     assert.deepEqual(await open(), ['window_closed', n]);
     r.says(ANA, null, { type: 'reaction', reaction: { message_id: 'wamid.out.1', emoji: '👍' } });
-    await r.line.pass();
+    await r.runs(2 * MINUTE); // the gateway does not list them for it
     r.restart();
     assert.deepEqual(await open(), ['window_closed', n + 1]);
     r.clock.advance(30 * DAY);
@@ -480,6 +480,8 @@ test('an answer that leaves out whether a send would go changes nothing: a no st
   const silent = (id) => { const { refused, ...rest } = plain(id); return rest; };
   r.gw.windowFor = silent;
   r.says(ANA);
+  await r.runs(5 * MINUTE, MINUTE / 4);
+  assert.ok(r.gw.windowCalls >= 5 && r.gw.windowCalls <= 6, `asked again once a minute, not ${r.gw.windowCalls} times`);
   assert.match((await r.talk('p-1234')).error, SHUT);
   assert.deepEqual((await r.people()).people.map((p) => [p.state, p.refused]), [['refused', 'not_known']]);
   r.gw.windowFor = plain;
