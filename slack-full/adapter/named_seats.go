@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"log"
 	"maps"
+	"reflect"
 	"regexp"
 	"slices"
 	"strings"
@@ -301,9 +302,11 @@ func seatsNamed(cfg config, g *companyGateway, ev slackMessageEvent, mentions bo
 		slices.SortFunc(here, func(a, b seatRef) int {
 			return cmp.Or(cmp.Compare(a.claim, b.claim), cmp.Compare(a.agent, b.agent))
 		})
-		// A session has the same handle in many rooms.
+		// A session has the same handle in many rooms. Two records of one seat that
+		// differ in more than the room both stay: one can have a name that the other lacks.
 		here = slices.CompactFunc(here, func(a, b seatRef) bool {
-			return a.claim == b.claim && a.agent == b.agent && a.session == b.session && a.handle == b.handle && a.fromGC == b.fromGC
+			a.room = b.room
+			return reflect.DeepEqual(a, b)
 		})
 		for _, r := range here {
 			if r.fromGC {

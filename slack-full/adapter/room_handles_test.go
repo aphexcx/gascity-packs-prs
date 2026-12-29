@@ -93,6 +93,14 @@ func TestNamedSeat_HandleOfAnotherRoom(t *testing.T) {
 			handles: []namedHandle{lead("C_A", "ci-back", "back-office"), lead("C_B", "ci-front", "front-desk")}}, []string{"ci-back", "ci-front"}},
 		"it is an alias too, of a session that is named after its id": {namedLine{text: "ask @lead",
 			handles: []namedHandle{lead("C_B", "ci-front", "front-desk")}, tune: func(c *config) { _ = c.handleAliases.Set("lead", "ci-adhoc") }}, []string{"ci-adhoc", "ci-front"}},
+		"it is an alias too, and both have the session before": {namedLine{text: "ask @lead", tune: func(c *config) {
+			_ = c.handleAliases.Set("lead", "ci-planner-gone")
+			forMentions("C_B", "ci-planner-gone", "planner")(c)
+		}}, planner},
+		"it is an alias too, and gc is silent": {namedLine{text: "ask @lead", silentGC: true, tune: func(c *config) {
+			_ = c.handleAliases.Set("lead", "ci-planner")
+			forMentions("C_B", "ci-planner", "planner")(c)
+		}}, planner},
 		"the line's own room gave it too": {namedLine{text: "ask @lead",
 			handles: []namedHandle{lead(namedRoom, "ci-planner", "planner"), lead("C_B", "ci-front", "front-desk")}}, nil},
 		"the line's own room gave it for mentions alone": {namedLine{text: "ask @lead",

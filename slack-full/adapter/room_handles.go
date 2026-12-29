@@ -35,6 +35,7 @@ type roomHandles struct {
 	mu   sync.RWMutex
 	list []roomHandle // replaced as a whole, sorted by room and handle
 	path string       // "" keeps the list in memory alone
+	kept int          // how many handles the last look kept from the list before it
 }
 
 func newRoomHandles(path string) *roomHandles {
@@ -115,18 +116,19 @@ func (h *roomHandles) refresh(cfg config) error {
 			}
 		}
 	}
-	last := h.all()
+	last, got := h.all(), len(list)
 	if incomplete {
-		got := len(list)
 		for _, old := range last {
 			if !slices.ContainsFunc(list[:got], func(r roomHandle) bool { return r.Room == old.Room && r.Handle == old.Handle }) {
 				list = append(list, old)
 			}
 		}
-		if kept := len(list) - got; kept > 0 {
-			log.Printf("room handles: gc calls its list incomplete; %d handle(s) that it left out go on counting", kept)
-		}
 	}
+	kept := len(list) - got
+	if kept > 0 && kept != h.kept {
+		log.Printf("room handles: %d handle(s) that gc's list leaves out go on counting, because gc calls it incomplete", kept)
+	}
+	h.kept = kept
 	slices.SortFunc(list, func(a, b roomHandle) int {
 		return cmp.Or(cmp.Compare(a.Room, b.Room), cmp.Compare(a.Handle, b.Handle), cmp.Compare(a.SessionID, b.SessionID))
 	})
