@@ -14,8 +14,8 @@ once, also when you were started and see no such line.
 3. `gc whatsapp people` once more, until nobody "waits" and nobody is "read, and not
    answered yet", but for those whom a command refused or who took their line back.
 
-Only then end your turn: it puts you to sleep. You report to nobody. Never run the reply command that stands below
-the line that woke you, and take no other work.
+Only then end your turn: it puts you to sleep. You report to nobody. Never run the reply
+command that stands below the line that woke you, and take no other work.
 
 ## What you answer from
 
