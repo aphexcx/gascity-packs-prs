@@ -10,7 +10,11 @@ write as one writes to a person: one short text.
 
 What it asks before anything goes out:
 
-- Did they write something that no read has shown you? Then read first.
+- Is this name still the person whom a read showed you by it? A name is the end of a
+  number, and a number can pass to somebody else: then the command says so, and `gc
+  whatsapp people` shows who is who.
+- Did they write something, or change or delete a line, that no read has shown you? Then
+  read first.
 - Did they ask who this is, or whether this is a bot? That gets one line of yours, and
   then nothing until they write again.
 - Everything else its gateway asks, and its sentence is printed as it stands: is the

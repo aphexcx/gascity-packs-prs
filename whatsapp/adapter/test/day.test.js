@@ -97,10 +97,10 @@ test('one that did not go out is tried again for twelve hours, and the command s
 });
 
 test('the Dynasty number does not answer at the hour: the same line, under the same key, until it did', async (t) => {
-  for (const down of [503, 'gateway_unavailable']) {
+  for (const [down, then] of [[503, 503], ['gateway_unavailable', 'gateway_unavailable'], [503, 'rate_limited']]) {
     const r = await busy(t, { road: 'dynasty' });
     const before = [r.published.length, r.asked.length];
-    r.publishing.push(down, down, down);
+    r.publishing.push(down, then, then);
     r.later(3 * HOUR);
     for (let i = 0; i < 6; i += 1) { await r.turn(); r.later(15 * MINUTE); if (i === 1) r.restart(); }
     assert.deepEqual([r.published.length, r.asked.length], [before[0] + 1, before[1] + 4], String(down));

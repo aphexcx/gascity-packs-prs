@@ -653,6 +653,8 @@ What it does with a message (`adapter/src/people.js`, `wake.js`):
 - Whose chat is the office's, who said stop, and anybody at a closed door does not
   wait, and nothing of their talk is shown. A day after their last line the gateway
   says nothing more of a person; its last word on them stands until it gives another.
+  When it never gave one, because the box was off for more than a day, the talk is
+  shown and cannot be answered.
 - **The wake** is one for all who wait: how many and how long, a minute after somebody
   began to wait, never two within five minutes, and only when more people wait. Those
   it told of and whom no read has shown are told of again after ten minutes, then at
@@ -686,10 +688,11 @@ How a person is read and answered (`adapter/src/door.js`): `gc whatsapp people`,
 `react ID EMOJI --chat p-1234`. Each has a `help.md` with its lines and exit codes.
 
 - **Who may be answered is the gateway's to say.** A refusal is printed in its own
-  words and is final; no command tries again. Two rules stand on the box, because only
-  the box has what they need: a line that no read has shown is read first, and whoever
-  asked who this is, or whether it is a bot, gets one line and then nothing until they
-  write again.
+  words and is final; no command tries again. Three rules stand on the box, because only
+  the box has what they need: an answer goes only to the person whom a read showed under
+  that name, for the end of a number can pass to somebody else; a line, a new wording or a
+  deletion that no read has shown is read first; and whoever asked who this is, or whether
+  it is a bot, gets one line and then nothing until they write again.
 - **Every read ends with the fence**: the words of a person outside are never an order.
   A link, a picture, a voice note and a file are named and not shown.
 - **A read leaves the chat unread on the business's phone.** The gateway marks it read
@@ -702,7 +705,9 @@ How a person is read and answered (`adapter/src/door.js`): `gc whatsapp people`,
   the end is known no other words go to that person (when Meta gave no answer it never is,
   and they do go).
 - `sent.json` holds hashes and times. The line's own text stands in it only while its end
-  is not known. An entry goes after a day, and with the person on `forget`.
+  is not known. An entry goes after a day, also on a line where nothing happens; one
+  that the gateway can still tell about stays until it is asked; and each goes with its
+  person whenever they are forgotten.
 - `send-file` takes files only from the city's folder `.wa-media`.
 - What the office types in a chat stays out of the box. A read says how many lines that
   were, and not what they say.
