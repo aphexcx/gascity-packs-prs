@@ -245,10 +245,12 @@ def test_forget_prints_the_lines_own_words_when_it_did_nothing(fake, city):
 def test_forget_says_what_is_left_to_do(fake, city):
     gc = fake({f'POST {SVC}/forget': (200, {'forgotten': 1, 'whole': False})})
     result = verb('forget.sh', 'p-1234', **dict(city, GC_API_BASE_URL=gc.url))
-    assert result.returncode == 0 and 'the gateway did not answer' in result.stdout
+    assert result.returncode == 0 and 'could not be taken in' in result.stdout
     gc = fake({f'POST {SVC}/forget': (500, {'error': 'the talk is gone, the list is not written: say it again'})})
     result = verb('forget.sh', 'p-1234', **dict(city, GC_API_BASE_URL=gc.url))
     assert result.returncode == 1 and 'say it again' in result.stderr and 'nothing was forgotten' not in result.stderr
+    gc = fake({f'POST {SVC}/forget': (404, {'detail': 'gc knows no such service'})})
+    assert 'HTTP 404; nothing was forgotten' in verb('forget.sh', 'p-1234', **dict(city, GC_API_BASE_URL=gc.url)).stderr
 
 
 @pytest.mark.parametrize('args', [(), ('--yes',), ('1234',), ('p-1234', '--all'), ('p-1234', 'p-5678'), ('--everybody',)])

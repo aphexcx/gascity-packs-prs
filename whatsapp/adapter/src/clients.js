@@ -38,7 +38,7 @@ import { createGatewayClient, readWholeInbox } from './gateway.js';
 import { createGcClient } from './gc.js';
 import { ladderDelay } from './http.js';
 import { HEAR_MS, openDoor } from './owner.js';
-import { openPeople } from './people.js';
+import { notPassedOn, openPeople } from './people.js';
 import { ACCOUNT, createWake } from './wake.js';
 
 const MAX_BODY_BYTES = 1024 * 1024;
@@ -125,8 +125,17 @@ export function createLine({ cfg, clock, log: say = log }) {
   async function takeAll() {
     try {
       const deliveries = await readWholeInbox(gateway);
-      const safe = people.take(deliveries, (err) => say(`messages stay at the gateway, they cannot be written down: ${err.code ?? err.message}`));
-      stuck = deliveries.length - safe.length;
+      stuck = deliveries.length; // until they are written down
+      const word = deliveries.some(notPassedOn) ? await windows() : new Map();
+      let notices = 0;
+      const safe = people.take(deliveries, {
+        // The gateway moves this second to a line, never ahead of its own clock.
+        counted: ({ conversation_id: id, message, received_at: received }) => word.get(id)?.last_inbound_at >= Math.min(Number(message.timestamp) || received, received),
+        onNotice: () => { notices += 1; },
+        onFault: (err) => say(`messages stay at the gateway, they cannot be written down: ${err.code ?? err.message}`),
+      });
+      stuck -= safe.length;
+      if (notices) say(`${notices} notice of a message that WhatsApp did not pass on, about nobody who is known here or can be answered: not kept`);
       for (let i = 0; i < safe.length; i += ACK_IDS) await gateway.ack(safe.slice(i, i + ACK_IDS));
       auth = 'ok';
       took = now();
@@ -224,7 +233,7 @@ export function createLine({ cfg, clock, log: say = log }) {
       if (all && chat) return { status: 400, json: { error: 'one person or everybody, not both' } };
       // What still lies at the gateway would bring them back with their old words.
       // It holds up nobody's word when the gateway does not answer.
-      const whole = await take().then(() => true, () => false);
+      const whole = await take().then(() => stuck === 0, () => false);
       const forgotten = all === true ? people.forgetAll() : people.forget([people.find(chat).id]);
       say(`forgot ${forgotten} at the owner's word`);
       return { status: 200, json: { forgotten, whole } };

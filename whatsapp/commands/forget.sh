@@ -30,7 +30,7 @@ if [ "$all" = false ] && [ -z "$chat" ]; then wa_usage_error "usage: gc whatsapp
 wa_asked() {
   case "$WA_STATUS" in
     200) ;;
-    4*) wa_die "$(wa_error_of "$WA_BODY") (nothing was forgotten)" ;;
+    4*) wa_die "$(wa_error_of "$WA_BODY") (HTTP $WA_STATUS; nothing was forgotten)" ;;
     *) wa_die "$(wa_error_of "$WA_BODY") (HTTP $WA_STATUS)" ;;
   esac
 }
@@ -45,5 +45,5 @@ wa_call POST /forget "$body"
 wa_asked
 echo "forgotten: $(printf '%s' "$WA_BODY" | jq -r .forgotten). Their talk is gone from this box; a stop that somebody said stands."
 if [ "$(printf '%s' "$WA_BODY" | jq -r .whole)" = false ]; then
-  echo "But the gateway did not answer: a line that still lies there brings them back. Look with gc whatsapp people once it answers, and forget them again."
+  echo "But what still lies at the gateway could not be taken in, and a line there brings them back. Look with gc whatsapp people in a few minutes, and forget them again."
 fi

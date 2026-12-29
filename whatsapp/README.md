@@ -635,7 +635,8 @@ What it does with a message (`adapter/src/people.js`, `wake.js`):
 - A person **waits** while a line of theirs has not been shown by a read and the
   gateway would let an answer go. So does somebody whose first message WhatsApp
   did not pass on (Meta's error 131060): it is kept as a line without words, and stands
-  on the business's phone. Whose chat is the office's, who said stop, and
+  on the business's phone. A notice of that kind about nobody who is known here or can
+  be answered is confirmed, said in the log and not kept. Whose chat is the office's, who said stop, and
   anybody at a closed door does not wait.
 - **The wake** is one for all who wait: how many and how long, a minute after somebody
   began to wait, never two within five minutes, and only when more people wait. Those
