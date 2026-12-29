@@ -84,7 +84,7 @@ describe("90 days after the last line in the chat", () => {
       db.prepare(`INSERT INTO phones (conversation_id, user_id, city_id, bound_at, bound_wamid, last_inbound_at, bound_stamp)
         VALUES (?1, ?2, ?3, ?4, 'wamid.moved', ?4, ?4)`).bind(first, now, box.id, g.clock.now + 110 * DAY),
       db.prepare("INSERT INTO marks (number, user_id, stamp) VALUES (?, ?, ?)").bind(number, now, g.clock.now),
-      ...[now, number, spelled].map((id) => db.prepare("INSERT INTO chats (id, whose, since) VALUES (?, 'office', ?)").bind(id, g.clock.now)),
+      ...[first, now, number, spelled].map((id) => db.prepare("INSERT INTO chats (id, whose, since) VALUES (?, 'office', ?)").bind(id, g.clock.now)),
     ]);
     await chat(regular.user, "office");
     await chat(never.wa, "office");
@@ -95,7 +95,7 @@ describe("90 days after the last line in the chat", () => {
     }
     expect(await g.gateway.maintain()).toMatchObject({ people_forgotten: 0, chat_marks_deleted: 2 });
     const left = (await db.prepare("SELECT id FROM chats").all<{ id: string }>()).results.map((c) => c.id);
-    expect(left.sort()).toEqual([regular.user, now, number, spelled].sort());
+    expect(left.sort()).toEqual([regular.user, first, now, number, spelled].sort());
   });
 
   it("who writes again is a new person, taken as any other", async () => {

@@ -93,8 +93,11 @@ async function openKey(sealed: string, wrapKey: string | undefined): Promise<str
 // ------------------------------------------------------------------ What Meta says
 
 type Refused = "key_refused" | "refused";
-/** Meta's codes for a trouble that passes, also when they come with a 400: a fault of its own, or too many calls. */
-const PASSING = new Set([1, 2, 4, 17, 32, 341, 613, 80007, 130429, 131000, 131016]);
+/**
+ * Meta's codes for a trouble that passes, also when they come with a 400: a fault of its own, or too
+ * many calls. (From memory of Meta's error pages; the pages saved for this build do not list them.)
+ */
+const PASSING = new Set([1, 2, 4, 17, 32, 341, 613, 80007, 80008, 130429, 131000, 131016]);
 /**
  * Whether an answer of Meta's is a refusal: of the key (401 or code 190), or of the act (any other 4xx
  * with a code). null is what says nothing about the matter, so that it is asked again: no answer, a
@@ -123,6 +126,11 @@ interface Found {
 }
 /** What Meta says of this line: our app is on the account, and each address points here. */
 export type Look = Record<keyof Found, boolean>;
+
+/** There is no finished sign-up: nothing goes out, and there is nothing to look at. */
+export class NotSignedUp extends Error {
+  override name = "NotSignedUp";
+}
 
 export function createSignup(deps: Deps) {
   const { db, config: cfg } = deps;
@@ -270,15 +278,21 @@ export function createSignup(deps: Deps) {
       const r = await read();
       const g = ["check", "set"].includes(r.stage) ? await withKey(r) : null;
       if (!g) return;
-      const inDoubt = deps.now() < (r.taken_at ?? 0) + DOUBT_SECONDS;
+      // Until Meta has said that the number is the customer's, nothing of ours stands there, and the
+      // key may be given up. After that it stays: only with it can we set an address, or take it away.
+      const giveUpAfterDoubt = async () => {
+        if (deps.now() >= (r.taken_at ?? 0) + DOUBT_SECONDS) await giveUp();
+      };
       try {
         let waba = r.waba_id;
         if (r.stage === "check") {
-          waba = await holderOf(g, JSON.parse(r.accounts ?? "[]") as string[]);
-          if (!waba) {
-            if (!inDoubt) await giveUp();
-            return;
+          try {
+            waba = await holderOf(g, JSON.parse(r.accounts ?? "[]") as string[]);
+          } catch (e) {
+            if (e instanceof GraphError && refusal(e)) await giveUpAfterDoubt();
+            throw e;
           }
+          if (!waba) return await giveUpAfterDoubt();
           await db.prepare("UPDATE signup SET stage = 'set', waba_id = ?1, accounts = NULL WHERE one = 1 AND stage = 'check'").bind(waba).run();
         }
         if (!waba || !(await put(g, waba))) return deps.log({ event: "signup_waits", reason: "not_read_back" });
@@ -287,9 +301,6 @@ export function createSignup(deps: Deps) {
       } catch (e) {
         if (!(e instanceof GraphError)) throw e;
         deps.log({ event: "signup_waits", meta_status: e.status, meta_code: e.code });
-        // A dead key brings nobody further. An address Meta does not take is ours to mend: the key stays.
-        const no = refusal(e);
-        if (!inDoubt && (no === "key_refused" || (no && r.stage === "check"))) await giveUp();
       }
     });
   }
@@ -298,8 +309,8 @@ export function createSignup(deps: Deps) {
   async function giveUp(): Promise<void> {
     await db
       .prepare(
-        `UPDATE signup SET stage = 'none', sealed = NULL, accounts = NULL, waba_id = NULL, phone_number_id = NULL, taken_at = NULL,
-           refused = 'number' WHERE one = 1 AND stage IN ('check', 'set')`,
+        `UPDATE signup SET stage = 'none', sealed = NULL, accounts = NULL, phone_number_id = NULL, taken_at = NULL, refused = 'number'
+         WHERE one = 1 AND stage = 'check'`,
       )
       .run();
     deps.log({ event: "signup_number_refused" });
@@ -431,14 +442,12 @@ export function createSignup(deps: Deps) {
 
   // ---------------------------------------------------------------- For the rest of the gateway
 
-  /**
-   * The client and the account of a line whose sign-up is done, until the first step of the way out;
-   * null for any other, and when the key cannot be opened.
-   */
-  async function joined(): Promise<{ g: GraphClient; waba: string } | null> {
+  /** The client and the account of a line whose sign-up is done, until the first step of the way out. */
+  async function joined(): Promise<{ g: GraphClient; waba: string }> {
     const r = await read();
     const g = r.stage === "done" ? await withKey(r) : null;
-    return g && r.waba_id ? { g, waba: r.waba_id } : null;
+    if (!g || !r.waba_id) throw new NotSignedUp();
+    return { g, waba: r.waba_id };
   }
 
   return {
@@ -458,19 +467,16 @@ export function createSignup(deps: Deps) {
       }),
 
     settle,
-    /** The client every send goes out with; null as joined() says. */
-    async graph(): Promise<GraphClient | null> {
-      const line = await joined();
-      return line && { ...line.g, timeoutMs: undefined };
-    },
+    /** The client every send goes out with. Throws NotSignedUp. */
+    graph: async (): Promise<GraphClient> => ({ ...(await joined()).g, timeoutMs: undefined }),
     /** The number whose notices are taken: from the moment Meta said it is the customer's. */
     async numberId(): Promise<string | null> {
       const r = await read();
       return r.waba_id ? r.phone_number_id : null;
     },
     /**
-     * For the admin's list. joined_at is null again once the line is leaving. The last two are what
-     * Meta read back when the sign-up ended, until the way out has taken them away: no new look.
+     * For the admin's list. The last two are what Meta read back when the sign-up ended, until the way
+     * out has taken them away: no new look.
      */
     async facts() {
       const r = await read();
@@ -478,23 +484,22 @@ export function createSignup(deps: Deps) {
       return {
         key: r.sealed ? "held" : r.stage === "wiped" ? "wiped" : "none",
         waba_id: r.waba_id,
-        joined_at: r.stage === "done" ? r.joined_at : null,
+        joined_at: r.joined_at,
         overrides: r.stage === "done" || open.overrides ? "set" : "none",
         subscribed: r.stage === "done" || r.stage === "overrides_gone" || Boolean(open.subscription),
       };
     },
-    /** Whether Meta sends this line's notices here now; null as joined() says. Throws GraphError. */
-    async look(): Promise<Look | null> {
-      const line = await joined();
-      if (!line) return null;
-      const { subscribed, account, number } = await lookAt(line.g, line.waba);
+    /** Whether Meta sends this line's notices here now. Throws GraphError, and NotSignedUp. */
+    async look(): Promise<Look> {
+      const { g, waba } = await joined();
+      const { subscribed, account, number } = await lookAt(g, waba);
       return { subscribed, account: account === "here", number: number === "here" };
     },
-    /** Puts back what is missing: true when all of it stands; false as joined() says, or while another act runs. Throws GraphError. */
+    /** Puts back what is missing: true when all of it stands, false while another act runs. Throws GraphError, and NotSignedUp. */
     async mend(): Promise<boolean> {
       const done = await alone(async () => {
-        const line = await joined();
-        return line ? put(line.g, line.waba) : false;
+        const { g, waba } = await joined();
+        return put(g, waba);
       });
       return done?.value ?? false;
     },

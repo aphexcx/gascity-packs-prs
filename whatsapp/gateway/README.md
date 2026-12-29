@@ -751,8 +751,10 @@ until the sign-up is done.
 - **The ids come from a browser**, so they are a hint. When Meta says that the number is under none
   of the accounts, or is not in the Business app, the gateway asks again for ten minutes. Then it
   wipes the key, and the ticket is `open` again with `error: "number"`. No address is set before Meta
-  has said yes. A key that Meta no longer takes ends the same way. An address that Meta does not take
-  is ours to mend: the state stays `working`, and the log says `signup_waits` with Meta's code.
+  has said yes. A key that Meta does not take ends the same way.
+- **After that yes the key stays**, whatever Meta refuses, because something of ours may stand there.
+  The state stays `working`, and the log says `signup_waits` with Meta's code: ours to mend, or to
+  take the way out.
 - **The browser** may call these two from `https://dynasty.computer` alone; every answer of theirs
   names that origin.
 - **The key** is sealed with AES-256-GCM. The sealed form in the store is its only copy: no route

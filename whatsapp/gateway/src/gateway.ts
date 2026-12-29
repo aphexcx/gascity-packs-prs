@@ -44,7 +44,7 @@ import {
 } from "./meta.js";
 import { clientsMode, doorChange, isLine, type Refusal } from "./clients.js";
 import { forgetPeople } from "./forget.js";
-import { createSignup } from "./signup.js";
+import { createSignup, NotSignedUp } from "./signup.js";
 import { movesWindow, windowClosesAt, windowOpen } from "./window.js";
 import { isMediaKind, upload, validFilename } from "./uploads.js";
 
@@ -475,11 +475,7 @@ export function createGateway(deps: Deps) {
   const signup = clients ? createSignup(deps) : null;
 
   async function graph(): Promise<GraphClient> {
-    if (signup) {
-      const joined = await signup.graph();
-      if (!joined) throw new HttpError(503, "not_configured");
-      return joined;
-    }
+    if (signup) return signup.graph();
     if (!cfg.metaAccessToken || !cfg.metaPhoneNumberId) throw new HttpError(503, "not_configured");
     return {
       base: cfg.graphBase ?? "https://graph.facebook.com",
@@ -1612,6 +1608,7 @@ export function createGateway(deps: Deps) {
       return await handler(request, url);
     } catch (e) {
       if (e instanceof HttpError) return fail(e.status, e.code, e.extra);
+      if (e instanceof NotSignedUp) return fail(503, "not_configured");
       log({ event: "internal_error", route: Object.hasOwn(routes, route) || isMedia ? route : "unknown", error: errorName(e) });
       return fail(500, "internal");
     }
