@@ -9,6 +9,7 @@ import { test } from 'node:test';
 
 import { statusRoutes } from '../src/clients-status.js';
 import { createGatewayClient } from '../src/gateway.js';
+import { ANA, BEN, MINUTE, clientsLine } from './clients-rig.js';
 
 const DOOR = {
   state: 'held', opened_at: 100, changed_at: 200, why: 'mark_low', words: 'a sentence', dropped: 2, answers_last_day: 7,
@@ -62,4 +63,21 @@ test('a line without a key asks nobody', async (t) => {
   const { status, asked } = await lineAt(t, { credential: '' });
   assert.equal((await status()).json.door_error, 'not_enrolled');
   assert.deepEqual(asked, []);
+});
+
+test('on the whole line: who waits is counted and never named, and the office\'s chat is not counted', async (t) => {
+  const r = await clientsLine(t);
+  r.says(ANA);
+  r.clock.advance(MINUTE);
+  r.says(BEN);
+  const said = async () => (await r.ask('GET /status')).json;
+  const since = Math.floor(r.clock.now() / 1000);
+  const first = await said();
+  assert.deepEqual([first.waiting, first.health.gateway_auth, first.door_error], [{ count: 2, since: since - 60 }, 'ok', 'not_ours']);
+  assert.ok(!/zebra|1555|US\.|p-/i.test(JSON.stringify(first)), JSON.stringify(first));
+  r.refused.set(ANA.id, 'office_chat');
+  assert.deepEqual((await said()).waiting, { count: 1, since });
+  r.gw.inboxFailures = 1;
+  const without = await said();
+  assert.deepEqual([without.waiting, without.people], [null, 2]);
 });

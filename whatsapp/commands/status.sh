@@ -20,9 +20,9 @@ case "${1:-}" in
   -h|--help) printf '%s\n' 'Usage: gc whatsapp status [--line clients] [--json]'; exit 0 ;;
   --json) json=true; shift ;;
   '') ;;
-  *) wa_die 'Usage: gc whatsapp status [--json]' ;;
+  *) wa_die 'Usage: gc whatsapp status [--line clients] [--json]' ;;
 esac
-[ "$#" -eq 0 ] || wa_die 'Usage: gc whatsapp status [--json]'
+[ "$#" -eq 0 ] || wa_die 'Usage: gc whatsapp status [--line clients] [--json]'
 
 wa_call GET /status
 if [ "$WA_SERVICE" = whatsapp-clients ] && [ "$json" = false ]; then

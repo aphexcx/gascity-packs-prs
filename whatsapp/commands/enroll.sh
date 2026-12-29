@@ -7,7 +7,7 @@
 # WHATSAPP_GATEWAY_CREDENTIAL (mode 0600). Prints nothing secret. Restart
 # the whatsapp service afterwards so the adapter picks the credential up.
 # With --line clients it is the clients' line that is enrolled, at a gateway of
-# its own, and its settings file is written whole.
+# its own; that gateway, the city's name and gc's address go into its file too.
 set -eu
 WA_VERB=enroll
 . "$(dirname "$0")/common.sh"
@@ -26,14 +26,15 @@ while [ "$#" -gt 0 ]; do
     --code=*) code="${1#*=}"; shift ;;
     --name) [ "$#" -ge 2 ] || wa_usage_error "--name needs a value"; name="$2"; shift 2 ;;
     --name=*) name="${1#*=}"; shift ;;
-    -h|--help) sed -n '2,11p' "$0"; exit 0 ;;
-    --gateway)
+    -h|--help) sed -n '2,10p' "$0"; exit 0 ;;
+    --gateway|--gateway=*)
       [ "$WA_SERVICE" = whatsapp-clients ] || wa_usage_error "unknown argument $1"
+      case "$1" in --gateway=*) gateway="${1#*=}"; shift; continue ;; esac
       [ "$#" -ge 2 ] || wa_usage_error "--gateway needs a value"; gateway="$2"; shift 2 ;;
     *) wa_usage_error "unknown argument $1" ;;
   esac
 done
-[ -n "$code" ] && [ -n "$name" ] || wa_usage_error "usage: gc whatsapp enroll --code <enrollment code> --name <city name>"
+[ -n "$code" ] && [ -n "$name" ] || wa_usage_error "usage: gc whatsapp enroll [--line clients --gateway <url>] --code <enrollment code> --name <city name>"
 
 env_file="$(wa_env_file)"
 if [ -z "$gateway" ] && [ -f "$env_file" ]; then
@@ -87,15 +88,12 @@ else
   : > "$tmp"
 fi
 if [ "$WA_SERVICE" = whatsapp-clients ]; then
-  # The credential is good at this gateway alone, so an older address goes.
-  grep -v '^[[:space:]]*\(export[[:space:]]\{1,\}\)\{0,1\}WHATSAPP_GATEWAY_URL=' "$tmp" > "$tmp.2" || true
+  # The credential is good at this gateway alone, and gc knows the other two.
+  grep -Ev '^[[:space:]]*(export[[:space:]]+)?(WHATSAPP_GATEWAY_URL|GC_CITY_NAME|GC_API_BASE_URL)=' "$tmp" > "$tmp.2" || true
   mv "$tmp.2" "$tmp"
+  printf '%s\n' "WHATSAPP_GATEWAY_URL=$gateway" "GC_CITY_NAME=$GC_CITY_NAME" "GC_API_BASE_URL=$GC_API_BASE_URL" >> "$tmp"
 fi
 grep -q '^[[:space:]]*\(export[[:space:]]\{1,\}\)\{0,1\}WHATSAPP_GATEWAY_URL=' "$tmp" || printf 'WHATSAPP_GATEWAY_URL=%s\n' "$gateway" >> "$tmp"
-if [ "$WA_SERVICE" = whatsapp-clients ]; then
-  grep -q '^GC_CITY_NAME=' "$tmp" || printf 'GC_CITY_NAME=%s\n' "$GC_CITY_NAME" >> "$tmp"
-  grep -q '^GC_API_BASE_URL=' "$tmp" || printf 'GC_API_BASE_URL=%s\n' "$GC_API_BASE_URL" >> "$tmp"
-fi
 printf "WHATSAPP_GATEWAY_CREDENTIAL='%s'\n" "$credential" >> "$tmp"
 chmod 600 "$tmp"
 mv "$tmp" "$env_file"

@@ -17,8 +17,8 @@
 // A piece of its own file adds its routes in createLine, with one line:
 // Object.assign(routes, itsRoutes(line)).
 //
-// Env (run.sh sources it from this line's own file; it first drops what the
-// supervisor's environment holds for the Dynasty number):
+// Env (run.sh sources it from this line's own file; before that it drops the
+// Dynasty number's values from the supervisor's environment, by name):
 //   GC_CITY_NAME, GC_API_BASE_URL     the gc city and its API
 //   WHATSAPP_GATEWAY_URL              this line's own gateway
 //   WHATSAPP_GATEWAY_CREDENTIAL       what `gc whatsapp enroll --line clients` got from it
@@ -32,6 +32,7 @@ import http from 'node:http';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 
+import { statusRoutes } from './clients-status.js';
 import { createClock } from './clock.js';
 import { createGatewayClient, readWholeInbox } from './gateway.js';
 import { createGcClient } from './gc.js';
@@ -212,6 +213,8 @@ export function createLine({ cfg, clock, log: say = log }) {
       return { status: 200, json: { forgotten } };
     },
   };
+
+  Object.assign(routes, statusRoutes(line, routes));
 
   return {
     ...line,

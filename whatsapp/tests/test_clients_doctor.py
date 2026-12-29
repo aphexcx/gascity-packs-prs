@@ -191,13 +191,20 @@ def test_door_says_when_in_utc(city):
 @pytest.mark.parametrize('health,code,words', [
     ({'mark': None}, 0, ['in order', 'no mark yet']),
     ({'checked_at': NOW - 3700}, 2, ['not looked at since', 'does not run']),
-    ({'checked_at': None}, 1, ['sign-up']),
+    ({'checked_at': None}, 1, ['not looked at yet']),
     ({'mark': 'YELLOW'}, 1, ['YELLOW']), ({'mark': 'RED'}, 1, ['RED']),
     ({'fault': 'override_lost'}, 1, ['override_lost']),
     ({'card_missing': True, 'mark': 'YELLOW'}, 1, ['no card', 'YELLOW'])])
 def test_meta(city, health, code, words):
     got, said = city.runs(answer=(200, status(health=health))).doctor('meta')
     assert got == code and all(word in said for word in words), said
+
+
+def test_meta_never_looked_at_since_the_sign_up(city):
+    first = {'checked_at': None}
+    assert city.runs(answer=(200, status(health=first, joined_at=NOW - 300))).doctor('meta')[0] == 1
+    code, said = city.runs(answer=(200, status(health=first, joined_at=NOW - 3700))).doctor('meta')
+    assert code == 2 and 'not looked at since' in said, said
 
 
 @pytest.mark.parametrize('seen,code,words', [
@@ -222,6 +229,16 @@ def test_a_gateway_that_does_not_have_a_field_yet_is_not_known(city):
 def test_waiting(city, waiting, code, words):
     got, said = city.runs(answer=(200, status(waiting=waiting))).doctor('waiting')
     assert got == code and words in said, said
+
+
+def test_waiting_says_when_the_session_was_not_woken(city):
+    waits = status(waiting={'count': 1, 'since': NOW - 120})
+    code, said = city.runs(answer=(200, dict(waits, wake={'last': NOW - 90, 'tried': NOW - 90}))).doctor('waiting')
+    assert code == 0 and 'woken' not in said, said
+    code, said = city.runs(answer=(200, dict(waits, wake={'last': NOW - 9000, 'tried': NOW - 60}))).doctor('waiting')
+    assert code == 1 and 'was not woken' in said, said
+    code, said = city.runs(answer=(200, dict(status(), wake={'last': 0, 'tried': NOW - 60}))).doctor('waiting')
+    assert code == 0, said
 
 
 def test_waiting_is_not_known_when_the_gateway_could_not_say_who_waits(city):

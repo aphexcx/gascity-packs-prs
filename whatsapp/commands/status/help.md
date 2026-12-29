@@ -20,5 +20,9 @@ outages and their mail sent marks, and the owner-line count for seven days.
 Use `--json` for the same adapter status as structured JSON.
 
 `--line clients`, as the first words, asks the clients' line (the pack
-`whatsapp-clients`) in place of the Dynasty number: whether it is enrolled, and
-whether it takes messages from its gateway.
+`whatsapp-clients`) in place of the Dynasty number. It prints eight lines: whether
+the box is enrolled, then what the seven doctor rows of that pack say, in the same
+words: the route, the session `clients`, the gateway, the door with its reason, the
+gateway's look at Meta, the AI account's no-training mark, and how many wait for how
+long. No client's name, number or text is in it. It ends 1 when the line's process
+does not answer. `--json` prints that process's own answer.

@@ -1,5 +1,14 @@
 # Changelog
 
+## Unreleased (gp-pgynx)
+
+- `gc doctor` has seven rows for a clients' line, in the pack `whatsapp-clients`:
+  its route, its session, its gateway, the door with the reason when it is held,
+  the gateway's look at Meta, the AI account's no-training mark with its day, and
+  whether a client has waited longer than ten minutes. `gc whatsapp status --line
+  clients` prints the same in eight lines, and no name, number or text of a
+  client. A box without the line sees no new row.
+
 ## Unreleased (gp-wfr7i)
 
 - The clients' line takes messages from its gateway. Each goes into the file of the

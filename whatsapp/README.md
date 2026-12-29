@@ -504,7 +504,7 @@ Operator mail contains only city, adapter, cause, times, aggregate counts and ag
 | `gc whatsapp enroll --code <code> --name <city>` | enroll once; writes the credential 0600, prints nothing secret |
 | `gc whatsapp enroll --line clients --gateway <url> --code <code> --name <city>` | the same for the clients' line, at its own gateway |
 | `gc whatsapp status` | enrollment, polls, entries, windows, keeper, holds, gaps, dead letters and when the newest was given up |
-| `gc whatsapp status --line clients` | the clients' line: enrolled or not, and whether it takes messages |
+| `gc whatsapp status --line clients` | the clients' line in eight lines: enrolled or not, and what its seven doctor rows say |
 | `gc whatsapp forget p-1234` \| `--all [--yes]` | the clients' line, on the owner's word: what is kept of one person, or of everybody, goes at once |
 | `gc whatsapp inbound show [<ref>...]` | the messages the adapter gave up on: the list, or each with its text and the reply command |
 | `gc whatsapp inbound resolve <rid> --delivered\|--dead` | the operator's way out of a terminal hold |
@@ -554,16 +554,17 @@ itself, are not here yet: do not open a number to it before they are.
 | service, and the address of its commands | `whatsapp` | `whatsapp-clients` |
 | account in gc | `dynasty` | `clients` |
 | settings | `.gc/services/whatsapp/secrets/env` | `.gc/services/whatsapp-clients/secrets/env` |
-| state | `.gc/whatsapp`, `.gc/whatsapp-media` | `.gc/services/whatsapp-clients/data` |
+| state | `.gc/whatsapp`, `.gc/whatsapp-media` | `.gc/services/whatsapp-clients/data` (nothing is kept there yet) |
 | process | `adapter/src/index.js` | `adapter/src/clients.js` |
 
 - **The service's name makes it a clients' line**, and gc sets that name. No
   setting changes it. The window-keeper, never-silent, arrival reactions, voice
   notes and the mail about given-up messages are not in its process at all.
-- **Neither line reads the other's files.** `run.sh` drops every `WHATSAPP_*`
-  and `NEVER_SILENT*` value of the supervisor's environment before it reads the
-  clients' line's own file; `GC_WHATSAPP_ADAPTER_ENV`, `WHATSAPP_STATE_DIR` and
-  `WHATSAPP_MEDIA_DIR` have no meaning there.
+- **Neither line reads the other's files.** Before `run.sh` reads the clients'
+  line's own file it drops what the supervisor's environment holds for the
+  Dynasty number: every `WHATSAPP_*`, `NEVER_SILENT*`, `ACK_*` and `JEV_*` value,
+  `ELEVENLABS_API_KEY` and `GC_WHATSAPP_ADAPTER_ENV`. `WHATSAPP_STATE_DIR` and
+  `WHATSAPP_MEDIA_DIR` have no meaning on this line.
 - **It has a gateway of its own.** There is no default, and the Dynasty number's
   address is refused at the enrollment and at the start.
 - **`--line clients`, as a command's first words, names it:** `gc whatsapp
@@ -599,6 +600,24 @@ What it does with a message (`adapter/src/people.js`, `wake.js`):
 - Two processes at once on one folder would write over each other's list. gc runs two
   for up to twelve seconds when the pack moves to another commit; the lock for that is
   not here yet.
+
+Is it in order? The pack `whatsapp-clients` brings seven rows to `gc doctor`, and
+`gc whatsapp status --line clients` prints the same words (one judge for both,
+`doctor/clients.mjs`). Red is a fault; yellow is what somebody has to do, or what
+cannot be known.
+
+| Row | Red | Yellow |
+| --- | --- | --- |
+| `route` | the account `clients` has no route of its own, or one to another session | |
+| `session` | there is no named session `clients`, or no agent behind it | |
+| `gateway` | it does not answer, does not know this box, belongs to another box, or is no clients' gateway | |
+| `door` | held, with the gateway's reason in its own words | the stop is lifted, or the owner has not opened it yet |
+| `meta` | the gateway has not looked at Meta for an hour | a fault, a missing card, or a mark that is not green |
+| `training` | no mark that the AI account does not train on what it reads | that mark is older than 31 days |
+| `waiting` | | somebody has waited longer than ten minutes, or the session was not woken |
+
+A door that the owner closed is green: that is the owner's word. For a program,
+`gc whatsapp status --line clients --json` has the gateway's answer in `door`.
 
 Set-up:
 

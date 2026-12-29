@@ -35,7 +35,8 @@ export function statusRoutes({ gateway }, routes) {
   const { 'GET /status': files, 'GET /people': people } = routes;
   return {
     'GET /status': async () => {
-      const [{ json }, door, waiting] = await Promise.all([files(), theDoor(gateway), whoWaits(people)]);
+      const [door, waiting] = await Promise.all([theDoor(gateway), whoWaits(people)]);
+      const { json } = await files(); // last, so that it tells what the two have just learned
       return { status: 200, json: { ...json, ...door, waiting } };
     },
   };

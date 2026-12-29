@@ -56,9 +56,7 @@ def test_status_asks_the_line_it_names_and_the_dynasty_number_without_one(fake, 
     env = dict(city, GC_API_BASE_URL=gc.url)
     plain = verb('status.sh', '--line', 'clients', **env)
     assert plain.returncode == 0, plain.stderr
-    assert plain.stdout.splitlines() == [
-        'Line:          clients', 'Enrolled:      not tried',
-        'Messages:      stay at the gateway (this version takes none)']
+    assert plain.stdout.splitlines()[0] == 'Enrolled:      yes (its gateway was not asked yet)'
     encoded = verb('status.sh', '--line', 'clients', '--json', **env)
     assert encoded.returncode == 0 and '"taking": false' in encoded.stdout
     assert 'HTTP 500' in verb('status.sh', **env).stderr
@@ -72,6 +70,13 @@ def test_the_address_of_the_dynasty_numbers_adapter_is_not_taken_for_the_clients
     assert result.returncode != 0
     assert 'is the whatsapp-clients service running?' in result.stderr
     assert owners.requests == []
+
+
+@pytest.mark.parametrize('auth,words', [('not enrolled', 'no'), ('ok', 'yes'), ('revoked', 'revoked')])
+def test_status_says_enrolled_or_not(fake, city, auth, words):
+    gc = fake({'GET /v0/city/fixture-city/svc/whatsapp-clients/status': (200, dict(STATUS, taking=True, health={'gateway_auth': auth}))})
+    result = verb('status.sh', '--line', 'clients', **dict(city, GC_API_BASE_URL=gc.url))
+    assert result.stdout.splitlines()[0] == f'Enrolled:      {words}', result.stderr
 
 
 @pytest.mark.parametrize('args', [('--line',), ('--line', ''), ('--line', 'client'), ('--line', 'dynasty')])
@@ -116,12 +121,19 @@ def test_enroll_writes_the_lines_own_settings_and_its_adapter_starts_from_them(f
     # The real startup shell with a stand-in for Node: what it would run, and with which values.
     node = tmp_path / 'bin/node'
     node.parent.mkdir()
-    node.write_text('#!/bin/sh\n[ "$1" = -e ] && exit 0\necho "$1 $WHATSAPP_GATEWAY_URL $WHATSAPP_GATEWAY_CREDENTIAL $GC_CITY_NAME $GC_API_BASE_URL ${WHATSAPP_STATE_DIR:-none}"\n')
+    node.write_text('#!/bin/sh\n[ "$1" = -e ] && exit 0\necho "$1"; /usr/bin/env\n')
     node.chmod(0o755)
-    supervisor = dict(city, GC_SERVICE_NAME='whatsapp-clients', WHATSAPP_STATE_DIR='/the/dynasty/numbers',
+    owners_values = {name: 'the-dynasty-numbers' for name in (
+        'WHATSAPP_STATE_DIR', 'WHATSAPP_MEDIA_DIR', 'NEVER_SILENT', 'NEVER_SILENT_OPERATOR_AGENT', 'ACK_REACTION',
+        'JEV_API_KEY', 'ELEVENLABS_API_KEY', 'GC_WHATSAPP_ADAPTER_ENV')}
+    supervisor = dict(city, GC_SERVICE_NAME='whatsapp-clients', **owners_values,
                       GC_SERVICE_SECRETS_DIR=os.path.dirname(line_file(city)), PATH=f'{node.parent}:{os.environ["PATH"]}')
     started = subprocess.run([str(PACK / 'adapter/run.sh')], env=clean_env(**supervisor), text=True, capture_output=True, timeout=20)
-    assert started.stdout == f'src/clients.js {gateway.url} clients-credential fixture-city http://127.0.0.1:9 none\n', started.stderr
+    entry, *values = started.stdout.splitlines()
+    assert entry == 'src/clients.js', started.stderr
+    assert {f'WHATSAPP_GATEWAY_URL={gateway.url}', 'WHATSAPP_GATEWAY_CREDENTIAL=clients-credential',
+            'GC_CITY_NAME=fixture-city', 'GC_API_BASE_URL=http://127.0.0.1:9'} <= set(values)
+    assert 'the-dynasty-numbers' not in started.stdout
 
     again = enroll(city, '--gateway', gateway.url)
     assert again.returncode == 1 and 'already holds' in again.stderr
@@ -132,22 +144,29 @@ def test_enroll_takes_the_gateway_that_the_lines_file_names(fake, city):
     gateway = fake({'POST /v1/enroll': (200, {'city_id': 'c-1', 'credential': 'clients-credential'})})
     os.makedirs(os.path.dirname(line_file(city)))
     with open(line_file(city), 'w') as out:
-        out.write(f'WHATSAPP_GATEWAY_URL={gateway.url}\nGC_CITY_NAME=another-name\n')
+        out.write(f'WHATSAPP_GATEWAY_URL={gateway.url}\n')
     result = enroll(city)
     assert result.returncode == 0, result.stderr
-    text = open(line_file(city)).read()
-    assert text.count('WHATSAPP_GATEWAY_URL=') == 1 and 'GC_CITY_NAME=another-name' in text and 'fixture-city' not in text
+    assert open(line_file(city)).read().count('WHATSAPP_GATEWAY_URL=') == 1
 
 
-def test_the_gateway_of_the_enrollment_is_the_one_in_the_file(fake, city):
+def test_enroll_replaces_what_gc_knows_and_keeps_the_lines_other_settings(fake, city):
     gateway = fake({'POST /v1/enroll': (200, {'city_id': 'c-1', 'credential': 'clients-credential'})})
     os.makedirs(os.path.dirname(line_file(city)))
     with open(line_file(city), 'w') as out:
-        out.write('WHATSAPP_GATEWAY_URL=https://an-older-one.invalid\nWHATSAPP_POLL_MS=5000\n')
-    result = enroll(city, '--gateway', gateway.url)
+        out.write('export WHATSAPP_GATEWAY_URL=https://an-older-one.invalid\n  GC_CITY_NAME=an-older-name\n'
+                  'GC_API_BASE_URL=\nWHATSAPP_POLL_MS=5000\n')
+    result = enroll(city, f'--gateway={gateway.url}')
     assert result.returncode == 0, result.stderr
-    text = open(line_file(city)).read()
-    assert 'an-older-one' not in text and f'WHATSAPP_GATEWAY_URL={gateway.url}\n' in text and 'WHATSAPP_POLL_MS=5000' in text
+    assert open(line_file(city)).read().splitlines() == [
+        'WHATSAPP_POLL_MS=5000', f'WHATSAPP_GATEWAY_URL={gateway.url}', 'GC_CITY_NAME=fixture-city',
+        'GC_API_BASE_URL=http://127.0.0.1:9', "WHATSAPP_GATEWAY_CREDENTIAL='clients-credential'"]
+
+
+def test_enroll_help_is_its_header_alone(city):
+    for line in ((), ('--line', 'clients')):
+        shown = verb('enroll.sh', *line, '--help', **city).stdout.splitlines()
+        assert shown and all(text.startswith('#') for text in shown) and '--line clients --gateway' in shown[0]
 
 
 @pytest.mark.parametrize('gateway,words', [

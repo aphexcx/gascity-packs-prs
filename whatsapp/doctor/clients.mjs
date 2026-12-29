@@ -70,8 +70,9 @@ const ofTheLine = {
   meta({ door }) {
     const look = door?.health;
     if (!look) return null;
-    if (look.checked_at === null) return [1, 'not looked at yet: that begins with the sign-up'];
-    if (!(now - look.checked_at <= LOOK_SECONDS)) return [2, `not looked at since ${at(look.checked_at)}: the check does not run, or Meta does not answer it`];
+    const last = look.checked_at ?? door.joined_at; // both null before the sign-up
+    if (last && now - last > LOOK_SECONDS) return [2, `not looked at since ${at(last)}: the check does not run, or Meta does not answer it`];
+    if (!look.checked_at) return [1, 'not looked at yet: that begins with the sign-up'];
     const found = [
       look.fault && `the last look found a fault (${plain(look.fault)})`,
       look.card_missing && 'there is no card at Meta (WhatsApp Manager)',
@@ -89,11 +90,14 @@ const ofTheLine = {
     if (age > MARK_DAYS) return [1, `does not train, but that was seen on ${seen}: ask the owner again`];
     return [0, `does not train, seen on ${seen}`];
   },
-  waiting({ waiting }) {
+  waiting({ waiting, wake }) {
     if (!waiting) return null;
     const { count, since } = waiting;
     if (!count) return [0, 'nobody'];
-    return [now - since > WAIT_SECONDS ? 1 : 0, `${count === 1 ? '1 person,' : `${count} people, the longest`} for ${minutes(since)}`];
+    const words = `${count === 1 ? '1 person,' : `${count} people, the longest`} for ${minutes(since)}`;
+    // The line's last try to wake the session did not land.
+    if (wake?.tried > wake?.last) return [1, `${words}; the session clients was not woken (the service's log says why)`];
+    return [now - since > WAIT_SECONDS ? 1 : 0, words];
   },
 };
 
