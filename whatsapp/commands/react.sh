@@ -6,6 +6,11 @@ WA_VERB=react
 wa_require curl
 wa_require jq
 
+# With --chat p-KEY it is the clients' line's: a person outside.
+for word in "$@"; do
+  case "$word" in --chat|--chat=*) exec "$(dirname "$0")/react-chat.sh" "$@" ;; esac
+done
+
 to=""
 message=""
 emoji=""

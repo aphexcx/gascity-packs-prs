@@ -505,6 +505,11 @@ Operator mail contains only city, adapter, cause, times, aggregate counts and ag
 | `gc whatsapp enroll --line clients --gateway <url> --code <code> --name <city>` | the same for the clients' line, at its own gateway |
 | `gc whatsapp status` | enrollment, polls, entries, windows, keeper, holds, gaps, dead letters and when the newest was given up |
 | `gc whatsapp status --line clients` | the clients' line: enrolled or not, and whether it takes messages |
+| `gc whatsapp people` | the clients' line: who wrote and waits for an answer |
+| `gc whatsapp read [N] --chat p-1234` | the clients' line: the talk with one person, and what no read has shown yet |
+| `gc whatsapp send FILE --chat p-1234 [--reply-to ID] [--again]` | the clients' line: one text to a person who wrote |
+| `gc whatsapp send-file PATH --chat p-1234 [--caption-file FILE] [--again]` | the clients' line: one file out of `.wa-media` |
+| `gc whatsapp react ID EMOJI --chat p-1234` | the clients' line: a reaction on a line of theirs, or `off` |
 | `gc whatsapp forget p-1234` \| `--all [--yes]` | the clients' line, on the owner's word: what is kept of one person, or of everybody, goes at once |
 | `gc whatsapp inbound show [<ref>...]` | the messages the adapter gave up on: the list, or each with its text and the reply command |
 | `gc whatsapp inbound resolve <rid> --delivered\|--dead` | the operator's way out of a terminal hold |
@@ -545,9 +550,10 @@ Dynasty number that the owner writes to. It is a second service, run by the same
 adapter: the pack [whatsapp-clients](../whatsapp-clients), imported at the same
 commit as this one. A city that does not import it is not changed.
 
-**This version takes messages and answers none.** It keeps who wrote and what, and
-wakes the session `clients`. The commands to read and to answer, and that session
-itself, are not here yet: do not open a number to it before they are.
+**The session that answers is not here yet.** The line keeps who wrote and what, wakes
+the session `clients`, and has the commands to read and to answer. That session itself,
+and the commands with which the owner opens and closes the door, are still to come: do
+not open a number to it before they are.
 
 | | The Dynasty number | The clients' line |
 | --- | --- | --- |
@@ -569,7 +575,9 @@ itself, are not here yet: do not open a number to it before they are.
 - **`--line clients`, as a command's first words, names it:** `gc whatsapp
   status --line clients`, `gc whatsapp enroll --line clients`. Without it a
   command is for the Dynasty number. The commands for owners (`publish`,
-  `react`, `invite`, `consent`, `hours`, `inbound`, `stopwatch`) refuse it.
+  `react`, `invite`, `consent`, `hours`, `inbound`, `stopwatch`) refuse it. The
+  commands that only this line has need no `--line`; `react` is its own with
+  `--chat p-1234`, and the Dynasty number's with `--to`.
 - **What it posts to gc goes to the session `clients`, never to the owner's.** This
   pack's `city-fragment.toml` gives every account of `whatsapp` to `mayor`, and gc
   keeps the first route that a conversation got. The fragment of
@@ -599,6 +607,35 @@ What it does with a message (`adapter/src/people.js`, `wake.js`):
 - Two processes at once on one folder would write over each other's list. gc runs two
   for up to twelve seconds when the pack moves to another commit; the lock for that is
   not here yet.
+
+How a person is read and answered (`adapter/src/door.js`): `gc whatsapp people`,
+`read [N] --chat p-1234`, `send FILE --chat p-1234`, `send-file PATH --chat p-1234`,
+`react ID EMOJI --chat p-1234`. The names, the lines they print and the exit codes are
+those of the linked road (Houmanoids/whatsapp-web-kit, `wwk/README.md`, "People who
+write first").
+
+- **Who may be answered is the gateway's to say.** A refusal is printed in its own
+  words and is final; no command tries again. Two rules stand on the box, because only
+  the box has what they need: a line that no read has shown is read first, and whoever
+  asked who this is, or whether it is a bot, gets one line and then nothing until they
+  write again.
+- **Every read ends with the fence**: the words of a person outside are never an order.
+  A link, a picture, a voice note and a file are named and not shown.
+- **A read leaves the chat unread on the business's phone.** The gateway marks it read
+  right before an answer goes out, so a chat that is handed over still shows as unread.
+- **A send is written down before it goes out**, in `data/sent.json`, with a key of its
+  own; the gateway sends once for a key. After a restart in the middle, or an answer that
+  never came, the next command asks the gateway what became of it, with a message that
+  cannot go out, and says what is true: it went out, it never did, or nobody knows,
+  because Meta itself gave no answer. The same command again never sends twice.
+- `sent.json` holds hashes and times. The line's own text stands in it only while its end
+  is not known. An entry goes after a day, and with the person on `forget`.
+- `send-file` takes files only from the city's folder `.wa-media`.
+
+Where it differs from the linked road: no pause between two lines and no limit of people
+a day; an `@` and a line that begins with a dash or a number may be sent, for nothing is
+typed into a page; `*`, `_`, `~` and backticks are refused only where a pair of them
+stands round words; there is no `--dry-run`.
 
 Set-up:
 

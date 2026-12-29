@@ -1,5 +1,14 @@
 # Changelog
 
+## Unreleased (gp-dwqhe)
+
+- The clients' line can be read and answered: `gc whatsapp people`, `read`, `send`,
+  `send-file`, and `react` with `--chat p-1234`, with the names, the lines and the exit
+  codes of the linked road. A refusal of the line's gateway is printed in its own words
+  and is final. A send is written down before it goes out and never goes twice, also
+  over a restart; the next command says what became of one that was cut off. `gc
+  whatsapp react --to` is the Dynasty number's as before.
+
 ## Unreleased (gp-wfr7i)
 
 - The clients' line takes messages from its gateway. Each goes into the file of the

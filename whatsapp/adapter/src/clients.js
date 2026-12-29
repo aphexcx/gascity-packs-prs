@@ -33,6 +33,7 @@ import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 
 import { createClock } from './clock.js';
+import { createDoor } from './door.js';
 import { createGatewayClient, readWholeInbox } from './gateway.js';
 import { createGcClient } from './gc.js';
 import { ladderDelay } from './http.js';
@@ -58,6 +59,7 @@ export function loadConfig(env = process.env) {
     city: env.GC_CITY_NAME,
     gcAPIBase: env.GC_API_BASE_URL,
     dir: path.join(env.GC_CITY_PATH, '.gc', 'services', 'whatsapp-clients', 'data'),
+    files: path.join(env.GC_CITY_PATH, '.wa-media'),
     socket: env.GC_SERVICE_SOCKET,
     gatewayURL: env.WHATSAPP_GATEWAY_URL,
     credential: env.WHATSAPP_GATEWAY_CREDENTIAL || '',
@@ -212,6 +214,8 @@ export function createLine({ cfg, clock, log: say = log }) {
       return { status: 200, json: { forgotten } };
     },
   };
+  const door = createDoor(line, { routes, files: cfg.files });
+  Object.assign(routes, door.routes);
 
   return {
     ...line,

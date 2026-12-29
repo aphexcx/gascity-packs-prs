@@ -1,0 +1,34 @@
+# gc whatsapp send
+
+```
+gc whatsapp send FILE --chat p-1234 [--reply-to ID] [--again]
+```
+
+For the clients' line (the pack `whatsapp-clients`): one message with FILE's text to a
+person who wrote to the business's own number. Read first, answer what they asked, and
+write as one writes to a person: one short text.
+
+What it asks before anything goes out:
+
+- Did they write something that no read has shown you? Then read first.
+- Did they ask who this is, or whether this is a bot? That gets one line of yours, and
+  then nothing until they write again.
+- Everything else its gateway asks, and its sentence is printed as it stands: is the
+  door open, did they say stop, is the chat the office's, is their last line from the
+  last 24 hours, how many of your lines stand after it (3), how many answers went out in
+  24 hours. **A refusal is final. "The office answered here" ends the matter without a
+  word to the client.**
+
+The text: 4096 characters at most, plain, without `*`, `~` and backticks, and `_` only in
+a web address, for the phone makes bold and italics of them. `--reply-to ID` quotes the
+message with that id, as `read` printed it. The same text to the same person within ten
+minutes needs `--again`.
+
+| Exit | The last line |
+| --- | --- |
+| 0 | `sent 09:31:04Z dest=p-1234` |
+| 2, 3, 4 | why nothing went out |
+| 5 | `UNSURE`: the answer of the gateway or of WhatsApp did not come. Do what the line says. The same command once more never sends twice |
+
+Each send is written down before it goes out. After a restart in the middle the next
+command asks the gateway what became of it.

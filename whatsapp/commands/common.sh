@@ -70,6 +70,22 @@ wa_error_of() {
   printf '%s' "$1" | jq -r '.error // empty' 2>/dev/null || true
 }
 
+# wa_verb METHOD PATH [JSON]: a command of the clients' line whose lines the
+# adapter makes (adapter/src/door.js). Prints them, and sets WA_DONE to the exit
+# code that comes with them. Output that nobody takes ends the command here: the
+# last line goes by itself, a moment later, so that a reader who left after the
+# first ones (`| head`) is noticed.
+wa_verb() {
+  wa_call "$@"
+  [ "$WA_STATUS" = 200 ] || wa_die "$(wa_error_of "$WA_BODY") (HTTP $WA_STATUS)"
+  if [ "$(printf '%s' "$WA_BODY" | jq '.out | length')" -gt 1 ]; then
+    printf '%s' "$WA_BODY" | jq -r '.out[:-1][]'
+    sleep 0.2
+  fi
+  printf '%s' "$WA_BODY" | jq -r '.out[-1]'
+  WA_DONE=$(printf '%s' "$WA_BODY" | jq -r '.exit')
+}
+
 # Use the same resolver as startup and diagnostics; never source the env here.
 wa_env_file() {
   GC_SERVICE_NAME="$WA_SERVICE" sh "$(dirname "$0")/../adapter/env-file.sh"
