@@ -168,7 +168,7 @@ test('a held door is not opened, and the gateway\'s own sentence is printed', as
   assert.match(out, /We stopped the assistant on this number ourselves\./);
   // A yes that comes while it is held opens nothing, then or later, and holds up no later word.
   r.owner(r.code());
-  r.owner('keep 15550101234');
+  r.owner('keep +15550101234');
   await r.turn();
   assert.equal(r.s.chats.get(ANA.number).whose, 'office');
   Object.assign(r.s.door, { state: 'closed', why: 'let_go', words: null });
@@ -348,8 +348,8 @@ test('the lines are read once, in their order, also over a restart and when gc\'
   const r = await doorRig(t);
   await r.opened();
   const kept = r.s.records.length;
-  r.owner('keep 15550101234');
-  r.owner('keep 15550105678');
+  r.owner('keep +15550101234');
+  r.owner('keep +15550105678');
   await r.turn();
   r.restart();
   await r.turn();
@@ -359,6 +359,49 @@ test('the lines are read once, in their order, also over a restart and when gc\'
   r.owner('close the door');
   await r.turn();
   assert.equal(r.s.door.state, 'closed');
+});
+
+test('a close is heard when gc\'s older copy has as many new lines as it lost', async (t) => {
+  const r = await doorRig(t);
+  await r.opened();
+  const kept = r.s.records.length;
+  r.owner('one');
+  r.owner('two');
+  await r.turn();
+  r.gcRestored(kept);
+  r.later(60);
+  r.owner('three');
+  r.owner('close the door');
+  await r.turn();
+  assert.equal(r.s.door.state, 'closed');
+});
+
+test('a close does not wait behind a "keep" that the gateway does not take, and is carried out once', async (t) => {
+  const r = await doorRig(t);
+  await r.opened();
+  r.s.chatsFail = true;
+  r.owner('keep +1 555 010-1234');
+  r.owner('close the door');
+  await r.turn();
+  assert.equal(r.s.door.state, 'closed');
+  await r.turn();
+  await r.turn();
+  assert.equal(r.posts('/v1/door').filter((b) => b.state === 'closed').length, 1);
+  r.s.chatsFail = false;
+  await r.turn();
+  assert.equal(r.s.chats.get(ANA.number).whose, 'office', 'and the keep comes after it');
+});
+
+test('a yes that waits for the gateway is written into the history once', async (t) => {
+  const r = await asked(t);
+  r.owner(r.code());
+  const real = r.line.gateway.door;
+  r.line.gateway.door = async (change) => { if (change?.state === 'open') throw Object.assign(new Error('x'), { status: 500 }); return real(change); };
+  for (let i = 0; i < 5; i += 1) await r.turn();
+  r.line.gateway.door = real;
+  await r.turn();
+  assert.equal(r.s.door.state, 'open');
+  assert.equal(r.file().history.filter((h) => h.what === 'yes').length, 2, 'the sitting and this one');
 });
 
 test('an old "close the door" that gc\'s older copy brings back closes nothing a second time', async (t) => {

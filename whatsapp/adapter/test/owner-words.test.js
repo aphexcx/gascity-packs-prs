@@ -6,7 +6,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 
-import { accountKey, alone, aboutFigure, closes, exampleOf, figureSaid, named, numbers, spellings } from '../src/owner-words.js';
+import { accountKey, alone, aboutFigure, closes, exampleOf, figureSaid, named, numbers, spellings, withCountry } from '../src/owner-words.js';
 
 const WHOLE = '12025550123';
 const said = (line) => figureSaid(alone(line));
@@ -62,6 +62,12 @@ test('a number is what stands together', () => {
     ['+1 202 555‑0123', [WHOLE]], ['at 10:05 or 123', []],
   ]) {
     assert.deepEqual([...numbers(text)].sort(), [...want].sort(), text);
+  }
+});
+
+test('a number with its country code is one with a + before it', () => {
+  for (const [text, want] of [['keep +1 202 555-0123', [WHOLE]], ['keep 202 555-0123', []], ['fico com +55 (11) 98765-0123 e 1234', ['5511987650123']], ['keep +1234', []]]) {
+    assert.deepEqual([...withCountry(text)], want, text);
   }
 });
 

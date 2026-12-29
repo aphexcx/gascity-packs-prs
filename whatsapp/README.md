@@ -591,8 +591,11 @@ whatsapp door`, its help has each word):
   it itself, in the owner's own chat; no word of the assistant's is taken for one.
 - **Where that chat is** has to be said once: `gc whatsapp door owner`. On the Dynasty
   number the process reads gc's own record of that one conversation every five
-  seconds; "close the door", "keep 1234" and the code act by themselves there. That
-  number's adapter is only asked to send the question (`/publish`). On the
+  seconds; "close the door", "keep 1234" and the code act by themselves there, a
+  close before all else that came with it. A line stands in that record once the
+  Dynasty number's adapter has handed it to the owner's session, so while an earlier
+  message of theirs is held there, a close behind it waits too. That number's adapter
+  is only asked to send the question (`/publish`). On the
   assistant's own number the linked road's tool does both, when a command asks:
   `wa.py ask FILE` types the question, `wa.py asked --after UTC` answers with the
   owner's lines since then, `{"lines": [{"id", "utc", "text"}]}`, the oldest first.
@@ -612,8 +615,9 @@ whatsapp door`, its help has each word):
 600) is what that road's tool writes: `{form: 1, written, number_ends, yes: {utc} or
 null, figures: {lines}, chats: [{number, kept, since}], kept: [{digits, since}],
 stops: [{key, ends, utc, off, by}]}`, each time as `2026-01-31T12:00:00Z`. `chats` are
-the office's now, `kept` those whom the owner keeps before they ever wrote, `key` a
-stop file's name. `yes` is null unless the door was open there. The move opens
+the office's now, `kept` those whom the owner keeps before they ever wrote: they are
+marked as they stand, and named for the owner to be asked once more, for a number
+without its country code names nobody here. `key` is a stop file's name. `yes` is null unless the door was open there. The move opens
 nothing; with a yes in it the next `door open` does, without a question.
 
 What it does with a message (`adapter/src/people.js`, `wake.js`):

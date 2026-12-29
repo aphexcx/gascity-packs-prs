@@ -17,7 +17,7 @@ test('keep: the command needs no proof, and the owner\'s own line does it by its
   const { code, out } = await r.run('keep', { who: 'p-1234' });
   assert.equal(code, 0, out);
   assert.match(out, /p-1234: your owner's chat now/);
-  assert.deepEqual(r.posts('/v1/chats'), [{ to: ANA.id, whose: 'office', keep: true, since: r.now() }]);
+  assert.deepEqual(r.posts('/v1/chats'), [{ to: ANA.id, whose: 'office', keep: true }]);
   r.owner('Hello\nkeep 5678');
   r.owner('keep p-aB9z', { at: r.now() - 3 });
   await r.turn();
@@ -41,7 +41,7 @@ test('keep somebody who has not written yet: the whole number, in both spellings
   await r.opened();
   const short = await r.run('keep', { who: '1234' });
   assert.equal(short.code, 2);
-  assert.match(short.out, /whole number, with its country code/);
+  assert.match(short.out, /whole number, with \+ and its country code/);
   const { code, out } = await r.run('keep', { who: '+55 (11) 98765-0123' });
   assert.equal(code, 0, out);
   assert.match(out, /from the first line/);
@@ -52,13 +52,47 @@ test('keep somebody who has not written yet: the whole number, in both spellings
   assert.equal(r.posts('/v1/chats').at(-1).to, BIA.id, 'known by now, in the spelling the owner uses');
 });
 
+test('somebody who has not written yet is known by + and the country code alone: without it nothing is marked, and that is said', async (t) => {
+  const r = await doorRig(t);
+  await r.opened();
+  for (const who of ['202 555-0123', '11 98765-0123', '12025550123']) {
+    for (const verb of ['keep', 'stop']) {
+      const { code, out } = await r.run(verb, { who });
+      assert.equal(code, 2, `${verb} ${who}`);
+      assert.match(out, /with \+ and its country code/);
+    }
+  }
+  r.owner('fico com 11 98765-0123');
+  r.owner('keep 1234 5678');
+  await r.turn();
+  assert.deepEqual([r.s.chats.size, r.s.stops.size], [0, 0]);
+  assert.equal(r.logs.filter((l) => /country code/.test(l)).length, 2);
+  r.owner('keep +1 202 555-0123');
+  await r.turn();
+  assert.deepEqual([...r.s.chats.keys()], ['12025550123']);
+  assert.equal((await r.run('stop', { who: '+1 202 555-0123' })).code, 0);
+});
+
+test('the keep command counts from the gateway\'s own now, and believes only its answer', async (t) => {
+  const r = await doorRig(t);
+  await r.opened();
+  r.writes(ANA);
+  r.s.behind = -180; // the box's clock is three minutes slow
+  r.s.chats.set(ANA.id, { whose: 'assistant', since: r.now() + 60 });
+  assert.equal((await r.run('keep', { who: 'p-1234' })).code, 0);
+  assert.equal(r.s.chats.get(ANA.id).whose, 'office');
+  r.s.chats.set(ANA.id, { whose: 'assistant', since: r.now() + 9999 });
+  const { code, out } = await r.run('keep', { who: 'p-1234' });
+  assert.equal(code, 3, out);
+});
+
 test('back: only the owner\'s own line, alone, about that very person, and from its own second', async (t) => {
   const r = await doorRig(t);
   await r.opened();
   for (const who of [ANA, BEN]) r.writes(who);
   await r.run('keep', { who: 'p-1234' });
   r.later(60);
-  for (const no of [() => {}, () => r.owner('give back 5678'), () => r.owner('give back 1234?'), () => r.record('outbound', 'give back 1234'), () => r.owner('give back 1234', { conversation: OTHER }), () => r.owner('give back 1234\nnot yet')]) {
+  for (const no of [() => {}, () => r.owner('give back 9999'), () => r.owner('give back 5678'), () => r.owner('give back 1234?'), () => r.record('outbound', 'give back 1234'), () => r.owner('give back 1234', { conversation: OTHER }), () => r.owner('give back 1234\nnot yet')]) {
     no();
     const { code, out } = await r.run('back', { who: 'p-1234' });
     assert.equal(code, 4, out);
@@ -180,6 +214,39 @@ test('allow somebody whom only the linked road knows, by the digits the list pri
   const { code, out } = await r.run('allow', { who: '5678' });
   assert.equal(code, 0, out);
   assert.equal(r.s.stops.get(stopKey(BEN.number)).stopped, false);
+});
+
+test('the owner takes an "allow" or a "give back" of somebody unknown here back by the last four digits', async (t) => {
+  const r = await doorRig(t);
+  await r.opened();
+  await r.run('keep', { who: `+${BEN.number}` });
+  r.s.stops.set(stopKey(BEN.number), { key: stopKey(BEN.number), ends: '5678', since: r.now(), off: 0, stopped: true, by: 'box' });
+  r.later(60);
+  r.owner(`allow ${BEN.number}`);
+  r.owner(`give back ${BEN.number}`);
+  r.owner('no, 5678 stays as it is');
+  for (const verb of ['allow', 'back']) {
+    const { code, out } = await r.run(verb, { who: `+${BEN.number}` });
+    assert.equal(code, 4, out);
+    assert.ok(!out.includes(BEN.number), 'no whole number is printed');
+  }
+  assert.equal(r.s.stops.get(stopKey(BEN.number)).stopped, true);
+});
+
+test('two with the same last digits said stop, and one of them is known here: four digits free nobody', async (t) => {
+  const r = await doorRig(t);
+  await r.opened();
+  r.writes(BEN);
+  await r.run('stop', { who: 'p-5678' });
+  r.s.stops.set('d'.repeat(32), { key: 'd'.repeat(32), ends: '5678', since: r.now(), off: 0, stopped: true, by: 'person' });
+  r.later(60);
+  r.owner('allow 5678');
+  assert.equal((await r.run('allow', { who: 'p-5678' })).code, 4);
+  assert.equal(r.s.stops.get(BEN.id).stopped, true);
+  r.owner(`allow +${BEN.number}`);
+  assert.equal((await r.run('allow', { who: 'p-5678' })).code, 0);
+  assert.equal(r.s.stops.get(BEN.id).stopped, false);
+  assert.equal(r.s.stops.get('d'.repeat(32)).stopped, true);
 });
 
 // --- the figures ------------------------------------------------------------------------

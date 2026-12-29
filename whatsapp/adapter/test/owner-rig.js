@@ -50,7 +50,8 @@ export async function doorRig(t, { joined = T0 - 3600 } = {}) {
     const { whose: w, since: at, kept } = s.chats.get(to);
     return [200, { whose: w, since: at, ...(kept ? { kept } : {}) }];
   };
-  const markStop = ({ to, key = to, ends = String(to).slice(-4), stop, since }) => {
+  // `ends` is the number's where the person has one, as at the gateway.
+  const markStop = ({ to, key = to, ends = (people.all().find((p) => p.id === to)?.number ?? String(to)).slice(-4), stop, since }) => {
     if ((stop === false && since === undefined) || since > now - s.behind) return [400, { error: 'bad_request' }];
     const row = s.stops.get(key) ?? { key, ends, since: 0, off: 0, by: 'box' };
     if (stop) row.since = Math.max(row.since, since ?? now - s.behind); else if (row.since) row.off = Math.max(row.off, since);
@@ -70,6 +71,7 @@ export async function doorRig(t, { joined = T0 - 3600 } = {}) {
       if (route === 'POST /v1/door' && s.hold) await s.hold;
       if (route === 'GET /v1/door') { const answer = structuredClone(s.door); await s.slow; return send(res, 200, answer); }
       if (route === 'POST /v1/door') return send(res, ...changeDoor(body));
+      if (route === 'POST /v1/chats' && s.chatsFail) return send(res, 500, { error: 'internal' });
       if (route === 'POST /v1/chats') return send(res, ...markChat(body));
       if (route === 'GET /v1/chats' && s.noChats) return send(res, 405, { error: 'method_not_allowed' });
       if (route === 'GET /v1/chats') return send(res, 200, { chats: [...s.chats].filter(([, m]) => m.whose === 'office').map(([to, m]) => ({ to, ends: to.slice(-4), kept: m.kept, since: m.since })) });

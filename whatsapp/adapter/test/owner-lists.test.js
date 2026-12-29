@@ -47,6 +47,7 @@ test('a stop on one road holds on the other, both ways, and so does the owner\'s
   const row = (number, more) => r.s.stops.set(stopKey(number), { key: stopKey(number), ends: number.slice(-4), off: 0, stopped: true, by: 'person', ...more });
   row(BEN.number, { since: T0 - 30 });
   row(BIA.number, { since: T0 - 100 });
+  r.s.stops.set('c'.repeat(32), { key: 'c'.repeat(32), ends: '4444', since: T0, off: 0, stopped: true, by: 'person' });
   r.s.stops.set('US.x.y', { key: 'US.x.y', ends: 'x9zz', since: T0, off: 0, stopped: true, by: 'person' }); // no number, so no file
   await r.turn();
   assert.deepEqual([r.s.stops.get(stopKey(ANA.number)).stopped, r.s.stops.get(stopKey(ANA.number)).since], [true, T0 - 100]);
@@ -117,7 +118,7 @@ test('the move takes the linked road\'s lists once, says what it took, and opens
   assert.equal(r.s.chats.get('12025550199').kept, true);
   assert.equal(r.s.stops.get(stopKey(BEN.number)).stopped, true);
   assert.equal(r.s.door.figures.lines, 5);
-  for (const want of [/1 who said stop/, /2 chat/, /1 .*not written yet/, /5 lines/, /7788/, /number ending in 4321/, /gc whatsapp door open/]) assert.match(out, want);
+  for (const want of [/1 who said stop/, /2 chat/, /5 lines/, /ending in 0199, 7788/, /with \+ and the country code/, /number ending in 4321/, /gc whatsapp door open/]) assert.match(out, want);
   assert.equal(r.s.door.state, 'closed');
   const calls = r.s.calls.length;
   assert.match((await r.run('move', { file })).out, /taken already at 2026-11-04T15:00:00Z/);
@@ -196,6 +197,17 @@ test('on the linked road its own tool asks, and hands over the owner\'s lines', 
   assert.equal(r.s.door.state, 'open');
 });
 
+test('on the linked road a close after the move is heard before the yes of that road opens anything', async (t) => {
+  const { r, lines } = await linked(t);
+  const file = path.join(r.dir, 'move.json');
+  fs.writeFileSync(file, JSON.stringify(MOVE));
+  assert.equal((await r.run('move', { file })).code, 0);
+  r.later(60);
+  lines('close the door');
+  assert.match((await r.run('open')).out, /NOTHING IS OPEN YET/);
+  assert.equal(r.s.door.state, 'closed');
+});
+
 test('on the linked road the newest line wins too, and the figures and words come from the same lines', async (t) => {
   const { r, lines } = await linked(t);
   await r.run('open');
@@ -218,7 +230,7 @@ test('door.json is for this user alone and holds no client\'s number or word', a
   await r.opened();
   r.writes(ANA);
   await r.run('keep', { who: 'p-1234' });
-  await r.run('keep', { who: BEN.number });
+  await r.run('keep', { who: `+${BEN.number}` });
   await r.run('stop', { who: 'p-1234' });
   r.owner('close the door');
   await r.turn();

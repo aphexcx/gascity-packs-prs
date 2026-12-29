@@ -67,6 +67,9 @@ export function numbers(text, wide = false) {
   return new Set([...got].filter((x) => x.length >= 4));
 }
 
+// Those written with a + and so with their country code.
+export const withCountry = (text) => new Set((folded(text).match(NUMBER) ?? []).filter((x) => x[0] === '+').map((x) => x.replace(/\D/g, '')).filter((x) => x.length >= 8));
+
 const byId = (text) => (folded(text).match(BY_ID) ?? []).map((key) => key.slice(2));
 
 // Everybody a text speaks of, whatever it says of them.

@@ -25,13 +25,16 @@ people who write to the business's own number are answered.
   run `open` again: it looks for that line itself. Never answer for them.
 - **`close`** needs no proof. Run it at once on any word that means it, and ask
   afterwards. On the Dynasty number the owner's own "close the door" (or a line with
-  nothing but "stop everything" or "pare tudo") closes it by itself within seconds.
+  nothing but "stop everything" or "pare tudo") closes it by itself, within seconds
+  of reaching you. A line of theirs reaches you only after the ones before it.
   When the gateway does not answer, it says so and is tried until it is done: send
   nothing to anybody in between.
 - **`list`** prints the state of the door, the figures, who said stop and which chats
   are the office's, by the last four digits.
 
-WHO is `p-1234` as `gc whatsapp people` prints it, or a whole number.
+WHO is `p-1234` as `gc whatsapp people` prints it, or a whole number. Somebody who has
+not written yet is known by the whole number alone, with + and its country code:
+`+55 11 98765-0123`. Without them nothing is done, and the command says so.
 
 | Command | The owner's own line that it looks for |
 | --- | --- |
@@ -44,16 +47,17 @@ WHO is `p-1234` as `gc whatsapp people` prints it, or a whole number.
 | `set quiet-days 3`, `set quiet-days off` | `give back after 3 quiet days`, `no quiet days` |
 
 - That line counts only alone in a message, with "please" or a greeting or not, in
-  English, Portuguese or Spanish, and only from the last seven days. The newest one
+  English, Portuguese or Spanish, and only from the last seven days (on the Dynasty
+  number: of the newest 200 lines of that chat, yours among them). The newest one
   about the matter wins, also when it says no. When there is none, the command prints
   the sentence that your owner can write.
-- For somebody who has not written yet, `keep` needs the whole number with its
-  country code.
 - `stop` and `allow` hold on every number of this box, the linked road's too.
 - `set hour` is the hour of the owner's line of the day, 0 to 23.
 
 **`move FILE`** takes the lists that the linked road's tool wrote, once: who said
-stop, whose chat is whose, the figure of lines. It opens nothing.
+stop, whose chat is whose, the figure of lines. It opens nothing. It names, by four
+digits, whom the owner keeps and who has not written yet: ask the owner for those
+numbers once more, for the list does not say whether they have their country code.
 
 Exit: 0 done; 2 it cannot be asked so; 3 it could not be done; 4 no line of the
 owner's says it.
