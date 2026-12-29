@@ -269,10 +269,12 @@ export function openPeople({ dir, now }) {
     // Nobody waits there any more: the chat was handed over.
     settled: (id) => change(id, (p) => Object.assign(p, { seen: p.n, done: p.n, told: null })),
 
-    // Their last line waits again, to be looked at: the chat was given back.
+    // Their last line waits again, to be looked at: the chat was given back. owing is
+    // written down before the gateway is asked for that, and holds until owed is said.
+    owing: (id) => change(id, (p) => { p.owing = true; }),
     owed: (id) => change(id, (p) => {
       const before = Math.max(p.in - 1, 0);
-      Object.assign(p, { seen: Math.min(p.seen, before), done: Math.min(p.done, before), told: null });
+      Object.assign(p, { seen: Math.min(p.seen, before), done: Math.min(p.done, before), told: null, owing: undefined });
     }),
 
     // A wake told of these people, as all() gave them when it went. Whoever was

@@ -37,7 +37,7 @@ import { fileURLToPath } from 'node:url';
 
 import { conversationRef, createGcClient } from './gc.js';
 import { requestJSON } from './http.js';
-import { aboutFigure, accountKey, alone, closes, exampleOf, figureSaid, named, speaksOf, spellings, withCountry } from './owner-words.js';
+import { accountKey, alone, closes, exampleOf, figureSaid, isTwo, named, sentenceOf, speaksOf, spellings, takesBack, withCountry } from './owner-words.js';
 import { loadJSON, saveJSON } from './people.js';
 
 export const HEAR_MS = 5000;
@@ -48,6 +48,7 @@ const STOP_LIST = fileURLToPath(new URL('../stop-list.py', import.meta.url));
 const WORDS = JSON.parse(fs.readFileSync(new URL('../../door-words.json', import.meta.url), 'utf8'));
 // A letter, a digit, a letter, a digit, none that reads like another one.
 const CODE = ['ABCDEFGHJKMNPQRSTUVWXYZ', '23456789', 'ABCDEFGHJKMNPQRSTUVWXYZ', '23456789'];
+const LAST_CODES = 50; // none of these is asked with again
 // The Dynasty number's adapter did not send, or nobody can tell (outbound.js failure).
 const NOT_SENT = new Set(['window_closed', 'not_bound', 'not_enrolled', 'rate_limited', 'not_configured', 'gateway_refused']);
 const FIGURES = {
@@ -64,6 +65,9 @@ function aWorkingDayAfter(at) {
   do end += 24 * 60 * 60; while ([0, 6].includes(new Date(end * 1000).getDay()));
   return end;
 }
+// The linked road's name for the file of a number that said stop (door.py stop_file),
+// and the gateway's key for it.
+const stopKey = (number) => crypto.createHash('sha256').update(`wwk-stopped:${accountKey(number)}`).digest('hex').slice(0, 32);
 const seconds = (text) => (/^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ$/.test(text ?? '') ? Math.floor(Date.parse(text) / 1000) : NaN);
 
 // What a command answers when it did not do what was asked. code: 2 it cannot be
@@ -85,7 +89,8 @@ function run(program, args, input) {
   });
 }
 
-export function openDoor(line, { gcAPIBase, city, stopFolder }) {
+// random: a whole number below n; a test gives its own.
+export function openDoor(line, { gcAPIBase, city, stopFolder, random = crypto.randomInt }) {
   const { gateway, people, log } = line;
   const file = path.join(line.dir, 'door.json');
   const now = () => Math.floor(line.clock() / 1000);
@@ -95,7 +100,7 @@ export function openDoor(line, { gcAPIBase, city, stopFolder }) {
     // The last line of the owner's chat that was read: its place and id in gc's record
     // and its hour; the place of the last close; from which hour on a line is new.
     heard: { seq: 0, id: '', at: 0, shut: 0, since: 0 },
-    ask: null, yes: null, closing: null, shut: null, hour: null, moved: null, cautioned: false, history: [],
+    ask: null, codes: [], yes: null, closing: null, shut: null, hour: null, moved: null, cautioned: false, history: [],
     ...loadJSON(file, {}),
   };
   const save = () => saveJSON(file, state);
@@ -118,7 +123,7 @@ export function openDoor(line, { gcAPIBase, city, stopFolder }) {
       const why = err.auth ? 'the gateway does not know this box: gc whatsapp enroll --line clients'
         : err.json?.error === 'other_box' ? 'the door of this number belongs to another box'
           : [404, 405].includes(err.status) ? 'this gateway does not know this question: it is not a clients\' line\'s, or an older one'
-            : err.status ? `the gateway said no (${err.json?.error ?? err.status})` : 'the gateway did not answer';
+            : err.status ? `the gateway said no (${err.json?.error ?? err.status})` : err.noAnswer ? 'the gateway did not answer' : err.message;
       throw Object.assign(new No(3, why), { status: err.status, json: err.json });
     }
   }
@@ -201,28 +206,35 @@ export function openDoor(line, { gcAPIBase, city, stopFolder }) {
     return lines.map((l) => ({ at: seconds(l.utc), id: l.id, text: String(l.text ?? '') })).filter((l) => l.at);
   };
 
-  // The owner's lines since then, the newest first.
-  async function lately(since) {
+  // The owner's newest line that says it, when no line as new or newer takes it back.
+  // By the lines' own time: one can arrive late. Of the same second nobody knows which
+  // came first.
+  async function newest(says, back) {
     if (!state.owner) throw new No(2, NOBODY);
-    if (state.owner.road === 'linked') return (await toolLines(since)).reverse();
-    return (await records({ order: 'desc', limit: 200 })).filter(isOwners).map(lineOf).filter((l) => l.at >= since);
+    const since = now() - LOOK_BACK;
+    const lines = state.owner.road === 'linked' ? await toolLines(since)
+      : (await records({ order: 'desc', limit: 200 })).filter(isOwners).map(lineOf).filter((l) => l.at >= since);
+    let mine = null;
+    for (const l of lines.sort((a, b) => b.at - a.at)) {
+      if (mine && l.at < mine.at) break;
+      if (says(l)) mine ??= l;
+      else if (back(l)) return null;
+    }
+    return mine;
   }
 
   // What the owner wrote, a line at a time and in its order. A throw says that
   // the line has to be read again.
   async function act(l) {
     const whole = withCountry(l.text);
-    let nobodyHere = false;
+    const not = new Set();
     for (const key of new Set(l.text.split('\n').flatMap((row) => [...named('keep', row)]))) {
-      try {
-        const names = await keep(key, whole.has(key), l.at);
-        nobodyHere ||= !names.length;
-      } catch (err) {
-        if (!final(err)) throw err;
-        log(`door: a "keep" of the owner's was not taken: ${err.message}`);
+      try { await keep({ key, whole: whole.has(key) }, await everybody(), l.at); } catch (err) {
+        if (err.code !== 2 && !final(err)) throw err;
+        not.add(err.code === 2 ? 'nobody, or more than one, has these last digits. That needs the whole number, with + and its country code' : err.message);
       }
     }
-    if (nobodyHere) log('door: the owner keeps somebody who has not written here: that needs the whole number, with + and its country code');
+    for (const why of not) log(`door: a "keep" of the owner's was not taken: ${why}`);
     if (state.ask && alone(l.text, false).toUpperCase() === state.ask.code) {
       try { await opens({ at: l.at, by: 'the owner\'s answer to the question', id: l.id }, shuts); } catch (err) {
         if (!final(err)) throw err;
@@ -284,17 +296,22 @@ export function openDoor(line, { gcAPIBase, city, stopFolder }) {
       // The same key both times: that number never sends one twice.
       answer = await twice(() => requestJSON(`${gc.root}/svc/whatsapp/publish`, {
         method: 'POST', headers: { 'X-GC-Request': 'gc-whatsapp-clients' }, timeoutMs: 50000,
-        body: { session_id: session || 'whatsapp-clients', conversation: conversationRef(city, state.owner.conversation_id), text, idempotency_key: key },
+        // As `gc whatsapp publish` sends: it stands in gc's record of the owner's chat then,
+        // and the assistant sees there what its owner was asked.
+        body: { session_id: session || 'whatsapp-clients', conversation: conversationRef(city, state.owner.conversation_id), text, idempotency_key: key, metadata: { origin: 'cli' } },
       }));
     } catch (err) { throw Object.assign(new No(3, `the Dynasty number did not answer (${err.message})`), { notSent: err.notSent || err.status < 500 }); }
     if (!answer.delivered) throw Object.assign(new No(3, String(answer.error)), { notSent: NOT_SENT.has(answer.metadata?.reason) });
   }
 
   async function question(session) {
-    const code = CODE.map((signs) => signs[crypto.randomInt(signs.length)]).join('');
+    let code;
+    // An old code that is still on its way answers no new question.
+    do code = CODE.map((signs) => signs[random(signs.length)]).join(''); while (state.codes.includes(code));
     const text = WORDS[state.lang].question.replace('{code}', code);
     // Written down first: an answer can only be found to a question that stands.
     state.ask = { code, at: now() };
+    state.codes = [...state.codes, code].slice(-LAST_CODES);
     save();
     try {
       if (state.owner.road === 'dynasty') await publish(text, `door-${code}-${state.ask.at}`, session);
@@ -313,72 +330,125 @@ export function openDoor(line, { gcAPIBase, city, stopFolder }) {
 
   // --- one person ------------------------------------------------------------------------
 
-  // Everybody whom a key names: by the number's last digits, by a whole number in
-  // another spelling (without its ninth digit, its country or its area), or by the
-  // last signs of Meta's id where people.js names somebody so: Meta gives no number,
-  // or two people have the same. Those two are both named by its digits.
-  function known(key) {
-    const all = people.all();
-    const alike = (p) => p.number && all.some((q) => q.id !== p.id && q.number === p.number);
-    return all.filter((p) => p.number?.endsWith(key)
-      || (/^\d{8,}$/.test(key) && p.number && [0, 2, 4].some((n) => accountKey(p.number.slice(0, n) + key) === accountKey(p.number)))
-      || ((!p.number || alike(p)) && p.id.replace(/[^0-9A-Za-z]/g, '').toLowerCase().endsWith(key.toLowerCase())));
+  // Everybody whom the box and the gateway know, each once: who has written here, whose
+  // chat is the office's, who ever said stop on a number of this box. With 50 new people
+  // a day the same four digits come up every few days, so whom they mean is looked up
+  // among all of these. {id: here; to: what the gateway is given; number; signs: of
+  // Meta's id; ends: all that is known of the number; office, stop: the gateway's rows}
+  async function everybody() {
+    await ask(() => line.take()); // somebody may have written a moment ago
+    const [{ chats }, { stops }] = await Promise.all([ask(() => gateway.chats()), ask(() => gateway.stops())]);
+    const all = [];
+    const by = new Map();
+    const of = (name) => by.get(name) ?? [];
+    const put = (p) => {
+      all.push(p);
+      for (const name of new Set([p.id, p.user, p.to, p.number, p.number && stopKey(p.number)])) if (name) by.set(accountKey(name), [...of(accountKey(name)), p]);
+      return p;
+    };
+    const idSigns = (id) => (/^\d+$/.test(id) ? '' : id.replace(/[^0-9A-Za-z]/g, ''));
+    for (const { id, number, user_id: user } of people.all()) put({ id, to: id, user, number: number ?? (/^\d+$/.test(id) ? id : null), signs: idSigns(id) });
+    for (const row of chats) {
+      const those = of(accountKey(row.to));
+      for (const p of those.length ? those : [put({ to: row.to, number: /^\d+$/.test(row.to) ? row.to : null, signs: idSigns(row.to), ends: row.ends })]) p.office = row;
+    }
+    for (const row of stops) {
+      const those = of(row.key);
+      const hashed = /^[0-9a-f]{32}$/.test(row.key);
+      for (const p of those.length ? those : [put({ to: hashed ? undefined : row.key, number: null, signs: hashed ? '' : idSigns(row.key), ends: row.ends })]) p.stop = row;
+    }
+    // By digits: the number's last ones, or a whole one in another spelling (without its
+    // ninth digit, its country or its area). By the signs of Meta's id where people.js
+    // names somebody so: Meta gives no number, or two people have the same.
+    const ends = (p, key) => (p.number
+      ? p.number.endsWith(key) || (/^\d{8,}$/.test(key) && [0, 2, 4].some((n) => accountKey(p.number.slice(0, n) + key) === accountKey(p.number)))
+        || (of(accountKey(p.number)).length > 1 && p.signs.endsWith(key))
+      : p.signs.endsWith(key) || p.ends === key.slice(-4));
+    return {
+      put,
+      // Whom a key can mean. whole: a number with its + is that number and no other.
+      fits: (key, whole) => (whole ? [...new Set([...of(accountKey(key)), ...of(stopKey(key))])] : all.filter((p) => ends(p, key))),
+    };
   }
 
-  // Somebody who has not written here is known by a whole number alone, and only the
-  // + before it says that the country code is there: the gateway compares whole
-  // numbers, so one without it would name nobody, or somebody else.
-  const strange = (key, whole) => (whole && /^\d{8,15}$/.test(key) ? spellings(key) : []);
-  const NEEDS = 'For somebody who has not written yet, say the whole number, with + and its country code';
+  const NEEDS = 'say the whole number, with + and its country code';
+  const nobody = () => new No(2, `nobody with these last digits is known here. For somebody who has not written yet, ${NEEDS}`);
 
   function keyOf(who) {
     const text = String(who ?? '').trim();
-    const key = text.replace(/^p-/, '').replace(/^\+|[\s().-]/g, '');
+    if (isTwo(text)) throw new No(2, `that reads like more than one number, so nothing was done: ${NEEDS}, one at a time`);
+    const key = text.replace(/^p-/i, '').replace(/^\+|[\s().-]/g, '');
     if (/^[0-9A-Za-z]{4,}$/.test(key)) return { key, whole: text.startsWith('+') };
-    throw new No(2, `say whom: p- and the last four digits, as gc whatsapp people prints them. ${NEEDS}`);
+    throw new No(2, `say whom: p- and the last four digits, as gc whatsapp people prints them. For somebody who has not written yet, ${NEEDS}`);
   }
-  // The one person a command names: {key, name, ids: what the gateway is given, id: when known here}.
-  function whom(who) {
-    const { key, whole } = keyOf(who);
-    const those = known(key);
-    if (those.length > 1) throw new No(2, `more than one person has these last digits: say ${those.map((p) => people.nameOf(p.id)).join(' or ')}`);
-    if (those.length) return { key, name: people.nameOf(those[0].id), id: those[0].id, ids: [those[0].id] };
-    return { key, name: `the number ending in ${key.slice(-4)}`, ids: strange(key, whole) };
+  // The one person whom a key names. When it fits two nobody is touched.
+  function whom({ key, whole }, known) {
+    const those = known.fits(key, whole);
+    if (those.length > 1) {
+      const names = those.filter((p) => p.id).map((p) => people.nameOf(p.id)).filter((name) => known.fits(name.slice(2)).length === 1);
+      throw new No(2, `more than one person ${whole ? 'has this number' : 'has these last digits'}, so nothing was done: ${[...(whole && names.length ? [] : [NEEDS]), ...(names.length ? [`${whole ? 'say ' : ''}${names.join(' or ')}`] : [])].join(', or ')}`);
+    }
+    // Of a stop on another number only its file's name is known: the whole number fills it in.
+    if (those.length) return whole ? Object.assign(those[0], { to: those[0].to ?? key, number: those[0].number ?? key }) : those[0];
+    // The gateway compares whole numbers, and only the + says that the country code is
+    // there: one without it would name nobody, or somebody else.
+    if (whole && /^\d{8,15}$/.test(key)) return known.put({ to: key, number: key, signs: '' });
+    throw nobody();
   }
-  const nobody = () => new No(2, `nobody with these last digits has written here. ${NEEDS}`);
+  // What the gateway is given for their chat. Somebody who has not written here is
+  // marked in both spellings of a Brazilian mobile.
+  function given(p) {
+    if (!p.to) throw new No(2, `${nameOf(p)} is known here only as somebody who said stop: ${NEEDS}`);
+    return p.id || !p.number ? [p.to] : spellings(p.number);
+  }
+  function nameOf(p) {
+    if (p.id) return people.nameOf(p.id);
+    const four = (p.number ?? p.ends ?? p.signs).slice(-4);
+    return /^\d{4}$/.test(four) ? `the number ending in ${four}` : `p-${four}`;
+  }
 
-  // The office's, by the owner's own word: every chat that the key names, for it
-  // only shuts. since: the hour of the owner's line; without one, the gateway's own
-  // now. Who was marked; none for somebody unknown whose whole number is not said.
-  async function keep(key, whole, since) {
-    const those = known(key);
-    const ids = those.length ? those.map((p) => p.id) : strange(key, whole);
-    for (const to of ids) {
+  // The office's, by the owner's own word. since: the hour of the owner's line; without
+  // one, the gateway's own now.
+  async function keep(who, known, since) {
+    const p = whom(who, known);
+    for (const to of given(p)) {
       const mark = await marks(gateway.chats, { to, whose: 'office', keep: true, since });
       if (since === undefined && mark.whose !== 'office') throw new No(3, 'the gateway did not make that chat your owner\'s. SEND NOTHING THERE');
     }
-    return those.length ? those.map((p) => people.nameOf(p.id)) : ids.slice(0, 1).map((id) => `the number ending in ${id.slice(-4)}`);
+    return p;
   }
 
-  // The owner's newest line about this very person, when it says this word of them
-  // and nothing else. several: whether a key names more people than are known here.
-  async function wordOn(word, who, several = () => false) {
-    const only = (key) => !several(key) && (who.id ? known(key).length === 1 && known(key)[0].id === who.id
-      : who.key === key || (who.ids.length > 0 && accountKey(key) === accountKey(who.key)));
-    // Fewer digits than a whole number can mean them too, when the line says no.
-    const any = (key) => (who.id ? known(key).some((p) => p.id === who.id)
-      : who.key.endsWith(key) || key.endsWith(who.key) || accountKey(key) === accountKey(who.key));
-    const says = (w, l) => [...named(w, alone(l.text))].some(only);
-    for (const l of await lately(now() - LOOK_BACK)) {
-      if (says(word, l)) return l;
-      if (!says(word === 'back' ? 'allow' : 'back', l) && [...speaksOf(l.text)].some(any)) break;
-    }
-    return null;
+  // The owner's newest line about this very person, when it says this word of them and
+  // nothing else. A line takes it back when it can mean them at all.
+  function wordOn(word, p, known) {
+    const says = (w, l) => {
+      const whole = withCountry(l.text);
+      return [...named(w, sentenceOf(l.text))].some((key) => { const those = known.fits(key, whole.has(key)); return those.length === 1 && those[0] === p; });
+    };
+    const alike = (signs, key) => { const n = Math.min(signs.length, key.length, 8); return n > 0 && signs.slice(-n).toLowerCase() === key.slice(-n).toLowerCase(); };
+    const about = (l) => {
+      const whole = withCountry(l.text);
+      return [...speaksOf(l.text)].some((key) => (whole.has(key) && p.number ? accountKey(key) === accountKey(p.number)
+        : [p.number, p.signs, p.ends].some((signs) => signs && alike(signs, key))));
+    };
+    return newest((l) => says(word, l), (l) => !says(word === 'back' ? 'allow' : 'back', l) && about(l));
   }
-  function sentenceFor(word, who) {
-    const signs = who.id ? who.name.slice(2) : who.key.length < 8 ? who.key : 'THE WHOLE NUMBER';
-    return `${word === 'back' ? 'give back' : 'allow'} ${/^\d+$|^THE/.test(signs) ? '' : 'p-'}${signs}`;
+  // The line that would say it: by the signs that name nobody else.
+  function sentenceFor(word, p, known) {
+    const four = nameOf(p).slice(-4);
+    const signs = p.id ? people.nameOf(p.id).slice(2) : four;
+    const one = known.fits(signs).length === 1;
+    return `${word === 'back' ? 'give back' : 'allow'} ${!one ? 'THE WHOLE NUMBER, with + and its country code' : /^\d+$/.test(signs) ? signs : `p-${signs}`}`;
   }
+  // What gives somebody back to the assistant: their last line waits again, once for
+  // each time, also when the gateway did it and its answer got lost.
+  async function release(p, act) {
+    if (p.id) people.owing(p.id);
+    const answer = await act();
+    if (p.id) people.owed(p.id);
+    return answer;
+  }
+  const owing = (p) => people.all().some((q) => q.id === p.id && q.owing);
 
   // --- the shared list of those who said stop ----------------------------------------------
 
@@ -457,15 +527,19 @@ export function openDoor(line, { gcAPIBase, city, stopFolder }) {
       // A look that is under way can have asked before the owner's newest line came.
       await hearing?.catch(() => {});
       await hear();
-      // On the other road nothing listens: a close since its lists were written is looked for first.
-      if (state.moved?.yes && !state.shut && state.owner?.road === 'linked' && (await toolLines(state.moved.written)).some((l) => closes(l.text))) await heardClose();
-      const before = shuts;
-      const d = await doorNow();
+      let before = shuts;
+      let d = await doorNow();
+      // On the other road nothing listens: a close since the sitting is looked for first.
+      if (d.opened_at === null && d.joined_at && !state.shut && state.owner?.road === 'linked' && (await toolLines(d.joined_at)).some((l) => closes(l.text))) {
+        await heardClose();
+        before = shuts;
+        d = await doorNow();
+      }
       if (shuts !== before) throw new No(3, 'the door was closed in this moment, and that counts (nothing opened, nothing asked)');
       if (d.state === 'open') return [`${isOpen(d)[0]} (nothing done)`, ...meta(d)];
       if (d.state === 'held') throw new No(2, `the door is held, and no yes opens it now: ${d.words ?? d.why}`);
-      if (d.opened_at === null && !state.shut && (state.moved?.yes || d.joined_at)) {
-        const answer = await opens({ at: now(), by: state.moved?.yes ? 'the yes on the linked road' : 'the sign-up sitting' }, before);
+      if (d.opened_at === null && !state.shut && d.joined_at) {
+        const answer = await opens({ at: now(), by: 'the sign-up sitting' }, before);
         // Between the sitting and the yes the gateway notes where the office answers.
         const early = !state.moved && now() < aWorkingDayAfter(d.joined_at)
           ? ['the sign-up is less than one working day old, so the gateway may not have seen yet whom your office is in the middle of a talk with. Tell your owner in one line: name those people with keep, or have a colleague write one line there'] : [];
@@ -514,63 +588,79 @@ export function openDoor(line, { gcAPIBase, city, stopFolder }) {
     },
 
     async keep({ who }) {
-      const { key, whole } = keyOf(who);
-      const names = await keep(key, whole);
-      if (!names.length) throw nobody();
-      const here = known(key).length > 0;
-      return [`${names.join(' and ')}: your owner's chat now. Nothing is read there and nothing is sent, until they write "${sentenceFor('back', { id: here, name: names[0], key })}" in their own chat`
-        + (here ? '' : '. Nobody with this number has written here yet: when somebody does, the chat is theirs from the first line')];
+      const known = await everybody();
+      const p = await keep(keyOf(who), known);
+      return [`${nameOf(p)}: your owner's chat now. Nothing is read there and nothing is sent, until they write "${sentenceFor('back', p, known)}" in their own chat`
+        + (p.id ? '' : '. Nobody with this number has written here yet: when somebody does, the chat is theirs from the first line')];
     },
 
     async back({ who }) {
-      const p = whom(who);
-      if (!p.ids.length) throw nobody();
-      const l = await wordOn('back', p);
-      if (!l) throw new No(4, `${p.name} stays as it was: your owner's own chat shows no line "${sentenceFor('back', p)}", alone in a message, as their newest one about this person. Ask them to write just that`);
+      const known = await everybody();
+      const p = whom(keyOf(who), known);
+      const name = nameOf(p);
+      const chat = given(p);
+      if (p.id && !p.office && !owing(p)) return [`${name} is yours already (nothing changed)`];
+      const l = await wordOn('back', p, known);
+      if (!l) throw new No(4, `${name} stays as it was: your owner's own chat shows no line "${sentenceFor('back', p, known)}", alone in a message, as their newest one about this person. Ask them to write just that`);
       // Also the other spelling of their number, under which they may have been kept before they wrote.
       // Not when somebody else has that number too: it would give theirs back.
-      const { number } = p.id ? people.find(p.name) : {};
-      const also = number && known(number).length === 1 && spellings(number).length > 1 ? spellings(number) : [];
-      for (const to of [...p.ids, ...also]) {
-        const mark = await ask(() => gateway.chats({ to, whose: 'assistant', since: l.at }));
-        if (mark.whose === 'office') throw new No(4, `${p.name} stays the office's: after your owner's line of ${utc(l.at)} somebody of the office wrote there, or your owner kept it again`);
-      }
-      if (p.id) people.owed(p.id);
-      return [`${p.name} is yours again, by your owner's line of ${utc(l.at)}. What the office writes there after it makes it theirs once more.${p.id ? ` Next: gc whatsapp read --chat ${p.name}` : ''}`];
+      const also = p.number && known.fits(p.number, true).length === 1 && spellings(p.number).length > 1 ? spellings(p.number) : [];
+      await release(p, async () => {
+        for (const to of new Set([...chat, ...also])) {
+          const mark = await ask(() => gateway.chats({ to, whose: 'assistant', since: l.at }));
+          if (mark.whose === 'office') throw new No(4, `${name} stays the office's: after your owner's line of ${utc(l.at)} somebody of the office wrote there, or your owner kept it again`);
+        }
+      });
+      return [`${name} is yours again, by your owner's line of ${utc(l.at)}. What the office writes there after it makes it theirs once more.${p.id ? ` Next: gc whatsapp read --chat ${name}` : ''}`];
     },
 
     async stop({ who }) {
-      const p = whom(who);
-      if (!p.ids.length) throw nobody();
-      for (const to of p.ids) await ask(() => gateway.stops({ to, stop: true }));
+      const known = await everybody();
+      const p = whom(keyOf(who), known);
+      const name = nameOf(p);
+      for (const change of p.to ? given(p).map((to) => ({ to })) : [{ key: p.stop.key, ends: p.stop.ends }]) await ask(() => gateway.stops({ ...change, stop: true }));
       try { await shareNow(); } catch (err) {
-        throw new No(3, `${p.name} said stop, and nothing is sent there on this number any more. But the list of this box's other numbers could not be written yet (${err.message}): it is tried again every minute`);
+        throw new No(3, `${name} said stop, and nothing is sent there on this number any more. But the list of this box's other numbers could not be written yet (${err.message}): it is tried again every minute`);
       }
-      return [`${p.name} said stop: nothing is read there any more and nothing is sent, on every number of this box, and no last line goes out. Only your owner's own line "${sentenceFor('allow', p)}" ends that`];
+      return [`${name} said stop: nothing is read there any more and nothing is sent, on every number of this box, and no last line goes out. Only your owner's own line "${sentenceFor('allow', p, known)}" ends that`];
     },
 
     async allow({ who }) {
-      const p = whom(who);
-      const before = new Map((await ask(() => gateway.stops())).stops.map((s) => [s.key, s]));
-      let targets = p.ids.map((to) => ({ to }));
-      if (!targets.length) {
-        // Somebody who said stop on another number of this box, by the digits that the list prints.
-        targets = [...before.values()].filter((s) => s.stopped && s.ends === p.key).map(({ key }) => ({ key }));
-        if (!targets.length) throw nobody();
-        if (targets.length > 1) throw new No(2, 'more than one person with these last digits said stop: say the whole number');
+      const asked = keyOf(who);
+      // The other numbers of this box first: a stop that was said there counts too, and
+      // can be somebody else's with the same digits.
+      try { await shareNow(); } catch (err) {
+        throw new No(3, `nobody can tell who said stop on the other numbers of this box (${err.message}): nothing was changed. Run this again`);
       }
-      // Four digits can be those of somebody else who said stop, also on another number of this box.
-      const several = (key) => key.length < 8 && [...before.values()].filter((s) => s.stopped && s.ends.toLowerCase() === key.slice(-4).toLowerCase()).length > 1;
-      const l = await wordOn('allow', p, several);
-      if (!l && several(p.id ? p.name.slice(2) : p.key)) throw new No(4, `${p.name} stays on the list of those who said stop: more than one person with these last digits said stop, so only a line of your owner's "allow THE WHOLE NUMBER" frees one of them. Never ask your owner to write it`);
-      if (!l) throw new No(4, `${p.name} stays on the list of those who said stop: your owner's own chat shows no line "${sentenceFor('allow', p)}", alone in a message, as their newest one about this person. Never ask your owner to write it`);
-      const rows = [];
-      for (const target of targets) rows.push(await ask(() => gateway.stops({ ...target, stop: false, since: l.at })));
-      if (rows.some((row) => row.stopped)) throw new No(4, `${p.name} stays on the list of those who said stop: their stop is as new as your owner's line of ${utc(l.at)}, or newer. Never ask your owner to write it again`);
-      if (!rows.some((row) => before.get(row.key)?.stopped)) return [`${p.name} is not on the list of those who said stop (nothing changed)`];
-      if (p.id) people.owed(p.id);
-      await shareNow().catch((err) => log(`stops: ${err.message}`));
-      return [`${p.name} is off the list of those who said stop, by your owner's line of ${utc(l.at)}, on every number of this box. A stop word from then on counts again.${p.id ? ` Next: gc whatsapp read --chat ${p.name}` : ''}`];
+      const known = await everybody();
+      const p = whom(asked, known);
+      const name = nameOf(p);
+      const none = [`${name} is not on the list of those who said stop (nothing changed)`];
+      // The list is kept by the number. Of somebody whose number Meta hides only the
+      // gateway can say whether they are on it.
+      const hidden = Boolean(p.id) && !p.number && !p.stop;
+      if (!hidden && !p.stop?.stopped) {
+        if (p.id && owing(p)) people.owed(p.id);
+        return none;
+      }
+      const stays = `${name} stays on the list of those who said stop`;
+      const l = await wordOn('allow', p, known);
+      if (!l) throw new No(4, `${stays}: your owner's own chat shows no line "${sentenceFor('allow', p, known)}", alone in a message, as their newest one about this person. Never ask your owner to write it`);
+      const freed = (row) => {
+        if (row?.stopped) throw new No(4, `${stays}: they said stop at ${utc(row.since)} (${row.by === 'person' ? 'by their own word' : 'put there by the assistant'}), and your owner's line of ${utc(l.at)} is not newer. Never ask your owner to write it again`);
+      };
+      const { since: said } = await release(p, async () => {
+        const row = await ask(() => gateway.stops({ ...(p.stop && /^[0-9a-f]{32}$/.test(p.stop.key) ? { key: p.stop.key } : { to: p.stop?.key ?? p.to }), stop: false, since: l.at }));
+        freed(row);
+        try { await shareNow(); } catch (err) {
+          throw new No(3, `your owner's line of ${utc(l.at)} was taken on this number, but the list of this box's other numbers could not be written yet (${err.message}): ${name} is not off it there. It is tried again every minute; run this again then`);
+        }
+        // A stop that was said on another number meanwhile came in with that.
+        freed((await ask(() => gateway.stops())).stops.find((other) => other.key === row.key));
+        return row;
+      });
+      if (!said) return none;
+      return [`${name} is off the list of those who said stop, by your owner's line of ${utc(l.at)}, on every number of this box. A stop word from then on counts again.${p.id ? ` Next: gc whatsapp read --chat ${name}` : ''}`];
     },
 
     async set({ name, value }) {
@@ -587,13 +677,9 @@ export function openDoor(line, { gcAPIBase, city, stopFolder }) {
       const was = (await doorNow()).figures[figure.key] ?? null;
       const told = (x) => x ?? figure.none;
       if (was === n) return [`${name} is ${told(n)} on this number already (nothing changed)`];
-      let mine;
-      for (const l of await lately(now() - LOOK_BACK)) {
-        const said = figureSaid(alone(l.text));
-        if (said?.name === name && said.n === n) { mine = l; break; }
-        if (aboutFigure(name, l.text)) break;
-      }
-      if (!mine) throw new No(4, `${name} stays at ${told(was)}: your owner's newest line about it does not say ${told(n)} and nothing else, or there is none. Ask them to write just this, alone in a message: ${exampleOf(name, n)}`);
+      const says = (l) => { const said = figureSaid(alone(l.text)); return said?.name === name && said.n === n; };
+      const mine = await newest(says, (l) => takesBack(name, l.text));
+      if (!mine) throw new No(4, `${name} stays at ${told(was)}: your owner's newest line about it does not say ${told(n)} and nothing else, or there is none, or a newer one can mean no. Ask them to write just this, alone in a message: ${exampleOf(name, n)}`);
       await ask(() => gateway.door({ [figure.key]: n }));
       const say = [`${name} is ${told(n)} on this number from now on, by your owner's line of ${utc(mine.at)}`];
       if (name === 'day' && !state.cautioned && was !== null && (n === null || n > was)) {
@@ -612,14 +698,14 @@ export function openDoor(line, { gcAPIBase, city, stopFolder }) {
       for (const c of m.chats) for (const to of spellings(c.number)) await ask(() => gateway.chats({ to, whose: 'office', ...(c.kept ? { keep: true } : {}), since: c.since }));
       for (const k of m.kept) for (const to of spellings(k.digits)) await ask(() => gateway.chats({ to, whose: 'office', keep: true, since: k.since }));
       if (m.lines) await ask(() => gateway.door({ lines: m.lines }));
-      state.moved = { at: now(), written: m.written, yes: m.yes };
+      state.moved = { at: now() };
       story('moved', { stops: m.stops.length, chats: m.chats.length, kept: m.kept.length });
       save();
       return [
         `taken from the linked road of the number ending in ${m.ends}: ${m.stops.length} who said stop, ${m.chats.length} chat(s) that are the office's${m.lines ? `, and the figure of ${m.lines} lines` : ''}`,
         ...(m.unsure.length ? [`ASK YOUR OWNER ONCE MORE about those whom they keep and who have not written yet: ending in ${m.unsure.join(', ')}. Here only a whole number with + and the country code holds, and the list does not say which of these have it. Then for each: gc whatsapp door keep NUMBER`] : []),
         'people a day, the first week and the pause between two lines have no place on this road: there is no limit of people here',
-        m.yes ? 'the door was open there, and that yes belongs to the number. Nothing is open here yet. Next: gc whatsapp door open' : 'the door was not open there, so no yes came along',
+        'No yes came along, for nobody can tell here on which number it was given. Nothing is open. After the sign-up sitting: gc whatsapp door open',
       ];
     },
   };
@@ -668,8 +754,6 @@ function readMove(from) {
   const kept = rows('kept').map((k) => (/^\d{4,15}$/.test(k.digits) ? { digits: k.digits, since: at(k.since) } : wrong('a number in it cannot be read')));
   return {
     ends: /^\d{4}$/.test(m.number_ends) ? m.number_ends : wrong('number_ends is missing'),
-    written: at(m.written),
-    yes: m.yes ? at(m.yes.utc) : null,
     lines,
     chats: rows('chats').map((c) => ({ number: number(c.number), kept: c.kept === true, since: at(c.since) })),
     kept: kept.filter((k) => k.digits.length >= 8),

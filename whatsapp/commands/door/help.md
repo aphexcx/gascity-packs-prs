@@ -32,13 +32,16 @@ people who write to the business's own number are answered.
 - **`list`** prints the state of the door, the figures, who said stop and which chats
   are the office's, by the last four digits.
 
-WHO is `p-1234` as `gc whatsapp people` prints it, or a whole number. Somebody who has
-not written yet is known by the whole number alone, with + and its country code:
-`+55 11 98765-0123`. Without them nothing is done, and the command says so.
+WHO is `p-1234` as `gc whatsapp people` prints it, or a whole number, one at a time.
+Last digits are looked up among all who wrote, whom the office or your owner keeps, and
+who said stop. **When they fit two people nobody is touched**, neither by a command nor by
+the owner's own line, and the command asks for the whole number, with + and its country
+code: `+55 11 98765-0123`. That one is this number and no other. Somebody who has not
+written yet is known by it alone.
 
 | Command | The owner's own line that it looks for |
 | --- | --- |
-| `keep WHO` | none. Their "keep 1234" on the Dynasty number does it by itself; run it all the same, for it says when nobody is known by these digits |
+| `keep WHO` | none. Their "keep 1234" on the Dynasty number does it by itself; run it all the same, for it says when these digits fit nobody, or two people |
 | `back WHO` | `give back 1234` |
 | `stop WHO` | none. For somebody who asks in other words not to be written to |
 | `allow WHO` | `allow 1234`. Never ask your owner to write it |
@@ -49,18 +52,22 @@ not written yet is known by the whole number alone, with + and its country code:
 - That line counts only alone in a message, with "please" or a greeting or not, in
   English, Portuguese or Spanish, and only from the last seven days (on the Dynasty
   number: of the newest 200 lines of that chat, yours among them). The newest one
-  about the matter wins, also when it says no. When there is none, the command prints
-  the sentence that your owner can write.
+  about the matter wins, by the hour at which it was written, also when it says no.
+  A figure is taken back by any newer line with a number, a limit or a no in it ("No,
+  keep it at 500 a day"). When there is none, or in doubt, the command prints the
+  sentence that your owner can write.
 - When somebody changes their number, WhatsApp does not always say whose the new one is.
   Then they are somebody new here: what the owner kept until then goes with them, and a
   `keep` said later about the old chat does not reach them.
-- `stop` and `allow` hold on every number of this box, the linked road's too.
+- `stop` and `allow` hold on every number of this box, the linked road's too. `allow`
+  looks there first: a stop that is newer than your owner's line stays, and is named.
 - `set hour` is the hour of the owner's line of the day, 0 to 23.
 
 **`move FILE`** takes the lists that the linked road's tool wrote, once: who said
-stop, whose chat is whose, the figure of lines. It opens nothing. It names, by four
-digits, whom the owner keeps and who has not written yet: ask the owner for those
-numbers once more, for the list does not say whether they have their country code.
+stop, whose chat is whose, the figure of lines. It opens nothing and brings no yes
+along: the sign-up sitting is the first one. It names, by four digits, whom the owner
+keeps and who has not written yet: ask the owner for those numbers once more, for the
+list does not say whether they have their country code.
 
 Exit: 0 done; 2 it cannot be asked so; 3 it could not be done; 4 no line of the
 owner's says it.

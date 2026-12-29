@@ -33,6 +33,9 @@ export async function doorRig(t, { joined = T0 - 3600 } = {}) {
     chats: new Map(), stops: new Map(), records: [], published: [], calls: [],
     behind: 0, // seconds by which the gateway's clock is behind the box's
     down: false, gcDown: false, answer: null, hold: null,
+    hides: {}, // by Meta's id, a number that the gateway alone knows
+    inbox: [], // what lies at the gateway and the box has not fetched
+    draws: [], // the next numbers that the door draws for a code; then they count on
   };
   const send = (res, status, json) => res.writeHead(status, { 'Content-Type': 'application/json' }).end(JSON.stringify(json));
   const changeDoor = (b) => {
@@ -50,9 +53,10 @@ export async function doorRig(t, { joined = T0 - 3600 } = {}) {
     const { whose: w, since: at, kept } = s.chats.get(to);
     return [200, { whose: w, since: at, ...(kept ? { kept } : {}) }];
   };
-  // `ends` is the number's where the person has one, as at the gateway.
-  const markStop = ({ to, key = to, ends = (people.all().find((p) => p.id === to)?.number ?? String(to)).slice(-4), stop, since }) => {
-    if ((stop === false && since === undefined) || since > now - s.behind) return [400, { error: 'bad_request' }];
+  // By the number where the person has one, under the name of the linked road's file.
+  const numberOf = (to) => s.hides[to] ?? people.all().find((p) => p.id === to)?.number ?? (/^\d+$/.test(to) ? to : null);
+  const markStop = ({ to, key = numberOf(to) ? stopKey(numberOf(to)) : to, ends = (numberOf(to) ?? String(to)).slice(-4), stop, since }) => {
+    if ((stop === false && since === undefined) || since > now - s.behind || (to === undefined && !/^[0-9a-f]{32}$/.test(key))) return [400, { error: 'bad_request' }];
     const row = s.stops.get(key) ?? { key, ends, since: 0, off: 0, by: 'box' };
     if (stop) row.since = Math.max(row.since, since ?? now - s.behind); else if (row.since) row.off = Math.max(row.off, since);
     row.stopped = row.since > 0 && row.since >= row.off;
@@ -74,7 +78,7 @@ export async function doorRig(t, { joined = T0 - 3600 } = {}) {
       if (route === 'POST /v1/chats' && s.chatsFail) return send(res, 500, { error: 'internal' });
       if (route === 'POST /v1/chats') return send(res, ...markChat(body));
       if (route === 'GET /v1/chats' && s.noChats) return send(res, 405, { error: 'method_not_allowed' });
-      if (route === 'GET /v1/chats') return send(res, 200, { chats: [...s.chats].filter(([, m]) => m.whose === 'office').map(([to, m]) => ({ to, ends: to.slice(-4), kept: m.kept, since: m.since })) });
+      if (route === 'GET /v1/chats') return send(res, 200, { chats: [...s.chats].filter(([, m]) => m.whose === 'office').map(([to, m]) => ({ to, ends: m.ends ?? (numberOf(to) ?? to).slice(-4), kept: m.kept, since: m.since })) });
       if (route === 'GET /v1/window') return send(res, 200, { windows: people.all().map((p) => ({ conversation_id: p.id, last_inbound_at: p.last, whose: s.chats.get(p.id)?.whose ?? 'assistant', refused: s.chats.get(p.id)?.whose === 'office' ? 'office_chat' : null })) });
       if (route === 'POST /v1/send') return send(res, 200, { message_id: 'wamid.sent' });
       if (route === 'POST /v1/read') return send(res, 200, { ok: true });
@@ -97,7 +101,8 @@ export async function doorRig(t, { joined = T0 - 3600 } = {}) {
     if (route === `POST /v0/city/${CITY}/svc/whatsapp/publish`) {
       if (s.answer) return send(res, 200, s.answer);
       s.published.push(body);
-      r.record('outbound', body.text, { conversation: body.conversation.conversation_id, actor: 'whatsapp-adapter' });
+      // As outbound.js: only a publish of the command's kind is written into gc's record.
+      if (body.metadata?.origin === 'cli') r.record('outbound', body.text, { conversation: body.conversation.conversation_id, actor: 'whatsapp-adapter' });
       return send(res, 200, { delivered: true, message_id: `wamid.out.${s.published.length}` });
     }
     return send(res, 404, { error: `no route ${route}` });
@@ -110,9 +115,14 @@ export async function doorRig(t, { joined = T0 - 3600 } = {}) {
   const logs = [];
   const stopFolder = path.join(dir, 'home', '.whatsapp-stopped');
   const open = () => {
-    r.line = { gateway: createGatewayClient({ url, credential: 'c' }), people, clock: () => now * 1000, log: (...a) => logs.push(a.join(' ')), dir: data };
-    return openDoor(r.line, { gcAPIBase: url, city: CITY, stopFolder });
+    const take = async () => {
+      if (s.down) throw Object.assign(new Error('no answer'), { noAnswer: true });
+      people.take(s.inbox.splice(0));
+    };
+    r.line = { gateway: createGatewayClient({ url, credential: 'c' }), people, clock: () => now * 1000, log: (...a) => logs.push(a.join(' ')), dir: data, take };
+    return openDoor(r.line, { gcAPIBase: url, city: CITY, stopFolder, random: (n) => (s.draws.shift() ?? (drawn += 1)) % n });
   };
+  let drawn = 0;
   let seq = 0;
   let wamid = 0;
   const r = {
@@ -129,9 +139,19 @@ export async function doorRig(t, { joined = T0 - 3600 } = {}) {
     owner: (text, more) => r.record('inbound', text, more),
     // gc's store is put back to an older copy, and counts on from there.
     gcRestored(n) { s.records.length = n; seq = n; },
-    writes(who, text = 'zebrawords of a client') {
+    // A client writes: the box has it, or (lies) it is still at the gateway.
+    writes(who, text = 'zebrawords of a client') { r.lies(who, text); people.take(s.inbox.splice(0)); },
+    lies(who, text = 'zebrawords of a client') {
       wamid += 1;
-      people.take([{ id: wamid, kind: 'message', conversation_id: who.id, user_id: who.id, wa_id: who.number, message: { id: `wamid.${wamid}`, timestamp: String(now), type: 'text', text: { body: text } } }]);
+      s.inbox.push({ id: wamid, kind: 'message', conversation_id: who.id, user_id: who.id, wa_id: who.number, message: { id: `wamid.${wamid}`, timestamp: String(now), type: 'text', text: { body: text } } });
+    },
+    // Somebody said stop, on this number or on another one of this box.
+    saidStop: (number, since = now) => s.stops.set(stopKey(number), { key: stopKey(number), ends: number.slice(-4), since, off: 0, stopped: true, by: 'person' }),
+    stopped: (who) => s.stops.get(who.number ? stopKey(who.number) : who.id)?.stopped,
+    // A stop in the linked road's folder, as that road writes it.
+    linkedStop(number, at = now) {
+      fs.mkdirSync(stopFolder, { recursive: true });
+      fs.writeFileSync(r.stopFile(number), JSON.stringify({ ends: number.slice(-4), utc: `${new Date(at * 1000).toISOString().slice(0, 19)}Z`, by: 'their word' }));
     },
     // One command: {code, out}.
     async run(verb, body) {

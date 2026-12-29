@@ -588,17 +588,26 @@ whatsapp door`, its help has each word):
   that it was done and nobody has closed the door since. Every later yes is a line of
   the owner's own with the code of one fixed question (`door-words.json`) and nothing
   else. "Give back", "allow" and a figure count by such a line too. The process finds
-  it itself, in the owner's own chat; no word of the assistant's is taken for one.
+  it itself, in the owner's own chat; no word of the assistant's is taken for one. The
+  lines count by their own time, not by their arrival, and at the same second the one
+  that shuts. A figure is taken back by any newer line with a number, a limit or a no.
+- **Whom four digits mean** is looked up among all whom the box and the gateway know,
+  after the inbox was fetched once: who wrote, whose chat is the office's, who was kept
+  before they wrote, who said stop on any number of the box. Two that fit, and nobody is
+  touched. A number with its + is that number and no other, a Brazilian mobile in both
+  its spellings; the signs of Meta's id count letter by letter.
 - **Where that chat is** has to be said once: `gc whatsapp door owner`. On the Dynasty
   number the process reads gc's own record of that one conversation every five
   seconds; "close the door", "keep 1234" and the code act by themselves there, a
   close before all else that came with it. A line stands in that record once the
   Dynasty number's adapter has handed it to the owner's session, so while an earlier
   message of theirs is held there, a close behind it waits too. That number's adapter
-  is only asked to send the question (`/publish`). On the
-  assistant's own number the linked road's tool does both, when a command asks:
-  `wa.py ask FILE` types the question, `wa.py asked --after UTC` answers with the
-  owner's lines since then, `{"lines": [{"id", "utc", "text"}]}`, the oldest first.
+  is only asked to send the question (`/publish`, as `gc whatsapp publish` does, so it
+  stands in gc's record of that chat). On the assistant's own number the linked road's
+  tool does both, when a command asks: `wa.py ask FILE` types the question, `wa.py asked
+  --after UTC` answers with the owner's lines since then, `{"lines": [{"id", "utc",
+  "text"}]}`, the oldest first. There a "close the door" that was written after the
+  sitting is looked for before the first opening.
 - **A close is written down before the gateway is asked**, and is tried every five
   seconds until the gateway has it. Until then this process lets no send and no read
   out, whichever command asks: they are refused as at a closed door.
@@ -617,8 +626,8 @@ null, figures: {lines}, chats: [{number, kept, since}], kept: [{digits, since}],
 stops: [{key, ends, utc, off, by}]}`, each time as `2026-01-31T12:00:00Z`. `chats` are
 the office's now, `kept` those whom the owner keeps before they ever wrote: they are
 marked as they stand, and named for the owner to be asked once more, for a number
-without its country code names nobody here. `key` is a stop file's name. `yes` is null unless the door was open there. The move opens
-nothing; with a yes in it the next `door open` does, without a question.
+without its country code names nobody here. `key` is a stop file's name. `yes` is not
+read: nobody can tell here on which number it was given. The move opens nothing.
 
 What it does with a message (`adapter/src/people.js`, `wake.js`):
 
