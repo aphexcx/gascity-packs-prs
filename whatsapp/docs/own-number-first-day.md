@@ -15,8 +15,8 @@ Facebook que administra a empresa, o CNPJ e um cartão Visa ou Mastercard.
 
 - Desligue no aplicativo a mensagem de saudação e a de ausência. Com elas
   ligadas, pode parecer que a equipe já respondeu, e o assistente fica quieto.
-- Desligue as listas automáticas e a inteligência artificial da Meta, a dona do
-  WhatsApp (Meta Business Agent). Com elas ligadas, o WhatsApp recusa o número.
+- Desligue as listas automáticas e o Meta Business Agent, a inteligência
+  artificial da dona do WhatsApp. Com eles ligados, o WhatsApp recusa o número.
 - Se o número usa transmissões comerciais ("business broadcasts", não as listas
   de transmissão comuns), fale com a gente: o WhatsApp também recusa.
 - Nos computadores, troque o programa do WhatsApp para Windows pelo navegador.
@@ -27,11 +27,11 @@ Facebook que administra a empresa, o CNPJ e um cartão Visa ou Mastercard.
 
 1. No computador, abra o nosso link, entre com o Facebook e aceite o acesso.
 2. Digite o número da empresa e confirme o perfil que aparece.
-3. Escolha a conta da empresa na Meta ou crie uma.
+3. Escolha a conta da empresa na Meta, a dona do WhatsApp, ou crie uma.
 4. No WhatsApp Business do celular, escaneie o código quadrado do computador.
 5. Quando o celular perguntar, escolha não compartilhar as conversas antigas.
 6. Escolha o fuso horário, aceite os termos e clique em Concluir (Finish) no fim.
-7. Conecte de novo os computadores da equipe, até quatro: a conexão derruba todos.
+7. Conecte de novo os computadores da equipe, até quatro: todos caem no passo 6.
 8. Cadastre o cartão em business.facebook.com/wa/manage/home (WhatsApp Manager).
 9. Diga ao assistente que pode começar. Antes disso, só a equipe responde.
 
@@ -59,9 +59,9 @@ O WhatsApp cobra no seu cartão cada mensagem que o assistente entrega. As
 primeiras 1.000 do mês são grátis. Depois, cada uma custa R$ 0,035
 (US$ 0,0068) para clientes no Brasil. O que os clientes mandam e o que a equipe
 digita é de graça. Com 100 mensagens por dia, são 3.000 no mês: 2.000 pagas ×
-R$ 0,035 = R$ 70,00, sem impostos. A cobrança pode vir em dólar. Se o WhatsApp
+R$ 0,035 = R$ 70,00, sem contar impostos. A cobrança pode vir em dólar. Se o WhatsApp
 tratar a empresa como fornecedora de inteligência artificial, e isso é ele quem
-decide, cada mensagem custa R$ 0,3217, talvez sem as grátis. No começo o
+decide, cada mensagem custa R$ 0,3217, talvez sem as 1.000 grátis. No começo o
 assistente para em 500 mensagens por dia. Você pode mudar esse número.
 
 **Para parar tudo**
@@ -70,7 +70,7 @@ Na sua conversa com o assistente, escreva **feche a porta**. Em segundos ele
 para de responder aos clientes. As mensagens continuam chegando, e a equipe
 responde. Para voltar, peça a ele e responda com o código que ele mandar.
 
-Para parar numa conversa só, escreva a ele **fico com 1234**, com os quatro
+Para parar numa conversa só, escreva ao assistente **fico com 1234**, os quatro
 últimos números do telefone do cliente. Para devolver, mande só **devolvo 1234**.
 
 Para sair de vez, abra no WhatsApp Business as configurações da conta e
@@ -92,8 +92,8 @@ Mastercard card.
 - In the app, switch off the greeting message and the away message. With them
   on, it can look as if your team already answered, and the assistant stays
   quiet.
-- Switch off automatic lists and the AI of Meta, which owns WhatsApp (Meta
-  Business Agent). With them on, WhatsApp refuses the number.
+- Switch off automatic lists and Meta Business Agent, the AI of WhatsApp's owner.
+  With them on, WhatsApp refuses the number.
 - If the number uses business broadcasts (not the ordinary broadcast lists),
   talk to us: WhatsApp refuses that too.
 - On the computers, change from the WhatsApp program for Windows to the browser.
@@ -103,11 +103,11 @@ Mastercard card.
 
 1. On the computer, open our link, log in with Facebook and accept the access.
 2. Type the business's number and confirm the profile that appears.
-3. Choose the business's account at Meta or create one.
+3. Choose the business's account at Meta, which owns WhatsApp, or create one.
 4. In WhatsApp Business on the phone, scan the square code on the computer.
 5. When the phone asks, choose not to share your old chats.
 6. Choose the time zone, accept the terms, and click Finish at the end.
-7. Link your team's computers again, up to four: connecting drops all of them.
+7. Link your team's computers again, up to four: step 6 unlinks all of them.
 8. Add the card at business.facebook.com/wa/manage/home (WhatsApp Manager).
 9. Tell the assistant it may start. Until then only your team answers.
 
@@ -137,7 +137,7 @@ clients in Brazil. What clients send and what your team types is free. At 100
 messages a day, that is 3,000 a month: 2,000 paid × R$0.035 = R$70.00, before
 tax. The bill may come in dollars. If WhatsApp treats the business as a provider
 of AI, which is for WhatsApp to decide, each message costs R$0.3217, perhaps
-without the free ones. At the start the assistant stops at 500 messages a day.
+without the 1,000 free ones. At the start the assistant stops at 500 messages a day.
 You can change that number.
 
 **To stop everything**

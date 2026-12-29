@@ -14,7 +14,7 @@ line. Take the rows in order. A row that does not pass stops the ones after it.
 | # | Check | It passes when | Who |
 |---|---|---|---|
 | 1 | The assistant's AI account does not train on what it reads. Meta forbids using a business's WhatsApp data to train AI models. | The account's own status command shows a business plan, or the account runs by key. A personal plan passes only when its training switch is off and you saw that on the owner's screen. Write down the day and who saw it. | The desk; the owner shows the switch |
-| 2 | The number lives in the WhatsApp Business app. | The app is version 2.24.17 or newer, and the number has been in everyday use in it for some weeks. A number in the ordinary WhatsApp moves to the Business app first, and the sitting waits some weeks: Meta can refuse a number little used there, and names no figure. | The owner looks, the desk asks |
+| 2 | The number lives in the WhatsApp Business app. | The app is version 2.24.17 or newer, and the number has been in everyday use in it for some weeks. A number in the ordinary WhatsApp moves to the Business app first, and the sitting waits some weeks: Meta can refuse a number little used there, and names no figure. After such a wait, do row 1 again: its mark is good for a month. | The owner looks, the desk asks |
 | 3 | No business broadcasts. | The owner has never used them on this number. If they have, stop and tell the build desk: Meta refuses the number and names no way round. Ordinary broadcast lists do not stop the sitting, but they end with it, so say so now. | The owner looks, the desk asks |
 | 4 | Automatic messages are off. | The greeting message and the away message are both off. Meta may report them to us as lines typed by the team; then every new chat would count as the team's, and the assistant would answer nobody. | The owner switches, the desk sees it |
 | 5 | Meta's own AI and automatic lists are off. | Meta Business Agent, Response settings: disconnected. Business Tools, Lists: Auto lists off. Meta refuses the number with either one on. | The owner switches, the desk sees it |
@@ -63,7 +63,9 @@ line. Take the rows in order. A row that does not pass stops the ones after it.
   shows a box that is already ticked. The owner leaves it ticked, and the
   assistant is back within minutes. The team's computers are linked again by hand.
 - The line's key has no copy. When the build desk says that it is lost, the owner
-  does the sitting again, with a new link.
+  does the sitting again, with a new link. If Meta then says that the number is
+  already connected, the owner disconnects it in the app (Settings, Account,
+  Business Platform), waits 15 minutes and tries again.
 - To stop: the owner writes **close the door** to the assistant. It needs no
   proof and no desk.
 
