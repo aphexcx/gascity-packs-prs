@@ -147,7 +147,7 @@ export function clientsMode(db: D1Database, { holder, newestId, stranger }: Iden
    * The rows of the ids `from` (a SELECT) go to the id that the chat of `to` is kept under, each kind
    * by itself. A chat of another binding keeps its own beside them: a send can still name it.
    */
-  const gather = (from: string, to: string, ...ids: Array<string | null>) => [
+  const gather = (from: string, to: string, ...ids: Array<string | number | null>) => [
     db
       .prepare(
         `INSERT INTO chats (id, whose, since, wamid, heard) SELECT ${chatId(to)}, c.whose, c.since, c.wamid, c.heard
@@ -208,21 +208,25 @@ export function clientsMode(db: D1Database, { holder, newestId, stranger }: Iden
     markedByBox: (id: string, to: Whose | "kept", since: number) => [...bringMarks(id), markChat(id, to, since), office.endedKeeps()],
     bringMarks,
     /**
-     * With Meta's notice that the user id `was` is `now`, before the old number stops naming them:
-     * what stands under the old ids goes to the new one, known or not, also where the notice links
-     * nothing because a first line under the new id came before it. The old number counts unless
-     * Meta pairs it with somebody else.
+     * With Meta's notice of `stamp` that the user id `was` is `now`, before the old number stops
+     * naming them: what stands under the old ids goes to the new one, known or not, also where the
+     * notice links nothing because a first line under the new id came before it. A notice may leave
+     * out `was`: then it is the id Meta paired the old number with up to that second. The old number
+     * itself counts unless Meta pairs it with somebody else.
      */
-    moveMarks: (was: string, now: string, number: string | null) =>
-      gather(
-        `SELECT ?1 UNION ALL SELECT ${holder("?1")} UNION ALL SELECT * FROM ${numbersOf("?1")}
-         UNION ALL SELECT o.id FROM (SELECT ?3 AS id UNION ALL SELECT ${twin("?3")}) o
-           WHERE NOT EXISTS (SELECT 1 FROM marks k WHERE k.number = ?3 AND k.user_id <> ?1)`,
+    moveMarks(was: string | null, now: string, number: string | null, stamp: number) {
+      const old = "COALESCE(?1, (SELECT f.user_id FROM marks f WHERE f.number = ?3 AND f.stamp <= ?4))";
+      return gather(
+        `SELECT ${old} UNION ALL SELECT ${holder(old)} UNION ALL SELECT * FROM ${numbersOf(old)}
+         UNION ALL SELECT n.id FROM (SELECT ?3 AS id UNION ALL SELECT ${twin("?3")}) n
+           WHERE NOT EXISTS (SELECT 1 FROM marks k WHERE k.number = ?3 AND k.user_id IS NOT NULL AND k.user_id IS NOT ${old})`,
         "?2",
         was,
         now,
         number,
-      ),
+        stamp,
+      );
+    },
 
     /** Every chat that is the office's now, the oldest mark first; `ends` is the number's last four digits, or Meta's id's when it shows no number. */
     async officeChats(now: number) {
@@ -276,11 +280,11 @@ export function clientsMode(db: D1Database, { holder, newestId, stranger }: Iden
     async windows(cityId: string, now: number) {
       const { results } = await db
         .prepare(
-          `SELECT w.conversation_id, w.user_id, w.last_inbound_at, COALESCE(${whose("w", "?2")}, 'assistant') AS whose, ${verdict("w.conversation_id", "?2")} AS verdict
+          `SELECT w.conversation_id, w.user_id, w.last_inbound_at, COALESCE(${whose("w", "?2")}, 'assistant') AS whose, ${office.officeSeen("w", "?2")}, ${verdict("w.conversation_id", "?2")} AS verdict
            FROM phones w WHERE w.city_id = ?1 AND w.last_inbound_at > ?2 - ${DAY} ORDER BY w.last_inbound_at, w.conversation_id`,
         )
         .bind(cityId, now)
-        .all<{ conversation_id: string; user_id: string | null; last_inbound_at: number; whose: Whose; verdict: string | null }>();
+        .all<{ conversation_id: string; user_id: string | null; last_inbound_at: number; whose: Whose; office_lines: number; office_last: number | null; verdict: string | null }>();
       return results.map(({ verdict: v, ...r }) => ({ ...r, refused: v === "go" ? null : v }));
     },
 

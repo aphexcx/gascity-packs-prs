@@ -69,6 +69,7 @@ app-contacts.json is ours ("A Client").
 | Fixture | Example |
 |---|---|
 | echo-text.json, echo-edit.json, echo-revoke.json | https://developers.facebook.com/documentation/business-messaging/whatsapp/webhooks/reference/smb_message_echoes ("Text message", "Edit message", "Revoke message"). Its field table calls the entry's `timestamp` the time "when the webhook was triggered", in the same words as for an ordinary message. |
+| echo-text-number.json | https://developers.facebook.com/documentation/business-messaging/whatsapp/embedded-signup/onboarding-business-app-users ("smb_message_echoes"). The same notice in another shape: no `contacts` and no `to_user_id`, the person's number alone. |
 | app-contacts.json | https://developers.facebook.com/documentation/business-messaging/whatsapp/webhooks/reference/smb_app_state_sync |
 | app-history.json, app-history-media.json | https://developers.facebook.com/documentation/business-messaging/whatsapp/embedded-signup/onboarding-business-app-users ("chat history sharing approved", "media message asset"). The second has the files of old chats under `message_echoes`, in the field `history`. |
 

@@ -13,6 +13,7 @@ import historyMediaFixture from "./fixtures/app-history-media.json";
 import editFixture from "./fixtures/echo-edit.json";
 import revokeFixture from "./fixtures/echo-revoke.json";
 import textFixture from "./fixtures/echo-text.json";
+import numberFixture from "./fixtures/echo-text-number.json";
 
 const db = env.CLIENTS_DB;
 const TABLES = ["credentials", "enroll_codes", "invite_codes", "phones", "deliveries", "media", "sends", "orphan_statuses",
@@ -68,7 +69,7 @@ function echo(to: Ids, o: EchoOpts = {}, from: unknown = textFixture) {
   const value = p.entry[0].changes[0].value;
   value.metadata.phone_number_id = o.pnid ?? PNID;
   const m = value.message_echoes[0];
-  const contact = value.contacts[0];
+  const contact = value.contacts?.[0] ?? {};
   for (const [id, field, inContact] of [[to.wa, "to", "wa_id"], [to.user, "to_user_id", "user_id"]] as const) {
     if (id) {
       m[field] = id;
@@ -129,6 +130,47 @@ describe("a line the office types", () => {
     const { g, box, who } = await talking();
     expect((await g.webhook(notice(who, g.clock.now))).status).toBe(200);
     expect(await answered(g, box, who)).toBe("office_chat");
+  });
+
+  it("GET /v1/window tells how many lines the office typed in the last 24 hours, and when it was last in the chat", async () => {
+    const { g, box, who } = await talking();
+    const seen = async () => {
+      const w = (await g.window(box)).body.windows.find((x: any) => x.user_id === who.user);
+      return [w.whose, w.office_lines, w.office_last];
+    };
+    expect(await seen()).toEqual(["assistant", 0, null]);
+    const typed = g.clock.now;
+    const wamid = `wamid.APP${uniq()}`;
+    await officeTypes(g, who, { wamid });
+    await officeTypes(g, who, { wamid, ts: typed }); // Meta's second copy
+    await officeTypes(g, who, { ts: typed });
+    g.clock.now += 5;
+    await chat(g, box, { to: who.user, whose: "assistant" });
+    expect(await seen()).toEqual(["assistant", 2, typed]);
+    for (let day = 0; day < 2; day++) {
+      g.clock.now += DAY;
+      await g.gateway.maintain();
+    }
+    await g.sayAs(who, "hello again");
+    expect(await seen()).toEqual(["assistant", 0, typed]);
+  });
+
+  it("in Meta's other shape, with the number alone, counts for somebody known and for somebody not yet known", async () => {
+    const { g, box, who } = await talking();
+    const later = person();
+    for (const p of [who, later]) expect((await g.webhook(echo({ wa: p.wa }, { ts: g.clock.now }, numberFixture))).status).toBe(200);
+    g.clock.now += 1;
+    await g.sayAs(later, "hello");
+    expect([await answered(g, box, who), await answered(g, box, later)]).toEqual(["office_chat", "office_chat"]);
+  });
+
+  it("names the person by Meta's id when it names another's number beside it", async () => {
+    const { g, box, who } = await talking();
+    const other = person();
+    await g.sayAs(other, "hello");
+    g.clock.now += 1;
+    await officeTypes(g, { user: who.user, wa: other.wa });
+    expect([await answered(g, box, who), await answered(g, box, other)]).toEqual(["office_chat", "sent"]);
   });
 
   it("counts by the hour of the line, not of the notice", async () => {

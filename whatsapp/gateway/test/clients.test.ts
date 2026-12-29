@@ -737,6 +737,63 @@ describe("whose chat it is", () => {
     expect((await g.send(box, text(next.user))).body.error).toBe("office_chat");
   });
 
+  /** The same notice as Meta sends it when the old user id is unavailable: it names the old number alone. */
+  const movesUnnamed = (g: Gateway, who: Person, next: Person, ts = g.clock.now) => {
+    const p = changeAs("user_changed_number", { from: who.wa, previousUser: who.user, newUser: next.user, newWa: next.wa }, { wamid: `wamid.IN${uniq()}`, ts });
+    delete p.entry[0].changes[0].value.messages[0].system.previous_user_id;
+    return g.webhook(p);
+  };
+
+  it.each(["who is known", "who wrote only while the door was shut", "who has never written"])("stays the office's when the notice names no old user id: somebody %s", async (kind) => {
+    const { g, box } = await newLine();
+    const [who, next] = [person(), person()];
+    if (kind === "who wrote only while the door was shut") await g.sayAs(who, "hello");
+    await door(g, box, { state: "open" });
+    g.clock.now += 1;
+    if (kind === "who is known") await g.sayAs(who, "hello");
+    await chat(g, box, { to: kind === "who has never written" ? who.wa : who.user, whose: "office" });
+    await movesUnnamed(g, who, next);
+    g.clock.now += 1;
+    await g.sayAs(next, "me again");
+    expect((await g.send(box, text(next.user))).body.error).toBe("office_chat");
+  });
+
+  it("a late notice without the old user id takes no mark from the number's next holder", async () => {
+    const { g, box, who } = await talking();
+    const next = person();
+    const changed = g.clock.now;
+    const heir = { wa: who.wa, user: bsuid() };
+    g.clock.now += 1;
+    await g.sayAs(heir, "hello");
+    await chat(g, box, { to: heir.wa, whose: "office" });
+    await movesUnnamed(g, who, next, changed);
+    await g.sayAs(next, "me again");
+    expect((await g.send(box, text(heir.user))).body.error).toBe("office_chat");
+    expect((await g.send(box, text(next.user))).status).toBe(200);
+  });
+
+  it("answers the mark that stands, for an old id and for a number's other spelling too", async () => {
+    const { g, box } = await openLine();
+    const [who, next] = [person(), person()];
+    await moves(g, who, next);
+    expect((await chat(g, box, { to: who.user, whose: "office" })).body).toEqual({ whose: "office", since: g.clock.now });
+    g.clock.now += 1;
+    expect((await chat(g, box, { to: who.user, whose: "assistant" })).body).toEqual({ whose: "assistant", since: g.clock.now });
+    await chat(g, box, { to: "5531987654321", whose: "office" });
+    expect((await chat(g, box, { to: "553187654321", whose: "assistant", since: g.clock.now - 1 })).body).toEqual({ whose: "office", since: g.clock.now });
+  });
+
+  it("where two people hold the two spellings of one number, a mark goes to the one it names", async () => {
+    const { g, box } = await openLine();
+    const [a, b] = [{ wa: "553187654321", user: bsuid() }, { wa: "5531987654321", user: bsuid() }];
+    for (const p of [a, b]) await g.sayAs(p, "hello");
+    for (const p of [a, b]) {
+      expect((await chat(g, box, { to: p.wa, whose: "office" })).status).toBe(200);
+      expect(await db.prepare("SELECT id FROM chats WHERE whose = 'office'").first("id")).toBe(p.user);
+      await db.prepare("DELETE FROM chats").run();
+    }
+  });
+
   it("follows the changes of number to the last one, whatever order Meta tells them in", async () => {
     const { g, box } = await openLine();
     const [a, b, c] = [person(), person(), person()];

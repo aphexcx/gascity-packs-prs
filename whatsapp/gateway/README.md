@@ -161,6 +161,45 @@ owner's **reaction** as the owner writing, so it moves the clock. Two reasons:
 
 **This is a judgment call for the founders.** One line in `src/window.ts` flips it.
 
+## Late inbound messages
+
+Public `GET /healthz` keeps `ok`, `pending_total` and `last_webhook_at`.
+It adds four integers across all hosted boxes. Admin-only
+`GET /v1/admin/cities` adds the same four integers to each city's row
+for that city alone. Both reads cover first receipts in the preceding
+hour, excluding the lower bound and including the current second.
+
+| Field | Meaning |
+| --- | --- |
+| `late_count` | Number of inbound messages delayed more than 300 seconds by default |
+| `worst_lag_seconds` | Longest delay among those late messages, or zero |
+| `last_late_at` | Newest late receipt in Unix seconds, or zero |
+| `missing_or_future_count` | Messages with no usable send time or a stamp more than five seconds ahead of receipt |
+
+Invite texts (`joined`) and ordinary messages count once each, even after
+acknowledgment. Status updates are excluded. No identity or content is
+added to either response. The inbox and acknowledgment formats stay the same.
+
+Apply `0006_sent_at.sql` before deploying the Worker. Older code ignores the
+nullable column. The gateway stores Meta's original Unix seconds in
+`deliveries.sent_at` alongside `received_at`, the Worker's clock after
+signature verification and parsing. A retry cannot replace either value.
+Missing or malformed stamps and rows written by older versions have a null
+send time and count as missing while in the window. Stamps up to five seconds
+ahead allow for small clock differences and never count as late.
+
+The gateway owns `LATE_SECONDS` in `wrangler.toml` so both reads use one
+threshold. The default of 300 seconds leaves room for clock noise and routine
+network delay. In the available sample, fresh status updates arrived within
+three seconds of the send request and two delayed inbound messages took over
+6,600 seconds. Those observations give a scale, with too few inbound samples
+to establish a normal range.
+
+An alarm based on these numbers can fire **only after arrival**. A quiet line
+and an upstream stall look alike until a message reaches the Worker. An offline
+phone can also trigger the alarm. The interval precedes box delivery and
+cannot identify where the delay occurred or measure acknowledgment time.
+
 ## Quoted replies
 
 `POST /v1/send` accepts optional `context: {message_id: string}` on text,
@@ -689,7 +728,8 @@ not counted.
 `conversation_id` or a whole number, also of somebody who has not written yet. `since` is the second
 the word was given (now when left out, never ahead of now). It answers the mark that stands,
 `{whose, since}`: **the newest wins**, whatever order they arrive in, and at the same second the
-office's. The mark stays with the person when they change the number, known to the gateway or not. A
+office's. The mark stays with the person when they change the number, known to the gateway or not, by
+the old user id in Meta's notice or, where that is left out, by the old number. A
 Brazilian mobile number is the same with and without its ninth digit; every other number has to be
 written as Meta writes it. **Somebody who has not written yet and whom Meta then shows without a number
 is not found by a mark made under their number.**
@@ -753,7 +793,9 @@ mark away. A message of another person's chat is 404 `not_found`, until the box 
 after that no row says whose it was.
 
 `GET /v1/window` lists only the people whose last line is less than 24 hours old, each with `whose` and
-with `refused`: null, or the code a send would get now.
+with `refused`: null, or the code a send would get now. `office_lines` counts the lines the office typed to
+them in the last 24 hours, and `office_last` is the second the chat last became the office's (a line of
+theirs, or a chat handed over), null when it never did.
 
 ## Develop and test
 
@@ -919,7 +961,8 @@ then the migrations (step 3), then the deploy (step 4).
    curl -s https://whatsapp.dynasty.computer/healthz
    ```
 
-   It must answer `{"ok":true,"pending_total":0,"last_webhook_at":null}`.
+   A new empty gateway reports `ok: true`, `pending_total: 0`,
+   `last_webhook_at: null` and zero for all four late-arrival fields.
 7. **Re-invite the owners PR 73 bound by number alone** (the design note's question 1, answer
    (a); gp-lv49). Such an owner holds no user id, so from this deploy on nothing reaches it and
    nothing can be sent to it. Its own messages, which carry its user id, are a stranger's: they
@@ -1081,8 +1124,8 @@ Admin calls carry `Authorization: Bearer $ADMIN_TOKEN`.
   the office typed keeps Meta's id for a day; then the daily cron leaves its hour alone.
 - **Bodies.** A delivery's body is deleted on the city's ack, or by the daily cron 7 days after
   receipt, and its wa_id, user_id, username, conversation_id and profile name go with it. The
-  body-less row keeps only (city, wamid, status) for one more day, to dedup a late Meta
-  redelivery. The daily cron also clears any id left on a body-less row.
+  body-less row keeps its timing fields and deduplication data until the existing
+  eight-day cleanup. The daily cron also clears any id left on a body-less row.
 - **Sends** keep the owner's `conversation_id` with their idempotency key for 30 days (statuses
   reach the city under it), even after the owner is unbound.
 - **Uploads.** The `uploads` table keeps each file's name in clear, its type,

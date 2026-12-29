@@ -1,6 +1,5 @@
 -- The clients' mode (gp-qet27; LINE_MODE, src/clients.ts): one gateway on a customer's own number.
--- Additive. A gateway without LINE_MODE never reads or writes these two tables. (0006 is the open
--- pull request 176's.)
+-- Additive. A gateway without LINE_MODE never reads or writes these two tables.
 
 -- The door: whether people who write first are answered, and the owner's two figures. One row.
 CREATE TABLE door (

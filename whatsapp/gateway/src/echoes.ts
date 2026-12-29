@@ -75,6 +75,11 @@ export function officeLines(db: D1Database, { markChat, bringMarks, markOf, pers
 
   return {
     endedKeeps,
+    /** Two columns for the box, which gets no word of the office's: how many lines they typed to `row` in the last 24 hours, and when the chat last became theirs. */
+    officeSeen: (row: string, now: string) =>
+      `(SELECT COUNT(*) FROM chats c WHERE ${markOf(row)} AND c.wamid <> '' AND c.since > ${now} - ${DAY} AND ${counts(row, now)}) AS office_lines,
+       (SELECT MAX(c.since) FROM chats c WHERE ${markOf(row)} AND c.whose = 'office' AND ${counts(row, now)}) AS office_last`,
+
     /** What Meta sends only for a number that lives in the app too. */
     appFields: ["smb_message_echoes", "smb_app_state_sync", "history"] as const,
     /** Meta's own limit for a notice, 3 MB: one of old chats can be that large, and one we refuse comes again for days. */
