@@ -262,6 +262,9 @@ def test_waiting_says_when_the_session_was_not_woken(city):
     assert code == 1 and 'was not woken' in said, said
     code, said = city.runs(answer=(200, dict(status(), wake={'last': 0, 'tried': ago(60)}))).doctor('waiting')
     assert code == 1 and 'nobody now' in said and 'was not woken' in said, said
+    # Two days ago, and nobody waits: over.
+    code, said = city.runs(answer=(200, dict(status(), wake={'last': 0, 'tried': ago(48 * 3600)}))).doctor('waiting')
+    assert code == 0 and said.strip() == 'nobody', said
 
 
 @pytest.mark.parametrize('waiting,code,words', [
