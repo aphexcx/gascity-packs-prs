@@ -75,9 +75,10 @@ jobs:
         run: node --test
 
       # Building gc from source takes about three minutes, so the built gc is kept
-      # between runs. The key names the release that @latest resolves to, so a
-      # new release is built once and then kept too. It also names the runner
-      # image and the Go installed on it, which the binary depends on as well.
+      # between runs. The key names the release that @latest resolves to, so a new
+      # release is built again, and kept once this part has passed with it. The
+      # key also names the runner's Ubuntu release and the installed Go. gc asks
+      # for a newer Go than that one, and go install fetches it for the build.
       - name: Find the gc release that @latest names
         if: matrix.part == 'gc'
         id: gc-release
