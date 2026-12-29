@@ -37,6 +37,14 @@ line. Take the rows in order. A row that does not pass stops the ones after it.
 
 ## On the day
 
+- Plan the sitting at least one working day before the assistant is to start. In
+  that time the line notes which chats the team answers. Only a number that comes
+  from a linked browser with its lists (row 13) needs no such day. A yes given
+  sooner opens all the same, and the assistant says so in one line.
+- The line knows nothing of the chats that were going on before the sitting: the
+  old ones are not copied. So in that day the team writes one line in each of
+  them, or the owner writes **keep** and the whole number. A client of such a chat
+  is otherwise answered like somebody new.
 - Stay within reach until the owner has said yes to the assistant.
 - Hold the sheet's order after the sign-up: computers, card, then the yes. The
   team's computers drop when the number connects. One of Meta's pages says that
@@ -70,6 +78,8 @@ line. Take the rows in order. A row that does not pass stops the ones after it.
   does the sitting again, with a new link. If Meta then says that the number is
   already connected, the owner disconnects it in the app (Settings, Account,
   Business Platform), waits 15 minutes and tries again.
+- If Meta itself resets the secret of our app, every customer's connection ends,
+  and every owner does the sitting again.
 - To stop: the owner writes **close the door** to the assistant. It needs no
   proof and no desk.
 

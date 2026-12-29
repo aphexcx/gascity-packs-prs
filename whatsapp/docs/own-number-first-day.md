@@ -15,8 +15,8 @@ Facebook que administra a empresa, o CNPJ e um cartão Visa ou Mastercard.
 
 - Desligue no aplicativo a mensagem de saudação e a de ausência. Com elas
   ligadas, pode parecer que a equipe já respondeu, e o assistente fica quieto.
-- Desligue as listas automáticas e o Meta Business Agent, a inteligência
-  artificial da Meta. Com eles ligados, o WhatsApp recusa o número.
+- Desligue as listas automáticas e a IA da Meta (Meta Business Agent), ou o
+  WhatsApp recusa o número.
 - Se o número usa transmissões comerciais ("business broadcasts", não as listas
   de transmissão comuns), fale com a gente: o WhatsApp também recusa.
 - Nos computadores, troque o programa do WhatsApp para Windows pelo navegador.
@@ -33,10 +33,14 @@ Facebook que administra a empresa, o CNPJ e um cartão Visa ou Mastercard.
 6. Escolha o fuso horário, aceite os termos e clique em Concluir (Finish) no fim.
 7. Conecte de novo os computadores da equipe, até quatro: todos caem no passo 6.
 8. Cadastre o cartão em business.facebook.com/wa/manage/home (WhatsApp Manager).
-9. Diga ao assistente que pode começar. Antes disso, só a equipe responde.
+9. Um dia útil depois, diga ao assistente para começar. Antes, só a equipe responde.
 
-Digite a senha, o código do WhatsApp e o número do cartão só nas telas do
-Facebook e do WhatsApp, nunca numa mensagem para a gente ou para o assistente.
+Entre os passos 8 e 9, a equipe escreve uma linha em cada conversa que já estava em
+andamento, ou você manda ao assistente **fico com** e o número inteiro do cliente
+(55, DDD e número). Nessas conversas ele não entra.
+
+Digite senha, código e cartão só nas telas do Facebook e do WhatsApp. Não mande nem
+para a gente.
 
 **O que muda**
 
@@ -51,7 +55,8 @@ Facebook e do WhatsApp, nunca numa mensagem para a gente ou para o assistente.
 - As listas de transmissão param. Nas conversas individuais, acabam as mensagens
   temporárias, a visualização única e a localização em tempo real.
 - Com uns 14 dias sem uso no celular, o WhatsApp desliga o assistente. Antes de
-  trocar de celular ou de número, fale com a gente.
+  trocar de celular ou de número, fale com a gente. Num celular novo, conecte de
+  novo os computadores.
 
 **O que o WhatsApp cobra** (preços de dezembro de 2026)
 
@@ -67,8 +72,8 @@ assistente para em 500 mensagens por dia. Você pode mudar esse número.
 **Para parar tudo**
 
 Na sua conversa com o assistente, escreva **feche a porta**. Em segundos ele
-para de responder aos clientes. As mensagens continuam chegando, e a equipe
-responde. Para voltar, peça a ele e responda com o código que ele mandar.
+para de responder aos clientes, e a equipe continua. Para voltar, peça a ele e
+responda com o código que ele mandar.
 
 Para parar numa conversa só, escreva ao assistente **fico com 1234**, os quatro
 últimos números do telefone do cliente. Para devolver, mande só **devolvo 1234**.
@@ -92,8 +97,8 @@ Mastercard card.
 - In the app, switch off the greeting message and the away message. With them
   on, it can look as if your team already answered, and the assistant stays
   quiet.
-- Switch off automatic lists and Meta Business Agent, Meta's own AI.
-  With them on, WhatsApp refuses the number.
+- Switch off automatic lists and Meta's own AI (Meta Business Agent), or WhatsApp
+  refuses the number.
 - If the number uses business broadcasts (not the ordinary broadcast lists),
   talk to us: WhatsApp refuses that too.
 - On the computers, change from the WhatsApp program for Windows to the browser.
@@ -109,10 +114,14 @@ Mastercard card.
 6. Choose the time zone, accept the terms, and click Finish at the end.
 7. Link your team's computers again, up to four: step 6 unlinks all of them.
 8. Add the card at business.facebook.com/wa/manage/home (WhatsApp Manager).
-9. Tell the assistant it may start. Until then only your team answers.
+9. One working day later, tell the assistant to start. Until then your team answers.
 
-Type your password, WhatsApp's code and the card number only on Facebook's and
-WhatsApp's own screens, never in a message to us or to the assistant.
+Between steps 8 and 9, your team writes one line in each chat that was already going
+on, or you send the assistant **keep** and the whole number of the client (55, area
+code and number). It stays out of those chats.
+
+Type passwords, codes and the card only on Facebook's and WhatsApp's own screens. Do
+not send them, not even to us.
 
 **What changes**
 
@@ -127,7 +136,8 @@ WhatsApp's own screens, never in a message to us or to the assistant.
 - Broadcast lists stop. In chats with one person, disappearing messages,
   view-once messages and live location end.
 - After about 14 days without use on the phone, WhatsApp cuts the assistant off.
-  Before you change the phone or the number, talk to us.
+  Before you change the phone or the number, talk to us. On a new phone, link the
+  computers again.
 
 **What WhatsApp charges** (prices of December 2026)
 
@@ -143,8 +153,8 @@ You can change that number.
 **To stop everything**
 
 In your own chat with the assistant, write **close the door**. Within seconds
-it stops answering clients. Messages keep arriving on the phone, and your team
-answers. To start again, ask it and answer with the code it sends.
+it stops answering clients, and your team goes on. To start again, ask it and
+answer with the code it sends.
 
 To stop in one chat, write to the assistant **keep 1234**, with the last four
 digits of the client's number. To hand it back, send only **give back 1234**.
