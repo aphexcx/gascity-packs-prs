@@ -75,6 +75,8 @@ export async function clientsLine(t) {
     read: async (chat) => r.ask('POST /seen', { chat, upto: (await r.talk(chat)).upto }),
     // [minutes since the start, how many people] of each wake that was posted.
     wakes: () => gc.posts.map((p) => [Math.round((p.at - begun) / MINUTE * 10) / 10, p.text.match(/^(\d+) (?:person|people)/)[1]]),
+    // Whose session each wake went to.
+    told: () => gc.pastes.map((p) => p.session),
     file: (name) => fs.readFileSync(path.join(cfg.dir, name), 'utf8'),
     talks: () => fs.readdirSync(path.join(cfg.dir, 'talk')),
   };
