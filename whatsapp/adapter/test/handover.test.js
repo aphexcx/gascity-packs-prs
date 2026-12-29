@@ -247,6 +247,26 @@ test('a phone number in the matter is taken out before it is kept or sent', asyn
   assert.doesNotMatch(r.file('handover.json'), /98765|555\.0101/);
 });
 
+test('the day and the hour of a booking stay in the matter, and a number beside them goes', async (t) => {
+  const r = await handoverLine(t);
+  r.owned();
+  const kept = [
+    'mesa para 31/12/2026', 'mesa para 4, 31/12/2026 19:30', 'consulta 2026-12-31', 'de 2026-12-30 a 2026-12-31 08:00', 'mesa 31.12.2026 20h', 'visita 31-12-2026, 9:05',
+    'table on 12/31/2026', 'mesa 31/12 19:30-21:00', 'mesa 31/12/26, 12 pessoas', '30/12-31/12, 2 noites',
+  ];
+  const cut = [
+    ['31/12/2026 19:30, tel 11 98765-0123', '31/12/2026 19:30, tel [a number, not shown]'], ['11 98765-0123 31/12/2026', '[a number, not shown] 31/12/2026'],
+    ['ligar 5511987650123 em 31/12', 'ligar [a number, not shown] em 31/12'], ['+1 (202) 555-0123', '[a number, not shown]'], ['3112 2026 1930', '[a number, not shown]'],
+  ];
+  for (const [i, [matter, says]] of [...kept.map((x) => [x, x]), ...cut].entries()) {
+    const who = { id: `US.10000000000020${10 + i}`, number: `155501020${10 + i}` };
+    r.says(who, 'hi');
+    await r.read(`p-20${10 + i}`);
+    assert.equal((await r.hand(`p-20${10 + i}`, { matter })).exit, 0, matter);
+    assert.equal(r.notes().chats.find((c) => c.id === who.id).matter, says);
+  }
+});
+
 // --- the notice ----------------------------------------------------------------------
 
 test('the team reads it in its group: one notice for all who wait, five minutes apart', async (t) => {

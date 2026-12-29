@@ -76,9 +76,13 @@ const iso = (at) => `${new Date(at * 1000).toISOString().slice(0, 16)}Z`;
 const count = (n, one, many) => (n === 1 ? one : many.replace('{n}', n));
 
 // One line without a link and without a phone number (seven digits or more, with gaps
-// or not), and without the signs that the linked road's tool refuses.
-const PHONE = /\+?\(?\p{Nd}(?:[^\p{L}\p{N}]*\p{Nd}){6,}/gu;
-const oneLine = (text) => withoutLinks(text).text.replace(PHONE, '[a number, not shown]').replace(/[@*~`_]/g, ' ').replace(/[\s\p{C}]+/gu, ' ').trim();
+// or not), and without the signs that the linked road's tool refuses. What looks like a
+// day or an hour is no part of a number: 31/12, 31/12/2026, 31.12.2026, 2026-12-31, 19:30.
+const N31 = '(?:0?[1-9]|[12]\\d|3[01])';
+const YEAR = '(?:19|20)\\d\\d';
+const WHEN = `(?<!\\d)(?:(?:${N31}/${N31}(?:/(?:${YEAR}|\\d\\d))?|${N31}\\.${N31}\\.${YEAR}|${N31}-${N31}-${YEAR}|${YEAR}-${N31}-${N31})(?![./]?\\d)|(?:[01]?\\d|2[0-3]):[0-5]\\d(?!\\d))`;
+const PHONE = new RegExp(`(${WHEN})|\\+?\\(?\\p{Nd}(?:[^\\p{L}\\p{N}]*(?!${WHEN})\\p{Nd}){6,}`, 'gu');
+const oneLine = (text) => withoutLinks(text).text.replace(PHONE, (_, when) => when ?? '[a number, not shown]').replace(/[@*~`_]/g, ' ').replace(/[\s\p{C}]+/gu, ' ').trim();
 
 // line: clients.js createLine's, with its door (owner.js). client: what createDoor
 // gave (door.js). gc: this line's own client.

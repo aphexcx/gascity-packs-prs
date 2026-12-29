@@ -17,7 +17,8 @@ your owner's own list, and when WhatsApp refuses your answer to them.
   nothing of your own beside it, before or after.
 - FILE holds one line for the team on what they want, 160 characters at most, in your
   owner's language and in your own words: `quer remarcar a consulta de quinta`. No name
-  and no number. A link, and a number of seven digits or more, is taken out.
+  and no number. A link, and a number of seven digits or more, is taken out;
+  a day and an hour stay.
 - `--no-answer` puts that line into the owner's line of the day, among the questions
   that had no answer ready.
 
