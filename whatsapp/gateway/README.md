@@ -725,7 +725,8 @@ not counted.
 `conversation_id` or a whole number, also of somebody who has not written yet. `since` is the second
 the word was given (now when left out, never ahead of now). It answers the mark that stands,
 `{whose, since}`: **the newest wins**, whatever order they arrive in, and at the same second the
-office's. The mark stays with the person when they change the number, known to the gateway or not. A
+office's. The mark stays with the person when they change the number, known to the gateway or not, by
+the old user id in Meta's notice or, where that is left out, by the old number. A
 Brazilian mobile number is the same with and without its ninth digit; every other number has to be
 written as Meta writes it. **Somebody who has not written yet and whom Meta then shows without a number
 is not found by a mark made under their number.**
