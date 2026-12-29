@@ -9,11 +9,11 @@ The pack holds one service and no commands. The service runs the adapter of the
 `<city>/.gc/services/whatsapp-clients`, with its own settings and its own
 gateway. `gc whatsapp` stays the one command; `--line clients` names this line.
 
-**This version takes messages and answers none.** It writes each line into the file
-of the person who wrote it, in its own folder, and wakes the session `clients` with
-a count when somebody waits. No client's words go to gc. The commands to read and
-to answer, and that session itself, are not here yet: until they are, do not open a
-number to it.
+It writes each line into the file of the person who wrote it, in its own folder, and
+wakes the session `clients` with a count when somebody waits. No client's words go to
+gc. `gc whatsapp people`, `read`, `send`, `send-file` and `react --chat` read and answer
+them. **That session itself, and the commands with which the owner opens the door, are
+not here yet: until they are, do not open a number to it.**
 
 `city-fragment.toml` belongs into the city's `include` list.
 

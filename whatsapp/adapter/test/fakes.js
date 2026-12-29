@@ -108,11 +108,19 @@ export async function startFakeGateway({ clock } = {}) {
     sends: [], // every Graph call the gateway would make
     sendAnswers: new Map(), // idempotency_key -> answer
     quoteHeaders: {}, // opt-in simulated gateway support for quoted replies
+    replayHeaders: {}, // opt-in: what a repeated key is answered with beside its first answer
     uploads: new Map(), // outbound handle -> fake Meta bytes and metadata
     uploadAnswers: new Map(),
     uploadCalls: [],
     uploadFailures: [],
     sendFailOn: new Set(), // idempotency keys that answer 500 once
+    // A clients' line (G1's mode): why a send to this person is refused now, or null: {status, error, words}.
+    // `read` is true when it is asked for POST /v1/read, which the rules on how much and how late do not hold back.
+    verdict: () => null, // (conversation_id, {read}) -> refusal
+    // What becomes of the next sends that no rule refuses: 'ok' | 'unknown' (Meta gave the gateway no answer) | 'taken'
+    // (it went out, and the answer is cut off) | 'lost' (cut off before the gateway had it) | a status Meta refuses with
+    sendBehaviour: [],
+    unknownKeys: new Set(), // keys spent without an answer from Meta
     bound: new Set(),
     // PR 76's additions (gp-ac0u, gp-0g2s at ba82ab46): an owner's user_id
     // on its GET /v1/window entry, which a send's `to` may name; and the
@@ -259,7 +267,14 @@ export async function startFakeGateway({ clock } = {}) {
       const named = g.namedBy(to);
       const owner = named[0];
       if (!owner) return send(res, 403, { error: 'not_bound' });
-      if (g.sendAnswers.has(key)) return send(res, 200, g.sendAnswers.get(key));
+      // A key it knows, a refusal and a handle it never gave out are answered without a call to Meta.
+      const calls = !g.sendAnswers.has(key) && !g.unknownKeys.has(key) && !g.verdict(owner, {}) && (!body.media || g.uploads.has(body.media.id));
+      const behaviour = calls ? takeBehaviour(g.sendBehaviour, 'ok') : 'ok';
+      if (behaviour === 'lost') return req.socket.destroy();
+      if (g.sendAnswers.has(key)) return send(res, 200, g.sendAnswers.get(key), g.replayHeaders);
+      if (g.unknownKeys.has(key)) return send(res, 409, { error: 'outcome_unknown' });
+      const refusal = g.verdict(owner, {});
+      if (refusal) return send(res, refusal.status, refusal);
       if (named.length > 1 || g.ambiguous.has(to)) {
         return send(res, 409, { error: 'ambiguous_recipient', hint: 'send to the owner\'s current id', owner_user_id: g.userIds.get(to) ?? null });
       }
@@ -271,15 +286,23 @@ export async function startFakeGateway({ clock } = {}) {
         const uploaded = g.uploads.get(body.media?.id);
         if (!uploaded || uploaded.kind !== type || uploaded.expires_at <= now() / 1000) return send(res, 404, { error: 'media_not_found' });
       }
+      if (behaviour === 'unknown') { g.unknownKeys.add(key); return send(res, 502, { error: 'outcome_unknown', meta_status: 500, meta_code: null }); }
+      if (Number.isInteger(behaviour)) return send(res, 502, { error: 'meta_error', meta_status: behaviour, meta_code: 131000 });
       const answer = { message_id: `wamid.out.${g.sends.length + 1}` };
       g.sends.push({ ...body, owner, at: now() });
       g.sendAnswers.set(key, answer);
+      if (behaviour === 'taken') return req.socket.destroy();
       return send(res, 200, answer, body.context ? g.quoteHeaders : {});
     }
-    if (route === 'POST /v1/read') { g.reads.push(body.message_id); return send(res, 200, { ok: true }); }
+    if (route === 'POST /v1/read') {
+      const refusal = g.verdict(g.ownerOf(String(body.to)), { read: true });
+      if (refusal) return send(res, refusal.status, refusal);
+      g.reads.push(body.message_id);
+      return send(res, 200, { ok: true });
+    }
     if (route === 'GET /v1/window') {
       g.windowCalls += 1;
-      return send(res, 200, { windows: [...g.bound].map((waId) => g.windowFor(waId)) });
+      return send(res, 200, { windows: [...g.bound].map((waId) => g.windowFor(waId)).filter(Boolean) });
     }
     const media = url.pathname.match(/^\/v1\/media\/(.+)$/);
     if (req.method === 'GET' && media) {
