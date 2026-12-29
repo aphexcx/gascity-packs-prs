@@ -288,8 +288,12 @@ test('gc goes away in the middle of a send: the owner reads it once', async (t) 
   r.owned({ road: 'dynasty' });
   await r.ready();
   r.gcGoes();
+  const { more } = r.gc;
+  let kept;
+  r.gc.more = (route, body) => { kept ??= r.notes().notice.letter; return more(route, body); };
   await r.hand();
   await r.turn();
+  assert.equal(kept.open, true, 'written down before it goes: a process that ends here knows');
   r.later(5 * MINUTE);
   await r.turn(); // it is still away: nobody was there to take the call
   await r.gc.up();
@@ -316,11 +320,11 @@ test('once a send had no answer, a refusal of the next one says nothing about it
 });
 
 test('somebody new is not told of by an old notice, and has one of their own; refused for sure, all of them stand in the next', async (t) => {
-  for (const [first, texts] of [[503, [/ 1234\.$/, / 5678\.$/]], ['window_closed', [/ 1234, 5678\.$/]]]) {
+  for (const [first, then, texts] of [[503, 503, [/ 1234\.$/, / 5678\.$/]], [503, 'not_enrolled', [/ 1234\.$/, / 5678\.$/]], ['window_closed', 'window_closed', [/ 1234, 5678\.$/]]]) {
     const r = await handoverLine(t);
     r.owned({ road: 'dynasty' });
     for (const [who, chat] of [[ANA, 'p-1234'], [BEN, 'p-5678']]) { r.says(who, 'hi'); await r.read(chat); }
-    r.publishing.push(first, first);
+    r.publishing.push(first, then);
     await r.hand();
     await r.turn();
     r.later(5 * MINUTE);
@@ -328,7 +332,7 @@ test('somebody new is not told of by an old notice, and has one of their own; re
     assert.equal(new Set(r.asked.map(String)).size, 1, 'the same words, the same key');
     await r.hand('p-5678');
     for (let i = 0; i < 4; i += 1) { r.later(5 * MINUTE); await r.turn(); }
-    assert.equal(r.published.length, texts.length, String(first));
+    assert.equal(r.published.length, texts.length, `${first} ${then}`);
     texts.forEach((text, i) => assert.match(r.published[i].text, text));
   }
 });

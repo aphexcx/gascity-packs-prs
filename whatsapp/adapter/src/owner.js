@@ -292,9 +292,9 @@ export function openDoor(line, { gcAPIBase, city, stopFolder }) {
         cut = !err.notSent;
         return call();
       });
-    } catch (err) { throw Object.assign(new No(3, `the Dynasty number did not answer (${err.message})`), { notSent: !cut && (err.notSent || err.status < 500) }); }
+    } catch (err) { throw Object.assign(new No(3, `the Dynasty number did not answer (${err.message})`), { reason: err.json?.metadata?.reason, notSent: !cut && (err.notSent || err.status < 500) }); }
     const reason = answer.metadata?.reason;
-    if (!answer.delivered) throw Object.assign(new No(3, String(answer.error)), { reason, notSent: NOT_SENT.has(reason) });
+    if (!answer.delivered) throw Object.assign(new No(3, String(answer.error)), { reason, notSent: !cut && NOT_SENT.has(reason) });
   }
 
   async function question(session) {

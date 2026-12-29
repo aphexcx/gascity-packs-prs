@@ -64,6 +64,8 @@ export async function handoverLine(t) {
     r.asked.push([body.idempotency_key, body.text]);
     const refusal = r.publishing.shift();
     if (typeof refusal === 'number') return [refusal, { error: 'service unavailable' }];
+    // As outbound.js answers a key that was used for another message.
+    if (refusal === 'idempotency_conflict') return [409, { delivered: false, error: refusal, metadata: { reason: refusal } }];
     if (refusal) return [200, { delivered: false, error: refusal, metadata: { reason: refusal } }];
     if (!r.published.some((p) => p.idempotency_key === body.idempotency_key)) r.published.push(body);
     return [200, { delivered: true, message_id: `wamid.dyn.${r.published.length}` }];
