@@ -711,11 +711,11 @@ A fault holds the door. Only an answer that says so is one, or two hours without
 
 | `why` | When |
 |---|---|
-| `override_lost` | Meta does not send here: the number's address is another, or our app is not subscribed. First the gateway tries to set it again, once in 24 hours and never on a door that is held for a fault or by us. The next check holds the door when that did not help; so does one that finds the address lost again within the 24 hours. The account's address is set again in the same way and is no fault: Meta asks for it only when the number has none. |
-| `key_refused` | Meta answers 401, or one of the codes 0, 3, 10, 33, 190, 200 to 299, 803, 131005, 133010. Or the key cannot be opened. |
+| `override_lost` | Meta does not send here: the number's address is not this gateway's, or our app is not subscribed. First the gateway tries to set it again, once in 24 hours and never on a door that is held for a fault or by us. The next check holds the door when that did not help; so does one that finds the address lost again within the 24 hours. The account's address is set again in the same way and is no fault: Meta asks for it only when the number has none. |
+| `key_refused` | Meta answers 401, or one of the codes 0, 3, 10, 33, 190, 200 to 299, 803, 131005, 133010. |
 | `mark_low` | `quality_rating` is `RED`. `YELLOW` and no rating yet are no fault. |
 | `account_blocked` | Codes 368 and 131031, or `health_status` says `BLOCKED` on sending for the number, its account, its business or our app. An account that is blocked for want of a card alone (code 141006) is no fault: the box is told `card_missing`. |
-| `no_answer` | Two hours of checks that Meta left without a full answer. This holds an open door only, and ends by itself: at the first check that Meta answers in full and that finds nothing, the door is open as before. "Close the door" by its owner works meanwhile, and then it stays closed; opened before Meta answers, it is held again at the next check. |
+| `no_answer` | Two hours of checks that Meta left without a full answer, or that the gateway could not ask, because the sealed key does not open. This holds an open door only, and ends by itself: at the first check that Meta answers in full and that finds nothing, the door is open as before. "Close the door" by its owner works meanwhile, and then it stays closed; opened before Meta answers, it is held again at the next check. |
 | `us` | Our own stop. It takes the place of any other reason, and the check never undoes it. |
 
 The first reason stands until we let go; the check changes only `no_answer`. After that the door is
@@ -734,8 +734,8 @@ last check found (null: nothing; after one without an answer, what stood before 
 signed-up line says that the check does not run, or gets no answer.
 
 There is no alarm to us. The box reads `GET /v1/door` and its assistant tells the owner. The log has
-`door_held` with the reason, `door_resumed`, `door_let_go`, `override_reset` (`stands`: whether it
-helped), `no_training_marked`, and `line_check` for each run.
+`door_held` with the reason, `door_resumed`, `door_let_go`, `override_reset` (`stands`: what
+the sign-up read back), `no_training_marked`, `line_look_broke`, and `line_check` for each run.
 
 ### What holds back a send
 

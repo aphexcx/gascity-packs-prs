@@ -29,23 +29,26 @@ const WORDS = {
 };
 type Fault = Exclude<keyof typeof WORDS, "us" | "let_go">;
 
-/** What the check asks of the sign-up (src/signup.ts, gp-2drmu). look() and mend() throw GraphError; graph() and look() are null when the key cannot be opened. */
+/** What the check asks of the sign-up (src/signup.ts, gp-2drmu). Only a GraphError of look() can be Meta's no; whatever else it or graph() throws is no answer. */
 export interface SignedUp {
   /** The sign-up's part of GET /v1/admin/line. key is "held" while there is one; joined_at is set when the sign-up is done. */
   facts(): Promise<{ key: string; joined_at: number | null; [more: string]: unknown }>;
-  graph(): Promise<GraphClient | null>;
+  graph(): Promise<GraphClient>;
   /** Whether Meta still sends here: our app's subscription, the account's address, the number's. */
-  look(): Promise<{ subscribed: boolean; account: boolean; number: boolean } | null>;
+  look(): Promise<{ subscribed: boolean; account: boolean; number: boolean }>;
   /** Sets again whichever of the three is missing; whether all three stand after it. */
   mend(): Promise<boolean>;
 }
 
+const never = async (): Promise<never> => {
+  throw new Error("not signed up");
+};
 /** A gateway without a sign-up: nothing to look at. */
 export const NOT_SIGNED_UP: SignedUp = {
   facts: async () => ({ key: "none", waba_id: null, joined_at: null, overrides: "none", subscribed: false }),
-  graph: async () => null,
-  look: async () => null,
-  mend: async () => false,
+  graph: never,
+  look: never,
+  mend: never,
 };
 
 /** Whether the run of a clients' line's 15-minute job at this time (ms) is the one that also cleans, once a day. */
@@ -67,11 +70,6 @@ function refusedBy({ status, code }: GraphError): Fault | null {
   if (status === 401 || (code !== null && ([0, 3, 10, 33, 190, 803, 131005, 133010].includes(code) || (code >= 200 && code <= 299)))) return "key_refused";
   return null;
 }
-
-/** A key that cannot be opened is as good as one that Meta refuses. */
-const noKey = (): never => {
-  throw new GraphError(401, null);
-};
 
 /** Meta's mark for the number, and whether it, its account, its business or our app is shut out from sending. */
 async function askNumber(g: GraphClient) {
@@ -127,11 +125,13 @@ export function healthCheck({ db, now: clock, log }: Deps, line: SignedUp) {
       await db.prepare("REPLACE INTO health (one, no_training) SELECT one, no_training FROM health").run();
       return { signed_up: false };
     }
-    const [look, number] = await Promise.allSettled([line.look().then((l) => l ?? noKey()), line.graph().then((g) => (g ? askNumber(g) : noKey()))]);
+    const [look, number] = await Promise.allSettled([line.look(), line.graph().then(askNumber)]);
     const failures = [look, number].flatMap((r) => (r.status === "rejected" ? [r.reason as unknown] : []));
     const refusals = failures.map((e) => {
-      if (!(e instanceof GraphError)) throw e;
-      return refusedBy(e);
+      if (e instanceof GraphError) return refusedBy(e);
+      // Our own trouble (a key that does not open): Meta said nothing, and the door must not stay open for good.
+      log({ event: "line_look_broke", error: e instanceof Error ? e.name : typeof e });
+      return null;
     });
     const silent = refusals.includes(null);
     const here = look.status === "fulfilled" ? look.value : null;

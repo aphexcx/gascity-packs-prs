@@ -36,7 +36,7 @@ type Entity = "PHONE_NUMBER" | "WABA" | "BUSINESS" | "APP";
 function standIn() {
   const s = {
     connected: true,
-    /** The key opens. When not, the sign-up has no client and no look (null). */
+    /** The key opens. When not, the sign-up's own functions throw, and not a GraphError. */
     opens: true,
     look: { subscribed: true, account: true, number: true },
     /** What mend() does: sets the address again, sets it and gets no answer, is refused by Meta, or is taken without any effect. */
@@ -88,9 +88,12 @@ function standIn() {
       s.connected
         ? { key: "held", waba_id: WABA, joined_at: T0, overrides: "set", subscribed: true }
         : { key: "none", waba_id: null, joined_at: null, overrides: "none", subscribed: false },
-    graph: async () => s.opens ? ({ base: "https://graph.facebook.com", version: "v26.0", phoneNumberId: PNID, accessToken: KEY, fetch: fetcher as typeof fetch }) : null,
+    graph: async () => {
+      if (!s.opens) throw new Error(`cannot open ${KEY}`);
+      return { base: "https://graph.facebook.com", version: "v26.0", phoneNumberId: PNID, accessToken: KEY, fetch: fetcher as typeof fetch };
+    },
     look: async () => {
-      if (!s.opens) return null;
+      if (!s.opens) throw new Error(`cannot open ${KEY}`);
       s.asked += 1;
       if (s.lookFails) throw thrown(s.lookFails);
       return { ...s.look };
@@ -142,7 +145,6 @@ describe("a fault closes the door and says why", () => {
   const FAULTS: Array<[string, keyof typeof WORDS, (m: Meta) => void]> = [
     ["the number's address is another", "override_lost", (m) => Object.assign(m, { look: { ...m.look, number: false }, mending: "refused" })],
     ["our app is not subscribed", "override_lost", (m) => Object.assign(m, { look: { ...m.look, subscribed: false }, mending: "refused" })],
-    ["the key cannot be opened", "key_refused", (m) => { m.opens = false; }],
     ["the look answers 190 (the key is over)", "key_refused", (m) => { m.lookFails = refusal(190, 401); }],
     ["the look answers 401 without a code", "key_refused", (m) => { m.lookFails = { status: 401 }; }],
     ["the number answers 0 (no such user)", "key_refused", (m) => { m.numberFails = refusal(0); }],
@@ -249,6 +251,7 @@ describe("Meta does not answer", () => {
     ["too many calls", (m) => { m.lookFails = refusal(4, 429); }],
     ["a field Meta does not know (100)", (m) => { m.numberFails = refusal(100); }],
     ["an answer without the health", (m) => { m.without = "health_status"; }],
+    ["no question, because our own key does not open", (m) => { m.opens = false; }],
   ];
 
   it.each(SILENCE)("%s: nothing for two hours, then the door is held", async (_what, plant) => {
@@ -296,6 +299,17 @@ describe("Meta does not answer", () => {
     g.clock.now += 1;
     await g.sayAs({ wa: null, user: bsuid() }, "hello");
     expect((await g.inbox(box)).body.deliveries).toHaveLength(1);
+  });
+
+  it("held because our own key did not open: the door is open again once it does, and the log says what broke", async () => {
+    const { g, meta, check } = await openLine();
+    meta.opens = false;
+    await check();
+    expect(await check(2 * HOUR)).toMatchObject({ state: "held", why: "no_answer" });
+    expect(g.logs).toContainEqual({ event: "line_look_broke", error: "Error" });
+    expect(JSON.stringify(g.logs)).not.toContain(KEY);
+    meta.opens = true;
+    expect(await check()).toMatchObject({ state: "open" });
   });
 
   it("half an answer does not open it", async () => {
