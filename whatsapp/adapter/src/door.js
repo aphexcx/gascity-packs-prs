@@ -25,8 +25,8 @@
 // number of their last line then), state (open: the gateway can still tell;
 // sent; unknown: nobody can), unheard (it went out, and no command has printed
 // that yet), and while it is open the line itself, which goes into the talk when
-// it is known to have gone out. An entry is kept for a day, and never without its
-// person.
+// it is known to have gone out. An entry is kept for a day, an open one until its
+// end is known, and none without its person.
 
 import crypto from 'node:crypto';
 import fs from 'node:fs';
@@ -221,10 +221,13 @@ export function createDoor(line, { routes, files }) {
   const sends = new Map(Object.entries(loadJSON(store, { sends: {} }).sends));
   const sha = (...what) => crypto.createHash('sha256').update(JSON.stringify(what)).digest('hex').slice(0, 32);
 
-  // Those whose day is over, and those of a person who is not kept any more.
+  const when = (at) => (at > now() - DAY ? hour(at) : minute(at));
+
+  // Those whose day is over, but for the open ones, which the gateway can still tell
+  // about; and those of a person who is not kept any more.
   function over() {
     const kept = new Set(people.all().map((p) => sha(p.id)));
-    return [...sends].filter(([, s]) => s.at <= now() - DAY || !kept.has(s.to)).map(([key]) => key);
+    return [...sends].filter(([, s]) => (s.state !== 'open' && s.at <= now() - DAY) || !kept.has(s.to)).map(([key]) => key);
   }
   function save() {
     for (const key of over()) sends.delete(key);
@@ -379,8 +382,8 @@ export function createDoor(line, { routes, files }) {
     if (before?.unheard) return { at: before.at, again: true, chat: known.chat, key };
     const cut = [...sends.values()].find((s) => s.to === me && s !== before && (s.state === 'open' || s.unheard));
     if (cut) {
-      throw stop(4, cut.unheard ? `ERR what you sent them at ${hour(cut.at)} did go out: run gc whatsapp read --chat ${known.chat} first (nothing sent); ${dest}`
-        : `ERR what you sent them at ${hour(cut.at)} was cut off, and nobody can say yet whether it went out: run this again in a minute (nothing sent); ${dest}`);
+      throw stop(4, cut.unheard ? `ERR what you sent them at ${when(cut.at)} did go out: run gc whatsapp read --chat ${known.chat} first (nothing sent); ${dest}`
+        : `ERR what you sent them at ${when(cut.at)} was cut off, and nobody can say yet whether it went out: run this again in a minute (nothing sent); ${dest}`);
     }
     if (what.slip && !again) {
       if (before?.state === 'unknown') throw stop(5, unsure(dest, what.slip));
@@ -449,8 +452,7 @@ export function createDoor(line, { routes, files }) {
     }
   }
 
-  async function sendFile({ chat, file: name, caption_file: captionFile, again }) {
-    const who = whom(chat);
+  async function sendFile(who, { file: name, caption_file: captionFile, again }) {
     const { file, caption } = fileOf(name, captionFile);
     const fault = faultOf(caption, CAPTION_MOST) ?? (caption && file.kind === 'audio' ? 'a sound takes no caption: send the words by themselves' : undefined);
     if (fault) throw stop(2, `ERR ${fault} (nothing sent)`);
@@ -459,8 +461,7 @@ export function createDoor(line, { routes, files }) {
     return sentLine(await send(who, { line, body, file, slip: 'file' }, { again }));
   }
 
-  async function react({ chat, id, emoji }) {
-    const who = whom(chat);
+  async function react(who, { id, emoji }) {
     const off = emoji === 'off';
     const sign = off ? '' : QUICK[QUICK_NAMES[String(emoji).toLowerCase()] ?? QUICK.findIndex((q) => bareSign(q) === bareSign(emoji))];
     if (sign === undefined) throw stop(2, `ERR react takes one of ${QUICK.join(' ')} (or a name: ${Object.keys(QUICK_NAMES).sort().join(', ')}), or off (nothing sent)`);
@@ -522,7 +523,7 @@ export function createDoor(line, { routes, files }) {
     else if (office.last) out.push(`this chat was the office's, last at ${minute(office.last)}; what they wrote is not shown`);
     const to = sha(id);
     for (const s of sends.values()) {
-      if (s.to === to && s.state !== 'sent') out.push(`a line of yours from ${hour(s.at)} has no known end: it may stand on their phone, or it may not`);
+      if (s.to === to && s.state !== 'sent') out.push(`a line of yours from ${when(s.at)} has no known end: it may stand on their phone, or it may not`);
     }
     out.push(`done ${talk.chat}: ${talk.lines.length} line(s). ${FENCE}`);
     return { out, chat: talk.chat, called: chat, who: talk.who, upto: talk.upto };
@@ -556,9 +557,13 @@ export function createDoor(line, { routes, files }) {
     }
   };
 
+  // Whom it means is settled before it waits for its turn: meanwhile a read can give
+  // the name to somebody else.
+  const sending = (run) => verb('sent', ({ chat, ...body }) => { const who = whom(chat); return inTurn(() => run(who, body)); });
+
   return {
     // For a command that names somebody and does more than send: whom it means, or
-    // an error with `exit` and `out`.
+    // an error with `exit` and `out`. To be asked before the command waits for anything.
     whom,
     // For the hand-over: one line of the tool's own by the same rules, to the person
     // who has this name when it is called. It gives the line to print, or throws one
@@ -581,9 +586,9 @@ export function createDoor(line, { routes, files }) {
       'POST /forget': (body) => inTurn(() => forgotten(body)),
       'GET /verb/people': verb('opened', who),
       'POST /verb/read': verb('read', read),
-      'POST /verb/send': verb('sent', ({ chat, text, ...how }) => inTurn(() => sendText(whom(chat), text, { reply_to: how.reply_to, again: how.again === true }))),
-      'POST /verb/send-file': verb('sent', (body) => inTurn(() => sendFile(body))),
-      'POST /verb/react': verb('sent', (body) => inTurn(() => react(body))),
+      'POST /verb/send': sending((who, { text, reply_to: replyTo, again }) => sendText(who, text, { reply_to: replyTo, again: again === true })),
+      'POST /verb/send-file': sending(sendFile),
+      'POST /verb/react': sending(react),
     },
   };
 }

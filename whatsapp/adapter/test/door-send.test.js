@@ -412,23 +412,50 @@ test('who is forgotten leaves nothing in sent.json either, an open send least of
 
 test('an entry of sent.json goes after its day on a quiet line too, and with its person whoever forgot them', async (t) => {
   const r = await doorLine(t);
-  const cut = async () => { r.gw.sendBehaviour = ['unknown', 'ok']; await r.ready('And now?'); await r.send('Ten euros.'); assert.equal(Object.keys(r.kept().sends).length, 1); };
-  await cut();
+  const one = () => assert.equal(Object.keys(r.kept().sends).length, 1);
+  const sent = async () => { await r.ready('And now?'); assert.equal((await r.send('Ten euros.')).exit, 0); one(); };
+  await sent();
   await r.runs(DAY - 60 * MINUTE, 60 * MINUTE);
-  assert.equal(Object.keys(r.kept().sends).length, 1);
+  one();
   await r.runs(60 * MINUTE, 10 * MINUTE);
   assert.deepEqual(r.kept().sends, {}, 'in the loop');
-  await cut();
+  await sent();
   r.clock.advance(DAY + MINUTE); // the box was off
   r.restart();
   r.gw.revoked = true;
   await assert.rejects(r.line.pass());
   assert.deepEqual(r.kept().sends, {}, 'at the start, before the gateway answers');
   r.gw.revoked = false;
-  await cut();
+  await sent();
   r.line.people.forget([ANA.id]); // as the 90 days do
   await r.line.pass();
   assert.deepEqual(r.kept().sends, {}, 'with the person');
+});
+
+test('a send that the gateway can still tell about outlives its day, so that the same command later does not send it twice', async (t) => {
+  for (const next of ['the same', 'another', 'nobody can tell']) {
+    const r = await doorLine(t);
+    await r.ready();
+    r.gw.sendBehaviour = [next === 'nobody can tell' ? 'unknown' : 'taken', 'ok'];
+    assert.equal((await r.send('Ten euros.')).exit, 5);
+    await r.runs(2 * DAY, 60 * MINUTE);
+    r.restart();
+    r.says(ANA, 'Hello?');
+    await r.line.pass();
+    if (next === 'nobody can tell') { // Meta gave no answer
+      assert.deepEqual(r.kept().sends, {});
+      continue;
+    }
+    const real = r.line.gateway.send;
+    r.line.gateway.send = async () => { throw Object.assign(new Error('no answer'), { noAnswer: true }); };
+    assert.match((await r.send('It is ten euros.')).text, /what you sent them at 2026-11-04T15:00Z was cut off, and nobody can say yet/);
+    r.line.gateway.send = real;
+    if (next === 'the same') assert.match((await r.send('Ten euros.')).text, /it had gone out before: nothing went twice/);
+    else assert.match((await r.send('It is ten euros.')).text, /no read has shown you/);
+    assert.deepEqual(r.rows(await r.read()).map((l) => l.text), ['How much is it?', 'Hello?', 'Ten euros.'], next);
+    assert.deepEqual(r.kept().sends, {}, 'known now, and its day is over');
+    assert.equal(r.gw.sends.length, 1, next);
+  }
 });
 
 test('sent.json holds no word, no number and no id once the end is known, and nothing after a day', async (t) => {

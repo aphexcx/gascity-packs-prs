@@ -51,7 +51,7 @@ export async function doorLine(t) {
     // As the command does it: the lines are printed, and then they count as shown.
     async read(chat = 'p-1234', lines) {
       const got = await r.run('read', { chat, lines });
-      if (got.upto !== undefined) await r.shown(got);
+      if (got.upto !== undefined) assert.equal((await r.shown(got)).status, 200, 'the lines count as read');
       return got;
     },
     // What commands/read.sh says once the lines stand in front of the reader.

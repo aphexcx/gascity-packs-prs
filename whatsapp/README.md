@@ -636,8 +636,9 @@ How a person is read and answered (`adapter/src/door.js`): `gc whatsapp people`,
   the end is known no other words go to that person (when Meta gave no answer it never is,
   and they do go).
 - `sent.json` holds hashes and times. The line's own text stands in it only while its end
-  is not known. An entry goes after a day, also on a line where nothing happens, and with
-  the person whenever they are forgotten.
+  is not known. An entry goes after a day, also on a line where nothing happens; one
+  that the gateway can still tell about stays until it is asked; and each goes with its
+  person whenever they are forgotten.
 - `send-file` takes files only from the city's folder `.wa-media`.
 - What the office types in a chat stays out of the box. A read says how many lines that
   were, and not what they say.

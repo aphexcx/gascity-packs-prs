@@ -7,7 +7,7 @@ import path from 'node:path';
 import { test } from 'node:test';
 
 import { createDoor } from '../src/door.js';
-import { ANA, MINUTE } from './clients-rig.js';
+import { ANA, BEN, MINUTE } from './clients-rig.js';
 import { doorLine } from './door-rig.js';
 
 const EVA = { id: 'US.1000000000000999', number: '15550991234' }; // ends like Ana's
@@ -75,6 +75,37 @@ test('a name that passes to somebody else in the middle of the command: nothing 
     assert.deepEqual([got.exit, got.out], [4, [PASSED.replaceAll('p-1234', 'p-01234')]], verb);
     assert.equal(r.gw.uploadCalls.length, verb === 'send-file' ? 1 : 0);
     r.nothingWent();
+  }
+});
+
+test('whom a command means is settled before it waits for its turn: a name that passes on meanwhile sends nothing to the other', async (t) => {
+  for (const verb of ['send', 'send-file', 'react']) {
+    for (const moves of ['before the command', 'while it waits']) {
+      const r = await sender(t);
+      await r.ready();
+      r.says(EVA, 'And for me?');
+      await r.read('p-91234');
+      r.says(BEN, 'The plan, please');
+      await r.read('p-5678');
+      const move = async () => { r.says(MOVED, null, { type: 'reaction', reaction: { message_id: 'wamid.in.1', emoji: '👍' } }); await r.line.take(); };
+      if (moves === 'while it waits') { r.says({ ...EVA, number: '15550995555' }, 'My other number'); await r.read('p-5555'); await r.read(); } else await move();
+      // A file for somebody else is on its way up, and takes its time.
+      const real = r.line.gateway.upload;
+      let done;
+      const begun = new Promise((begins) => {
+        r.line.gateway.upload = async (...args) => { r.line.gateway.upload = real; begins(); await new Promise((d) => { done = d; }); return real(...args); };
+      });
+      const other = r.run('send-file', { chat: 'p-5678', file: r.file1 });
+      await begun;
+      const [, body] = r.each().find(([v]) => v === verb);
+      const mine = r.run(verb, body);
+      if (moves === 'while it waits') { await move(); r.says(EVA, 'The first number again'); await r.read(); } else await r.read('p-91234');
+      done();
+      assert.equal((await other).exit, 0);
+      const got = await mine;
+      assert.deepEqual([got.exit, got.out], [4, [PASSED]], `${verb}, ${moves}`);
+      assert.deepEqual(r.gw.sends.map((s) => s.to), [BEN.id], `${verb}, ${moves}`);
+    }
   }
 });
 
