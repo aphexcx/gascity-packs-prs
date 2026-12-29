@@ -1,15 +1,17 @@
 import path from 'node:path';
 import { createAdapter } from './core.mjs';
-import { gcClient, service } from './service.mjs';
-import { check, present, storage } from './state.mjs';
+import { gcClient, gcSettings, service } from './service.mjs';
+import { check, need, Refusal, storage } from './state.mjs';
 import { macDoor } from './door/settings.mjs';
 
 export async function run(env = process.env) {
-  const { GC_CITY_PATH: base, GC_CITY_NAME: city, GC_SERVICE_SOCKET: socket,
-    GC_API_BASE_URL: api, GC_SERVICE_URL_PREFIX: prefix } = env;
-  check([base, city, socket, api, prefix].every(present) && path.isAbsolute(socket), 'configuration');
+  const { GC_CITY_PATH: base, GC_SERVICE_SOCKET: socket, GC_SERVICE_URL_PREFIX: prefix } = env;
+  need({ GC_CITY_PATH: base, GC_SERVICE_SOCKET: socket, GC_SERVICE_URL_PREFIX: prefix });
+  check(path.isAbsolute(socket), 'configuration');
+  const { dir, city, api } = gcSettings(base);
+  // gc names its city in the prefix. Another name would post this line's messages elsewhere.
+  if (!prefix.startsWith('/v0/city/' + city + '/')) throw new Refusal('gc.json names another city.');
   const gc = gcClient(api, city, prefix);
-  const dir = path.join(base, '.gc', 'imessage');
   const disk = storage(dir);
   const { reader, sender, fault } = macDoor(dir, disk);
   const adapter = createAdapter({ dir, city, reader, sender, gc });
@@ -29,7 +31,8 @@ export async function run(env = process.env) {
   await poll();
 }
 
-run().catch(() => {
-  console.error('iMessage service refused startup. Check private settings, pin and socket.');
+run().catch(e => {
+  console.error('iMessage service refused startup.',
+    e instanceof Refusal ? e.message : 'Check private settings, pin and socket.');
   process.exitCode = 1;
 });

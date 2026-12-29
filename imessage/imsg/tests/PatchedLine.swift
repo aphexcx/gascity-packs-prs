@@ -53,7 +53,7 @@ enum Line {
     }
     let refused, runner, generation: String?
     let submitted, store: Bool?
-    let early, first, newest: Int64?
+    let early, first, newest, newestChat: Int64?
     let rows: [Row]?
   }
 

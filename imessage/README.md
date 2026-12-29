@@ -59,14 +59,15 @@ in that chat completes the proof.
 
 The operator provisions an owner-only directory at
 `$GC_CITY_PATH/.gc/imessage` with owner-only JSON files. The adapter never
-creates or modifies the pin, policy or arm. Protect these files and the
-journal as private message data. Changes to the pin or policy require a
-restart. One supervised writer owns this directory.
+creates or modifies the pin, policy, arm or `gc.json`. Protect these files and
+the journal as private message data. Changes to the pin, policy or `gc.json`
+require a restart. One supervised writer owns this directory.
 
 | File | Contents |
 | --- | --- |
 | `pin.json` | `account` (login), `accountID` (exact native ID independently verified by the founder), `line`, `minute` (ISO minute with explicit offset) |
 | `policy.json` | `version` (measured macOS build), `founders`, `company`, `opening`, `proofChat`, optional `contacts` mapping direct chat IDs to handles, `types` (MIME list), `maxBytes`, `zone` (IANA), local hours `from` inclusive and `until` exclusive, positive limits `day`, `chatHour`, `firstDay`, `firstWeek`, `gapMs`, `unsureDay`, `proofDelayMs` and `staleMs`, and `program`, the sha256 of the build of `imsg-line` that may run |
+| `gc.json` | `city`, the name of this city, and `api`, the address of gc's API without a path, such as `http://127.0.0.1:8372`. gc gives these two values to the pack's commands, but not to the service or the doctor, which read them here. No key or password belongs in this file. Without one of the values the service does not start, and its log names the missing one. |
 | `imsg-line` | The built program. No other user may write it. The adapter compares its digest before every start and refuses any other build. |
 | `arm.json` | Copy of the pin fields plus `word`, current boot and application instance `epoch`, and `mode` of `watched` or `normal`. Only the mayor writes this after the founder confirms both permissions. Use watched for the first direct reply. |
 | `state.json`, `established.json` | Atomic journal, ledger, cursor, floor, opened chats and startup marker. `rejected` is cumulative. Installation checks `unreviewed` and any newly found early dates. `refused` keeps row IDs only. Back up together. Missing established state or corruption requires investigation. |

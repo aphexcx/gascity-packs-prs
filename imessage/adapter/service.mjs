@@ -1,11 +1,26 @@
 import http from 'node:http';
+import path from 'node:path';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
-import { check, present } from './state.mjs';
+import { check, need, present, storage } from './state.mjs';
 
 export function cityRoot(api, city) {
   check(present(api) && present(city), 'city');
   return api.replace(/\/$/, '') + '/v0/city/' + encodeURIComponent(city);
+}
+
+// gc gives the city's name and the address of its API to a pack's commands, but not to a service
+// or a doctor script. Both of those read them here, from the operator's gc.json and nowhere else.
+export function gcSettings(base) {
+  const dir = path.join(base, '.gc', 'imessage');
+  const { city, api } = storage(dir, { settingsOnly: true }).read('gc', true) ?? {};
+  need({ 'city in gc.json': city, 'api in gc.json': api });
+  return { dir, city, api };
+}
+
+export function doctorRows(base) {
+  const { api, city } = gcSettings(base);
+  return request(cityRoot(api, city) + '/svc/imessage/doctor');
 }
 
 export async function request(url, body) {

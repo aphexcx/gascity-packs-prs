@@ -44,7 +44,7 @@ export function standin({ dbFile, script }) {
     return read(request, request.floor, fn);
   };
   function sequence(db, table) {
-    const found = db.prepare('SELECT seq FROM sqlite_sequence WHERE name=?').get(table)?.seq;
+    const found = db.prepare('SELECT seq FROM newest WHERE name=?').get(table)?.seq;
     need(Number.isSafeInteger(found), 'store sequence');
     return found;
   }
