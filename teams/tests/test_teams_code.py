@@ -1,0 +1,683 @@
+"""teams/ops/teams-code.py against stand-ins for the gateway, the box runner and a box (teams_code_world.py).
+
+World.run looks after each run for the token and for every code in all that was printed, in every command line, in
+the log, in the texts that the box runner keeps and in every other file of this Mac's home.
+"""
+import fcntl
+import importlib.util
+import json
+from pathlib import Path
+import re
+import signal
+import subprocess
+import sys
+
+import pytest
+
+HERE = Path(__file__).resolve().parent
+_spec = importlib.util.spec_from_file_location("teams_code_world", HERE / "teams_code_world.py")
+tw = importlib.util.module_from_spec(_spec)
+sys.modules["teams_code_world"] = tw
+_spec.loader.exec_module(tw)
+
+BOX, OURS, TOKEN = tw.BOX, tw.OURS, tw.TOKEN
+CITIES, CODES = "GET /v1/admin/cities", "POST /v1/admin/enroll-codes"
+NO_CODE = "No code was made, and the box got no key."
+AGAIN = f"enrol {BOX} --customer --live"
+
+
+@pytest.fixture(scope="session")
+def stubs(tmp_path_factory):
+    return tw.make_stubs(tmp_path_factory.mktemp("stubs"))
+
+
+@pytest.fixture
+def world(tmp_path, stubs):
+    made = tw.World(tmp_path, stubs)
+    yield made
+    made.close()
+
+
+def refused_before_the_key(world, run, *words):
+    """It stopped, no key file was opened, nobody was called, and the box got nothing but at most the one look."""
+    assert run.code == 1, run.all
+    assert run.opened == [] and world.calls == [] and world.codes == {}
+    assert len(run.started) <= 1 and world.gc_calls() in ([], ["teams status --json"])
+    for word in words:
+        assert word in run.all, run.all
+
+
+# --- the plan -----------------------------------------------------------------------------------------------
+
+
+def test_the_plan_changes_nothing_and_says_whose_box_it_is(world):
+    run = world.run("enrol", BOX)
+    assert run.code == 0, run.all
+    assert run.opened == run.started == world.calls == world.log() == world.kept() == []
+    assert "Nothing is done yet" in run.out and f"{BOX} is a customer's box" in run.all
+    assert run.out.rstrip().endswith(AGAIN)
+    assert f"{OURS} is one of our own boxes" in world.run("enrol", OURS).all
+    assert world.run("enrol", OURS).out.rstrip().endswith(f"enrol {OURS} --ours --live")
+
+
+def test_the_plan_says_what_becomes_of_a_code_when_the_run_breaks_off(world):
+    assert "dies by itself after 72 hours" in world.run("enrol", BOX).all
+    assert "a second run gets a new one at once" in world.run("enrol", BOX).all
+
+
+@pytest.mark.parametrize("live", [[], ["--live"]])
+@pytest.mark.parametrize("name, whose, words", [(BOX, "--ours", "is a customer's box"), (OURS, "--customer", "is one of our own boxes")])
+def test_the_callers_word_must_fit_the_list(world, live, name, whose, words):
+    refused_before_the_key(world, world.run("enrol", name, whose, *live), words, f"the call says {whose}")
+    assert world.kept() == []
+
+
+def test_a_live_run_wants_the_callers_word(world):
+    refused_before_the_key(world, world.enrol(whose=None), "the call does not say whose box it is")
+    assert world.kept() == []
+
+
+# --- which box ----------------------------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("name", ["corner", "Corner-Bakery", "corner-bakery ", "corner-bakery-3", "made0up001", "../x", ""])
+def test_an_unknown_box_is_refused(world, name):
+    refused_before_the_key(world, world.enrol(name=name), "no box has exactly this name")
+    assert world.kept() == []
+
+
+@pytest.mark.parametrize("name", ["Corner-Bakery", "corner bakery", "corner_bakery", "b" * 62])
+def test_a_name_that_no_box_can_have_is_refused_also_when_the_list_has_it(world, name):
+    world.boxes.append({"name": name, "instance": "made0up009", "customer": True})
+    world.lists()
+    refused_before_the_key(world, world.enrol(name=name), "no box has exactly this name")
+    assert world.kept() == []
+
+
+def test_two_boxes_of_one_name_are_refused(world):
+    world.boxes.append({"name": BOX, "instance": "made0up009", "customer": True})
+    world.lists()
+    refused_before_the_key(world, world.enrol(), "more than one box")
+    assert world.kept() == []
+
+
+def test_one_id_under_two_names_is_refused(world):
+    world.boxes.append({"name": "another-shop", "instance": tw.BOX_ID, "customer": True})
+    world.lists()
+    refused_before_the_key(world, world.enrol(), "more than one box")
+
+
+def test_a_long_name_is_shown_whole(world):
+    name = "a-bakery-with-a-very-long-name-on-the-corner-of-a-long-street"
+    world.boxes[0]["name"] = name
+    world.lists()
+    assert f"DONE: {name} is enrolled" in world.enrol(name=name).out
+    assert world.log()[0].endswith(f" {name} done")
+    assert world.run("list").out.startswith(name + "  enrolled")
+
+
+def test_of_two_boxes_of_a_like_name_the_named_one_is_taken(world):
+    assert world.enrol().code == 0
+    assert {row["argv"][0] for row in world.kept()} == {tw.BOX_ID}
+    assert world.enrol(name=BOX + "-2").code == 0
+    assert world.kept()[-1]["argv"][0] == "made0up003"
+
+
+@pytest.mark.parametrize("change", [
+    lambda w: w.boxes[0].update(customer=False),            # no customer's, and not on the list of our own
+    lambda w: w.boxes[0].update(customer=None),
+    lambda w: w.ours.append({"name": BOX, "id": "made0up008"}),       # our list has the name, with another id
+    lambda w: w.ours.append({"name": "someone", "id": tw.BOX_ID}),    # or the id, with another name
+])
+def test_lists_that_do_not_agree_are_refused(world, change):
+    change(world)
+    world.lists()
+    for whose in ("--customer", "--ours"):
+        refused_before_the_key(world, world.enrol(whose=whose), "do not agree whose box")
+    assert world.kept() == []
+
+
+def test_a_box_of_ours_that_the_list_calls_a_customers_is_refused(world):
+    world.boxes[1].update(customer=True)
+    world.lists()
+    for whose in ("--customer", "--ours"):
+        refused_before_the_key(world, world.enrol(name=OURS, whose=whose), "do not agree whose box")
+
+
+@pytest.mark.parametrize("change", [{"id": "made0up008"}, {"name": "someone"}])
+def test_a_box_of_ours_must_have_its_name_and_its_id_on_our_list(world, change):
+    world.ours[0].update(change)
+    world.lists()
+    refused_before_the_key(world, world.enrol(name=OURS, whose="--ours"), "do not agree whose box")
+
+
+@pytest.mark.parametrize("name", ["boxes.json", "ours.json"])
+@pytest.mark.parametrize("text", [None, "{", "[]", '{"boxes": {}}', '{"boxes": ["x"]}'])
+def test_a_list_that_cannot_be_read_is_refused(world, name, text):
+    (world.home / name).unlink() if text is None else (world.home / name).write_text(text)
+    refused_before_the_key(world, world.enrol(), "cannot be read")
+
+
+def test_an_id_that_is_none_is_refused(world):
+    world.boxes[0]["instance"] = "x; reboot"
+    world.lists()
+    refused_before_the_key(world, world.enrol(), "has no id")
+    assert world.kept() == []
+
+
+# --- the look on the box, before the key is opened ---------------------------------------------------------------
+
+
+def test_a_box_without_the_teams_pack_is_not_ready(world):
+    world.write(world.box / "no-pack", "")
+    run = world.enrol()
+    refused_before_the_key(world, run, f"{BOX} is not ready for a code: its city has not imported the teams pack", NO_CODE)
+    assert "older" not in run.all
+
+
+@pytest.mark.parametrize("says", ['{"ok": false, "error": {"code": "json_unsupported"}}', '{"ok": false, "error": "words"}', '{"ok": false}', "{}", '{"state": ""}'])
+def test_another_answer_of_gc_is_no_reason(world, says):
+    world.write(world.box / "status.json", says)
+    run = world.enrol()
+    refused_before_the_key(world, run, "no clear answer came from the box", NO_CODE)
+    assert "not ready" not in run.all
+
+
+def test_a_box_without_the_teams_service_is_not_ready(world):
+    (world.box / "status.json").unlink()
+    refused_before_the_key(world, world.enrol(), f"{BOX} is not ready for a code", "has not imported the teams pack, or the pack's service does not run", NO_CODE)
+    assert len(world.kept()) == 1
+
+
+@pytest.mark.parametrize("shape", ["warns", "warns at once"])
+def test_a_warning_alone_is_no_answer(world, shape):
+    world.runner_does(look=shape)
+    refused_before_the_key(world, world.enrol(), f"{BOX} is not ready for a code: `gc teams status` gives no answer there", NO_CODE)
+
+
+def test_a_box_without_the_two_lines_is_not_ready(world):
+    world.box_says(enabled=False, enrolled=False)
+    refused_before_the_key(world, world.enrol(), f"{BOX} is not ready for a code", "TEAMS_GATEWAY_URL and TEAMS_GATEWAY_CREDENTIAL", NO_CODE)
+
+
+def test_a_box_whose_pack_has_no_inbound_is_not_ready(world):
+    world.box_says()
+    refused_before_the_key(world, world.enrol(), f"{BOX} is not ready for a code", "older than this command", NO_CODE)
+
+
+def test_a_box_that_holds_a_key_is_left_alone(world):
+    world.box_says(enabled=True, enrolled=True)
+    refused_before_the_key(world, world.enrol(), f"{BOX} holds a key to a Teams gateway already", NO_CODE, "teams-code.py list")
+
+
+def test_the_look_takes_nothing_but_two_words_from_the_box(world):
+    world.enrol()
+    look = world.kept()[0]["text"]
+    assert "[.enabled, .enrolled]" in look and "subject" not in look
+
+
+def test_a_refusal_of_the_box_runner_is_shown_and_the_owners_yes_is_handed_on(world):
+    world.runner_does(look="refuse the owner of this box is asked first")
+    refused_before_the_key(world, world.enrol(), "nothing was sent to the box: the owner of this box is asked first", NO_CODE)
+    world.runner_does()
+    yes = BOX + " answered in the group: the Teams set-up"
+    assert world.enrol("--owner-yes", yes).code == 0
+    for row in world.kept():
+        assert row["argv"][row["argv"].index("--owner-yes") + 1] == yes
+
+
+@pytest.mark.parametrize("does", ["never", "cut", "say {}", "say [true]", "say [1, false]", "say [true, 0]", "say [true, null]", "say yes"])
+def test_a_look_without_a_clear_answer_ends_it(world, does):
+    world.runner_does(look=does)
+    refused_before_the_key(world, world.enrol(), NO_CODE)
+
+
+@pytest.mark.parametrize("line", ["exit 3", "CITY_DIR=", "GC_HOME_BOX=", "CITY_DIR=/nowhere/at/all"])
+def test_a_box_without_a_city_ends_it(world, line):
+    world.write(world.home / "preamble.sh", tw.PREAMBLE + line + "\n")
+    refused_before_the_key(world, world.enrol(), "ended with a fault", NO_CODE)
+    assert world.gc_calls() == []
+
+
+def test_the_runner_is_started_as_a_program_of_its_own_and_gets_the_text_on_standard_input(world):
+    run = world.enrol()
+    assert len(run.started) == 3
+    for words in run.started:
+        assert words[1:6] == ["-I", str(world.home / "runner.py"), tw.BOX_ID, "/dev/stdin", "root"]
+        assert "--why" in words
+        assert not any("gc teams" in word for word in words)
+
+
+# --- the token's file ---------------------------------------------------------------------------------------------
+
+
+def link(world):
+    real = world.token_file.with_name("elsewhere")
+    world.token_file.rename(real)
+    world.token_file.symlink_to(real)
+
+
+@pytest.mark.parametrize("break_it", [
+    link,
+    lambda w: w.token_file.chmod(0o640),
+    lambda w: w.token_file.chmod(0o604),
+    lambda w: w.write(w.token_file, TOKEN + "\n" + TOKEN + "\n"),
+    lambda w: w.write(w.token_file, TOKEN + " x\n"),
+    lambda w: w.write(w.token_file, "\n"),
+    lambda w: w.write(w.token_file, "short\n"),
+    lambda w: w.token_file.write_bytes(b"\xff\xfe" * 20),
+    lambda w: w.token_file.unlink(),
+    lambda w: (w.token_file.unlink(), w.token_file.mkdir(mode=0o700)),
+], ids=["link", "group", "others", "two lines", "two words", "empty", "short", "no text", "missing", "folder"])
+def test_a_token_file_that_is_not_as_it_should_be(world, break_it):
+    break_it(world)
+    run = world.enrol()
+    if (moved := world.token_file.with_name("elsewhere")).exists():
+        moved.unlink()
+    assert run.code == 1 and world.calls == [] and world.codes == {} and NO_CODE in run.all
+    assert "ADMIN_TOKEN" in run.err
+
+
+def test_a_pipe_in_place_of_the_token_does_not_hold_the_run_up(world):
+    world.token_file.unlink()
+    tw.os.mkfifo(world.token_file, 0o600)
+    run = world.enrol(timeout=20)
+    world.token_file.unlink()
+    assert run.code == 1 and world.calls == [] and NO_CODE in run.all and "must be a file that only you can read" in run.all
+
+
+# --- the gateway ---------------------------------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("row", [tw.city(BOX), tw.city(BOX, box_name="x"), tw.city("x", box_name=BOX), tw.city(" Corner-Bakery ", box_name="x")])
+def test_a_name_with_a_live_key_is_refused(world, row):
+    world.cities.append(row)
+    run = world.enrol()
+    assert run.code == 1 and world.codes == {} and len(world.kept()) == 1
+    assert f"{BOX} is enrolled already: on the gateway's list {row['id']}, named {row['name'].strip()}, since 20" in run.all
+    assert "can be five minutes old" in run.all and "Revoke a city's credential" in run.all and NO_CODE in run.all
+
+
+def test_every_live_enrolment_of_a_name_is_named_by_its_id(world):
+    world.cities += [tw.city(BOX), tw.city(BOX, credentials=0), tw.city("another", box_name=BOX), tw.city("quiet-shop")]
+    run = world.enrol()
+    assert run.code == 1 and [row["id"] in run.all for row in world.cities] == [True, False, True, False]
+
+
+def test_the_plan_says_that_enrolled_is_not_yet_messages(world):
+    assert "the box also needs a route for Teams" in world.run("enrol", BOX).all
+
+
+def test_an_enrolment_that_was_ended_does_not_stand_in_the_way(world):
+    world.cities += [tw.city(BOX, credentials=0), tw.city(BOX + "-2"), tw.city("x")]
+    run = world.enrol()
+    assert run.code == 0, run.all
+    assert world.live().count(BOX) == 1
+
+
+@pytest.mark.parametrize("status, error", [(400, "bad_request"), (401, "unauthorized"), (403, "forbidden"), (404, "not_found"), (405, "method_not_allowed"), (413, "too_large")])
+def test_each_refusal_of_the_gateway(world, status, error):
+    for call in (CITIES, CODES):
+        world.faults = {call: (status, {"error": error})}
+        run = world.enrol()
+        assert run.code == 1 and world.codes == {}
+        assert f"HTTP {status}, {error}" in run.all and NO_CODE in run.all and AGAIN in run.all
+        assert not any("enroll --code" in call for call in world.gc_calls())
+
+
+@pytest.mark.parametrize("status, body", [(500, {"error": "internal"}), (503, "<html>busy</html>"), (200, "no json"), (200, "[]"), (200, {}), (0, ""),
+                                          (200, {"code": "ABCD-EFGH", "expires_at": 1}), (200, {"code": "ILOU-ILOU-ILOU-ILOU"}),
+                                          (200, {"code": "$(x)-0000-0000-0000", "expires_at": 1}), (200, {"code": ["0"], "expires_at": 1})])
+def test_an_answer_without_a_code_leaves_it_open_whether_one_was_made(world, status, body):
+    world.faults = {CODES: (status, body)}
+    run = world.enrol()
+    assert run.code == 1 and "It is not known whether the gateway made a code" in run.all
+    assert "nobody has it" in run.all and "The box got none" in run.all and AGAIN in run.all
+    assert not any("enroll --code" in call for call in world.gc_calls())
+
+
+@pytest.mark.parametrize("body", ["no json", {}, {"cities": {}}, {"cities": ["x"]}, {"cities": [{"name": BOX}]},
+                                  {"cities": [{**tw.city(BOX), "credentials": "1"}]}, {"cities": [{**tw.city(BOX), "name": None}]}])
+def test_a_list_that_is_none_ends_it_before_a_code_is_made(world, body):
+    world.faults = {CITIES: (200, body)}
+    run = world.enrol()
+    assert run.code == 1 and world.codes == {} and NO_CODE in run.all
+
+
+@pytest.mark.parametrize("call", [CITIES, CODES])
+@pytest.mark.parametrize("status", [301, 302, 303, 307, 308])
+def test_a_redirect_is_not_followed(world, call, status):
+    world.faults = {call: (status, f"http://127.0.0.1:{world.port}/elsewhere")}
+    run = world.enrol()
+    assert run.code == 1 and f"HTTP {status}" in run.all and NO_CODE in run.all
+    assert not any("elsewhere" in made for made in world.calls)
+
+
+def test_words_of_the_gateway_are_shown_without_a_key_in_them(world):
+    world.faults = {CITIES: (400, {"error": f"you sent {TOKEN}\x1b[2J"})}
+    run = world.enrol()
+    assert run.code == 1 and "\x1b" not in run.err
+
+
+def test_a_code_that_the_gateway_repeats_is_not_shown(world):
+    def repeats(_):
+        return (400, {"error": " and ".join("-".join(re.findall("....", code)) + " " + code for code in world.codes)}) if world.codes else None
+    world.faults = {CITIES: repeats}
+    run = world.enrol()
+    assert run.code == 1 and "HTTP 400, (a key) (a key)" in run.all
+
+
+def test_the_key_goes_through_no_proxy(world):
+    world.env = {name: f"http://127.0.0.1:{world.port}" for name in ("http_proxy", "https_proxy", "all_proxy")}
+    world.run("list")
+    assert world.calls == [CITIES]
+
+
+def test_a_long_run_of_signs_from_the_gateway_is_not_shown(world):
+    somebodys = "made0up0key0of0somebody0else"
+    world.faults = {CITIES: (400, {"error": f"not {somebodys} again"})}
+    run = world.enrol()
+    assert run.code == 1 and "HTTP 400, not (...) again" in run.all and somebodys not in run.all + world.log()[0]
+
+
+def test_an_answer_that_was_lost_after_the_code_was_made(world):
+    world.faults = {CODES: world.mint_and_lose_the_answer}
+    run = world.enrol()
+    assert run.code == 1 and len(world.codes) == 1 and world.live() == []
+    assert "It is not known whether the gateway made a code" in run.all and "dies by itself after 72 hours" in run.all
+    world.faults = {}
+    assert world.enrol().code == 0   # a second run gets a new one at once
+    assert len(world.codes) == 2 and world.live() == [BOX]
+
+
+# --- the code, from the gateway to the box ---------------------------------------------------------------------------
+
+
+def test_done(world):
+    run = world.enrol()
+    assert run.code == 0, run.all
+    assert f"DONE: {BOX} is enrolled. It spent its code and keeps its key, and the gateway shows it." in run.all
+    assert "NEXT: write one line to the assistant in Teams. Its answer says that messages arrive." in run.all
+    assert world.calls == [CITIES, CODES, "POST /v1/enroll", CITIES]
+    assert run.opened == ["teams/ADMIN_TOKEN"]
+    (code,) = world.codes
+    assert world.gc_calls() == ["teams status --json", f"teams enroll --code {code} --name {BOX}"]
+    assert world.live() == [BOX] and world.masks() == [] and (world.box / "key").exists()
+    (line,) = world.log()
+    assert re.fullmatch(rf"\d{{4}}-\d\d-\d\dT\d\d:\d\d:\d\dZ {BOX} done", line)
+    assert world.log_file.stat().st_mode & 0o777 == 0o600
+
+
+def test_every_letter_of_a_code_comes_through_the_mask(world):
+    """The box takes the mask off again as the program put it on: for all 32 letters, and for the ends of what a mask can hold."""
+    for mask in ("0 255 31 32 1 128 64 7 200 254 33 63 95 96 224 223", "15 14 13 12 11 10 9 8 7 6 5 4 3 2 1 0"):
+        for letters in (tw.LETTERS[::2], tw.LETTERS[1::2]):
+            world.cities.clear()
+            world.codes[letters] = {"city": BOX, "ends": 1 << 40, "used": False}
+            world.faults = {CODES: (200, {"code": "-".join(re.findall("....", letters)), "expires_at": 1 << 40})}
+            world.runner_does(mask=f"only /tmp/teams-code.abcdefghij\n{mask}")
+            (world.box / "tmp/teams-code.abcdefghij").mkdir()
+            (world.box / "tmp/teams-code.abcdefghij/mask").write_text(f" {mask}\n")
+            assert world.enrol().code == 0
+            assert world.gc_calls()[-1] == f"teams enroll --code {letters} --name {BOX}"
+
+
+def test_the_mask_is_new_each_time(world):
+    world.write(world.box / "refuses", "")
+    masked = set()
+    world.faults = {CODES: (200, {"code": "0000-0000-0000-0000", "expires_at": 1 << 40})}
+    for _ in range(2):
+        world.enrol()
+        masked.add(re.search(r" /tmp/teams-code\.\w+ (\w{16}) corner-bakery$", world.kept()[-1]["text"].rstrip())[1])
+    assert len(masked) == 2
+
+
+@pytest.mark.parametrize("says", ["", "x", "/tmp/teams-code.abcdefghij", "/tmp/teams-code.abcdefghij\n1 2 3", "/etc\n" + "1 " * 16, "/tmp/teams-code.abcdefghij\n" + "1 " * 17,
+                                  "/tmp/teams-code.abcdefghij\n" + "256 " + "1 " * 15, "/tmp/teams-code.abcdefghij\n" + "x " * 16, "/tmp/teams-code.a/../../x\n" + "1 " * 16])
+def test_without_a_mask_no_code_is_made(world, says):
+    world.runner_does(mask="say " + says)
+    run = world.enrol()
+    assert run.code == 1 and world.codes == {} and NO_CODE in run.all
+
+
+def test_a_mask_that_lay_there_from_an_earlier_run_goes(world):
+    world.faults = {CODES: (401, {"error": "unauthorized"})}
+    world.enrol()
+    world.runner_does()
+    world.enrol()
+    assert len(world.masks()) == 1
+    assert (world.masks()[0].stat().st_mode & 0o777, (world.masks()[0] / "mask").stat().st_mode & 0o777) == (0o700, 0o600)
+
+
+def test_nothing_else_in_the_boxs_tmp_is_deleted(world):
+    """Only a folder of the box's own user, with this program's word and ten signs as its name and a file `mask` in it, is this program's."""
+    tmp = world.box / "tmp"
+    world.write(tmp / "teams-code.notes", "a person's")
+    world.write(tmp / "teams-code.backup/mask", "another program's")
+    world.write(tmp / "teams-code.abcdefghi-/mask", "nor this")
+    world.write(tmp / "teams-code.0123456789/other", "no mask in it")
+    world.write(tmp / "teams-code.abcdefghij", "a file with such a name")
+    world.write(world.home / "box/elsewhere/mask", "behind a link")
+    (tmp / "teams-code.linklinkli").symlink_to(world.home / "box/elsewhere")
+    world.write(tmp / "teams-code.fromBefore/mask", "1 2 3")
+    world.write(tmp / "teams-code.fromBefor2/mask", "1 2 3")
+    world.write(tmp / "teams-code.fromBefor2/more", "somebody put it there")
+    before = {str(path.relative_to(tmp)) for path in tmp.rglob("*")}
+    assert world.enrol().code == 0
+    after = {str(path.relative_to(tmp)) for path in tmp.rglob("*")}
+    assert before - after == {"teams-code.fromBefore", "teams-code.fromBefore/mask", "teams-code.fromBefor2/mask"} and after <= before
+    assert (world.home / "box/elsewhere/mask").exists()
+
+
+def test_the_box_refuses_the_code(world):
+    world.write(world.box / "refuses", "")
+    run = world.enrol()
+    assert run.code == 1 and "ended with a fault" in run.all
+    assert f"{BOX} is NOT enrolled" in run.all and "dies by itself" in run.all and AGAIN in run.all
+    assert world.live() == [] and world.masks() == []
+    (code,) = world.codes
+    assert code not in world.answers()   # the box's own command repeats the code when it fails
+    (line,) = world.log()
+    assert f" {BOX} STOP: " in line and "NOT enrolled" in line
+    (world.box / "refuses").unlink()
+    world.runner_does()
+    assert world.enrol().code == 0
+    assert len(world.log()) == 2
+
+
+def test_the_runner_refuses_the_last_step(world):
+    world.runner_does(spend="refuse something changed meanwhile")
+    run = world.enrol()
+    assert run.code == 1 and "nothing was sent to the box: something changed meanwhile" in run.all and f"{BOX} is NOT enrolled" in run.all
+
+
+def test_the_box_spent_the_code_and_could_not_save_its_key(world):
+    world.write(world.box / "cannot-save", "")
+    run = world.enrol()
+    assert run.code == 1 and "DONE" not in run.all
+    assert f"The gateway shows {BOX} as enrolled, but the box did not say that it keeps its key" in run.all and AGAIN in run.all
+    world.runner_does()
+    run = world.enrol()   # the one next command: it says what stands and changes nothing
+    assert run.code == 1 and f"{BOX} is enrolled already" in run.all and len(world.codes) == 1
+
+
+@pytest.mark.parametrize("does", ["lost", "cut", "say something else"])
+def test_the_box_did_it_and_its_answer_was_lost(world, does):
+    world.runner_does(spend=does)
+    run = world.enrol()
+    assert run.code == 1 and f"The gateway shows {BOX} as enrolled, but the box did not say that it keeps its key" in run.all
+    world.runner_does()
+    world.box_says(enabled=True, enrolled=True)
+    run = world.enrol()
+    assert run.code == 1 and "holds a key to a Teams gateway already" in run.all and len(world.codes) == 1
+
+
+def test_a_box_that_comes_to_it_a_little_later_is_waited_for(world):
+    world.runner_does(spend="late")
+    world.pause = 5
+    run = world.enrol()
+    assert run.code == 1 and f"The gateway shows {BOX} as enrolled" in run.all
+
+
+def test_the_box_never_got_it(world):
+    world.runner_does(spend="never")
+    run = world.enrol()
+    assert run.code == 1 and f"{BOX} is NOT enrolled up to now" in run.all
+
+
+def test_the_box_says_yes_and_the_gateway_shows_nothing(world):
+    world.faults = {"POST /v1/enroll": (200, {"credential": "x"})}
+    run = world.enrol()
+    assert run.code == 1 and "DONE" not in run.all and f"{BOX} is NOT enrolled" in run.all
+    assert world.calls.count(CITIES) == 2   # nothing to wait for: the box is done
+
+
+def test_the_second_look_at_the_gateway_fails(world):
+    world.faults = {CITIES: lambda _: (503, "") if world.codes else None}
+    run = world.enrol()
+    assert run.code == 1 and "DONE" not in run.all
+    assert f"It is not known here whether {BOX} is enrolled" in run.all and run.err.rstrip().endswith("teams-code.py list")
+
+
+# --- broken off ----------------------------------------------------------------------------------------------------------
+
+
+def test_ctrl_c_before_a_code_is_made(world):
+    world.faults = {CITIES: world.ctrl_c}
+    run = world.enrol()
+    assert run.code == 1 and "broken off" in run.all and NO_CODE in run.all
+    assert "broken off" in world.log()[0]
+
+
+def test_ctrl_c_while_it_lists_says_nothing_about_a_code(world):
+    world.faults = {CITIES: world.ctrl_c}
+    run = world.run("list")
+    assert run.code == 1 and run.err == "STOP: broken off.\n" and run.out == ""
+
+
+def test_ctrl_c_while_the_code_is_made(world):
+    world.faults = {CODES: world.ctrl_c}
+    run = world.enrol()
+    assert run.code == 1 and "broken off" in run.all and "It is not known whether the gateway made a code" in run.all
+
+
+@pytest.mark.parametrize("sent", [signal.SIGINT, signal.SIGTERM, signal.SIGHUP])
+def test_ctrl_c_a_time_limit_or_a_closed_window_while_the_box_spends_it(world, sent):
+    world.runner_does(spend=f"signal {int(sent)}")
+    run = world.enrol()
+    assert run.code == 1 and "broken off" in run.all and f"The gateway shows {BOX} as enrolled" in run.all
+    assert len(world.log()) == 1
+
+
+def test_a_fault_of_the_program_shows_its_kind_alone(world):
+    world.breaks = "a_mask"
+    run = world.enrol()
+    assert run.code == 1 and "a fault in this program itself (RuntimeError, line " in run.all and "words with" not in run.all
+    assert world.log()[0].endswith("STOP: a fault in the program")
+
+
+def test_a_log_that_cannot_be_written_at_the_end_does_not_hide_the_outcome(world):
+    world.breaks = "add_line"
+    run = world.enrol()
+    assert run.code == 0 and "DONE" in run.out and "not in the log" in run.err and "words with" not in run.all
+
+
+def test_a_time_that_is_none_is_not_shown(world):
+    world.cities.append(tw.city(BOX, created_at="soon"))
+    assert "at a time that the gateway does not name" in world.enrol().all
+
+
+# --- the log, and one run at a time -----------------------------------------------------------------------------------------
+
+
+def test_without_a_log_nothing_begins(world):
+    world.log_file.mkdir()
+    refused_before_the_key(world, world.enrol(), "the log", NO_CODE)
+    assert world.kept() == []
+
+
+def test_a_log_that_is_a_link_is_not_written(world):
+    world.log_file.symlink_to(world.home / "elsewhere")
+    refused_before_the_key(world, world.enrol(), "the log", NO_CODE)
+    assert not (world.home / "elsewhere").exists()
+
+
+def test_a_second_run_at_the_same_time_is_refused(world):
+    world.write(world.log_file, "an earlier line\n")
+    with open(world.log_file) as other:
+        fcntl.flock(other, fcntl.LOCK_EX)
+        refused_before_the_key(world, world.enrol(), "another teams-code is running", NO_CODE)
+    assert world.kept() == []
+    assert world.enrol().code == 0
+    assert world.log()[0] == "an earlier line" and len(world.log()) == 2
+
+
+def test_a_live_run_that_was_refused_stands_in_the_log_too(world):
+    world.enrol(name="nobody\nknows")
+    world.enrol(whose="--ours")
+    assert len(world.log()) == 2 and all(" STOP: " in line for line in world.log())
+
+
+# --- settings, and list ---------------------------------------------------------------------------------------------------------
+
+
+def test_the_settings_must_be_there_and_private(world):
+    path = world.folder / "settings.json"
+    path.chmod(0o644)
+    refused_before_the_key(world, world.enrol(), "settings.json")
+    for text in ("{", "[]", json.dumps({**world.settings, "box_runner": "runner.py"}), json.dumps({**world.settings, "boxes": 7}),
+                 json.dumps({k: v for k, v in world.settings.items() if k != "our_boxes"})):
+        world.write(path, text)
+        refused_before_the_key(world, world.enrol(), "settings.json")
+    path.unlink()
+    refused_before_the_key(world, world.enrol(), "settings.json")
+    assert world.kept() == []
+
+
+def test_a_runner_or_a_preamble_that_is_not_there(world):
+    for name in ("preamble.sh", "runner.py"):
+        (world.home / name).rename(world.home / "away")
+        refused_before_the_key(world, world.enrol(), NO_CODE)
+        (world.home / "away").rename(world.home / name)
+
+
+def test_list(world):
+    world.cities += [tw.city(BOX, last_received_at=1798550000, held=7, dropped=3), tw.city(OURS, credentials=0), tw.city("quiet-shop"), tw.city("asked-as", box_name="calls-itself")]
+    run = world.run("list")
+    assert run.code == 0 and world.calls == [CITIES] and run.opened == ["teams/ADMIN_TOKEN"] and run.started == [] and world.log() == []
+    lines = run.out.splitlines()
+    assert re.fullmatch(rf"{BOX} +enrolled +last notification 20\d\d-\d\d-\d\d \d\d:\d\d \S+", lines[0])
+    assert re.fullmatch(rf"{OURS} +not enrolled \(its key was ended\) +no notification yet", lines[1])
+    assert re.fullmatch(r"quiet-shop +enrolled +no notification yet", lines[2])
+    assert lines[3].startswith("asked-as (the box says: calls-itself) ")
+    assert "city_" not in run.out and len(lines) == 4
+
+
+def test_list_of_nothing_and_list_refused(world):
+    assert "No box is enrolled" in world.run("list").out
+    world.faults = {CITIES: (401, {"error": "unauthorized"})}
+    run = world.run("list")
+    assert run.code == 1 and "HTTP 401, unauthorized" in run.all and "ADMIN_TOKEN" in run.all
+
+
+def test_started_by_its_path_it_takes_no_module_from_elsewhere(world, tmp_path):
+    world.write(tmp_path / "planted/json.py", "raise SystemExit('a planted module')")
+    env = {"PATH": f"{Path(sys.executable).parent}:/usr/bin:/bin", "HOME": str(world.home), "PYTHONPATH": str(tmp_path / "planted")}
+    done = subprocess.run([str(tw.PROGRAM), "--help"], env=env, cwd=tmp_path / "planted", capture_output=True, text=True, timeout=30)
+    assert done.returncode == 0 and "enrol" in done.stdout, done.stderr
+
+
+def test_help_opens_nothing(world):
+    run = world.run("--help")
+    assert run.code == 0 and run.opened == run.started == world.calls == []
+
+
+# --- the page beside it --------------------------------------------------------------------------------------------------------------
+
+
+def test_the_page_has_every_sentence_that_a_run_ends_with():
+    page = " ".join((HERE.parent / "ops/teams-code.md").read_text().split())
+    for words in ("DONE", "is not ready for a code", "holds a key to a Teams gateway already", "is enrolled already", "No code was made, and the box got no key",
+                  "It is not known whether the gateway made a code", "is NOT enrolled", "but the box did not say that it keeps its key", "last notification", "five minutes", "wait two minutes", "default_route", "can still lie in `/tmp`",
+                  "It is not known here whether", "nothing was sent to the box", "more than one box", "do not agree whose box", "another teams-code is running"):
+        assert words in page, words

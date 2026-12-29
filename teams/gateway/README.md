@@ -263,26 +263,30 @@ account, beside `whatsapp-gateway`.
    answers 401.
 7. **Check:** `curl -s https://<host>/healthz` must answer
    `{"ok":true,"held_total":0,"last_notification_at":null}`.
-8. **Enroll the first box:** mint a code (Operator runbook), and the box enrolls with it. Graph's
-   first validation request reaches the Worker when the box creates its subscription (T4).
+8. **Enroll the first box** (Operator runbook). Graph's first validation request reaches the Worker
+   when the box creates its subscription (T4).
 
 ## Operator runbook
 
-Admin calls carry `Authorization: Bearer $ADMIN_TOKEN`.
+The admin key is opened by `teams-code.py` alone.
 
-- **Mint an enrollment code** for a city (one per city, valid 72 hours):
+- **Enroll a box**, with the installed copy of `../ops/teams-code.py`:
 
   ```sh
-  curl -s -X POST https://<host>/v1/admin/enroll-codes \
-    -H "Authorization: Bearer $ADMIN_TOKEN" -H 'content-type: application/json' \
-    -d '{"city_name":"<city name>"}'
+  teams-code.py enrol <box name> --customer --live   # for a box of our own: --ours
   ```
 
-- **Read the cities:** `GET /v1/admin/cities` with the same header. It returns counts only.
+  Without `--live` it prints the plan and changes nothing. It mints the code and hands it to the box
+  in the same run, and shows it to nobody. `../ops/teams-code.md` has its sentences and the next step
+  for each.
+- **Read the cities:** `teams-code.py list`: each name, enrolled or not, and when the last
+  notification came.
 - **Revoke a city's credential** (the box gets 401 on its next call, and its sockets close with
-  4401 at the next wake):
+  4401 at the next wake). Two cities can have one name, so look first, and end the one id:
 
   ```sh
+  $PNPM exec wrangler d1 execute teams-gateway --remote \
+    --command "SELECT id, name, box_name, datetime(created_at, 'unixepoch') AS enrolled FROM cities WHERE '<box name>' IN (name, box_name)"
   $PNPM exec wrangler d1 execute teams-gateway --remote \
     --command "UPDATE credentials SET revoked_at = unixepoch() WHERE city_id = '<city id>'"
   ```
@@ -299,6 +303,7 @@ Admin calls carry `Authorization: Bearer $ADMIN_TOKEN`.
   The rebuilt box then subscribes with its new addresses. What the old subscription posts after
   the move stays with the old city until the cron deletes it, so the box's catch-up covers the
   gap between the move and its new subscription.
+  A box that has had messages needs its subscription made anew after a new key; ask the boxes desk.
 - **A second key for a box that keeps its files.** End the old key and delete the file that
   `TEAMS_GATEWAY_CREDENTIAL` names on the box, then mint a code and run `gc teams enroll` there again.
   In about a minute the adapter moves its subscription and reads the chats, so move no held rows.

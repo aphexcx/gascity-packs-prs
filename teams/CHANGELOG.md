@@ -9,6 +9,11 @@
   wake connection anew with the new key. A box that got its second key under an
   older version is mended at the first renewal of this one, within half an
   hour.
+- New, for the operator's Mac: `ops/teams-code.py` connects one named box to
+  the Teams gateway. It looks whether the box is ready, gets the one-use code
+  and hands it to the box in the same run, and says "done" only when the box
+  and the gateway both do. The code and the admin key are shown nowhere.
+  `ops/teams-code.md` has its sentences and the next step for each.
 - The reader confirms its subscription with Microsoft at the latest every 30
   minutes, and whenever the key holder has served a newer token. Before, it
   sent the first renewal 21 hours after the start. Microsoft pauses delivery
