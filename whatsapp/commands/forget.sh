@@ -26,8 +26,13 @@ done
 if [ "$all" = true ] && [ -n "$chat" ]; then wa_usage_error "one person or --all, not both"; fi
 if [ "$all" = false ] && [ -z "$chat" ]; then wa_usage_error "usage: gc whatsapp forget p-KEY | --all [--yes]"; fi
 
+# A 5xx after the word was given says itself what is gone and what is not.
 wa_asked() {
-  [ "$WA_STATUS" = 200 ] || wa_die "$(wa_error_of "$WA_BODY") (HTTP $WA_STATUS; nothing was forgotten)"
+  case "$WA_STATUS" in
+    200) ;;
+    4*) wa_die "$(wa_error_of "$WA_BODY") (HTTP $WA_STATUS; nothing was forgotten)" ;;
+    *) wa_die "$(wa_error_of "$WA_BODY") (HTTP $WA_STATUS)" ;;
+  esac
 }
 
 if [ "$all" = true ] && [ "$yes" = false ]; then
@@ -39,3 +44,6 @@ if [ "$all" = true ]; then body='{"all": true}'; else body=$(jq -n --arg chat "$
 wa_call POST /forget "$body"
 wa_asked
 echo "forgotten: $(printf '%s' "$WA_BODY" | jq -r .forgotten). Their talk is gone from this box; a stop that somebody said stands."
+if [ "$(printf '%s' "$WA_BODY" | jq -r .whole)" = false ]; then
+  echo "But what still lies at the gateway could not be taken in, and a line there brings them back. Look with gc whatsapp people in a few minutes, and forget them again."
+fi
