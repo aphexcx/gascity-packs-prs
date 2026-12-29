@@ -37,17 +37,20 @@ type namedLine struct {
 	posters     []string // sessions that posted in the thread
 	roomAgent   string   // the agent gc gives the room to, "" means mayor
 	silentGC    bool     // gc answers no question about a session
+	cityDown    bool     // gc is up and the city is not yet
 	dmCity      string   // the city of the front desk's direct messages, "" means this one
 	tune        func(*config)
 }
 
 // namedCity is gc's alias and name of each session. The names do not tell a closed
 // one from a live one: gc calls a session without a name "s-" and its id, and a
-// closed one of a pool keeps the name it had.
+// closed one of a pool keeps the names it had. ci-lane is a worker that posts under
+// the back office's display name; ci-gone is on record nowhere in gc any more.
 var namedCity = map[string][2]string{
 	"ci-front": {"boxes-intake", "front-desk"}, "ci-front-old": {"", ""},
 	"ci-back": {"back", "back-office"}, "ci-planner": {"planner", "planner"}, "ci-mayor": {"mayor", "mayor"},
 	"ci-adhoc": {"", "s-ci-adhoc"}, "ci-pool-old": {"", "worker-ci-pool-old"},
+	"ci-lane": {"rig/worker-b", "worker-b-ci-lane"}, "ci-lane-old": {"rig/worker-c", "worker-c-ci-lane-old"},
 }
 
 func namedState(id string) string {
@@ -79,6 +82,9 @@ func namedTestConfig(t *testing.T, line *namedLine) (config, *mentionOnlyGCStub)
 				return
 			}
 			_, _ = fmt.Fprintf(w, `{"items":[{"Status":"active","SessionID":"","AgentName":%q,"Conversation":{"provider":"slack","conversation_id":%q}}],"total":1}`, agent, namedRoom)
+		case line.cityDown:
+			w.WriteHeader(http.StatusNotFound)
+			_, _ = fmt.Fprint(w, `{"status":404,"code":"city-not-found","detail":"not_found: city not found or not running: test-city"}`)
 		case line.silentGC:
 			w.WriteHeader(http.StatusBadGateway)
 		case strings.Contains(r.URL.Path, namedLookupPath):
@@ -121,11 +127,12 @@ func namedTestConfig(t *testing.T, line *namedLine) (config, *mentionOnlyGCStub)
 		t.Fatal(err)
 	}
 	for id, name := range map[string]string{"ci-front": namedFrontName, "ci-front-old": namedFrontName, "ci-back": namedBackName, "ci-planner": namedPlanner, "ci-mayor": namedDefault,
-		"ci-adhoc": "Wren", "ci-pool-old": namedPlanner} {
+		"ci-adhoc": "Wren", "ci-pool-old": namedPlanner, "ci-lane": namedBackName, "ci-lane-old": "Finch", "ci-gone": "Finch"} {
 		if err := cfg.identities.Set(id, identityRecord{Username: name}); err != nil {
 			t.Fatal(err)
 		}
 	}
+	cfg.identities.remember(gcSessionIdentityRecord{ID: "ci-lane-old", Alias: "rig/worker-c", Name: "worker-c-ci-lane-old"})
 	cfg.handleAliases = newTestHandleAliasRegistry(t)
 	if err := cfg.handleAliases.Set("ops", "ci-planner"); err != nil {
 		t.Fatal(err)
@@ -241,6 +248,10 @@ func TestNamedSeat_OneRuleForEveryName(t *testing.T) {
 		"a mention in a group that the seat's app is in": {namedLine{text: bot + " look at this", tune: func(c *config) {
 			c.companyGateway.noteMpimMember(namedRoom, seatTestBoxesAppID, true)
 		}}, nil},
+		"a worker posts under a name of its own": {namedLine{text: "@Robin, Back Office Lead look", tune: func(c *config) {
+			_, _ = c.identities.Delete("ci-back")
+		}}, []string{"ci-lane"}},
+		"a closed worker's name is not the next worker's":                         {namedLine{text: "@Finch look at this"}, nil},
 		"a seat without a lasting name":                                           {namedLine{text: "@Wren look at this"}, []string{"ci-adhoc"}},
 		"gc gives the room to the mentioned seat and is silent about its session": {namedLine{text: bot + " look at this", roomAgent: "boxes-intake", silentGC: true}, nil},
 		"the seat lives in another city":                                          {namedLine{text: bot + " and @boxes-intake, look at this", dmCity: "other-city"}, nil},
@@ -353,28 +364,38 @@ func TestIdentityStore_KeepsTheSeatsNames(t *testing.T) {
 	}
 }
 
-// gc is asked once about a closed session that has no lasting name. It can register
-// a name again when gc has opened it once more.
-func TestNamedSeat_AClosedSessionIsAskedAboutOnce(t *testing.T) {
-	cfg, _ := namedTestConfig(t, &namedLine{})
-	knows := func() bool {
-		return slices.ContainsFunc(namesOfSeats(cfg, nil), func(n seatName) bool { return n.ref.session == "ci-pool-old" })
-	}
-	if !knows() {
-		t.Fatal("the record is not there to begin with")
-	}
-	liveSeats(cfg, nil, seatsNamed(cfg, nil, slackMessageEvent{User: "U1", Text: "@Quill"}, true))
-	if knows() {
-		t.Error("the next line asks gc about the closed session again")
-	}
-	if _, kept := cfg.identities.Get("ci-pool-old"); !kept {
-		t.Error("the display name of the closed session is gone from the store")
-	}
-	if err := cfg.identities.Set("ci-pool-old", identityRecord{Username: namedPlanner}); err != nil {
-		t.Fatal(err)
-	}
-	if !knows() {
-		t.Error("a session that registered again is still taken for closed")
+// gc is asked once about a session that has ended and has no lasting name, whether gc
+// calls it closed or knows it no more. A city that is not up yet says nothing about
+// its sessions. A session can register its name again.
+func TestNamedSeat_AnEndedSessionIsAskedAboutOnce(t *testing.T) {
+	for id, name := range map[string]string{"ci-pool-old": namedPlanner, "ci-gone": "Finch"} {
+		line := namedLine{cityDown: true}
+		cfg, _ := namedTestConfig(t, &line)
+		knows := func() bool {
+			return slices.ContainsFunc(namesOfSeats(cfg, nil), func(n seatName) bool { return n.ref.session == id })
+		}
+		ask := map[string]func(){
+			"a line": func() {
+				liveSeats(cfg, nil, seatsNamed(cfg, nil, slackMessageEvent{User: "U1", Text: "@" + name}, true))
+			},
+			"the start": func() { learnSeats(cfg) },
+		}
+		for how, asks := range ask {
+			if err := cfg.identities.Set(id, identityRecord{Username: name}); err != nil {
+				t.Fatal(err)
+			}
+			line.cityDown = true
+			if asks(); !knows() {
+				t.Errorf("%s, %s: a city that is not up yet ended the session", id, how)
+			}
+			line.cityDown = false
+			if asks(); knows() {
+				t.Errorf("%s, %s: the next line asks gc about the ended session again", id, how)
+			}
+			if _, kept := cfg.identities.Get(id); !kept {
+				t.Errorf("%s, %s: the display name is gone from the store", id, how)
+			}
+		}
 	}
 }
 
@@ -412,7 +433,7 @@ func TestNamedSeat_ASlowSeatDoesNotHoldTheRoomsCopy(t *testing.T) {
 func TestLastingName(t *testing.T) {
 	for _, c := range [][4]string{
 		{"ci-1", "boxes", "front-desk", "boxes"}, {"ci-1", "", "front-desk", "front-desk"},
-		{"ci-1", "", "worker-ci-1", ""}, {"ci-1", "rig/worker-b", "worker-b-ci-1", "rig/worker-b"}, {"", "", "", ""},
+		{"ci-1", "", "worker-ci-1", ""}, {"ci-1", "rig/worker-b", "worker-b-ci-1", ""}, {"", "", "", ""},
 	} {
 		if got := lastingName(c[0], c[1], c[2]); got != c[3] {
 			t.Errorf("lastingName(%q, %q, %q) = %q, want %q", c[0], c[1], c[2], got, c[3])

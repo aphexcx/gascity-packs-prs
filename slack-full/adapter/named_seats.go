@@ -169,10 +169,11 @@ func namesOfSeats(cfg config, g *companyGateway) (names []seatName) {
 	return names
 }
 
-// lastingName is the name of a session that its successor bears too. The name of a
-// pool's session holds its id, and ends with it.
+// lastingName is the name of a session that its successor bears too. A worker's
+// session name holds its id: the display name it posts under ends with it, also when
+// the next worker gets its alias.
 func lastingName(id, alias, name string) string {
-	if alias == "" && id != "" && strings.Contains(name, id) {
+	if id != "" && strings.Contains(name, id) {
 		return ""
 	}
 	return cmp.Or(alias, name)
@@ -320,11 +321,17 @@ func liveSeats(cfg config, g *companyGateway, refs []seatRef) (seats []seatRef) 
 			refs = append(refs, a.ref)
 		}
 	}
-	// One name can belong to several seats ("Robin" to two titles). One that only
-	// posts by another seat's app then leaves the line to the others.
+	// One name can belong to several seats ("Robin" to two titles). A worker that
+	// posts under a seat's name leaves the line to the seat, and a seat that only
+	// posts by another one's app leaves it to the others.
 	postsOnly := func(r seatRef) bool { return g.onlyPosts(r.binding().identifiers()) }
 	for _, r := range refs {
-		if postsOnly(r) && slices.ContainsFunc(refs, func(o seatRef) bool { return o.word == r.word && !postsOnly(o) }) {
+		if slices.ContainsFunc(refs, func(o seatRef) bool {
+			if o.word != r.word || (o.durable == "") != (r.durable == "") {
+				return o.word == r.word && r.durable == ""
+			}
+			return postsOnly(r) && !postsOnly(o)
+		}) {
 			continue
 		}
 		same := func(o seatRef) bool { return bindingMatchesAnyIdentifier(o.binding(), r.binding().identifiers()) }
@@ -347,8 +354,8 @@ func askLiveSeat(cfg config, ref seatRef) (seatRef, bool) {
 		ref.others = append(slices.Clone(ref.others), answer.rec.ID, answer.rec.Name, answer.rec.Alias)
 		return ref, true
 	}
-	if answer.found {
-		cfg.identities.end(answer.rec.ID)
+	if !answer.failed {
+		cfg.identities.end(ref.session)
 	}
 	if ref.durable != "" {
 		return ref, true
@@ -465,8 +472,11 @@ func learnSeat(cfg config, session string) {
 	if cfg.gcAPIBase == "" || cfg.cityName == "" {
 		return
 	}
-	if answer := askGCSessionIdentity(cfg, session, sessionIdentityAskTimeout); answer.found && answer.rec.ID == session && answer.rec.live() {
+	answer := askGCSessionIdentity(cfg, session, sessionIdentityAskTimeout)
+	if answer.found && answer.rec.live() {
 		cfg.identities.remember(answer.rec)
+	} else if !answer.failed {
+		cfg.identities.end(session)
 	}
 }
 

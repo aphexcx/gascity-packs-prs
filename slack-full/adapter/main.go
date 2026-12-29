@@ -7218,8 +7218,8 @@ type identityRegistry struct {
 	byID     map[string]identityRecord
 	diskPath string
 	onSet    func(sessionID string) // set once, before the first request
-	// ended holds the sessions that gc called closed. Their records stay, and a
-	// line that has their name does not ask about them again.
+	// ended holds the sessions that gc called closed or knows no more. Their
+	// records stay, and a line that has their name does not ask about them again.
 	ended map[string]bool
 }
 

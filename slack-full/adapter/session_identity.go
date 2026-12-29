@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -214,6 +215,9 @@ func getGCIdentity(ctx context.Context, cfg config, kind, id string, out any) (i
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		if body, _ := io.ReadAll(io.LimitReader(resp.Body, 64<<10)); gcCityIsDown.Match(body) {
+			return resp.StatusCode, errors.New("the city is not up") // that is no word about the record
+		}
 		return resp.StatusCode, nil
 	}
 	body, err := io.ReadAll(io.LimitReader(resp.Body, 256<<10))

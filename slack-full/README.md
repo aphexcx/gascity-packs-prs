@@ -1593,7 +1593,8 @@ names a seat in one of three ways:
   is written as registered.
 - When several seats share a name, the longest match decides (`Robin, Back Office
   Lead`). For `Robin` alone all of them get the line, except one that only posts
-  through another seat's app (a posts-only row).
+  through another seat's app (a posts-only row). A worker that posts under a seat's
+  name leaves the line to the seat, and its name ends with its session.
 - The seat gets one copy, in the form of a mention-only delivery (below). Everybody
   else gets the line as before. A seat that has the line anyway gets no second copy.
 - In a company room a member that is named is woken as `targeted`, if the room's
