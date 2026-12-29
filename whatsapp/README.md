@@ -674,9 +674,12 @@ city, started by the wake and never a pool.
   `AGENTS.md` of a city that is a git repository, on Codex, and whatever a city gives to
   every agent with `[agent_defaults] append_fragments`. gc has no way out of the second for
   one agent, so do not set it in a city with a clients' line.
-- **Each wake is a new conversation.** Two minutes after its start gc puts it to sleep as
-  soon as a turn ends. What it read stands in the AI program's own record of that
-  conversation too, for as long as that program keeps those: `forget` does not reach it.
+- **Each wake is a new conversation.** After two quiet minutes gc ends the session
+  (`idle_timeout`), and the next wake starts it. With `sleep_after_idle` in its place, on
+  the agent or as the city's `[session_sleep]`, gc would take the next wake and not start
+  the session; the row `session` is red then. What it read stands in the AI program's own
+  record of that conversation too, for as long as that program keeps those: `forget` does
+  not reach it.
 
 How a person is read and answered (`adapter/src/door.js`): `gc whatsapp people`,
 `read [N] --chat p-1234`, `send FILE --chat p-1234`, `send-file PATH --chat p-1234`,

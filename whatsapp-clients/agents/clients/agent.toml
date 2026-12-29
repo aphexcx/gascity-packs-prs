@@ -19,10 +19,13 @@ max_active_sessions = 1
 work_dir = ".gc/worktrees/{{.AgentBase}}"
 
 # A new conversation for each wake, so that the talks of one do not stand beside
-# those of the next: two wakes are five minutes apart at least. gc counts the two
-# minutes from the start of the session and then waits for the end of a turn.
+# those of the next: two wakes are five minutes apart at least.
 wake_mode = "fresh"
-sleep_after_idle = "2m"
+
+# After two quiet minutes gc ends the session, and the next wake starts it. Never
+# by sleep_after_idle, here or as the city's own policy: gc then takes a wake for a
+# session that went to sleep, answers "pending", and does not start it.
+idle_timeout = "2m"
 
 # The list of every skill of the city is no business of this session.
 inject_assigned_skills = false

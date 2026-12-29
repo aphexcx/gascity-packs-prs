@@ -44,7 +44,7 @@ const ofTheCity = {
   },
   // A route finds a named session, and never an agent alone. And the mark that an
   // AI account does not train on what it reads is that of the owner's assistant.
-  session({ NamedSessions, Agents, ExtMsg, Workspace, AgentDefaults, Providers }) {
+  session({ NamedSessions, Agents, ExtMsg, Workspace, AgentDefaults, Providers, SessionSleep }) {
     const leaf = (name) => String(name).split('.').at(-1);
     const sessionOf = (name) => NamedSessions?.find((s) => same(s.Name || s.Template, name) && !s.Dir);
     const agentOf = (template) => Agents?.find((a) => same(a.Name, leaf(template)) && !a.Dir);
@@ -53,6 +53,9 @@ const ofTheCity = {
     const agent = agentOf(session.Template);
     if (!agent) return [2, 'the session clients has no agent behind it, so nobody answers'];
     if (agent.Suspended) return [2, 'the agent of the session clients is suspended, so nobody answers'];
+    // gc takes a wake for a session that slept by this policy, and does not start it.
+    const sleep = agent.SleepAfterIdle || SessionSleep?.InteractiveFresh;
+    if (sleep && sleep !== 'off') return [2, `clients sleeps by sleep_after_idle (${plain(sleep)}), and gc does not start it again for the next client: set it to "off" for this agent`];
     const wide = ExtMsg.DefaultRoutes?.find((r) => same(String(r.Provider).toLowerCase(), 'whatsapp') && same(r.AccountID, ''))?.Agent ?? 'mayor';
     const owners = agentOf(sessionOf(wide)?.Template ?? wide);
     if (!owners) return [0, 'clients is there'];

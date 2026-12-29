@@ -51,6 +51,8 @@ def test_the_agent_chooses_no_account_and_no_model_of_its_own():
 def test_the_session_starts_afresh_in_a_folder_of_its_own_without_the_owners_notes():
     a = agent()
     assert a['wake_mode'] == 'fresh'
+    # With sleep_after_idle gc holds the session asleep, whoever writes later.
+    assert a['idle_timeout'] == '2m' and 'sleep_after_idle' not in a
     # Under the one folder that a box's Codex trusts, and never the city's own.
     assert a['work_dir'].startswith('.gc/worktrees/') and a['work_dir'] != '.gc/worktrees/'
     assert a['env'] == {'CLAUDE_CODE_DISABLE_AUTO_MEMORY': '1', 'CLAUDE_CODE_DISABLE_CLAUDE_MDS': '1'}
@@ -154,6 +156,15 @@ def test_the_doctor_says_when_the_session_runs_on_another_account(city, workspac
     got, said = city.runs(config(Agents=agents, Workspace={'Provider': workspace}, AgentDefaults={'Provider': default},
                                      Providers={'claude': {'OptionDefaults': {'model': 'small'}}, 'codex': {'OptionDefaults': None}})).doctor('session')
     assert got == code and words in said and len(said.splitlines()) == 1, said
+
+
+@pytest.mark.parametrize('own,policy,code', [
+    ('', None, 0), ('', {'InteractiveFresh': ''}, 0), ('off', {'InteractiveFresh': '5m'}, 0), ('', {'InteractiveFresh': 'off'}, 0),
+    ('2m', None, 2), ('', {'InteractiveFresh': '5m'}, 2)])
+def test_the_doctor_says_when_gc_would_not_start_the_session_again(city, own, policy, code):
+    agents = [{'Name': 'mayor', 'Dir': ''}, {'Name': 'clients', 'Dir': '', 'SleepAfterIdle': own}]
+    got, said = city.runs(config(Agents=agents, SessionSleep=policy)).doctor('session')
+    assert got == code and ('sleep_after_idle' in said) == (code == 2), said
 
 
 @pytest.mark.parametrize('route,sessions', [
