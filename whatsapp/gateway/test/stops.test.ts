@@ -318,22 +318,22 @@ describe("who it is", () => {
 
   describe.each(["the door open", "somebody nobody knew, the door shut", "forgotten since the stop"])("a new number (%s)", (how) => {
     /** A person who said stop and then changed the number; `next` is who they are now. */
-    async function changed(next: Person) {
+    async function changed(next: Person, old: "number and id" | "id alone" = "number and id") {
       const l = how === "somebody nobody knew, the door shut" ? await newLine() : await openLine();
       const who = person();
       await l.g.sayAs(who, "stop");
       if (how === "forgotten since the stop") await forgetAll();
       later(l, HOUR);
-      await moved(l, who, next);
+      await moved(l, old === "id alone" ? { ...who, wa: null } : who, next);
       later(l);
       await door(l, "open");
       later(l);
       return { l, who };
     }
 
-    it.each(["told by Meta", "hidden"])("the stop goes along, the new number %s", async (shown) => {
+    it.each(["told by Meta", "hidden", "told by Meta, the old one hidden"])("the stop goes along, the new number %s", async (shown) => {
       const next = shown === "hidden" ? { wa: null, user: bsuid() } : person();
-      const { l } = await changed(next);
+      const { l } = await changed(next, shown === "told by Meta, the old one hidden" ? "id alone" : "number and id");
       await l.g.sayAs(next, "Hello, it is me");
       expect(await answer(l, next)).toBe("stopped");
       await forgetAll();
@@ -541,12 +541,14 @@ describe("the list for the box", () => {
     expect(await list(l)).toHaveLength(2);
   });
 
-  it("the owner's allow by the file's name frees them under every id, also when all else is forgotten", async () => {
+  it.each(["the file's name", "their user id"])("the owner's allow by %s frees them under every name, also when all else is forgotten", async (by) => {
     const { l, who } = await talking();
     await l.g.sayAs(who, "stop");
     await forgetAll();
     later(l, 100 * DAY);
-    expect((await change(l, { key: await numberKey(who.wa!), stop: false, since: l.g.clock.now })).body).toMatchObject({ stopped: false, off: l.g.clock.now });
+    const key = await numberKey(who.wa!);
+    expect((await change(l, { ...(by === "their user id" ? { to: who.user } : { key }), stop: false, since: l.g.clock.now })).body).toMatchObject({ key, stopped: false, off: l.g.clock.now });
+    expect(await list(l)).toMatchObject([{ key, stopped: false }]);
     await l.g.sayAs({ ...who, wa: null }, "Hello");
     expect(await answer(l, who)).toBe("sent");
   });
