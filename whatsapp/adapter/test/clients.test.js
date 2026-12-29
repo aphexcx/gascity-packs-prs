@@ -189,6 +189,7 @@ test('the clients\' line says who it is, that its gateway knows it, and since wh
   assert.deepEqual(await status(), {
     line: 'clients', health: { ok: true, line: 'clients', city: CITY, gateway_auth: 'ok' }, taking: true, took: Math.floor(city.clock.now() / 1000),
     stuck: 0, people: 0, unread: 0, since: null, wake: { form: 1, last: 0, count: 0, tried: 0 },
+    door: null, door_error: 'not_ours', waiting: { count: 0, since: null, spent: 0, missed: 0, unwoken: 0 }, // the stand-in gateway has no door
   });
   const { code } = await clients.stop();
   assert.equal(code, 0);

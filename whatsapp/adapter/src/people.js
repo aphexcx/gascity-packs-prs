@@ -14,6 +14,7 @@
 // Every line of a talk has a number n. A person's entry says how far each side
 // is: `in` is their last line that wants an answer, `seen` how far a read has
 // shown, `done` how far it is answered. Whoever has a line behind `seen` waits.
+// `word` is what the gateway last said of a send to them.
 // Times are Unix seconds, as at the gateway.
 
 import crypto from 'node:crypto';
@@ -284,6 +285,20 @@ export function openPeople({ dir, now }) {
         if (person?.seen === seen) person.told = { at, times: (person.told?.times ?? 0) + 1 };
       }
       save();
+    },
+
+    // The gateway's word on whoever wrote in the last 24 hours (GET /v1/window): the
+    // code a send would be refused with, or null. After that it says nothing more of
+    // them, and the last word still tells whose chat it was.
+    heard(windows) {
+      let news = false;
+      for (const { conversation_id: id, refused = null } of windows) {
+        const person = people.get(id);
+        if (!person || person.word === refused) continue;
+        person.word = refused;
+        news = true;
+      }
+      if (news) save();
     },
 
     forget,

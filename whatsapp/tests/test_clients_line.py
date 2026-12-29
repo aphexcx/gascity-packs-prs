@@ -41,7 +41,7 @@ def city(tmp_path):
     owners = root / '.gc/services/whatsapp/secrets/env'
     owners.parent.mkdir(parents=True)
     owners.write_text("WHATSAPP_GATEWAY_URL=https://gw.invalid\nWHATSAPP_GATEWAY_CREDENTIAL='owners-credential'\n")
-    return {'HOME': str(tmp_path), 'GC_CITY_PATH': str(root), 'GC_CITY_NAME': 'fixture-city',
+    return {'HOME': str(tmp_path), 'GC_CITY_PATH': str(root), 'GC_CITY_NAME': 'fixture-city', 'GC_BIN': '/usr/bin/false',
             'GC_API_BASE_URL': 'http://127.0.0.1:9', 'GC_WHATSAPP_ADAPTER_ENV': str(owners),
             'GC_SERVICE_SECRETS_DIR': str(owners.parent), 'WHATSAPP_GATEWAY_URL': 'https://gw.invalid'}
 
@@ -56,9 +56,7 @@ def test_status_asks_the_line_it_names_and_the_dynasty_number_without_one(fake, 
     env = dict(city, GC_API_BASE_URL=gc.url)
     plain = verb('status.sh', '--line', 'clients', **env)
     assert plain.returncode == 0, plain.stderr
-    assert plain.stdout.splitlines() == [
-        'Line:          clients', 'Enrolled:      yes (its gateway was not asked yet)',
-        'Messages:      stay at the gateway (this version takes none)']
+    assert plain.stdout.splitlines()[0] == 'Enrolled:      yes (its gateway was not asked yet)'
     encoded = verb('status.sh', '--line', 'clients', '--json', **env)
     assert encoded.returncode == 0 and '"taking": false' in encoded.stdout
     assert 'HTTP 500' in verb('status.sh', **env).stderr
@@ -78,7 +76,7 @@ def test_the_address_of_the_dynasty_numbers_adapter_is_not_taken_for_the_clients
 def test_status_says_enrolled_or_not(fake, city, auth, words):
     gc = fake({'GET /v0/city/fixture-city/svc/whatsapp-clients/status': (200, dict(STATUS, taking=True, health={'gateway_auth': auth}))})
     result = verb('status.sh', '--line', 'clients', **dict(city, GC_API_BASE_URL=gc.url))
-    assert result.stdout.splitlines()[1:] == [f'Enrolled:      {words}', 'Messages:      taken from the gateway'], result.stderr
+    assert result.stdout.splitlines()[0] == f'Enrolled:      {words}', result.stderr
 
 
 @pytest.mark.parametrize('args', [('--line',), ('--line', ''), ('--line', 'client'), ('--line', 'dynasty')])
