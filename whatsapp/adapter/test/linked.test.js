@@ -4,6 +4,7 @@
 
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { test } from 'node:test';
 
@@ -35,14 +36,17 @@ test('the file itself is what counts, after every link', (t) => {
   assert.equal(linkedTool(at('city/.gc/worktrees-kit/wa.py'), never), at('city/.gc/worktrees-kit/wa.py'), 'a folder that only begins alike is another one');
   for (const bad of ['city/.gc/worktrees/clients/wa.py', 'kit/bad.py', 'kit/folder/wa.py', 'kit/../city/.gc/worktrees/clients/wa.py']) assert.throws(() => linkedTool(at(bad), never), WRITTEN, bad);
   for (const bad of [at('kit'), at('kit/none.py'), 'kit/wa.py', '', undefined, 7]) assert.throws(() => linkedTool(bad, never), NONE, String(bad));
+  // A disk that takes A for a: it is the same file.
+  const other = at('city/.GC/Worktrees/clients/wa.py');
+  if (fs.existsSync(other)) assert.throws(() => linkedTool(other, never), WRITTEN);
   // The forbidden folder can itself be named by a link.
   fs.symlinkSync(at('city'), at('town'));
   assert.throws(() => linkedTool(at('city/.gc/worktrees/clients/wa.py'), [at('town/.gc/worktrees')]), WRITTEN);
 });
 
-test('on a box these are the sessions\' folders, the line\'s own data and the temporary ones', () => {
+test('on a box these are the sessions\' folders, the line\'s own data, the media folder and the temporary ones', () => {
   const { noTools, dir } = loadConfig({ GC_CITY_NAME: 'c', GC_CITY_PATH: '/city', GC_API_BASE_URL: 'http://127.0.0.1:9', WHATSAPP_GATEWAY_URL: 'https://wa.example', GC_SERVICE_SOCKET: '/s' });
-  for (const folder of ['/city/.gc/worktrees', dir, '/tmp', '/var/tmp', '/dev/shm']) assert.ok(noTools.includes(folder), folder);
+  for (const folder of ['/city/.gc/worktrees', dir, '/city/.wa-media', os.tmpdir(), '/tmp', '/var/tmp', '/dev/shm']) assert.ok(noTools.includes(folder), folder);
 });
 
 test('a tool from there is not taken at the set-up, neither for the owner\'s chat nor for the team\'s group', async (t) => {

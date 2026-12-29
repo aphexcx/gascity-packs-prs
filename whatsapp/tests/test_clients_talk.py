@@ -88,11 +88,11 @@ def test_a_send_that_was_printed_is_told_as_heard_and_nothing_hangs_on_that(fake
 
 
 # The two commands that take words, and the field in which each gives them on.
-WORDS = [(('send.sh', '-', '--chat', 'p-1234'), 'send', 'text', 16384), (('handover.sh', 'p-1234', '--lang', 'pt', '--matter', '-'), 'handover', 'matter', 4096)]
+WORDS = [(('send.sh', '-', '--chat', 'p-1234'), 'send', 'text', 16384, '4096 characters'), (('handover.sh', 'p-1234', '--lang', 'pt', '--matter', '-'), 'handover', 'matter', 4096, '160 characters')]
 
 
-@pytest.mark.parametrize('command,route,field,most', WORDS, ids=['send', 'handover'])
-def test_the_words_come_on_standard_input_as_they_are_and_within_the_limit(fake, city, command, route, field, most):
+@pytest.mark.parametrize('command,route,field,most,limit', WORDS, ids=['send', 'handover'])
+def test_the_words_come_on_standard_input_as_they_are_and_within_the_limit(fake, city, command, route, field, most, limit):
     gc = fake({f'POST {SVC}/verb/{route}': answer('done')})
     for words in ('$HOME `id` $(id) "a" \'b\' \\n %s', 'Olá, às 9h \U0001F44D\n\n- um', 'x' * most, '\u00e9' * (most // 2), '-'):
         result = ask(gc, city, *command, stdin=words + '\n')
@@ -101,7 +101,8 @@ def test_the_words_come_on_standard_input_as_they_are_and_within_the_limit(fake,
     for words, says in (('', 'no words'), ('\n\n', 'no words'), ('x' * (most + 1), 'too long'), ('\u00e9' * (most // 2 + 1), 'too long'), ('x' * 3_000_000, 'too long')):
         # Bytes are counted, also where a sign of two bytes is one character.
         result = ask(gc, city, *command, stdin=words, LC_ALL='en_US.UTF-8')
-        assert (result.returncode, result.stdout) == (2, '') and says in result.stderr, result
+        assert (result.returncode, result.stdout) == (2, '') and says in result.stderr and '(nothing ' in result.stderr, result
+        assert says != 'too long' or limit in result.stderr, 'the limit is the one that counts'
     assert len(gc.requests) == n
 
 

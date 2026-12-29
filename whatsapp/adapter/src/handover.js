@@ -168,7 +168,7 @@ export function createHandover(line, { routes, client, gc, city }) {
   async function handOver({ id, chat: name }, { lang, matter, question, urgent }) {
     if (!Object.hasOwn(WORDS, String(lang))) throw stop(2, 'ERR --lang is the language in which the client reads the fixed line: en, pt or es (nothing handed over)');
     const about = oneLine(matter);
-    if (!about) throw stop(2, 'ERR say in one line what the client wants: --matter FILE (nothing handed over)');
+    if (!about) throw stop(2, 'ERR say in one line what the client wants (nothing handed over)');
     if ([...about].length > MATTER_MOST) throw stop(2, `ERR the line on the matter has ${[...about].length} characters, and it takes ${MATTER_MOST} at most (nothing handed over)`);
     const before = state.chats.find((x) => x.id === id && !x.over);
     if (before?.since) {

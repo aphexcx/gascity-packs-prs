@@ -34,13 +34,14 @@ wa_line() {
   unset WHATSAPP_ADAPTER_URL
 }
 
-# wa_words MOST FORM: sets WA_WORDS to what stands on standard input, MOST bytes of it
-# at most. The words of a client's session come this way and never by a file's name,
-# so that no command can send a file of this box to somebody outside.
+# wa_words MOST LIMIT FORM: sets WA_WORDS to what stands on standard input, MOST bytes of
+# it at most; LIMIT says it in characters, as the adapter counts. The words of a client's
+# session come this way and never by a file's name, so that a text cannot be any file of
+# this box. (send-file takes files, from the one media folder.)
 wa_words() {
   WA_WORDS=$(head -c "$(($1 + 1))")
-  [ -n "$WA_WORDS" ] || wa_usage_error "there are no words on standard input: $2"
-  [ "$(printf '%s' "$WA_WORDS" | wc -c)" -le "$1" ] || wa_usage_error "the words are too long, $1 bytes at most: make it shorter"
+  [ -n "$WA_WORDS" ] || wa_usage_error "there are no words on standard input: $3"
+  [ "$(printf '%s' "$WA_WORDS" | wc -c)" -le "$1" ] || wa_usage_error "the words are too long: $2 at most, make it shorter (nothing went out)"
 }
 
 # For what is the owner's word or the set-up of the clients' line: the session that

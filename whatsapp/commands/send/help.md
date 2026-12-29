@@ -11,7 +11,8 @@ wrote to the business's own number. Read first, answer what they asked, and writ
 writes to a person: one short text.
 
 The words come on standard input and in no other way: `-` stands for them, and a file's
-name is refused, so that no file of this box can go to somebody outside by its name. Keep
+name is refused, so that a text cannot be any file of this box. (`send-file` sends files,
+from the media folder alone.) Keep
 the quotes around the first `END`: without them the shell changes the words.
 
 What it asks before anything goes out:

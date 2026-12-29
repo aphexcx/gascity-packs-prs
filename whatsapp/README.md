@@ -696,11 +696,12 @@ city, started by the wake and never a pool.
   every agent with `[agent_defaults] append_fragments`. gc has no way out of the second for
   one agent, so do not set it in a city with a clients' line.
 - **It names no file and no program.** `send` and `handover` take its words on standard
-  input alone, so no file of the box goes to a client by its name, and none of its answers
+  input alone, so a text cannot be any file of the box (`send-file` takes files, from
+  `.wa-media` alone), and none of its answers
   stays in its folder. What is the owner's or the set-up's (every `door` verb but `stop`,
-  `handover team` and `hours`, `day tz` and `empty`, `enroll --line clients`) refuses it by
-  its name in `GC_TEMPLATE`, and the linked road's tool is never run from a folder into
-  which a session writes. **This is no fence.** All sessions of a box are one unix user, and
+  `handover team` and `hours`, `day tz` and `empty`, `forget`, `enroll --line clients`) refuses it by
+  its name in `GC_TEMPLATE`, and the linked road's tool is never run from a session's
+  folder, the line's own data, `.wa-media` or a temporary folder. **This is no fence.** All sessions of a box are one unix user, and
   a caller can change its own environment: with a shell of its own the session could go
   round it. It makes the list of what the session needs short, so that a gate in front of
   its tools can let whole commands through and nothing else.

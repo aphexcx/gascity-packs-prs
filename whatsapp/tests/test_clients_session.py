@@ -154,7 +154,7 @@ def test_the_examples_with_words_run_as_they_stand_and_name_no_file(fake, tmp_pa
 SETUP = [('handover.sh', 'team', '--linked', '/x/wa.py', '--group', 'team'), ('handover.sh', 'team', 'off'), ('handover.sh', 'hours', 'all-day'),
          ('day.sh', 'tz', 'America/Sao_Paulo'), ('day.sh', 'empty', 'off'), ('door.sh', 'owner', '--linked', '/x/wa.py', '--lang', 'pt'),
          ('door.sh', 'open'), ('door.sh', 'close'), ('door.sh', 'list'), ('door.sh', 'keep', 'p-1234'), ('door.sh', 'back', 'p-1234'), ('door.sh', 'allow', 'p-1234'),
-         ('door.sh', 'set', 'lines', '5'), ('door.sh', 'move', '/x/move.json')]
+         ('door.sh', 'set', 'lines', '5'), ('door.sh', 'move', '/x/move.json'), ('forget.sh', 'p-1234'), ('forget.sh', '--all', '--yes')]
 ENROLL = ('enroll.sh', '--line', 'clients', '--gateway', 'https://wa.example', '--code', 'c', '--name', 'n')
 
 

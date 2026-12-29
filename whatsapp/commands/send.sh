@@ -35,7 +35,7 @@ while [ "$#" -gt 0 ]; do
 done
 if [ -z "$words" ] || [ -z "$chat" ]; then wa_usage_error "$usage"; fi
 # 4096 characters, WhatsApp's most, are never more bytes than this.
-wa_words 16384 "$form"
+wa_words 16384 "4096 characters" "$form"
 
 WA_EXIT=3
 wa_verb POST /verb/send "$(jq -n --arg chat "$chat" --arg text "$WA_WORDS" --arg reply_to "$reply_to" --argjson again "$again" \

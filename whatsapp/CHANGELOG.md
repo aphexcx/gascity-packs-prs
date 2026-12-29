@@ -6,7 +6,8 @@
   on standard input alone (`-`). A file's name is refused.
 - The owner's commands and the set-up of that line refuse the session `clients`.
 - The linked road's tool is judged where it is named and before each run: after all links it
-  is a file outside the sessions' folders, the line's own data and the temporary folders.
+  is a file outside the sessions' folders, the line's own data, `.wa-media` and the
+  temporary folders.
 
 ## Unreleased (gp-f54op)
 

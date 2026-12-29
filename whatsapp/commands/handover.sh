@@ -60,7 +60,7 @@ case "${1:-}" in
     form="gc whatsapp handover p-KEY --lang en|pt|es --matter - <<'END', then one line on what they want, then a line with END (nothing handed over)"
     [ "$matter" = - ] || wa_usage_error "that line comes on standard input, and no file is taken: $form"
     # One line of 160 characters is never more bytes than this.
-    wa_words 4096 "$form"
+    wa_words 4096 "one line of 160 characters" "$form"
     WA_EXIT=3
     WA_SENDS=yes
     wa_verb POST /verb/handover "$(jq -n --arg chat "$chat" --arg lang "$lang" --arg matter "$WA_WORDS" --argjson question "$question" --argjson urgent "$urgent" \

@@ -75,7 +75,7 @@ export function loadConfig(env = process.env) {
     stopFolder: env.HOME ? path.join(env.HOME, '.whatsapp-stopped') : '',
     // Where sessions write: no program is run from there (linked.js).
     noTools: [path.join(env.GC_CITY_PATH, '.gc', 'worktrees'), path.join(env.GC_CITY_PATH, '.gc', 'services', 'whatsapp-clients', 'data'),
-      os.tmpdir(), '/tmp', '/var/tmp', '/dev/shm'],
+      path.join(env.GC_CITY_PATH, '.wa-media'), os.tmpdir(), '/tmp', '/var/tmp', '/dev/shm'],
   };
 }
 
