@@ -18,7 +18,7 @@ const DOOR = {
 const person = (chat, state, since) => ({ chat, state, refused: null, since, unread: since ? 1 : 0, first: 1, last: 2 });
 
 // One line at one gateway; door: [status, body], or null for a gateway that never answers.
-async function lineAt(t, { door = [200, DOOR], people = async () => ({ status: 200, json: { waiting: 0, people: [] } }), credential = 'cred', cuts = 0, timeoutMs = 300 } = {}) {
+async function lineAt(t, { door = [200, DOOR], people = async () => ({ status: 200, json: { waiting: 0, people: [] } }), credential = 'cred', cuts = 0, timeoutMs = 300, more = {} } = {}) {
   const asked = [];
   const server = http.createServer((req, res) => {
     if (asked.push(`${req.method} ${req.url} ${req.headers.authorization}`) <= cuts) { req.socket.destroy(); return; }
@@ -30,7 +30,7 @@ async function lineAt(t, { door = [200, DOOR], people = async () => ({ status: 2
   const gateway = createGatewayClient({ url: `http://127.0.0.1:${server.address().port}`, credential, timeoutMs });
   const files = { line: 'clients', taking: true, health: { gateway_auth: 'ok' }, people: 3 };
   const routes = { 'GET /status': async () => ({ status: 200, json: files }), 'GET /people': people };
-  Object.assign(routes, statusRoutes({ gateway, clock: Date.now, people: { all: () => [] } }, routes));
+  Object.assign(routes, statusRoutes({ gateway, clock: Date.now, people: { all: () => [] }, ...more }, routes));
   return { asked, files, status: () => routes['GET /status']() };
 }
 
@@ -47,6 +47,12 @@ test('who is held back and has a line unread waits too; the day\'s figure is tol
     held('p-0001', 'day_spent', 50), held('p-0002', 'lines_spent', 40), held('p-0003', 'day_spent', null), held('p-0004', 'stopped', 30), held('p-0005', 'door_closed', 20)] } });
   const { status } = await lineAt(t, { people });
   assert.deepEqual((await status()).json.waiting, { count: 2, since: 40, spent: 1, missed: 0 });
+});
+
+test('who is owed an answer stands beside it, once the line counts that', async (t) => {
+  assert.equal((await (await lineAt(t)).status()).json.owed, undefined);
+  const { status } = await lineAt(t, { more: { owed: () => ({ count: 2, since: 40 }) } });
+  assert.deepEqual((await status()).json.owed, { count: 2, since: 40 });
 });
 
 test('a gateway that hangs is asked once, so that a row of the doctor does not take twice as long', async (t) => {

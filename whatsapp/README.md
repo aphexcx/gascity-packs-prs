@@ -612,9 +612,9 @@ cannot be known.
 | `session` | there is no named session `clients`, or no agent behind it, or a suspended one | |
 | `gateway` | it does not answer, does not know this box, belongs to another box, or is no clients' gateway | |
 | `door` | held, with the gateway's reason in its own words | the stop is lifted, or the owner has not opened it yet |
-| `meta` | the gateway has not looked at Meta for an hour | a fault, a missing card, or a mark that is not green |
+| `meta` | the gateway has not looked at Meta for an hour | a fault, a missing card, a mark that is not green, or a day without any notice from Meta |
 | `training` | no mark that the AI account does not train on what it reads | that mark is older than 31 days |
-| `waiting` | | somebody has waited longer than ten minutes, or waited until the 24 hours were over; the day's figure is spent; the session was not woken |
+| `waiting` | a message cannot be written down on this box | somebody has waited longer than ten minutes, or waited until the 24 hours were over; the day's figure is spent; the session was not woken |
 
 A door that the owner closed is green: that is the owner's word. For a program,
 `gc whatsapp status --line clients --json` has the gateway's answer in `door`.

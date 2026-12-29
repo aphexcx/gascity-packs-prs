@@ -216,10 +216,17 @@ def test_door_says_when_in_utc(city):
     ({'checked_at': None}, 1, ['not looked at yet']),
     ({'mark': 'YELLOW'}, 1, ['YELLOW']), ({'mark': 'RED'}, 1, ['RED']),
     ({'fault': 'override_lost'}, 1, ['override_lost']),
-    ({'card_missing': True, 'mark': 'YELLOW'}, 1, ['no card', 'YELLOW'])])
+    ({'card_missing': True, 'mark': 'YELLOW'}, 1, ['no card', 'YELLOW']),
+    ({'last_notice_at': LONG_AGO}, 1, ['Meta has sent nothing since 2026-11-04 15:05Z']),
+    ({'last_notice_at': None}, 0, ['in order'])])
 def test_meta(city, health, code, words):
     got, said = city.runs(answer=(200, status(health=health))).doctor('meta')
     assert got == code and all(word in said for word in words), said
+
+
+@pytest.mark.parametrize('hours,code', [(23, 0), (25, 1)])
+def test_meta_is_yellow_after_a_day_without_a_notice(city, hours, code):
+    assert city.runs(answer=(200, status(health={'last_notice_at': ago(hours * 3600)}))).doctor('meta')[0] == code
 
 
 def test_meta_never_looked_at_since_the_sign_up(city):
@@ -258,9 +265,12 @@ def test_waiting_says_when_the_session_was_not_woken(city):
     waits = status(waiting={'count': 1, 'since': ago(150)})
     code, said = city.runs(answer=(200, dict(waits, wake={'last': ago(90), 'tried': ago(90)}))).doctor('waiting')
     assert code == 0 and 'woken' not in said, said
-    code, said = city.runs(answer=(200, dict(waits, wake={'last': ago(9000), 'tried': ago(60)}))).doctor('waiting')
+    # On its way: gc answers when the session has started.
+    code, said = city.runs(answer=(200, dict(waits, wake={'last': ago(9000), 'tried': ago(20)}))).doctor('waiting')
+    assert code == 0 and 'woken' not in said, said
+    code, said = city.runs(answer=(200, dict(waits, wake={'last': ago(9000), 'tried': ago(130)}))).doctor('waiting')
     assert code == 1 and 'was not woken' in said, said
-    code, said = city.runs(answer=(200, dict(status(), wake={'last': 0, 'tried': ago(60)}))).doctor('waiting')
+    code, said = city.runs(answer=(200, dict(status(), wake={'last': 0, 'tried': ago(130)}))).doctor('waiting')
     assert code == 1 and 'nobody now' in said and 'was not woken' in said, said
     # Two days ago, and nobody waits: over.
     code, said = city.runs(answer=(200, dict(status(), wake={'last': 0, 'tried': ago(48 * 3600)}))).doctor('waiting')
@@ -281,6 +291,18 @@ def test_waiting_is_not_green_while_somebody_goes_without_an_answer(city, waitin
 def test_a_clock_of_the_gateway_that_runs_ahead(city):
     _, said = city.runs(answer=(200, status(health={'checked_at': ago(-40)}))).doctor('meta')
     assert 'looked at 0 minutes ago' in said, said
+
+
+def test_waiting_tells_who_is_owed_an_answer_though_a_read_has_shown_the_line(city):
+    code, said = city.runs(answer=(200, dict(status(), owed={'count': 2, 'since': ago(1530)}))).doctor('waiting')
+    assert code == 1 and '2 people have waited more than 15 minutes for an answer' in said, said
+    assert city.runs(answer=(200, dict(status(), owed={'count': 0, 'since': None}))).doctor('waiting')[0] == 0
+
+
+@pytest.mark.parametrize('waiting', [{'count': 0, 'since': None}, None])
+def test_waiting_is_red_when_the_box_cannot_write_a_message_down(city, waiting):
+    code, said = city.runs(answer=(200, dict(status(), waiting=waiting, stuck=3))).doctor('waiting')
+    assert code == 2 and '3 messages cannot be written down on this box' in said, said
 
 
 def test_waiting_is_not_known_when_the_gateway_could_not_say_who_waits(city):

@@ -12,6 +12,8 @@
 //     spent         how many of them get no answer because the day's figure is spent
 //     missed        how many of the last 7 days waited until their 24 hours were
 //                   over; nobody can answer them here any more
+//   owed        {count, since}: who is owed an answer for more than 15 minutes, in
+//               the hours the owner named; there once line.owed counts them
 //
 // Counts and a time, and nothing of a client.
 
@@ -50,13 +52,14 @@ async function whoWaits(ask, everybody, now) {
 }
 
 // routes: the line's own, whose GET /status this one stands in front of.
-export function statusRoutes({ gateway, clock, people }, routes) {
+export function statusRoutes(line, routes) {
+  const { gateway, clock, people } = line;
   const { 'GET /status': files, 'GET /people': ask } = routes;
   return {
     'GET /status': async () => {
       const [door, waiting] = await Promise.all([theDoor(gateway), whoWaits(ask, people.all(), Math.floor(clock() / 1000))]);
       const { json } = await files(); // last, so that it tells what the two have just learned
-      return { status: 200, json: { ...json, ...door, waiting } };
+      return { status: 200, json: { ...json, ...door, waiting, ...(line.owed && { owed: line.owed() }) } };
     },
   };
 }
