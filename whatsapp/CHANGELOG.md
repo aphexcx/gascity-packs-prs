@@ -1,5 +1,13 @@
 # Changelog
 
+## Unreleased (gp-pbb1b)
+
+- `ops/wa-line.py`, a program for the operator's Mac: it makes, rolls, closes and
+  removes the gateway of one customer's own WhatsApp number, keeps the list of
+  these lines, and prints an owner's sign-up link only when somebody has seen,
+  within the last 31 days, that the box's AI account does not train on what it
+  reads. Nothing changes on a box or at the Dynasty number's gateway.
+
 ## Unreleased (gp-e9hdv)
 
 - When an owner sends several pictures at once, WhatsApp first sends a

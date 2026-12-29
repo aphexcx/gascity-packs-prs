@@ -658,6 +658,10 @@ ship their binaries as optional dependencies.
 
 ## Deploy (the mayor's hand)
 
+This section is about the Dynasty number's gateway. The gateway of a customer's
+own number is made, rolled and removed by [`ops/wa-line.py`](../ops/INSTALL.md)
+alone, which never touches this one.
+
 **Replay attribution update:** apply `0005_send_attempt.sql` after the earlier migrations
 and before deploying this gateway. It adds one nullable column; existing send records and
 older gateway code remain valid. Deploy the gateway before the updated adapter to enable
