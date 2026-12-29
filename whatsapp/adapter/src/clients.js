@@ -305,10 +305,15 @@ export function main() {
       stopping = true;
       log(`${signal}: stopping`);
       clearTimeout(timer);
+      // What a command learned since the last turn is written down as a turn would.
+      const end = () => {
+        try { line.people.keep(); } catch (err) { log(`the gateway's word on the people could not be written down: ${err.message}`); }
+        process.exit(0);
+      };
       // gc kills what still runs after two seconds: a request that is being
       // answered gets most of them.
-      server.close(() => process.exit(0));
-      setTimeout(() => process.exit(0), 1500).unref();
+      server.close(end);
+      setTimeout(end, 1500).unref();
     });
   }
 }

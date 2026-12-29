@@ -603,6 +603,8 @@ What it does with a message (`adapter/src/people.js`, `wake.js`):
 - Whose chat is the office's, who said stop, and anybody at a closed door does not
   wait, and nothing of their talk is shown. A day after their last line the gateway
   says nothing more of a person; its last word on them stands until it gives another.
+  When it never gave one, because the box was off for more than a day, the talk is
+  shown and cannot be answered.
 - **The wake** is one for all who wait: how many and how long, a minute after somebody
   began to wait, never two within five minutes, and only when more people wait. Those
   it told of and whom no read has shown are told of again after ten minutes, then at
