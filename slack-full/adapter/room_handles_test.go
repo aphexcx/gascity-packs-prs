@@ -87,6 +87,12 @@ func TestNamedSeat_HandleOfAnotherRoom(t *testing.T) {
 
 		"two rooms gave it to two seats": {namedLine{text: "ask @lead",
 			handles: []namedHandle{lead("C_A", "ci-planner", "planner"), lead("C_B", "ci-front", "front-desk")}}, both},
+		"two rooms gave it, one to a session that is named after its id": {namedLine{text: "ask @lead",
+			handles: []namedHandle{lead("C_A", "ci-adhoc", "s-ci-adhoc"), lead("C_B", "ci-front", "front-desk")}}, []string{"ci-adhoc", "ci-front"}},
+		"two rooms gave it, one to a seat that only posts": {namedLine{text: "ask @lead",
+			handles: []namedHandle{lead("C_A", "ci-back", "back-office"), lead("C_B", "ci-front", "front-desk")}}, []string{"ci-back", "ci-front"}},
+		"it is an alias too, of a session that is named after its id": {namedLine{text: "ask @lead",
+			handles: []namedHandle{lead("C_B", "ci-front", "front-desk")}, tune: func(c *config) { _ = c.handleAliases.Set("lead", "ci-adhoc") }}, []string{"ci-adhoc", "ci-front"}},
 		"the line's own room gave it too": {namedLine{text: "ask @lead",
 			handles: []namedHandle{lead(namedRoom, "ci-planner", "planner"), lead("C_B", "ci-front", "front-desk")}}, nil},
 		"the line's own room gave it for mentions alone": {namedLine{text: "ask @lead",
@@ -113,6 +119,17 @@ func TestNamedSeat_HandleOfAnotherRoom(t *testing.T) {
 				t.Errorf("%q went to %v and %d times to the room, want %v and once", c.line.text, got, room, c.want)
 			}
 		})
+	}
+}
+
+// A session has the same handle in most of its rooms. gc is asked about it once.
+func TestNamedSeat_OneHandleOfManyRoomsIsOneQuestion(t *testing.T) {
+	cfg := config{handlePrefix: "@", roomHandles: &roomHandles{}}
+	for _, room := range []string{"C_A", "C_B", "C_C"} {
+		cfg.roomHandles.list = append(cfg.roomHandles.list, roomHandle{Room: room, Handle: "planning", SessionID: "ci-planner", SessionName: "planner"})
+	}
+	if refs := seatsNamed(cfg, nil, slackMessageEvent{User: "U1", Channel: "C_OTHER", Text: "ask @planning"}, true); len(refs) != 1 {
+		t.Fatalf("%d refs, want one: %+v", len(refs), refs)
 	}
 }
 

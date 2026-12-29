@@ -1600,8 +1600,9 @@ names a seat in one of three ways:
   seats, the room of the line decides. In a room that did not give it, all of them get
   the line. Handles of rooms bound without `--mentions-only` are gc's: the adapter asks
   for them every minute, so a new one counts elsewhere a minute later at most, and one
-  taken away in gc stops counting as fast. It keeps the list in
-  `.gc/slack/room_handles.json` for the next start.
+  taken away in gc stops counting as fast. As long as gc cannot read all of its stores
+  and says so, none stops counting. The list is kept in `.gc/slack/room_handles.json`
+  for the next start.
 - A thread reply that is also sent to the channel counts like any other reply.
 - The seat gets one copy, in the form of a mention-only delivery (below). Everybody
   else gets the line as before. A seat that has the line anyway gets no second copy.

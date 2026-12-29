@@ -117,7 +117,7 @@ func observeSlackArrival(cfg config, env slackEventEnvelope, msg slackMessageEve
 	}
 	thread := msg.ThreadTS
 	in := ack.Input{Conversation: msg.Channel, Message: msg.TS, Thread: thread, Text: msg.Text, Time: at, Seen: seen, Addressed: addressed,
-		Human: msg.User != "" && msg.BotID == "", Own: msg.User == env.botUserID(), Edit: (msg.Type != "message" && msg.Type != "app_mention") || (msg.Subtype != "" && msg.Subtype != "file_share" && msg.Subtype != "thread_broadcast"), Replay: env.replayed || cfg.recoveryReplay || strings.HasPrefix(env.EventID, "backfill:")}
+		Human: msg.User != "" && msg.BotID == "", Own: msg.User == env.botUserID(), Edit: (msg.Type != "message" && msg.Type != "app_mention") || !personSubtype(msg.Subtype), Replay: env.replayed || cfg.recoveryReplay || strings.HasPrefix(env.EventID, "backfill:")}
 	if env.timingOnly {
 		// No sender: the service records the inbound line and stops there.
 		cfg.arrival.ObserveUsing(in, nil)

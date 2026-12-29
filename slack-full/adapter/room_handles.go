@@ -117,10 +117,14 @@ func (h *roomHandles) refresh(cfg config) error {
 	}
 	last := h.all()
 	if incomplete {
+		got := len(list)
 		for _, old := range last {
-			if !slices.ContainsFunc(list, func(r roomHandle) bool { return r.Room == old.Room && r.Handle == old.Handle }) {
+			if !slices.ContainsFunc(list[:got], func(r roomHandle) bool { return r.Room == old.Room && r.Handle == old.Handle }) {
 				list = append(list, old)
 			}
+		}
+		if kept := len(list) - got; kept > 0 {
+			log.Printf("room handles: gc calls its list incomplete; %d handle(s) that it left out go on counting", kept)
 		}
 	}
 	slices.SortFunc(list, func(a, b roomHandle) int {

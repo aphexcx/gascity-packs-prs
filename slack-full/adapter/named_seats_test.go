@@ -115,6 +115,7 @@ func namedTestConfig(t *testing.T, line *namedLine) (config, *mentionOnlyGCStub)
 	t.Cleanup(srv.Close)
 
 	cfg := mentionOnlyTestConfig(t, srv.URL)
+	cfg.busyReaction = "" // its goroutine outlives the line, and Slack's stand-in changes
 	reg, err := newMentionOnlyRegistry(filepath.Join(t.TempDir(), "mo.json"))
 	if err != nil {
 		t.Fatal(err)

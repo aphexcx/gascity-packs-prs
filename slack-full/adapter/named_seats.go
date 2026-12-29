@@ -42,6 +42,7 @@ type seatRef struct {
 	durable string
 	others  []string // further names of the session
 	word    int      // the refs of one name in the line share it
+	handle  bool     // the name is a handle: the seat was given it on purpose
 	// claim is the session as the record names it that gave the ref. Slack's two
 	// copies of a line claim the seat by it, so it takes nothing from gc: gc can
 	// answer for one copy and be silent for the other.
@@ -289,7 +290,7 @@ func seatsNamed(cfg config, g *companyGateway, ev slackMessageEvent, mentions bo
 				longest, here = len(n.words), nil
 			}
 			ref := n.ref
-			ref.word = i
+			ref.word, ref.handle = i, n.atOnly
 			here = append(here, ref)
 		}
 		if slices.ContainsFunc(here, func(r seatRef) bool { return r.room == ev.Channel }) {
@@ -299,6 +300,10 @@ func seatsNamed(cfg config, g *companyGateway, ev slackMessageEvent, mentions bo
 		// seats in the same order (claim).
 		slices.SortFunc(here, func(a, b seatRef) int {
 			return cmp.Or(cmp.Compare(a.claim, b.claim), cmp.Compare(a.agent, b.agent))
+		})
+		// A session has the same handle in many rooms.
+		here = slices.CompactFunc(here, func(a, b seatRef) bool {
+			return a.claim == b.claim && a.agent == b.agent && a.session == b.session && a.handle == b.handle && a.fromGC == b.fromGC
 		})
 		for _, r := range here {
 			if r.fromGC {
@@ -341,10 +346,10 @@ func liveSeats(cfg config, g *companyGateway, refs []seatRef) (seats []seatRef) 
 	}
 	// One name can belong to several seats ("Robin" to two titles). A worker that
 	// posts under a seat's name leaves the line to the seat, and a seat that only
-	// posts by another one's app leaves it to the others.
+	// posts by another one's app leaves it to the others. A handle is no such loan.
 	postsOnly := func(r seatRef) bool { return g.onlyPosts(r.binding().identifiers()) }
 	for _, r := range refs {
-		if slices.ContainsFunc(refs, func(o seatRef) bool {
+		if !r.handle && slices.ContainsFunc(refs, func(o seatRef) bool {
 			if o.word != r.word || (o.durable == "") != (r.durable == "") {
 				return o.word == r.word && r.durable == ""
 			}
