@@ -16,14 +16,18 @@ from test_pack import PACK, clean_env, fake, verb  # noqa: F401 (fake is a fixtu
 
 LINE_PACK = PACK.parent / 'whatsapp-clients'
 ROWS = ['route', 'session', 'gateway', 'door', 'meta', 'training', 'waiting']
-NOW = int(time.time())
+LONG_AGO = 1793804700  # 2026-11-04 15:05Z
 STATUS = 'GET /v0/city/fixture-city/svc/whatsapp-clients/status'
 # What nobody may read in a row: a client's name, number and words.
 CLIENT = ['15550100002', 'Quillfeather', 'my order never came', 'p-0002']
 
 
-def day(ago):
-    return (datetime.datetime.now(datetime.timezone.utc).date() - datetime.timedelta(days=ago)).isoformat()
+def ago(seconds):
+    return int(time.time()) - seconds
+
+
+def day(days):
+    return (datetime.datetime.now(datetime.timezone.utc).date() - datetime.timedelta(days=days)).isoformat()
 
 
 def config(**changes):
@@ -39,9 +43,9 @@ def status(waiting=None, health=None, auth='ok', door_error=None, **door):
         'line': 'clients', 'health': {'ok': True, 'gateway_auth': auth}, 'taking': True, 'people': 3, 'unread': 1,
         'planted': CLIENT, 'door_error': door_error, 'waiting': waiting or {'count': 0, 'since': None},
         'door': None if door_error else {
-            'state': 'open', 'opened_at': NOW - 86400, 'changed_at': NOW - 86400, 'why': 'owner', 'words': None, 'dropped': 0,
+            'state': 'open', 'opened_at': LONG_AGO, 'changed_at': LONG_AGO, 'why': 'owner', 'words': None, 'dropped': 0,
             'no_training': day(3), 'planted': CLIENT,
-            'health': {'checked_at': NOW - 300, 'fault': None, 'mark': 'GREEN', 'card_missing': False, **(health or {})}, **door}}
+            'health': {'checked_at': ago(330), 'fault': None, 'mark': 'GREEN', 'card_missing': False, **(health or {})}, **door}}
 
 
 class City:
@@ -103,7 +107,7 @@ def test_the_rows_belong_to_the_pack_of_the_line_and_each_can_run():
 
 @pytest.mark.parametrize('row,words', [
     ('route', 'goes to the session clients'), ('session', 'is there'), ('gateway', "answers, and is this line's own"),
-    ('door', 'open since'), ('meta', 'in order'), ('training', f'seen on {day(3)}'), ('waiting', 'nobody')])
+    ('door', 'open since'), ('meta', 'in order'), ('training', 'does not train, seen on 2'), ('waiting', 'nobody')])
 def test_a_line_in_order_is_green(city, row, words):
     code, said = city.doctor(row)
     assert code == 0 and words in said and len(said.splitlines()) == 1, said
@@ -185,13 +189,13 @@ def test_door(city, change, code, words):
 
 
 def test_door_says_when_in_utc(city):
-    _, said = city.runs(answer=(200, status(opened_at=1798541700))).doctor('door')
-    assert said.strip() == 'open since 2026-12-29 10:55Z'
+    _, said = city.runs(answer=(200, status(opened_at=LONG_AGO))).doctor('door')
+    assert said.strip() == 'open since 2026-11-04 15:05Z'
 
 
 @pytest.mark.parametrize('health,code,words', [
     ({'mark': None}, 0, ['in order', 'no mark yet']),
-    ({'checked_at': NOW - 3700}, 2, ['not looked at since', 'does not run']),
+    ({'checked_at': LONG_AGO - 10**7}, 2, ['not looked at since', 'does not run']),
     ({'checked_at': None}, 1, ['not looked at yet']),
     ({'mark': 'YELLOW'}, 1, ['YELLOW']), ({'mark': 'RED'}, 1, ['RED']),
     ({'fault': 'override_lost'}, 1, ['override_lost']),
@@ -203,14 +207,15 @@ def test_meta(city, health, code, words):
 
 def test_meta_never_looked_at_since_the_sign_up(city):
     first = {'checked_at': None}
-    assert city.runs(answer=(200, status(health=first, joined_at=NOW - 300))).doctor('meta')[0] == 1
-    code, said = city.runs(answer=(200, status(health=first, joined_at=NOW - 3700))).doctor('meta')
+    assert city.runs(answer=(200, status(health=first, joined_at=ago(330)))).doctor('meta')[0] == 1
+    code, said = city.runs(answer=(200, status(health=first, joined_at=ago(3700)))).doctor('meta')
     assert code == 2 and 'not looked at since' in said, said
 
 
 @pytest.mark.parametrize('seen,code,words', [
-    (day(31), 0, day(31)), (day(32), 1, 'ask the owner again'), (None, 2, 'no mark'), ('soon', 1, 'not known')])
+    (31, 0, 'seen on 2'), (32, 1, 'ask the owner again'), (None, 2, 'no mark'), ('soon', 1, 'not known')])
 def test_training(city, seen, code, words):
+    seen = day(seen) if isinstance(seen, int) else seen
     got, said = city.runs(answer=(200, status(no_training=seen))).doctor('training')
     assert got == code and words in said, said
 
@@ -224,21 +229,21 @@ def test_a_gateway_that_does_not_have_a_field_yet_is_not_known(city):
         assert code == 1 and 'not known' in said, said
 
 
-@pytest.mark.parametrize('waiting,code,words', [
-    ({'count': 1, 'since': NOW - 120}, 0, '1 person, for 2 minutes'),
-    ({'count': 4, 'since': NOW - 1500}, 1, '4 people, the longest for 25 minutes')])
-def test_waiting(city, waiting, code, words):
-    got, said = city.runs(answer=(200, status(waiting=waiting))).doctor('waiting')
+@pytest.mark.parametrize('count,seconds,code,words', [
+    (1, 150, 0, '1 person, for 2 minutes'),
+    (4, 1530, 1, '4 people, the longest for 25 minutes')])
+def test_waiting(city, count, seconds, code, words):
+    got, said = city.runs(answer=(200, status(waiting={'count': count, 'since': ago(seconds)}))).doctor('waiting')
     assert got == code and words in said, said
 
 
 def test_waiting_says_when_the_session_was_not_woken(city):
-    waits = status(waiting={'count': 1, 'since': NOW - 120})
-    code, said = city.runs(answer=(200, dict(waits, wake={'last': NOW - 90, 'tried': NOW - 90}))).doctor('waiting')
+    waits = status(waiting={'count': 1, 'since': ago(150)})
+    code, said = city.runs(answer=(200, dict(waits, wake={'last': ago(90), 'tried': ago(90)}))).doctor('waiting')
     assert code == 0 and 'woken' not in said, said
-    code, said = city.runs(answer=(200, dict(waits, wake={'last': NOW - 9000, 'tried': NOW - 60}))).doctor('waiting')
+    code, said = city.runs(answer=(200, dict(waits, wake={'last': ago(9000), 'tried': ago(60)}))).doctor('waiting')
     assert code == 1 and 'was not woken' in said, said
-    code, said = city.runs(answer=(200, dict(status(), wake={'last': 0, 'tried': NOW - 60}))).doctor('waiting')
+    code, said = city.runs(answer=(200, dict(status(), wake={'last': 0, 'tried': ago(60)}))).doctor('waiting')
     assert code == 0, said
 
 
@@ -264,7 +269,7 @@ def test_a_pack_without_whatsapp_beside_it_says_so(tmp_path):
 # --- the status command -----------------------------------------------------------
 
 def test_status_says_the_same_as_the_doctor_in_eight_lines(city):
-    for answer in ((200, status()), (200, status(state='held', why='us', words='We stopped it.\nToday.', waiting={'count': 2, 'since': NOW - 6000}))):
+    for answer in ((200, status()), (200, status(state='held', why='us', words='We stopped it.\nToday.', waiting={'count': 2, 'since': ago(6030)}))):
         done = city.runs(answer=answer).status()
         assert done.returncode == 0, done.stderr
         lines = done.stdout.splitlines()
