@@ -228,6 +228,13 @@ class TheAnswer(Case):
             self.assertEqual(self.answer("Draft", form=[has("edit", "Note", typed, words=())]), "unclear", typed)
         form = [has("edit", "Note", "Draft", "focused", 'selected:"Dra"', words=()), has("edit", "Town", "", "focused", 'selected:"x"'), has("button", "Go", "", 'shortcut:Ctrl+"')]
         self.assertIn("1 with a value; ", self.count(form=form)[1])
+        self.assertEqual(self.answer("Draft", form=[has("edit", "Note", "Draft", 'selected:"raf"', words=())]), "every-field")  # a real selection
+
+    def test_a_name_that_looks_like_the_programs_marks_is_not_counted(self):
+        """The reader's own steps: nobody can say then where the name ends."""
+        code, said = self.count(form=[has("button", 'Go"  [action: click]  [shortcut:x')])
+        self.assertEqual(code, tool.FAILED, said)
+        self.assertIn("NOT COUNTED: ", said)
 
     def test_none(self):
         for form in ([has("edit", "Last name", "", "focused"), has("text", "Last name")], [has("edit", "PIN", "", "password")], []):
@@ -458,8 +465,10 @@ class TheStopRulesOfALook(Case):
         self.pc.now("user")
         self.pc.now("ready")
         self.assertEqual(self.run_tool("look")[0], 0)
+        self.pc.calls.clear()
         code, said = self.count(form=FORM)
         self.assertEqual(code, tool.STOPPED, said)
+        self.assertNotIn("Snapshot", [t for t, _ in self.pc.calls])  # and what the person left there is not looked at
         self.assertIn("Somebody seems to have been at the PC", said)
         self.assertNotIn("elements", said)
         self.go_on()
