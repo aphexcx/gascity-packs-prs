@@ -684,6 +684,7 @@ describe("the way out", () => {
     expect(await g.gateway.line!.facts()).toMatchObject({ overrides: "set", subscribed: true });
     // Said again after a later step, it neither goes back a stage nor subscribes us again.
     expect((await leave(g, "overrides")).body).toEqual({ step: "overrides", result: "gone" });
+    expect((await row()).stage).toBe("unsubscribed");
     expect((await leave(g, "subscription")).body).toEqual({ step: "subscription", result: "gone" });
     expect((await leave(g, "overrides")).body).toEqual({ step: "overrides", result: "gone" });
     expect(standing(meta)).toEqual(NOTHING);

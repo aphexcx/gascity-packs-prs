@@ -173,6 +173,7 @@ describe("the door", () => {
       expect([r.status, r.body.error]).toEqual([403, "other_box"]);
     }
     expect((await g.send(other, text(who.user))).status).toBe(403);
+    expect((await g.window(other)).body.windows).toEqual([]);
     expect((await door(g, box)).body).toMatchObject({ state: "open", figures: { lines: 3, day: 500 } });
     expect((await door(g, { ...box, token: "wrong" })).status).toBe(401);
   });
@@ -332,6 +333,15 @@ describe("a line that comes in", () => {
     expect((await g.inbox(box)).body.deliveries).toMatchObject([{}, { kind: "message", message: { type } }]);
     expect(await lastLine(who)).toBe(T0 + 60);
   });
+
+  it.each(["image", "audio", "video", "document", "sticker", "location", "contacts", "interactive", "button", "order"])(
+    "a stranger's first line can be a %s", async (type) => {
+      const { g, box } = await openLine();
+      const who = person();
+      await g.webhook(typed(who, type, {}, g.clock.now));
+      expect((await g.inbox(box)).body.deliveries).toMatchObject([{ kind: "message", message: { type } }]);
+      expect(await lastLine(who)).toBe(T0 + 60);
+    });
 
   it("a box with 5,000 waiting makes Meta try again later, for a stranger's line too", async () => {
     const { g, box } = await openLine();
@@ -540,6 +550,72 @@ describe("a send", () => {
     expect(await count("sends")).toBe(0);
   });
 
+  it("a send that their next line overtakes counts after that line", async () => {
+    let overtaken = async () => {};
+    const { g, box, who } = await talking(beforeClaim(() => overtaken()));
+    overtaken = async () => {
+      g.clock.now += 1;
+      await g.sayAs(who, "and one thing more");
+    };
+    const codes = [];
+    for (let i = 0; i < 4; i++) codes.push((await g.send(box, text(who.user))).status);
+    expect(codes).toEqual([200, 200, 200, 422]);
+  });
+
+  it("a send that their next line overtakes and Meta refuses leaves its key free", async () => {
+    let overtaken = async () => {};
+    const { g, box, who } = await talking(beforeClaim(() => overtaken()));
+    overtaken = async () => {
+      g.clock.now += 1;
+      await g.sayAs(who, "and one thing more");
+    };
+    g.graph.failNext({ status: 400, body: { error: { code: 100 } } });
+    const body = text(who.user);
+    expect((await g.send(box, body)).body.error).toBe("meta_error");
+    expect(await count("sends")).toBe(0);
+    expect((await g.send(box, body)).status).toBe(200);
+  });
+
+  it("a quote Meta refuses is not sent again plain when the office took the chat meanwhile", async () => {
+    const { g, box, who } = await talking();
+    const { wamid } = await g.sayAs(who, "and tomorrow?");
+    const real = g.deps.fetch;
+    g.deps.fetch = async (...a) => {
+      await chat(g, box, { to: who.user, whose: "office" });
+      return real(...a);
+    };
+    g.graph.failNext({ status: 400, body: { error: { code: 100 } } });
+    const body = text(who.user, { context: { message_id: wamid } });
+    expect((await g.send(box, body)).body.error).toBe("meta_error");
+    expect(g.graph.sends()).toHaveLength(1);
+    expect((await g.send(box, body)).body.error).toBe("office_chat");
+    expect(await count("sends")).toBe(0);
+  });
+
+  it("a quote Meta refuses still goes out plain when nothing changed, the last place taken by it alone", async () => {
+    const { g, box, who } = await talking();
+    const { wamid } = await g.sayAs(who, "and tomorrow?");
+    await door(g, box, { lines: 1, day: 1 });
+    g.graph.failNext({ status: 400, body: { error: { code: 100 } } });
+    expect((await g.send(box, text(who.user, { context: { message_id: wamid } }))).status).toBe(200);
+    expect(g.graph.sends()).toHaveLength(2);
+  });
+
+  it("sends in the very second of their line count after it", async () => {
+    const { g, box, who } = await talking();
+    g.clock.now = T0 + 60;
+    for (let i = 0; i < 3; i++) expect((await g.send(box, text(who.user))).status).toBe(200);
+    expect((await g.send(box, text(who.user))).body.error).toBe("lines_spent");
+  });
+
+  it("an open door with no time of its opening lets nobody in and nothing out", async () => {
+    const { g, box, who } = await talking();
+    await db.prepare("UPDATE door SET opened_at = NULL").run();
+    expect((await g.send(box, text(who.user))).body.error).toBe("no_line");
+    await g.sayAs(person(), "hello");
+    expect(await count("phones")).toBe(1);
+  });
+
   it("two at the same moment do not both take the last place", async () => {
     const { g, box, who } = await talking();
     await door(g, box, { day: 1 });
@@ -618,6 +694,95 @@ describe("whose chat it is", () => {
       expect((await g.send(box, text(next.user))).body.error).toBe("office_chat");
     });
 
+  /** Meta's notice that `who` goes by the ids of `next` from now on. */
+  const moves = (g: Gateway, who: Person, next: Person, ts = g.clock.now) =>
+    g.webhook(changeAs("user_changed_number", { from: who.wa, previousUser: who.user, newUser: next.user, newWa: next.wa }, { wamid: `wamid.IN${uniq()}`, ts }));
+
+  describe.each(["number", "user id"])("marked under a %s that nobody was known by yet", (under) => {
+    const mark = (g: Gateway, box: City, who: Person) => chat(g, box, { to: under === "number" ? who.wa : who.user, whose: "office" });
+
+    it("stays the office's when they write and then change the number", async () => {
+      const { g, box } = await openLine();
+      const [who, next] = [person(), person()];
+      await mark(g, box, who);
+      await g.sayAs(who, "hello");
+      g.clock.now += 1;
+      await moves(g, who, next);
+      expect((await g.send(box, text(who.user))).body.error).toBe("office_chat");
+      await g.sayAs(next, "me again");
+      expect((await g.send(box, text(next.user))).body.error).toBe("office_chat");
+    });
+
+    it.each([0, 9 * DAY])("stays the office's when they change the number first and write %i seconds later", async (later) => {
+      const { g, box } = await openLine();
+      const [who, next] = [person(), person()];
+      await mark(g, box, who);
+      await moves(g, who, next);
+      g.clock.now += later + 1;
+      await g.gateway.maintain();
+      await g.sayAs(next, "hello");
+      expect((await g.send(box, text(next.user))).body.error).toBe("office_chat");
+    });
+  });
+
+  it("stays the office's when the first line under the new id comes before Meta's notice", async () => {
+    const { g, box, who } = await talking();
+    const next = person();
+    await chat(g, box, { to: who.user, whose: "office" });
+    await g.sayAs(next, "me again");
+    await moves(g, who, next, g.clock.now - 1);
+    expect((await g.send(box, text(next.user))).body.error).toBe("office_chat");
+  });
+
+  it("follows the changes of number to the last one, whatever order Meta tells them in", async () => {
+    const { g, box } = await openLine();
+    const [a, b, c] = [person(), person(), person()];
+    await chat(g, box, { to: a.user, whose: "office" });
+    await moves(g, b, c);
+    await moves(g, a, b, g.clock.now - 1);
+    const [d, e] = [person(), person()];
+    await moves(g, d, e);
+    await chat(g, box, { to: d.user, whose: "office" }); // told of the old id after the change
+    for (const p of [c, e]) {
+      await g.sayAs(p, "hello");
+      expect((await g.send(box, text(p.user))).body.error).toBe("office_chat");
+    }
+  });
+
+  it("a number that passed to somebody else takes its mark to them, and not to who had it before", async () => {
+    const { g, box, who } = await talking();
+    const next = person();
+    const changed = g.clock.now;
+    await moves(g, who, next, changed);
+    const heir = { wa: who.wa, user: bsuid() };
+    g.clock.now += 1;
+    await g.sayAs(heir, "hello");
+    await chat(g, box, { to: heir.wa, whose: "office" });
+    await moves(g, who, next, changed); // Meta's second copy
+    expect((await g.send(box, text(heir.user))).body.error).toBe("office_chat");
+    expect((await g.send(box, text(next.user))).status).toBe(200);
+  });
+
+  it.each([["5531987654321", "553187654321"], ["553187654321", "5531987654321"]])(
+    "a Brazilian mobile number is the same with and without its ninth digit: marked as %s, written as %s", async (marked, wa) => {
+      const { g, box } = await openLine();
+      const who = { wa, user: bsuid() };
+      await chat(g, box, { to: marked, whose: "office" });
+      await g.sayAs(who, "hello");
+      expect((await g.send(box, text(who.user))).body.error).toBe("office_chat");
+      g.clock.now += 1;
+      expect((await chat(g, box, { to: marked, whose: "assistant" })).body.whose).toBe("assistant");
+      expect((await g.send(box, text(who.user))).status).toBe(200);
+    });
+
+  it.each([["551135554321", "5511935554321"], ["351912345678", "3519912345678"], ["5531987654321", "5532987654321"]])("%s and %s are two numbers", async (marked, wa) => {
+    const { g, box } = await openLine();
+    const who = { wa, user: bsuid() };
+    await chat(g, box, { to: marked, whose: "office" });
+    await g.sayAs(who, "hello");
+    expect((await g.send(box, text(who.user))).status).toBe(200);
+  });
+
   it.each([[{}], [{ whose: "office" }], [{ to: "abc", whose: "office" }], [{ to: "5511000000000" }], [{ to: "5511000000000", whose: "mine" }],
     [{ to: "5511000000000", whose: "assistant", since: T0 + 999 }], [{ to: "5511000000000", whose: "office", since: "now" }],
     [{ to: "5511000000000", whose: "office", since: -1 }]])("refuses %j", async (body) => {
@@ -637,6 +802,15 @@ describe("read and typing", () => {
     for (let i = 0; i < 3; i++) await g.send(box, text(who.user));
     expect((await read(g, box, { to: who.user, message_id: wamid })).status).toBe(200);
     expect(g.graph.reads()).toHaveLength(2);
+  });
+
+  it("does not for a message of somebody else's than the one it names", async () => {
+    const { g, box, who } = await talking();
+    const theirs = person();
+    const { wamid } = await g.sayAs(theirs, "hello");
+    await chat(g, box, { to: theirs.user, whose: "office" });
+    expect((await read(g, box, { to: who.user, message_id: wamid })).status).toBe(404);
+    expect(g.graph.calls).toEqual([]);
   });
 
   it("does not in a chat of the office's, with the door shut, for a stranger, or without saying whose", async () => {

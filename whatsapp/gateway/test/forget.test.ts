@@ -78,12 +78,13 @@ describe("90 days after the last line in the chat", () => {
     const [regular, never] = [person(), person()];
     await g.sayAs(regular, "hello");
     // Somebody who writes under an id Meta has given them since, marked under that one and under their number.
-    const [first, now, number] = [bsuid(), bsuid(), phone()];
+    // The number is a Brazilian mobile's, marked in its other spelling too.
+    const [first, now, number, spelled] = [bsuid(), bsuid(), "554187654321", "5541987654321"];
     await db.batch([
       db.prepare(`INSERT INTO phones (conversation_id, user_id, city_id, bound_at, bound_wamid, last_inbound_at, bound_stamp)
         VALUES (?1, ?2, ?3, ?4, 'wamid.moved', ?4, ?4)`).bind(first, now, box.id, g.clock.now + 110 * DAY),
       db.prepare("INSERT INTO marks (number, user_id, stamp) VALUES (?, ?, ?)").bind(number, now, g.clock.now),
-      ...[now, number].map((id) => db.prepare("INSERT INTO chats (id, whose, since) VALUES (?, 'office', ?)").bind(id, g.clock.now)),
+      ...[now, number, spelled].map((id) => db.prepare("INSERT INTO chats (id, whose, since) VALUES (?, 'office', ?)").bind(id, g.clock.now)),
     ]);
     await chat(regular.user, "office");
     await chat(never.wa, "office");
@@ -94,7 +95,7 @@ describe("90 days after the last line in the chat", () => {
     }
     expect(await g.gateway.maintain()).toMatchObject({ people_forgotten: 0, chat_marks_deleted: 2 });
     const left = (await db.prepare("SELECT id FROM chats").all<{ id: string }>()).results.map((c) => c.id);
-    expect(left.sort()).toEqual([regular.user, now, number].sort());
+    expect(left.sort()).toEqual([regular.user, now, number, spelled].sort());
   });
 
   it("who writes again is a new person, taken as any other", async () => {
@@ -149,17 +150,26 @@ describe("with a row for each kind of mark, as the office's lines bring them (gp
     ]);
   });
   const mark = (id: string, whose: string, since: number) => db.prepare("INSERT INTO chats (id, whose, since) VALUES (?, ?, ?)").bind(id, whose, since).run();
+  /** Somebody who wrote just now. Not by a message: the webhook still writes chats by 0007's key. */
+  const wrote = ({ g, box }: Awaited<ReturnType<typeof openLine>>, p: { wa: string; user: string }, conversation = p.user) =>
+    db.batch([
+      db.prepare(`INSERT INTO phones (conversation_id, user_id, city_id, bound_at, bound_wamid, last_inbound_at, bound_stamp)
+        VALUES (?1, ?2, ?3, ?4, ?1, ?4, ?4)`).bind(conversation, p.user, box.id, g.clock.now),
+      db.prepare("INSERT INTO marks (number, user_id, stamp) VALUES (?, ?, ?)").bind(p.wa, p.user, g.clock.now),
+    ]);
   const marks = async () => (await db.prepare("SELECT id, whose FROM chats ORDER BY id, whose").all<{ id: string; whose: string }>()).results;
 
   it("whom the owner keeps from the assistant stays kept, under the id they write with, and nothing else of them stays", async () => {
-    const { g } = await openLine();
+    const line = await openLine();
+    const { g } = line;
     const [byId, byNumber, moved, stranger] = [person(), person(), person(), phone()];
-    for (const p of [byId, byNumber, moved]) await g.sayAs(p, "hello");
-    const now = bsuid();
-    await db.prepare("UPDATE phones SET user_id = ? WHERE user_id = ?").bind(now, moved.user).run(); // Meta gave them a new id
+    const first = bsuid(); // the id of `moved` before Meta gave them a new one
+    await wrote(line, byId);
+    await wrote(line, byNumber);
+    await wrote(line, moved, first);
     await mark(byId.user, "kept", g.clock.now);
     await mark(byNumber.wa, "kept", g.clock.now);
-    await mark(moved.user, "kept", g.clock.now);
+    await mark(first, "kept", g.clock.now);
     await mark(stranger, "kept", g.clock.now);
     for (const p of [byId, byNumber]) await mark(p.user, "client", g.clock.now);
     await mark(byId.user, "office", g.clock.now);
@@ -168,13 +178,14 @@ describe("with a row for each kind of mark, as the office's lines bring them (gp
     expect([await known(), await count("marks")]).toEqual([[], 0]);
     expect((await marks()).filter((m) => m.whose !== "kept")).toEqual([]);
     const kept = (await marks()).map((m) => m.id);
-    for (const id of [byId.user, byNumber.user, now, stranger]) expect(kept).toContain(id);
+    for (const id of [byId.user, byNumber.user, moved.user, stranger]) expect(kept).toContain(id);
   });
 
   it("an owner's word is no line: it does not hold the person here", async () => {
-    const { g } = await openLine();
+    const line = await openLine();
+    const { g } = line;
     const who = person();
-    await g.sayAs(who, "hello");
+    await wrote(line, who);
     g.clock.now += 50 * DAY;
     await mark(who.user, "assistant", g.clock.now);
     g.clock.now += 40 * DAY;

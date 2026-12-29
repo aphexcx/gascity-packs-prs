@@ -10,7 +10,7 @@
  * The kinds 'kept' and 'client' (the hour of a client's own line, noted with the door shut too) come
  * with the office's lines (gp-wotjw); until then no row has them.
  */
-import { markOf } from "./clients.js";
+import { markOf, twin } from "./clients.js";
 
 const KEEP_SECONDS = 90 * 86_400;
 /** People, or marks, in one transaction; and how many of those one run may take. */
@@ -29,7 +29,7 @@ const QUIET = `(SELECT p.conversation_id, p.user_id FROM phones p
 const NOBODYS = `(SELECT m.rowid FROM chats m WHERE m.since <= ?1 AND m.whose <> 'kept'
   AND NOT EXISTS (SELECT 1 FROM chats c WHERE c.id = m.id AND ${NEWER_LINE})
   AND NOT EXISTS (SELECT 1 FROM phones p WHERE p.conversation_id = m.id) AND NOT EXISTS (SELECT 1 FROM phones p WHERE p.user_id = m.id)
-  AND NOT EXISTS (SELECT 1 FROM marks k JOIN phones p ON p.user_id = k.user_id WHERE k.number = m.id)
+  AND NOT EXISTS (SELECT 1 FROM marks k JOIN phones p ON p.user_id = k.user_id WHERE k.number IN (m.id, ${twin("m.id")}))
   ORDER BY m.since LIMIT ${PORTION})`;
 
 export async function forgetPeople(db: D1Database, now: number): Promise<{ people_forgotten: number; chat_marks_deleted: number }> {
