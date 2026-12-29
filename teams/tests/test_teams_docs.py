@@ -140,6 +140,7 @@ class SecondKeyTest(unittest.TestCase):
         self.assertIsNotNone(match, "the manual has no second key")
         self.steps = [" ".join(s.split()) for s in re.findall(r"^  \d\. (.*?)(?=^  \d\. |^$)", match[0], re.M | re.S)]
         self.manual = " ".join(match[0].split())
+        self.operator = " ".join((PACK / "ops/teams-code.md").read_text().split())
         self.leaked = " ".join(manual[manual.index("- **A leaked address.**"):].split("\n## ")[0].split())
 
     def test_the_order_begins_with_what_still_waits(self):
@@ -154,6 +155,18 @@ class SecondKeyTest(unittest.TestCase):
                 self.assertIn(phrase, step)
         self.assertIn("For a leaked address the key ends at once, and an edit in between may be lost", self.manual)
         self.assertIn("from step 2", self.leaked)
+
+    def test_the_operators_page_has_the_same_order(self):
+        order = self.operator[self.operator.index("**A box gets a second key in this order:**"):]
+        at = [order.index(words) for words in ("wait until `gc teams status`", "end its old enrolment by the id", "delete the old key file",
+                                               "wait two minutes", "then `enrol`")]
+        self.assertEqual(at, sorted(at))
+
+    def test_both_pages_say_what_can_still_be_lost(self):
+        minute = "Even when all three are zero, a message that is edited in the minute before the old key ends may arrive in its newest form alone."
+        self.assertIn(minute, self.steps[0])
+        self.assertIn(minute, self.operator)
+        self.assertIn("Without that file nothing from before is read: the box begins with what is written after its new start.", self.manual)
 
     def test_the_status_shows_the_counts_that_the_order_names(self):
         status = (PACK / "commands/status.sh").read_text()
@@ -170,13 +183,16 @@ class SecondKeyTest(unittest.TestCase):
 
     def test_both_time_promises_name_their_condition(self):
         for phrase in ("When the reader rests, that begins within a minute. A long read of the chats ends first.",
-                       "A box that was just updated from an older adapter moves at its next renewal, at most half an hour later."):
+                       "A box that was just updated from an older adapter moves at its next renewal, at most half an hour later, "
+                       "unless Microsoft has asked the box to wait."):
             self.assertIn(phrase, self.manual)
         readme = " ".join(README.read_text().split())
         for phrase in ("When the reader rests, it sees within half a minute that the key file went or changed. "
                        "A long read of the chats ends first.",
-                       "A file from an older version has no such note. The next renewal, at most half an hour later, then compares"):
+                       "A file from an older version has no such note. The next renewal, at most half an hour later unless Microsoft has "
+                       "asked the box to wait, then compares"):
             self.assertIn(phrase, readme)
+        self.assertIn("within half an hour unless Microsoft has asked the box to wait.", " ".join((PACK / "CHANGELOG.md").read_text().split()))
 
 
 class HygieneTest(unittest.TestCase):

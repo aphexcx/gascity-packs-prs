@@ -9,7 +9,8 @@
   form. It also opens its wake connection anew with the new key. When the
   reader rests, `gc teams status` says within half a minute that a key file
   went. Before, that took up to five. A box that got its second key under an
-  older version is mended at the first renewal of this one, within half an hour.
+  older version is mended at the first renewal of this one, within half an hour
+  unless Microsoft has asked the box to wait.
 - `gc teams status --json` names the gateway that the running service speaks
   to: `inbound.gateway`, its scheme and host alone. `ops/teams-code.py` gives
   a box no code when that is another gateway, or when the adapter is older

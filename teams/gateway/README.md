@@ -296,8 +296,9 @@ The admin key is opened by `teams-code.py` alone.
   1. On the box, look at `gc teams status`. Go on when it says `enrolled` without `retrying`,
      `held 0`, `0 waiting at gc` and `0 chats behind a draft`. Until then wait, or tell the owner
      what will be missing: a message that still waits and was edited or deleted meanwhile comes in
-     its newest form alone. Leave `unconfirmed` out: it counts messages that are done with, and it
-     never goes down.
+     its newest form alone. Even when all three are zero, a message that is edited in the minute
+     before the old key ends may arrive in its newest form alone. Leave `unconfirmed` out: it counts
+     messages that are done with, and it never goes down.
   2. End the old enrolment by its id, as above.
   3. On the box, delete the file that `TEAMS_GATEWAY_CREDENTIAL` names, if there is one. Wait two minutes.
   4. Run `teams-code.py enrol`, as above.
@@ -309,8 +310,8 @@ The admin key is opened by `teams-code.py` alone.
   for the new addresses, and reads in the chats what was written in between, each message in its
   newest form. When the reader rests, that begins within a minute. A long read of the chats ends
   first. A box that was just updated from an older adapter moves at its next renewal, at most half
-  an hour later. Move no held rows: an older form of a message would come after the newer one. The
-  cron deletes them.
+  an hour later, unless Microsoft has asked the box to wait. Move no held rows: an older form of a
+  message would come after the newer one. The cron deletes them.
 
   An older adapter, from before "A box that enrolls with the ingress a second time hears again" in
   `../CHANGELOG.md`, needs five minutes in step 3, and it keeps the old subscription: ask the boxes
@@ -318,7 +319,8 @@ The admin key is opened by `teams-code.py` alone.
 
   A box that was rebuilt without its `inbound.json` does not know its old subscription. As long as
   that one stands, up to 23 hours, Microsoft refuses a new one, and `gc teams status` on the box
-  shows `HTTP 409`. So keep that file.
+  shows `HTTP 409`. Without that file nothing from before is read: the box begins with what is
+  written after its new start. So keep that file.
 - **A leaked address.** Rule A already keeps a stranger's POSTs out. To retire an address anyway,
   give the box a second key as above, from step 2.
 

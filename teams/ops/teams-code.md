@@ -102,6 +102,9 @@ was ended)". It does not stop a new one.
 **A box gets a second key in this order:** wait until `gc teams status` on the box shows no
 message that still waits, end its old enrolment by the id, delete the old key file on the box
 if there is one, wait two minutes, then `enrol`. The other way round this program refuses.
+The look counts messages held at the gateway, waiting at gc and behind a draft. Even when all
+three are zero, a message that is edited in the minute before the old key ends may arrive in
+its newest form alone.
 `teams/gateway/README.md`, "A second key", has the commands, and the cases that do not wait.
 With an older adapter the wait before `enrol` is five minutes, and you ask the boxes desk first:
 that section says which.

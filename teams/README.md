@@ -256,9 +256,10 @@ file across restarts and moves. The reader registers the clientState hash
 before subscribing to creates, edits and deletes in the signed-in user's
 chats. It requests 23 hours. The file also notes, as a digest, the ingress key
 that the subscription was made with. A file from an older version has no such
-note. The next renewal, at most half an hour later, then compares the address
-that Microsoft names with the one of the ingress, and moves the subscription
-when they differ. A replacement keeps the old hash registered for four hours.
+note. The next renewal, at most half an hour later unless Microsoft has asked
+the box to wait, then compares the address that Microsoft names with the one of
+the ingress, and moves the subscription when they differ. A replacement keeps
+the old hash registered for four hours.
 
 Microsoft asks from time to time that a subscription be confirmed. If nobody
 does it, "eventually change notification delivery pauses", and what people
