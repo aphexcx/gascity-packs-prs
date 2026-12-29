@@ -779,7 +779,8 @@ when the other was allowed later: that "allow" may have been meant for whoever h
 
 Each change answers the person's row as it stands after it. **The newest word wins**, in whatever order
 they arrive, and at the same second the stop: `stopped` is `since >= off`. So the box may say
-everything again at any time. An "allow" from before the stop changes nothing that counts; one for
+everything again at any time, a stop with the `since` it had the first time: without one it is a new
+stop, and counts from now. An "allow" from before the stop changes nothing that counts; one for
 somebody who never said stop is kept (`since: 0`) but is not in the list. 400, 403 `other_box` and 404
 are as for the door.
 

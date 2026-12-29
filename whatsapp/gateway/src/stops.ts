@@ -19,7 +19,7 @@ const isObj = (v: unknown): v is Obj => typeof v === "object" && v !== null && !
 // ---- The words, read as door.py's says_stop reads them. Both sides run the lines in stop-words.json.
 
 const STOPS = new RegExp(`^(?:${words.patterns.join("|")})$`);
-/** These mean something else too: a stop only as the whole message, not as the last line of one. */
+/** These mean something else too: a stop only as the whole message, not as the last line of one, "please" beside them or not. */
 const ALONE = new Set(words.alone);
 const POLITE = /^(?:(?:please|pls|por favor) )+|(?: (?:please|pls|por favor))+$/g;
 /** Signs that show nothing. */
@@ -41,8 +41,8 @@ function wordsOf(message: Obj): string[] {
 /** Whether a message of Meta's is only a stop word, as a whole or in its last line. */
 export function saysStop(message: Obj): boolean {
   return wordsOf(message).some((said) => {
-    const last = said.split("\n").map(plain).findLast((line) => line !== "") ?? "";
-    return [plain(said), ...(ALONE.has(last) ? [] : [last])].some((line) => STOPS.test(line.replace(POLITE, "")));
+    const last = (said.split("\n").map(plain).findLast((line) => line !== "") ?? "").replace(POLITE, "");
+    return STOPS.test(plain(said).replace(POLITE, "")) || (STOPS.test(last) && !ALONE.has(last));
   });
 }
 
@@ -123,7 +123,7 @@ export function stopList(db: D1Database, holder: (id: string) => string) {
         (SELECT said_by FROM said ORDER BY since DESC, said_by = 'person' DESC LIMIT 1) AS said_by FROM said)
     INSERT INTO stops (key, person, ends, since, off, said_by)
     SELECT n.id, COALESCE(?1, ?2), COALESCE(?3, (SELECT s.ends FROM stops s WHERE s.key = ?1), ''),
-      MAX(m.since, COALESCE(?4, 0)), MAX(m.off, COALESCE(?5, 0)), CASE WHEN ?4 > m.since THEN ?6 ELSE COALESCE(m.said_by, ?6) END
+      MAX(m.since, COALESCE(?4, 0)), MAX(m.off, COALESCE(?5, 0)), CASE WHEN ?4 > m.since OR (?4 = m.since AND ?6 = 'person') THEN ?6 ELSE COALESCE(m.said_by, ?6) END
     FROM names n, met m WHERE n.id IS NOT NULL AND (?6 IS NOT NULL OR m.said_by IS NOT NULL)
     ON CONFLICT (key) DO UPDATE SET person = excluded.person, ends = excluded.ends, since = excluded.since, off = excluded.off, said_by = excluded.said_by`;
   const together = (who: Named, word: Word | null, before: { id: string | null; key: string | null; at: number } | null = null) =>

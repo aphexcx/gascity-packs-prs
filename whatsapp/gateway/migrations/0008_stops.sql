@@ -15,5 +15,7 @@ CREATE TABLE stops (
 CREATE INDEX stops_person ON stops(person);
 
 -- The number's name in the list: that of its file in the box's own stop list, so that the two are one.
+-- A pair from before this column has no key, and a stop by key would not find that person. There is
+-- none: all migrations are in before a customer's gateway takes its first message.
 ALTER TABLE marks ADD COLUMN stop_key TEXT;
 CREATE INDEX marks_stop ON marks(stop_key) WHERE stop_key IS NOT NULL;

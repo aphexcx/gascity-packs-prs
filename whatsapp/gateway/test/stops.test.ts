@@ -584,6 +584,13 @@ describe("the list for the box", () => {
     expect(await list(l)).toEqual(before);
   });
 
+  it.each([["the box", "the person"], ["the person", "the box"]])("in the same second the person's own word is named, %s before %s", async (first) => {
+    const { l, who } = await talking();
+    const words = [() => change(l, { to: who.user, stop: true }), () => l.g.sayAs(who, "stop")];
+    for (const say of first === "the box" ? words : words.reverse()) await say();
+    expect(await list(l)).toMatchObject([{ since: l.g.clock.now, by: "person" }]);
+  });
+
   it("an old stop said again does not undo the allow for somebody who has written since", async () => {
     const l = await openLine();
     const who = person();
