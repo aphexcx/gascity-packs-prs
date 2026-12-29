@@ -365,6 +365,7 @@ export async function startFakeGc({ clock, city = CITY } = {}) {
     binds: [],
     bindStatus: 200, // 400: no such agent
     bindings: new Map(), // conversation_id -> the agent that has it, for good
+    callBack: undefined, // (body) -> the answer of the adapter that gc's /svc path names now
     requests: [],
     withheld: [],
   };
@@ -528,6 +529,8 @@ export async function startFakeGc({ clock, city = CITY } = {}) {
     }
     if (req.method === 'POST' && p === '/extmsg/outbound') {
       f.outbound.push(body);
+      // gc hands the send to the registered adapter first, under the same key.
+      if (f.callBack && !(await f.callBack(body)).json?.delivered) return send(res, 200, { ok: true });
       return send(res, 200, f.recordOutbounds ? { TranscriptEntry: { id: f.outbound.length } } : { ok: true });
     }
     if (req.method === 'GET' && p === '/extmsg/inbound/receipts' && f.messageReceipts) {
@@ -694,7 +697,7 @@ export function adapterRequest(socketPath, method, pathname, body) {
         const text = Buffer.concat(chunks).toString('utf8');
         let json;
         try { json = JSON.parse(text); } catch { json = text; }
-        resolve({ status: res.statusCode, json });
+        resolve({ status: res.statusCode, json, headers: res.headers });
       });
     });
     req.on('error', reject);
