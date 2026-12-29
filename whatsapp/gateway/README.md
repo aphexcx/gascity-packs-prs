@@ -838,6 +838,11 @@ then the migrations (step 3), then the deploy (step 4).
 
    `META_VERIFY_TOKEN` and `ADMIN_TOKEN` are ours to generate (`openssl rand -base64 32`). The
    verify token goes to Afik for the webhook form. The admin token stays with the mayor.
+
+   This is the first setting. A gateway that serves customers gets another
+   `META_ACCESS_TOKEN` through [`ops/wa-token.py`](../ops/wa-token.md) alone: it checks the new
+   token first and ends the old one last. Never press "Revoke tokens" at Meta: that ends every
+   token of the system user, the live one with it.
 6. **Check.**
 
    ```sh

@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased (gp-yk8ny)
+
+- `ops/wa-token.py`, a program for the operator's Mac: it gives the Dynasty
+  number's own gateway a new Meta token, checked before it is set, with the way
+  back named, and ends one old token by Meta's own call once a person has seen an
+  answer. Nothing changes on a box or in the gateway's program.
+
 ## Unreleased (gp-s2kf)
 
 The gateway keeps the original inbound send time after acknowledgment.

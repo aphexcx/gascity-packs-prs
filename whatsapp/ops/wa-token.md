@@ -1,0 +1,92 @@
+# wa-token: a new token for the Dynasty number's gateway
+
+The gateway of the Dynasty number (the Worker `whatsapp-gateway`) speaks to Meta
+with one access token. Every customer on that number hangs on it. `wa-token.py`
+puts a new one in without a gap and then ends an old one. It changes this one
+secret of this one gateway and nothing else at Cloudflare.
+
+**Nobody presses the button "Revoke tokens" at Meta.** It ends every token of the
+system user, the one the gateway runs on with it. Meta's call for the end of one
+token is what `wa-token end` uses
+([Revoke Access Token](https://developers.facebook.com/docs/business-management-apis/system-users/install-apps-and-generate-tokens),
+read on 2026-12-29).
+
+It runs on the operator's Mac, on no box. It opens keys, so it is run only as an
+installed program: the bytes that were reviewed, at one fixed path, with their sum
+on the list of installed programs.
+
+## Before the first run
+
+| What | Where | Mode |
+|---|---|---|
+| `whatsapp/ops/wa-token.py` of the merged commit | the folder of the installed programs | 755 |
+| `settings.json`, written once by hand | `~/.config/wa-token/` | 600 |
+| the Cloudflare key: Workers Scripts, Edit | `~/.config/citadel-mayor/cloudflare/api-token` | 600 |
+| the secret of our app at Meta (App settings, Basic) | `~/.config/citadel-mayor/whatsapp/META_APP_SECRET` | 600 |
+| the old token, when we hold it | `~/.config/citadel-mayor/whatsapp/META_ACCESS_TOKEN...` | 600 |
+| the agents' sign-in at the vault | `source ~/.config/infisical-agent/token.sh` in the shell that runs it | |
+
+`settings.json` holds no key. It decides where keys are sent, so its sum goes onto
+the list of installed programs beside the program's:
+
+```json
+{
+  "cloudflare_account": "<the account's id>",
+  "vault_project": "<the vault project's id>",
+  "vault_environment": "<an environment that is synced to nowhere>",
+  "vault_folder": "/whatsapp-token",
+  "meta_app_id": "<the id of our app at Meta>",
+  "phone_number_id": "<the Dynasty number's id: WhatsApp, API Setup>",
+  "dynasty_number": "<the number itself, as a person dials it, with its +>"
+}
+```
+
+The folder in the vault must exist, and the sign-in must be able to read and write
+there. Whoever can read it can send as the Dynasty number.
+
+It needs Python 3.12 or newer, and nothing beside it. The sum is taken from the
+merged commit, never from a working copy:
+
+```sh
+git -C <clone> show <merged commit>:whatsapp/ops/wa-token.py | shasum -a 256
+```
+
+`python3 -I wa-token.py --help` opens no key and calls nobody.
+
+## The sitting
+
+All of it in one sitting, with somebody signed in at Meta to its end: if anything
+goes wrong at step 4, a new token is one minute away.
+
+1. **At Meta**: Business settings, System users, the system user of the gateway,
+   Generate token. Our app; expiration **Never**; `whatsapp_business_messaging`,
+   `whatsapp_business_management`, `business_management`. A token that ends is
+   refused, because the gateway renews none.
+2. **`wa-token.py set --way-back NAME`**. NAME is the old token: the name of its key
+   file, or of its copy in the vault. The program looks at Meta whether it lives and
+   reaches the number, and only then asks for the new one at a hidden prompt. If
+   nobody holds an old one that lives, there is no way back: `set --no-way-back`
+   says so first.
+3. **The test.** Wait one minute, then write to the Dynasty number from a phone that
+   is connected to it. The answer is the only proof: nobody can read a token back out
+   of the gateway, and for some seconds the version before may still answer.
+   No answer in five minutes: `wa-token.py set --held NAME`.
+4. **`wa-token.py end NAME`**, once the answer came. It shows which token it is about
+   to end and which one the gateway runs on, and wants the words typed. It cannot be
+   taken back. Then it looks at Meta whether the new one lives and the old one is
+   dead. A second old token is ended by a second `end`.
+
+| It stops with | What stands | What to do |
+|---|---|---|
+| any `STOP` of `set` before "The new token is good" | nothing was changed | what the line says |
+| "It is not sure which token the gateway has now" | the call to Cloudflare had no clear answer. Every token lives, and none can be ended | one of the two commands in the line |
+| "NAME still lives" | the old one was not ended, the new one is well | `end NAME` again |
+| "MAY BE SILENT NOW" | the new one no longer answers as it should | write to the number; no answer: a new token at Meta, then `set --no-way-back` |
+
+`~/.config/wa-token/state.json` remembers by name and sum which token was set last.
+No key is in it. A token that somebody puts into the gateway by hand is not in it:
+after `wrangler secret put META_ACCESS_TOKEN`, run `set` before any `end`.
+
+No copy in the vault is ever written over or deleted, because only a token that we
+hold can be ended alone. The copy or the key file of a dead token is of no use and
+can go.
