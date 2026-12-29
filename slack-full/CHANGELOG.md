@@ -10,17 +10,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
-- **A person's line that names a seat reaches that seat** (gp-tbsgf), as a
-  targeted turn, in every channel the adapter reads. It names the seat by the
-  mention of the seat's own Slack app, by the display name of `gc slack identity`
-  (with or without `@`), or by its `@handle`. Before, a mention of a seat's app in
-  a channel that gc gives to another seat went to that other seat alone, and a
-  typed name reached nobody. Everybody else gets the line as before. New for a city
-  that updates: a display name that is an everyday word (`Assistant`) wakes its seat
-  for each line that has the word, written like that. The README has the rule under
-  "A line that names a seat". `identities.json` gets two more fields per session,
-  `alias` and `session_name`; an older adapter ignores them.
-
 - **Seat own-app posting on `/publish` and `/publish-file`** (gp-bs9bt).
   Sessions that resolve to a seat (matched through `dm_bindings.json` or
   `company_bindings.json` to a loaded directory agent with a loadable bot
@@ -49,6 +38,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   the list, so with the pack pin moved back the session posts through the
   switchboard app again; an older `bind-company-agent` drops the list when it
   writes the file.
+
+- **A person's line that names a seat reaches that seat** (gp-tbsgf), as a
+  targeted turn, in every channel the adapter reads. It names the seat by the
+  mention of the seat's own Slack app, by the display name of `gc slack identity`
+  (with or without `@`), or by its `@handle`. Before, a mention of a seat's app in
+  a channel that gc gives to another seat went to that other seat alone, and a
+  typed name reached nobody. Everybody else gets the line as before. New for a city
+  that updates: a display name that is an everyday word (`Assistant`) wakes its seat
+  for each line that has the word, written like that. The README has the rule under
+  "A line that names a seat". `identities.json` gets two more fields per session,
+  `alias` and `session_name`; an older adapter ignores them.
 
 ### Changed
 
