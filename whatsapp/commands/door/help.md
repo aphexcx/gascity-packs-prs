@@ -44,7 +44,7 @@ written yet is known by it alone.
 | --- | --- |
 | `keep WHO` | none. Their "keep 1234" on the Dynasty number does it by itself; run it all the same, for it says when these digits fit nobody, or two people |
 | `back WHO` | `give back 1234` |
-| `stop WHO` | none. For somebody who asks in other words not to be written to |
+| `stop WHO` | none. For somebody who asks in other words not to be written to. The name under which `gc whatsapp read` showed them is enough, also when somebody who is known from the stops alone has the same digits |
 | `allow WHO` | `allow 1234`. Never ask your owner to write it |
 | `set lines 5` | `5 lines` |
 | `set day 800`, `set day none` | `800 answers a day`, `no limit of answers` |

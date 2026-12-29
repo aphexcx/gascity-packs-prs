@@ -145,6 +145,8 @@ export async function doorRig(t, { joined = T0 - 3600 } = {}) {
       wamid += 1;
       s.inbox.push({ id: wamid, kind: 'message', conversation_id: who.id, user_id: who.id, wa_id: who.number, message: { id: `wamid.${wamid}`, timestamp: String(now), type: 'text', text: { body: text } } });
     },
+    // A read has shown this person's lines under these names (people.js seen).
+    showed(who, ...names) { r.people.seen(who.id, 1).names = names; },
     // Somebody said stop, on this number or on another one of this box.
     saidStop: (number, since = now) => s.stops.set(stopKey(number), { key: stopKey(number), ends: number.slice(-4), since, off: 0, stopped: true, by: 'person' }),
     stopped: (who) => s.stops.get(who.number ? stopKey(who.number) : who.id)?.stopped,

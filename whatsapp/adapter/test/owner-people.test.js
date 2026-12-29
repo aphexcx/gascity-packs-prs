@@ -372,6 +372,49 @@ for (const [who, there] of [
   });
 }
 
+test('stop takes the person whom the last read under that name showed, also when a stop alone has the same digits', async (t) => {
+  const r = await doorRig(t);
+  await r.opened();
+  r.writes(ANA);
+  r.saidStop(TWIN.number); // on another number of this box, never here
+  const other = structuredClone(r.s.stops.get(stopKey(TWIN.number)));
+  const refused = async (who, why) => {
+    const { code, out } = await r.run('stop', { who });
+    assert.equal(code, 2, `${why}: ${out}`);
+    assert.equal(r.stopped(ANA), undefined, why);
+  };
+  await refused('p-1234', 'nobody was read under that name');
+  r.showed(ANA, 'p-01234');
+  await refused('p-1234', 'they were read under another one');
+  r.showed(ANA, 'p-01234', 'p-1234');
+  await refused('1234', 'digits are no name');
+  for (const verb of ['keep', 'back', 'allow']) assert.equal((await r.run(verb, { who: 'p-1234' })).code, 2, verb);
+  const { code, out } = await r.run('stop', { who: 'p-1234' });
+  assert.equal(code, 0, out);
+  assert.match(out, /^p-1234 said stop/);
+  assert.equal(r.stopped(ANA), true);
+  assert.deepEqual(r.s.stops.get(stopKey(TWIN.number)), other, 'the other one is not touched');
+});
+
+test('stop asks when the name that was read can be somebody else\'s by now', async (t) => {
+  for (const [why, then] of [
+    ['somebody else with these digits wrote', (r) => r.writes(TWIN)],
+    ['the owner keeps somebody with these digits', (r) => r.run('keep', { who: `+${TWIN.number}` })],
+    ['who was read is forgotten, and somebody new has the name', (r) => { r.people.forget([ANA.id]); r.writes(TWIN); }],
+  ]) {
+    const r = await doorRig(t);
+    await r.opened();
+    r.writes(ANA);
+    r.showed(ANA, 'p-1234');
+    r.saidStop('15558881234');
+    await then(r);
+    const before = [...r.s.stops.keys()];
+    const { code, out } = await r.run('stop', { who: 'p-1234' });
+    assert.equal(code, 2, `${why}: ${out}`);
+    assert.deepEqual([...r.s.stops.keys()], before, why);
+  }
+});
+
 test('a whole number with gaps and four digits more is two numbers: nobody is marked for it', async (t) => {
   const r = await doorRig(t);
   await r.opened();

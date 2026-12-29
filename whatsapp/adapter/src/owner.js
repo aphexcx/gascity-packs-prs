@@ -353,7 +353,7 @@ export function openDoor(line, { gcAPIBase, city, stopFolder, random = crypto.ra
       return p;
     };
     const idSigns = (id) => (/^\d+$/.test(id) ? '' : id.replace(/[^0-9A-Za-z]/g, ''));
-    for (const { id, number, user_id: user } of people.all()) put({ id, to: id, user, number: number ?? (/^\d+$/.test(id) ? id : null), signs: idSigns(id) });
+    for (const { id, number, user_id: user, names } of people.all()) put({ id, to: id, user, names, number: number ?? (/^\d+$/.test(id) ? id : null), signs: idSigns(id) });
     for (const row of chats) {
       const those = of(accountKey(row.to));
       for (const p of those.length ? those : [put({ to: row.to, number: /^\d+$/.test(row.to) ? row.to : null, signs: idSigns(row.to), ends: row.ends })]) p.office = row;
@@ -408,6 +408,13 @@ export function openDoor(line, { gcAPIBase, city, stopFolder, random = crypto.ra
     // there: one without it would name nobody, or somebody else.
     if (whole && /^\d{8,15}$/.test(key)) return known.put({ to: key, number: key, signs: '' });
     throw nobody();
+  }
+  // For stop alone, which only shuts: a client's wish not to be written to has to work
+  // every time. A name means whom the last read under it showed (people.js names), also
+  // when somebody known from the stops alone has the same digits.
+  function shown(who, { fits }) {
+    const [p, ...more] = fits(keyOf(who).key).filter((q) => q.id || q.office);
+    return !more.length && p?.names?.includes(String(who).trim()) ? p : null;
   }
   // What the gateway is given for their chat. Somebody who has not written here is
   // marked in both spellings of a Brazilian mobile.
@@ -629,8 +636,9 @@ export function openDoor(line, { gcAPIBase, city, stopFolder, random = crypto.ra
 
     async stop({ who }) {
       const known = await everybody();
-      const p = whom(keyOf(who), known);
-      const name = nameOf(p);
+      const read = shown(who, known);
+      const p = read ?? whom(keyOf(who), known);
+      const name = read ? String(who).trim() : nameOf(p);
       for (const change of p.to ? given(p).map((to) => ({ to })) : [{ key: p.stop.key, ends: p.stop.ends }]) await ask(() => gateway.stops({ ...change, stop: true }));
       try { await shareNow(); } catch (err) {
         throw new No(3, `${name} said stop, and nothing is sent there on this number any more. But the list of this box's other numbers could not be written yet (${err.message}): it is tried again every minute`);
