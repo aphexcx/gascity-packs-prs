@@ -4,7 +4,8 @@ A clients' line for a city that already runs the [whatsapp](../whatsapp) pack: a
 business's own WhatsApp number, to which its clients write, beside the Dynasty
 number that the owner writes to.
 
-The pack holds one service and no commands. The service runs the adapter of the
+The pack holds one service, seven doctor rows that say whether the line is in order
+(`gc whatsapp status --line clients` prints the same), and no commands. The service runs the adapter of the
 `whatsapp` pack beside it, from its own folder
 `<city>/.gc/services/whatsapp-clients`, with its own settings and its own
 gateway. `gc whatsapp` stays the one command; `--line clients` names this line.

@@ -1,0 +1,2 @@
+description = "no client has waited longer than ten minutes"
+run = "./run.sh"

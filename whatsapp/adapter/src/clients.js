@@ -33,6 +33,7 @@ import http from 'node:http';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 
+import { statusRoutes } from './clients-status.js';
 import { createClock } from './clock.js';
 import { createDoor } from './door.js';
 import { createGatewayClient, readWholeInbox } from './gateway.js';
@@ -157,7 +158,12 @@ export function createLine({ cfg, clock, log: say = log }) {
   }
 
   // By person, the gateway's word on everybody whose last line is less than a day old.
-  const windows = async () => new Map((await gateway.window()).windows.map((w) => [w.conversation_id, w]));
+  async function windows() {
+    const { windows: list } = await gateway.window();
+    // A full disk keeps nobody from an answer.
+    try { people.heard(list); } catch (err) { say(`the gateway's word on the people could not be written down: ${err.code ?? err.message}`); }
+    return new Map(list.map((w) => [w.conversation_id, w]));
+  }
   const waiting = (word) => people.all().filter((p) => stateOf(p, word.get(p.id)).state === 'waits');
 
   // For a command: what lies at the gateway is taken in, and then the gateway
@@ -248,6 +254,8 @@ export function createLine({ cfg, clock, log: say = log }) {
 
   line.door = openDoor(line, cfg);
   Object.assign(routes, line.door.routes);
+
+  Object.assign(routes, statusRoutes(line, routes));
 
   // Whom the gateway refused at the last look, and when that was.
   let notNow = { at: 0, ids: new Set() };
