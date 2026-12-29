@@ -1,0 +1,316 @@
+// people.test.js — a clients' line: who wrote, and the talk with each.
+
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
+import { test } from 'node:test';
+
+import { ANA, BEN, DAY, MINUTE, NIL, WORDS, clientsLine } from './clients-rig.js';
+
+// --- what comes in ---------------------------------------------------------------
+
+test('a line stands in the file of the person who wrote it before the gateway hears that we have it', async (t) => {
+  const r = await clientsLine(t);
+  const id = r.says(ANA);
+  r.gw.ackBehaviour = [500, 'ok'];
+  await assert.rejects(r.line.pass());
+  assert.ok(r.gw.held(id));
+  const [file] = r.talks();
+  assert.match(file, /^[0-9a-f]{32}\.jsonl$/);
+  assert.match(r.file(`talk/${file}`), new RegExp(WORDS));
+  await r.line.pass();
+  assert.ok(!r.gw.held(id));
+  assert.equal(r.file(`talk/${file}`).split('\n').length, 2, 'a second copy of one line');
+  for (const name of ['people.json', `talk/${file}`]) assert.equal(fs.statSync(path.join(r.dir, name)).mode & 0o777, 0o600, name);
+});
+
+test('nothing that a client wrote, and no name, number or id of theirs, reaches gc or the log', async (t) => {
+  const r = await clientsLine(t);
+  r.says(ANA); r.says(NIL);
+  await r.runs(20 * MINUTE);
+  assert.ok(r.gc.posts.length >= 1);
+  const out = JSON.stringify([r.gc.posts.map((p) => p.message), r.gc.binds, r.gc.requests, r.gc.outbound]) + r.logs.join('\n');
+  for (const word of [WORDS, 'zebra', 'Zebra', ANA.number, '1234', ANA.id, NIL.id, 'aB9z', 'wamid']) assert.ok(!out.includes(word), word);
+  // Nor is the name somebody gave themself kept.
+  assert.ok(!(r.file('people.json') + r.talks().map((f) => r.file(`talk/${f}`)).join('')).includes('Zebra Name'));
+});
+
+test('a process that ends between the two files loses nothing and counts nobody twice', async (t) => {
+  const r = await clientsLine(t);
+  r.says(ANA, 'one');
+  await r.line.pass();
+  const before = r.file('people.json');
+  const id = r.says(ANA, 'two');
+  r.gw.ackBehaviour = [500, 'ok'];
+  await assert.rejects(r.line.pass());
+  fs.writeFileSync(path.join(r.dir, 'people.json'), before); // as if it had ended before this file was written
+  r.restart();
+  await r.line.pass();
+  assert.ok(!r.gw.held(id));
+  const talk = await r.talk('p-1234');
+  assert.deepEqual([talk.unread, talk.lines.map((l) => [l.n, l.text])], [2, [[1, 'one'], [2, 'two']]]);
+});
+
+test('a line that a crash cut in half is written anew', async (t) => {
+  const r = await clientsLine(t);
+  r.says(ANA, 'one');
+  await r.line.pass();
+  fs.appendFileSync(path.join(r.dir, 'talk', r.talks()[0]), '{"n":2,"at":17,"by":"them","type":"te');
+  r.restart();
+  assert.deepEqual((await r.talk('p-1234')).lines.map((l) => l.text), ['one']);
+  r.says(ANA, 'two');
+  assert.deepEqual((await r.talk('p-1234')).lines.map((l) => [l.n, l.text]), [[1, 'one'], [2, 'two']]);
+});
+
+test('a message that cannot be written down stays at the gateway and holds up nobody else', async (t) => {
+  const r = await clientsLine(t);
+  r.says(ANA);
+  await r.line.pass();
+  const file = path.join(r.dir, 'talk', r.talks()[0]);
+  fs.writeFileSync(file, `not a line of ours, but ${WORDS}\n`);
+  const [stays, goes] = [r.says(ANA, 'more'), r.says(BEN)];
+  await r.line.pass();
+  assert.deepEqual([r.gw.held(stays), r.gw.held(goes)], [true, false]);
+  assert.match(r.logs.join('\n'), /stay at the gateway/);
+  assert.ok(!r.logs.join('\n').includes('zebra'));
+  assert.match(fs.readFileSync(file, 'utf8'), /^not a line of ours/);
+});
+
+test('more than a page and more than one confirmation takes are taken in one pass', async (t) => {
+  const r = await clientsLine(t);
+  const ids = Array.from({ length: 620 }, (_, i) => r.says(i % 2 ? ANA : BEN, `line ${i}`));
+  await r.line.pass();
+  assert.ok(ids.every((id) => !r.gw.held(id)));
+  assert.ok(r.gw.ackCalls.every((c) => c.ids.length <= 500));
+  assert.equal((await r.talk('p-1234')).unread, 310);
+});
+
+test('a connection that was cut is no answer yet: a command asks once more', async (t) => {
+  const r = await clientsLine(t);
+  const real = globalThis.fetch;
+  let cuts = 1;
+  t.mock.method(globalThis, 'fetch', (...args) => {
+    if (cuts > 0) { cuts -= 1; return Promise.reject(Object.assign(new TypeError('fetch failed'), { cause: { code: 'ECONNRESET' } })); }
+    return real(...args);
+  });
+  r.restart();
+  r.says(ANA);
+  assert.equal((await r.people()).waiting, 1);
+  cuts = 2;
+  assert.equal((await r.ask('GET /people')).status, 502);
+});
+
+test('a list that cannot be read stops the start and is left as it is', async (t) => {
+  const r = await clientsLine(t);
+  const file = path.join(r.dir, 'people.json');
+  fs.writeFileSync(file, `{"people": ${WORDS}`);
+  assert.throws(() => r.open(), (err) => /people\.json cannot be read/.test(err.message) && !err.message.includes('zebra'));
+  assert.equal(fs.readFileSync(file, 'utf8'), `{"people": ${WORDS}`);
+});
+
+test('what each kind of message leaves in the talk, and which of them want an answer', async (t) => {
+  const r = await clientsLine(t);
+  const at = Math.floor(r.clock.now() / 1000);
+  r.says(ANA, 'Hello');
+  for (const message of [
+    { type: 'image', image: { id: 'media-1', caption: 'my car' }, context: { id: 'wamid.out.9' } },
+    { type: 'audio', audio: { id: 'media-2', voice: true } },
+    { type: 'document', document: { id: 'media-3', filename: 'plan.pdf' } },
+    { type: 'location', location: { latitude: 1.5, longitude: -2, name: 'Here' } },
+    { type: 'button', button: { text: 'Yes', payload: 'y' } },
+    { type: 'interactive', interactive: { type: 'list_reply', list_reply: { id: 'x', title: 'Second' } } },
+    { type: 'contacts', contacts: [{}] },
+  ]) r.says(ANA, null, message);
+  await r.line.pass();
+  const keep = (lines) => lines.map(({ n, at: when, by, id, ...rest }) => rest);
+  const { lines, unread, upto } = await r.talk('p-1234');
+  assert.deepEqual(keep(lines), [
+    { type: 'text', text: 'Hello' }, { type: 'image', text: 'my car', of: 'wamid.out.9' }, { type: 'audio' }, { type: 'document', name: 'plan.pdf' },
+    { type: 'location', text: 'Here, 1.5, -2' }, { type: 'button', text: 'Yes' }, { type: 'interactive', text: 'Second' }, { type: 'contacts' }]);
+  assert.ok(lines.every((l) => l.by === 'them' && l.at === at));
+  assert.equal(unread, 8);
+  await r.ask('POST /seen', { chat: 'p-1234', upto });
+
+  const report = (status, more) => r.gw.addDelivery({ kind: 'status', conversation_id: ANA.id, wa_id: ANA.number, message: { id: 'wamid.out.9', status, timestamp: String(at), ...more } });
+  const reports = [report('sent'), report('delivered'), report('read'), report('failed', { errors: [{ code: 131026, title: 'no' }] })];
+  r.says(ANA, null, { type: 'reaction', reaction: { message_id: 'wamid.out.9', emoji: '👍' } });
+  r.says(ANA, null, { type: 'edit', edit: { original_message_id: 'wamid.in.1', message: { type: 'text', text: { body: 'Hello you' } } } });
+  r.says(ANA, null, { type: 'revoke', revoke: { original_message_id: 'wamid.in.1' } });
+  r.says(ANA, null, { type: 'unsupported', unsupported: { type: 'album' } });
+  await r.runs(2 * MINUTE);
+  assert.ok(reports.every((id) => !r.gw.held(id)));
+  const after = await r.talk('p-1234');
+  assert.deepEqual(keep(after.lines.slice(8)), [
+    { type: 'failed', of: 'wamid.out.9', code: 131026 }, { type: 'reaction', text: '👍', of: 'wamid.out.9' },
+    { type: 'edit', text: 'Hello you', of: 'wamid.in.1' }, { type: 'revoke', of: 'wamid.in.1' }, { type: 'unsupported' }]);
+  assert.equal(after.unread, 0);
+  assert.deepEqual(r.wakes(), []);
+});
+
+// --- who is who ------------------------------------------------------------------
+
+test('a person is called by four signs, by more where two end alike, and never guessed', async (t) => {
+  const r = await clientsLine(t);
+  const twin = { id: 'US.1000000000000999', number: '15550991234' };
+  r.says(ANA, 'of Ana'); r.says(NIL, 'of Nil');
+  assert.deepEqual(Object.keys(await r.states()).sort(), ['p-1234', 'p-aB9z']);
+  r.says(twin, 'of the twin');
+  assert.deepEqual(Object.keys(await r.states()).sort(), ['p-01234', 'p-91234', 'p-aB9z']);
+  assert.equal((await r.talk('p-91234')).lines[0].text, 'of the twin');
+  assert.equal((await r.talk('p-aB9z')).lines[0].text, 'of Nil');
+  const both = await r.ask('POST /talk', { chat: 'p-1234' });
+  assert.equal(both.status, 409);
+  assert.match(both.json.error, /p-01234 or p-91234/);
+  assert.equal((await r.ask('POST /talk', { chat: 'p-0000' })).status, 404);
+  for (const chat of ['1234', 'p-234', '15550101234', '', undefined, 'p-12 34', 'p-ab9z x']) assert.equal((await r.ask('POST /talk', { chat })).status, 400, String(chat));
+  assert.equal((await r.ask('POST /talk', { chat: 'p-ab9z' })).status, 404, 'letters count as they are written');
+});
+
+test('who waits, who was read, whose chat is the office\'s: as the gateway says it now', async (t) => {
+  const r = await clientsLine(t);
+  r.says(ANA);
+  r.clock.advance(MINUTE);
+  r.says(BEN); r.says(BEN); r.says(NIL);
+  r.refused.set(NIL.id, 'office_chat');
+  const { waiting, people } = await r.people();
+  assert.equal(waiting, 2);
+  assert.deepEqual(people.map((p) => [p.chat, p.state, p.unread]), [['p-1234', 'waits', 1], ['p-5678', 'waits', 2], ['p-aB9z', 'office', 1]]);
+  assert.equal(people[1].since - people[0].since, 60);
+  await r.read('p-1234');
+  assert.deepEqual(await r.states(), { 'p-1234': 'read', 'p-5678': 'waits', 'p-aB9z': 'office' });
+  r.line.people.wrote(ANA.id, { id: 'wamid.out.1', type: 'text', text: 'Good morning' });
+  r.refused.set(BEN.id, 'stopped');
+  assert.deepEqual(await r.states(), { 'p-1234': 'quiet', 'p-5678': 'refused', 'p-aB9z': 'office' });
+  assert.equal((await r.people()).people.find((p) => p.chat === 'p-5678').refused, 'stopped');
+  r.clock.advance(DAY);
+  assert.deepEqual(await r.people(), { waiting: 0, people: [] }, 'nobody is answered after a day');
+  assert.equal((await r.talk('p-1234')).refused, 'window_closed');
+  assert.equal((await r.talk('p-1234')).lines.length, 2, 'what was said can still be read');
+});
+
+test('nothing is shown of a chat that is the office\'s, of somebody who said stop, or behind a closed door', async (t) => {
+  const r = await clientsLine(t);
+  r.says(ANA);
+  for (const [code, shown] of [['office_chat', 0], ['stopped', 0], ['door_closed', 0], ['no_line', 0], ['lines_spent', 1], ['day_spent', 1]]) {
+    r.refused.set(ANA.id, code);
+    const talk = await r.talk('p-1234');
+    assert.deepEqual([talk.refused, talk.lines.length, talk.unread], [code, shown, 1], code);
+  }
+});
+
+test('a gateway that does not say whether a send would go lets nobody wait', async (t) => {
+  const r = await clientsLine(t);
+  r.says(ANA);
+  const now = r.gw.windowFor;
+  r.gw.windowFor = (id) => { const { refused, ...rest } = now(id); return rest; };
+  assert.deepEqual(await r.states(), { 'p-1234': 'refused' });
+  await r.runs(3 * MINUTE);
+  assert.deepEqual(r.gc.requests, []);
+});
+
+test('a read shows the newest lines and never passes over one that no read has shown', async (t) => {
+  const r = await clientsLine(t);
+  for (let i = 1; i <= 50; i += 1) r.says(ANA, `line ${i}`);
+  const cut = (talk) => [talk.lines[0].text, talk.lines.at(-1).text, talk.earlier, talk.later, talk.upto];
+  assert.deepEqual(cut(await r.talk('p-1234', 5)), ['line 1', 'line 50', 0, 0, 50]);
+  assert.equal((await r.people()).waiting, 1, 'a talk that was only asked for is not read');
+  await r.ask('POST /seen', { chat: 'p-1234', upto: 40 });
+  assert.deepEqual(cut(await r.talk('p-1234', 5)), ['line 41', 'line 50', 40, 0, 50]);
+  assert.deepEqual((await r.ask('POST /seen', { chat: 'p-1234', upto: 50 })).json, { chat: 'p-1234', unread: 0 });
+  assert.deepEqual(cut(await r.talk('p-1234', 5)), ['line 46', 'line 50', 45, 0, 50]);
+  assert.equal((await r.talk('p-1234')).lines.length, 30);
+  for (let i = 51; i <= 300; i += 1) r.says(ANA, `line ${i}`);
+  assert.deepEqual(cut(await r.talk('p-1234', 5)), ['line 51', 'line 250', 50, 50, 250]);
+  for (const lines of [0, 201, 1.5, '5']) assert.equal((await r.ask('POST /talk', { chat: 'p-1234', lines })).status, 400);
+  assert.equal((await r.ask('POST /seen', { chat: 'p-1234' })).status, 400);
+});
+
+test('an answer settles what a read had shown; a line that came in since then waits on', async (t) => {
+  const r = await clientsLine(t);
+  r.says(ANA, 'one');
+  await r.read('p-1234');
+  r.clock.advance(MINUTE);
+  r.says(ANA, 'two');
+  await r.line.take();
+  const { people } = r.line;
+  people.wrote(ANA.id, { id: 'wamid.out.1', type: 'text', text: 'an answer to one', key: 'k-1' });
+  people.wrote(ANA.id, { id: 'wamid.out.1', type: 'text', text: 'an answer to one', key: 'k-1' });
+  const talk = await r.talk('p-1234');
+  assert.deepEqual([talk.state, talk.unread, talk.since], ['waits', 1, Math.floor(r.clock.now() / 1000)]);
+  assert.deepEqual(talk.lines.map((l) => [l.by, l.text]), [['them', 'one'], ['them', 'two'], ['us', 'an answer to one']]);
+  // Handed over, and given back.
+  people.settled(ANA.id);
+  assert.equal((await r.talk('p-1234')).state, 'quiet');
+  people.owed(ANA.id);
+  assert.deepEqual([(await r.talk('p-1234')).state, (await r.talk('p-1234')).unread], ['waits', 1]);
+  assert.deepEqual(await r.line.standing(ANA.id), { state: 'waits', refused: null, closes: Math.floor(r.clock.now() / 1000) + 86400 - 120 });
+});
+
+// --- what is forgotten ----------------------------------------------------------------
+
+test('90 days after a person\'s last line their file and their entry go, and nobody else\'s', async (t) => {
+  const r = await clientsLine(t);
+  r.says(ANA, 'an old one');
+  await r.line.pass();
+  r.clock.advance(60 * DAY);
+  r.says(BEN);
+  await r.line.pass();
+  r.line.people.wrote(ANA.id, { id: 'wamid.out.1', type: 'text', text: 'ours does not count' });
+  r.clock.advance(30 * DAY - MINUTE);
+  await r.line.pass();
+  assert.equal(r.talks().length, 2);
+  r.clock.advance(2 * MINUTE);
+  await r.line.pass();
+  assert.equal(r.talks().length, 1);
+  assert.ok(!r.file('people.json').includes(ANA.id));
+  assert.ok(r.file('people.json').includes(BEN.id));
+});
+
+test('on the owner\'s word a person\'s talk is gone at once, or everybody\'s; who writes again is new', async (t) => {
+  const r = await clientsLine(t);
+  r.says(ANA, 'secret'); r.says(BEN);
+  await r.line.pass();
+  assert.deepEqual((await r.ask('POST /forget', { chat: 'p-1234' })).json, { forgotten: 1 });
+  const disk = () => r.file('people.json') + r.talks().map((f) => r.file(`talk/${f}`)).join('');
+  assert.ok(!disk().includes('secret') && !disk().includes(ANA.id) && !disk().includes(ANA.number));
+  // What Meta still reports about it brings nobody back.
+  r.gw.addDelivery({ kind: 'status', conversation_id: ANA.id, wa_id: ANA.number, message: { id: 'wamid.out.1', status: 'failed' } });
+  r.says(ANA, null, { type: 'reaction', reaction: { message_id: 'wamid.out.1', emoji: '👍' } });
+  await r.line.pass();
+  assert.equal(r.line.people.all().length, 1);
+  assert.equal((await r.ask('POST /talk', { chat: 'p-1234' })).status, 404);
+  r.says(ANA, 'a new one');
+  assert.deepEqual((await r.talk('p-1234')).lines.map((l) => [l.n, l.text]), [[1, 'a new one']]);
+
+  fs.writeFileSync(path.join(r.dir, 'talk', 'left-over.jsonl'), 'secret'); // of nobody whom the list knows
+  assert.equal((await r.ask('POST /forget', {})).status, 400, 'nobody is forgotten by a slip');
+  assert.equal((await r.ask('POST /forget', { all: true, chat: 'p-1234' })).status, 400, 'one person or everybody');
+  assert.equal(r.line.people.all().length, 2);
+  assert.deepEqual((await r.ask('POST /forget', { all: true })).json, { forgotten: 2 });
+  assert.deepEqual([r.talks(), JSON.parse(r.file('people.json')).people], [[], {}]);
+  r.restart();
+  assert.equal(r.line.people.all().length, 0);
+});
+
+// --- when the gateway does not answer ----------------------------------------------------
+
+test('without the gateway\'s answer nobody says who waits; the status answers from the files', async (t) => {
+  const r = await clientsLine(t);
+  r.says(ANA);
+  await r.line.pass();
+  r.gw.inboxFailures = 1;
+  const { status, json } = await r.ask('GET /people');
+  assert.equal(status, 502);
+  assert.match(json.error, /did not answer/);
+  const { json: now } = await r.ask('GET /status');
+  assert.deepEqual([now.taking, now.people, now.unread, now.since, now.health.gateway_auth], [true, 1, 1, Math.floor(r.clock.now() / 1000), 'ok']);
+  r.gw.revoked = true;
+  assert.match((await r.ask('GET /people')).json.error, /gc whatsapp enroll --line clients/);
+  assert.equal(r.line.refused(), true);
+  r.gw.revoked = false;
+  await r.line.pass();
+  assert.equal(r.line.refused(), false);
+  const fresh = r.open({ credential: '' });
+  await assert.rejects(fresh.pass());
+  assert.equal((await fresh.routes['GET /healthz']()).json.gateway_auth, 'not enrolled');
+});

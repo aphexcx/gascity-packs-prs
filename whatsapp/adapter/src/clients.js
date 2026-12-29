@@ -8,10 +8,14 @@
 // the arrival reaction, voice notes, mail about given-up messages, and the
 // hand-over of each message to gc.
 //
-// Nothing here posts to gc yet, and nothing takes a message from the gateway.
-// Before the first post the city needs a route of its own for the account
-// `clients`: the route that every box has gives all accounts of whatsapp to
-// the owner's session, and gc keeps the first one that a conversation got.
+// What it does: it asks the gateway what came in, writes each line into the
+// file of the person who wrote it, and only then confirms it (people.js). When
+// somebody waits, the session `clients` gets one wake with a count (wake.js);
+// what was written it reads by the commands, through the routes below. No
+// client's word goes to gc, in either direction.
+//
+// A piece of its own file adds its routes in createLine, with one line:
+// Object.assign(routes, itsRoutes(line)).
 //
 // Env (run.sh sources it from this line's own file; it first drops what the
 // supervisor's environment holds for the Dynasty number):
@@ -19,22 +23,46 @@
 //   WHATSAPP_GATEWAY_URL              this line's own gateway
 //   WHATSAPP_GATEWAY_CREDENTIAL       what `gc whatsapp enroll --line clients` got from it
 //   GC_SERVICE_SOCKET                 gc's; commands reach it at /svc/whatsapp-clients
+//   GC_CITY_PATH                      gc's; the files are in its .gc/services/whatsapp-clients/data
+//   WHATSAPP_POLL_MS (15000)          how often the gateway is asked; a command asks at once
+//   WHATSAPP_TEST_CLOCK               test-only; unset in production
 
 import fs from 'node:fs';
 import http from 'node:http';
+import path from 'node:path';
 import { pathToFileURL } from 'node:url';
+
+import { createClock } from './clock.js';
+import { createGatewayClient, readWholeInbox } from './gateway.js';
+import { createGcClient } from './gc.js';
+import { ladderDelay } from './http.js';
+import { openPeople } from './people.js';
+import { ACCOUNT, createWake } from './wake.js';
 
 const MAX_BODY_BYTES = 1024 * 1024;
 const DYNASTY_GATEWAY = 'whatsapp.dynasty.computer';
+const ACK_IDS = 500; // the gateway's most in one call
+const REFUSED_POLL_MS = 5 * 60 * 1000;
+// Refusals that say the assistant has no part in the chat, not only that no
+// line may go now: nothing of such a chat is shown.
+const NOT_OURS = new Set(['not_bound', 'door_closed', 'no_line', 'stopped', 'office_chat']);
 
 export function loadConfig(env = process.env) {
-  const missing = ['GC_CITY_NAME', 'GC_API_BASE_URL', 'WHATSAPP_GATEWAY_URL', 'GC_SERVICE_SOCKET'].filter((name) => !env[name]);
+  const missing = ['GC_CITY_NAME', 'GC_CITY_PATH', 'GC_API_BASE_URL', 'WHATSAPP_GATEWAY_URL', 'GC_SERVICE_SOCKET'].filter((name) => !env[name]);
   if (missing.length) throw new Error(`missing required env vars: ${missing.join(', ')}`);
   if (!URL.canParse(env.WHATSAPP_GATEWAY_URL)) throw new Error('WHATSAPP_GATEWAY_URL is not an address');
   if (new URL(env.WHATSAPP_GATEWAY_URL).hostname.replace(/\.$/, '') === DYNASTY_GATEWAY) {
     throw new Error('WHATSAPP_GATEWAY_URL is the Dynasty number\'s gateway; a clients\' line has one of its own');
   }
-  return { city: env.GC_CITY_NAME, socket: env.GC_SERVICE_SOCKET, credential: env.WHATSAPP_GATEWAY_CREDENTIAL || '' };
+  return {
+    city: env.GC_CITY_NAME,
+    gcAPIBase: env.GC_API_BASE_URL,
+    dir: path.join(env.GC_CITY_PATH, '.gc', 'services', 'whatsapp-clients', 'data'),
+    socket: env.GC_SERVICE_SOCKET,
+    gatewayURL: env.WHATSAPP_GATEWAY_URL,
+    credential: env.WHATSAPP_GATEWAY_CREDENTIAL || '',
+    pollMs: Number(env.WHATSAPP_POLL_MS) || 15000,
+  };
 }
 
 async function readJSON(req) {
@@ -67,20 +95,172 @@ function log(...args) {
   console.log(new Date().toISOString(), ...args);
 }
 
+// What a chat is now: the gateway's word on it (w, its entry in GET /v1/window,
+// absent when the last line is a day old), then ours on what is still open.
+function stateOf(person, w) {
+  const refused = w ? w.refused : 'window_closed';
+  if (refused === 'office_chat') return { state: 'office', refused };
+  if (refused !== null) return { state: 'refused', refused: refused ?? 'not_told' };
+  return { state: person.unread ? 'waits' : person.in > person.done ? 'read' : 'quiet', refused };
+}
+
+// The line without its socket and its timer. clock: () => milliseconds.
+export function createLine({ cfg, clock, log: say = log }) {
+  const now = () => Math.floor(clock() / 1000);
+  fs.mkdirSync(cfg.dir, { recursive: true, mode: 0o700 });
+  const people = openPeople({ dir: cfg.dir, now });
+  const gateway = createGatewayClient({ url: cfg.gatewayURL, credential: cfg.credential });
+  const gc = createGcClient({ base: cfg.gcAPIBase, city: cfg.city, account: ACCOUNT });
+  const wake = createWake({ dir: cfg.dir, now, gc, city: cfg.city, log: say });
+  let auth = cfg.credential ? 'not tried' : 'not enrolled';
+  let took = null;
+
+  async function takeAll() {
+    try {
+      const deliveries = await readWholeInbox(gateway);
+      const safe = people.take(deliveries, (err) => say(`messages stay at the gateway, they cannot be written down: ${err.code ?? err.message}`));
+      for (let i = 0; i < safe.length; i += ACK_IDS) await gateway.ack(safe.slice(i, i + ACK_IDS));
+      auth = 'ok';
+      took = now();
+    } catch (err) {
+      if (err.auth && cfg.credential) auth = 'revoked or not enrolled';
+      throw err;
+    }
+  }
+  let taking;
+  const take = () => { taking ??= takeAll().finally(() => { taking = undefined; }); return taking; };
+
+  // By person, the gateway's word on everybody whose last line is less than a day old.
+  const windows = async () => new Map((await gateway.window()).windows.map((w) => [w.conversation_id, w]));
+  const waiting = (word) => people.all().filter((p) => stateOf(p, word.get(p.id)).state === 'waits');
+
+  // For a command: what lies at the gateway is taken in, and then the gateway
+  // is asked. Without its answer nobody can say who may be answered.
+  async function fresh() {
+    const ask = async () => { await take(); return windows(); };
+    try {
+      // A kept connection that the other side has closed shows only at its next
+      // use: asked once more.
+      return await ask().catch((err) => { if (err.noAnswer) return ask(); throw err; });
+    } catch (err) {
+      throw Object.assign(new Error(err.auth ? 'the gateway does not know this box: gc whatsapp enroll --line clients'
+        : `the gateway did not answer, so nobody can say who waits (${err.message})`), { status: 502 });
+    }
+  }
+
+  const line = {
+    gateway,
+    people,
+    clock,
+    log: say,
+    dir: cfg.dir,
+    take,
+    async standing(id) {
+      const w = (await windows()).get(id);
+      return { ...stateOf(people.all().find((p) => p.id === id) ?? {}, w), closes: w?.window_closes_at ?? null };
+    },
+  };
+
+  const health = () => ({ ok: true, line: 'clients', city: cfg.city, gateway_auth: auth });
+  const routes = {
+    'GET /healthz': async () => ({ status: 200, json: health() }),
+    // From the files alone, so that it answers without the gateway too.
+    'GET /status': async () => {
+      const unread = people.all().filter((p) => p.unread);
+      return {
+        status: 200,
+        json: {
+          line: 'clients', health: health(), taking: true, took,
+          people: people.all().length, unread: unread.length, since: Math.min(...unread.map((p) => p.since)) || null, wake: wake.status(),
+        },
+      };
+    },
+    'GET /people': async () => {
+      const word = await fresh();
+      const list = people.all().filter((p) => word.has(p.id))
+        .map((p) => ({ chat: people.nameOf(p.id), ...stateOf(p, word.get(p.id)), since: p.since, unread: p.unread, first: p.first, last: p.last }))
+        .sort((a, b) => (a.since ?? Infinity) - (b.since ?? Infinity) || b.last - a.last);
+      return { status: 200, json: { waiting: list.filter((p) => p.state === 'waits').length, people: list } };
+    },
+    'POST /talk': async ({ chat, lines: most = 30 }) => {
+      if (!Number.isInteger(most) || most < 1 || most > 200) return { status: 400, json: { error: 'lines is a number from 1 to 200' } };
+      const word = await fresh();
+      const person = people.find(chat);
+      const standing = stateOf(person, word.get(person.id));
+      const all = NOT_OURS.has(standing.refused) ? [] : people.talk(person.id);
+      // The newest lines, and always from the first one on that no read has shown.
+      const unread = person.unread ? all.findIndex((l) => l.n > person.seen) : all.length;
+      const from = Math.max(0, Math.min(all.length - most, unread));
+      const lines = all.slice(from, from + 200);
+      return {
+        status: 200,
+        json: {
+          chat: person.chat, ...standing, since: person.since, unread: person.unread,
+          lines, earlier: from, later: all.length - from - lines.length, upto: lines.at(-1)?.n ?? 0,
+        },
+      };
+    },
+    'POST /seen': async ({ chat, upto }) => {
+      if (!Number.isInteger(upto) || upto < 0) return { status: 400, json: { error: 'upto is the number that the talk came with' } };
+      const person = people.find(chat);
+      return { status: 200, json: { chat: person.chat, unread: people.seen(person.id, upto).unread } };
+    },
+    'POST /forget': async ({ chat, all }) => {
+      if (all && chat) return { status: 400, json: { error: 'one person or everybody, not both' } };
+      const forgotten = all === true ? people.forgetAll() : people.forget([people.find(chat).id]);
+      say(`forgot ${forgotten} at the owner's word`);
+      return { status: 200, json: { forgotten } };
+    },
+  };
+
+  return {
+    ...line,
+    routes,
+    refused: () => auth === 'revoked or not enrolled' || auth === 'not enrolled',
+
+    // One turn of the loop.
+    async pass() {
+      const old = people.forgetOld();
+      if (old) say(`forgot ${old} whose last line is 90 days old`);
+      await take();
+      // The gateway is asked who may be answered only when a wake would go.
+      if (!wake.due(people.all().filter((p) => p.unread))) return;
+      const told = waiting(await windows());
+      if (wake.due(told) && await wake.tell(told)) people.told(told.map((p) => p.id), now());
+    },
+  };
+}
+
 export function main() {
   const cfg = loadConfig();
-  const health = () => ({ ok: true, line: 'clients', city: cfg.city, gateway_auth: cfg.credential ? 'not tried' : 'not enrolled' });
-  const server = http.createServer(createListener({
-    'GET /healthz': async () => ({ status: 200, json: health() }),
-    'GET /status': async () => ({ status: 200, json: { line: 'clients', health: health(), taking: false } }),
-  }));
+  const line = createLine({ cfg, clock: createClock() });
+  const server = http.createServer(createListener(line.routes));
   server.headersTimeout = 10000;
   server.requestTimeout = 60000;
   fs.rmSync(cfg.socket, { force: true });
-  server.listen(cfg.socket, () => log(`clients' line: listening on ${cfg.socket}; no message is taken from the gateway yet`));
+  server.listen(cfg.socket, () => log(`clients' line: listening on ${cfg.socket}`));
+
+  let timer;
+  let failed = 0;
+  async function turn() {
+    let next = cfg.pollMs;
+    try {
+      await line.pass();
+      failed = 0;
+    } catch (err) {
+      // Never a client's word: an error's message has none (http.js, people.js).
+      log(`the gateway or the files did not do their part: ${err.message}`);
+      next = line.refused() ? REFUSED_POLL_MS : Math.max(cfg.pollMs, ladderDelay(failed));
+      failed += 1;
+    }
+    timer = setTimeout(turn, next);
+  }
+  void turn();
+
   for (const signal of ['SIGTERM', 'SIGINT']) {
     process.on(signal, () => {
       log(`${signal}: stopping`);
+      clearTimeout(timer);
       // gc kills what still runs after two seconds: a request that is being
       // answered gets most of them.
       server.close(() => process.exit(0));

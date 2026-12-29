@@ -181,3 +181,49 @@ def test_enroll_of_the_clients_line_needs_a_city(city):
 def test_the_dynasty_numbers_enrollment_takes_no_gateway(city):
     result = enroll(city, '--gateway', 'https://line.invalid', line=())
     assert result.returncode == 2 and 'unknown argument --gateway' in result.stderr
+
+
+# --- the route, and what is forgotten --------------------------------------------
+
+def test_the_pack_gives_its_own_account_to_the_session_clients_and_no_other():
+    [route] = tomllib.loads((LINE_PACK / 'city-fragment.toml').read_text())['extmsg']['default_route']
+    assert route == {'provider': 'whatsapp', 'account_id': 'clients', 'agent': 'clients'}
+    [wide] = tomllib.loads((PACK / 'city-fragment.toml').read_text())['extmsg']['default_route']
+    assert wide == {'provider': 'whatsapp', 'agent': 'mayor'}
+
+
+SVC = '/v0/city/fixture-city/svc/whatsapp-clients'
+
+
+def test_forget_takes_one_person_and_says_how_many_went(fake, city):
+    gc = fake({f'POST {SVC}/forget': (200, {'forgotten': 1})})
+    result = verb('forget.sh', 'p-1234', **dict(city, GC_API_BASE_URL=gc.url))
+    assert result.returncode == 0, result.stderr
+    assert result.stdout == 'forgotten: 1. Their talk is gone from this box; a stop that somebody said stands.\n'
+    assert [(method, path, body) for method, path, body in gc.requests] == [('POST', f'{SVC}/forget', {'chat': 'p-1234'})]
+
+
+def test_forget_everybody_asks_once_and_does_nothing_until_the_yes(fake, city):
+    gc = fake({f'GET {SVC}/status': (200, {'people': 12}), f'POST {SVC}/forget': (200, {'forgotten': 12})})
+    env = dict(city, GC_API_BASE_URL=gc.url)
+    first = verb('forget.sh', '--all', **env)
+    assert first.returncode == 1 and '(12 people)' in first.stderr and 'gc whatsapp forget --all --yes' in first.stderr
+    assert [method for method, *_ in gc.requests] == ['GET']
+    second = verb('forget.sh', '--all', '--yes', **env)
+    assert second.returncode == 0 and second.stdout.startswith('forgotten: 12.')
+    assert gc.requests[-1][2] == {'all': True}
+
+
+def test_forget_prints_the_lines_own_words_when_it_did_nothing(fake, city):
+    words = 'more than one person has these last signs: say p-01234 or p-91234'
+    gc = fake({f'POST {SVC}/forget': (409, {'error': words})})
+    result = verb('forget.sh', 'p-1234', **dict(city, GC_API_BASE_URL=gc.url))
+    assert result.returncode == 1 and words in result.stderr and 'nothing was forgotten' in result.stderr
+
+
+@pytest.mark.parametrize('args', [(), ('--yes',), ('1234',), ('p-1234', '--all'), ('p-1234', 'p-5678'), ('--everybody',)])
+def test_forget_asks_for_one_person_or_all_and_does_nothing_else(fake, city, args):
+    gc = fake({})
+    result = verb('forget.sh', *args, **dict(city, GC_API_BASE_URL=gc.url))
+    assert result.returncode == 2, result.stdout + result.stderr
+    assert gc.requests == []

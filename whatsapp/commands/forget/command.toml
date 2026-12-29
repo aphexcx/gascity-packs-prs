@@ -1,0 +1,2 @@
+description = "Forget one person who wrote to the business's own number, or everybody, on the owner's word"
+run = "../forget.sh"

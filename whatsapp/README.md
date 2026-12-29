@@ -505,6 +505,7 @@ Operator mail contains only city, adapter, cause, times, aggregate counts and ag
 | `gc whatsapp enroll --line clients --gateway <url> --code <code> --name <city>` | the same for the clients' line, at its own gateway |
 | `gc whatsapp status` | enrollment, polls, entries, windows, keeper, holds, gaps, dead letters and when the newest was given up |
 | `gc whatsapp status --line clients` | the clients' line: enrolled or not, and whether it takes messages |
+| `gc whatsapp forget p-1234` \| `--all [--yes]` | the clients' line, on the owner's word: what is kept of one person, or of everybody, goes at once |
 | `gc whatsapp inbound show [<ref>...]` | the messages the adapter gave up on: the list, or each with its text and the reply command |
 | `gc whatsapp inbound resolve <rid> --delivered\|--dead` | the operator's way out of a terminal hold |
 | `gc whatsapp inbound clear-gap <conversation_id>` | clear a restore gap and rebase the watermark |
@@ -544,9 +545,9 @@ Dynasty number that the owner writes to. It is a second service, run by the same
 adapter: the pack [whatsapp-clients](../whatsapp-clients), imported at the same
 commit as this one. A city that does not import it is not changed.
 
-**This version is the line's ground, not yet the line.** The service runs, has
-its own folder, settings and commands, and takes no message from its gateway:
-they stay there. Nothing it does reaches gc or a person.
+**This version takes messages and answers none.** It keeps who wrote and what, and
+wakes the session `clients`. The commands to read and to answer, and that session
+itself, are not here yet: do not open a number to it before they are.
 
 | | The Dynasty number | The clients' line |
 | --- | --- | --- |
@@ -569,18 +570,43 @@ they stay there. Nothing it does reaches gc or a person.
   status --line clients`, `gc whatsapp enroll --line clients`. Without it a
   command is for the Dynasty number. The commands for owners (`publish`,
   `react`, `invite`, `consent`, `hours`, `inbound`, `stopwatch`) refuse it.
-- **Its route has to stand before anything is posted to gc for it.**
-  `city-fragment.toml` gives every account of `whatsapp` to `mayor`, and gc
-  keeps the first route that a conversation got, also when a better one comes
-  later. A route with `account_id = "clients"` wins over the wide one, wherever
-  it stands; while its agent is not there, the post goes to nobody.
+- **What it posts to gc goes to the session `clients`, never to the owner's.** This
+  pack's `city-fragment.toml` gives every account of `whatsapp` to `mayor`, and gc
+  keeps the first route that a conversation got. The fragment of
+  `whatsapp-clients` gives the account `clients` to the session `clients`, and it
+  wins over the wide one. Should it be missing, nothing goes wrong either: before
+  each wake the line binds its one conversation (`people-wait`) to that session
+  itself, and when gc refuses (no such session, or somebody else has the
+  conversation) it posts nothing and says so in its log.
+
+What it does with a message (`adapter/src/people.js`, `wake.js`):
+
+- It asks the gateway every 15 seconds (`WHATSAPP_POLL_MS`), and at once when a
+  command asks for something. Each person has one file, `data/talk/<hash>.jsonl`,
+  with both sides of the talk; `data/people.json` says how far each talk is read and
+  answered. A message is confirmed to the gateway when it stands there. No picture,
+  voice note or file is fetched.
+- **No client's words, name, number or id go to gc**, whose store cannot give up one
+  person's lines again. So 90 days after a person's last line, or on `gc whatsapp
+  forget`, everything that is kept of them here is one file and one entry less.
+- A person **waits** while a line of theirs has not been shown by a read and the
+  gateway would let an answer go. Whose chat is the office's, who said stop, and
+  anybody at a closed door does not wait.
+- **The wake** is one for all who wait: how many and how long, a minute after somebody
+  began to wait, never two within five minutes, and only when more people wait. Those
+  it told of and whom no read has shown are told of again after ten minutes, then at
+  growing pauses up to an hour.
+- Two processes at once on one folder would write over each other's list. gc runs two
+  for up to twelve seconds when the pack moves to another commit; the lock for that is
+  not here yet.
 
 Set-up:
 
 1. `gc import add` the pack `whatsapp-clients` from the same commit.
-2. `gc whatsapp enroll --line clients --gateway <this line's gateway> --code
+2. Add its `city-fragment.toml` to the `include` list in `city.toml`, as for this pack.
+3. `gc whatsapp enroll --line clients --gateway <this line's gateway> --code
    <code> --name "<city name>"`. It writes the whole settings file, 0600.
-3. `gc service restart whatsapp-clients`; `gc whatsapp status --line clients`.
+4. `gc service restart whatsapp-clients`; `gc whatsapp status --line clients`.
 
 ## Tests
 

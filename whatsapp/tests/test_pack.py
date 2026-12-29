@@ -74,7 +74,7 @@ def test_command_entries_resolve_to_nested_words():
         found[' '.join(manifest.parent.relative_to(PACK / 'commands').parts)] = target.name
     assert found == {
         'publish': 'publish.sh', 'invite': 'invite.sh', 'consent': 'consent.sh', 'hours': 'hours.sh',
-        'enroll': 'enroll.sh', 'status': 'status.sh', 'react': 'react.sh',
+        'enroll': 'enroll.sh', 'status': 'status.sh', 'react': 'react.sh', 'forget': 'forget.sh',
         'stopwatch': 'stopwatch.py',
         'inbound show': 'show.sh', 'inbound resolve': 'resolve.sh', 'inbound clear-gap': 'clear-gap.sh',
     }
