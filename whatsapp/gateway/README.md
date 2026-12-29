@@ -719,6 +719,12 @@ With the door open they go to the box from somebody known, but give neither new 
 and from a stranger they are counted as `unrouted_messages`. With the door shut they are dropped and
 not counted.
 
+One notice of Meta's is a line all the same, from a stranger alone: `unsupported` with error 131060, a
+message Meta does not pass on, often a person's very first. They are known from it on, the box gets
+the notice as Meta sent it, and it can be answered. Whether Meta opens its own 24 hours on it is not
+known; if not, its 131047 reads `window_closed`. From somebody known it is no line, because Meta also
+sends it when the person's device receives a message of the business.
+
 ### Whose chat it is
 
 `POST /v1/chats {to, whose, since?}`: `whose` is `office` or `assistant`. `to` is a user id, a

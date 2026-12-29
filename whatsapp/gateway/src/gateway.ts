@@ -43,7 +43,7 @@ import {
   sha256Hex,
   verifySignature,
 } from "./meta.js";
-import { clientsMode, doorChange, isLine, type Refusal } from "./clients.js";
+import { clientsMode, doorChange, isLine, isWithheld, type Refusal } from "./clients.js";
 import { movesWindow, windowClosesAt, windowOpen } from "./window.js";
 import { isMediaKind, upload, validFilename } from "./uploads.js";
 
@@ -856,7 +856,7 @@ export function createGateway(deps: Deps) {
         push(db.prepare(REKEY).bind(user));
         plan.replies.push({ kind: "code", id: user, wamid: m.wamid, attempt, bind });
       }
-      if (clients && isLine(m.type)) {
+      if (clients && (isLine(m.type) || (!owned && isWithheld(m.raw)))) {
         // A person's line. A stranger's makes them known to the one box when the door takes it, and
         // every statement below then treats them as it does an owner; a link already waiting from
         // their id is reached now, as after a code's bind.
