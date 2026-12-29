@@ -142,7 +142,8 @@ CLIENTS = {'Name': 'clients', 'Dir': ''}
     ([{'Name': '', 'Template': 'clients', 'Dir': 'a-rig'}], [CLIENTS], 2, 'no session clients'),
     ([{'Name': '', 'Template': 'clients', 'Dir': ''}], None, 2, 'no agent'),
     ([{'Name': '', 'Template': 'clients', 'Dir': ''}], [{'Name': 'clients', 'Dir': 'a-rig'}], 2, 'no agent'),
-    ([{'Name': 'clients', 'Template': 'whatsapp-clients.answerer', 'Dir': ''}], [{'Name': 'answerer', 'Dir': ''}], 0, 'is there'),
+    ([{'Name': '', 'Template': 'clients', 'Dir': ''}], [dict(CLIENTS, Suspended=True)], 2, 'suspended'),
+    ([{'Name': 'clients', 'Template': 'whatsapp-clients.answerer', 'Dir': ''}], [{'Name': 'answerer', 'Dir': '', 'Suspended': False}], 0, 'is there'),
 ])
 def test_session(city, sessions, agents, code, words):
     got, said = city.runs(config(NamedSessions=sessions, Agents=agents)).doctor('session')
@@ -171,6 +172,22 @@ def test_gateway_red_and_what_hangs_on_it_not_known(city, answer, words):
     for row in ('door', 'meta', 'training'):
         code, said = city.doctor(row)
         assert code == 1 and 'not known' in said, said
+
+
+@pytest.mark.parametrize('answer,words', [
+    # What gc itself prints when it refuses the command, or has none of that name.
+    ({'ok': False, 'error': {'code': 'json_unsupported', 'message': 'no'}}, 'json_unsupported'),
+    ({}, 'no answer that can be read'),
+    ([], 'no answer that can be read'),
+    # A process of an older pack, and a gateway that says nothing.
+    ({'line': 'clients', 'health': {'gateway_auth': 'ok'}, 'taking': True}, 'does not say'),
+    (dict(status(), door=None), 'does not say'),
+    (dict(status(), door={}), 'does not say')])
+def test_no_row_is_green_on_an_answer_that_does_not_tell(city, answer, words):
+    city.runs(answer=(200, answer))
+    for row in ('gateway', 'door', 'meta', 'training'):
+        code, said = city.doctor(row)
+        assert code == 1 and 'not known' in said and words in said, said
 
 
 @pytest.mark.parametrize('change,code,words', [
@@ -244,7 +261,23 @@ def test_waiting_says_when_the_session_was_not_woken(city):
     code, said = city.runs(answer=(200, dict(waits, wake={'last': ago(9000), 'tried': ago(60)}))).doctor('waiting')
     assert code == 1 and 'was not woken' in said, said
     code, said = city.runs(answer=(200, dict(status(), wake={'last': 0, 'tried': ago(60)}))).doctor('waiting')
-    assert code == 0, said
+    assert code == 1 and 'nobody now' in said and 'was not woken' in said, said
+
+
+@pytest.mark.parametrize('waiting,code,words', [
+    ({'count': 2, 'since': 60, 'spent': 2}, 1, ["2 people", "the owner's figure of 500 answers a day is spent"]),
+    ({'count': 0, 'since': None, 'missed': 1}, 1, ['nobody now', '1 person had no answer within the 24 hours']),
+    ({'count': 1, 'since': 60, 'missed': 3}, 1, ['1 person, for 1 minute', '3 people had no answer within the 24 hours'])])
+def test_waiting_is_not_green_while_somebody_goes_without_an_answer(city, waiting, code, words):
+    if waiting['since']:
+        waiting = dict(waiting, since=ago(waiting['since'] + 5))
+    got, said = city.runs(answer=(200, status(waiting=waiting, figures={'lines': 3, 'day': 500}))).doctor('waiting')
+    assert got == code and all(word in said for word in words), said
+
+
+def test_a_clock_of_the_gateway_that_runs_ahead(city):
+    _, said = city.runs(answer=(200, status(health={'checked_at': ago(-40)}))).doctor('meta')
+    assert 'looked at 0 minutes ago' in said, said
 
 
 def test_waiting_is_not_known_when_the_gateway_could_not_say_who_waits(city):

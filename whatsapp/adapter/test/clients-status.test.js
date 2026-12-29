@@ -9,7 +9,7 @@ import { test } from 'node:test';
 
 import { statusRoutes } from '../src/clients-status.js';
 import { createGatewayClient } from '../src/gateway.js';
-import { ANA, BEN, MINUTE, clientsLine } from './clients-rig.js';
+import { ANA, BEN, DAY, HOUR, MINUTE, NIL, clientsLine } from './clients-rig.js';
 
 const DOOR = {
   state: 'held', opened_at: 100, changed_at: 200, why: 'mark_low', words: 'a sentence', dropped: 2, answers_last_day: 7,
@@ -18,10 +18,10 @@ const DOOR = {
 const person = (chat, state, since) => ({ chat, state, refused: null, since, unread: since ? 1 : 0, first: 1, last: 2 });
 
 // One line at one gateway; door: [status, body], or null for a gateway that never answers.
-async function lineAt(t, { door = [200, DOOR], people = async () => ({ status: 200, json: { waiting: 0, people: [] } }), credential = 'cred' } = {}) {
+async function lineAt(t, { door = [200, DOOR], people = async () => ({ status: 200, json: { waiting: 0, people: [] } }), credential = 'cred', cuts = 0 } = {}) {
   const asked = [];
   const server = http.createServer((req, res) => {
-    asked.push(`${req.method} ${req.url} ${req.headers.authorization}`);
+    if (asked.push(`${req.method} ${req.url} ${req.headers.authorization}`) <= cuts) { req.socket.destroy(); return; }
     if (!door) return;
     res.writeHead(door[0], { 'Content-Type': 'application/json' }).end(JSON.stringify(door[1]));
   });
@@ -30,20 +30,28 @@ async function lineAt(t, { door = [200, DOOR], people = async () => ({ status: 2
   const gateway = createGatewayClient({ url: `http://127.0.0.1:${server.address().port}`, credential, timeoutMs: 300 });
   const files = { line: 'clients', taking: true, health: { gateway_auth: 'ok' }, people: 3 };
   const routes = { 'GET /status': async () => ({ status: 200, json: files }), 'GET /people': people };
-  Object.assign(routes, statusRoutes({ gateway }, routes));
+  Object.assign(routes, statusRoutes({ gateway, clock: Date.now, people: { all: () => [] } }, routes));
   return { asked, files, status: () => routes['GET /status']() };
 }
 
 test('the answer of the files stands, and the door and who waits come beside it', async (t) => {
   const people = async () => ({ status: 200, json: { waiting: 2, people: [person('p-0001', 'waits', 50), person('p-0002', 'office', 10), person('p-0003', 'waits', 40), person('p-0004', 'read', null)] } });
   const { status, files, asked } = await lineAt(t, { people });
-  assert.deepEqual(await status(), { status: 200, json: { ...files, door: DOOR, door_error: null, waiting: { count: 2, since: 40 } } });
+  assert.deepEqual(await status(), { status: 200, json: { ...files, door: DOOR, door_error: null, waiting: { count: 2, since: 40, spent: 0, missed: 0 } } });
   assert.deepEqual(asked, ['GET /v1/door Bearer cred']);
 });
 
 test('nobody waits', async (t) => {
   const { status } = await lineAt(t);
-  assert.deepEqual((await status()).json.waiting, { count: 0, since: null });
+  assert.deepEqual((await status()).json.waiting, { count: 0, since: null, spent: 0, missed: 0 });
+});
+
+test('a connection that the gateway had closed is no gateway that does not answer: the door is asked for once more', async (t) => {
+  const { status, asked } = await lineAt(t, { cuts: 1 });
+  assert.deepEqual((await status()).json.door, DOOR);
+  assert.equal(asked.length, 2);
+  const twice = await lineAt(t, { cuts: 2 });
+  assert.equal((await twice.status()).json.door_error, 'no_answer');
 });
 
 for (const [what, door, error] of [
@@ -73,11 +81,41 @@ test('on the whole line: who waits is counted and never named, and the office\'s
   const said = async () => (await r.ask('GET /status')).json;
   const since = Math.floor(r.clock.now() / 1000);
   const first = await said();
-  assert.deepEqual([first.waiting, first.health.gateway_auth, first.door_error], [{ count: 2, since: since - 60 }, 'ok', 'not_ours']);
+  assert.deepEqual([first.waiting, first.health.gateway_auth, first.door_error], [{ count: 2, since: since - 60, spent: 0, missed: 0 }, 'ok', 'not_ours']);
   assert.ok(!/zebra|1555|US\.|p-/i.test(JSON.stringify(first)), JSON.stringify(first));
   r.refused.set(ANA.id, 'office_chat');
-  assert.deepEqual((await said()).waiting, { count: 1, since });
+  assert.deepEqual((await said()).waiting, { count: 1, since, spent: 0, missed: 0 });
+  // The day's figure holds an answer back: they wait all the same. Nobody waits who has nothing unread.
+  r.refused.set(BEN.id, 'day_spent');
+  assert.deepEqual((await said()).waiting, { count: 1, since, spent: 1, missed: 0 });
   r.gw.inboxFailures = 1;
   const without = await said();
   assert.deepEqual([without.waiting, without.people], [null, 2]);
+});
+
+test('who waited until the 24 hours were over is told of as missed, and a chat that the office took is not', async (t) => {
+  const r = await clientsLine(t);
+  r.says(ANA);
+  r.says(BEN);
+  r.says(NIL);
+  const waiting = async () => (await r.ask('GET /status')).json.waiting;
+  await r.runs(3 * HOUR, 5 * MINUTE);
+  r.refused.set(BEN.id, 'office_chat'); // the office answered by hand
+  await r.read('p-aB9z'); // and one was read
+  await r.runs(20 * HOUR, 5 * MINUTE);
+  assert.deepEqual([(await waiting()).count, (await waiting()).missed], [1, 0]);
+  await r.runs(2 * HOUR, 5 * MINUTE);
+  assert.deepEqual(await waiting(), { count: 0, since: null, spent: 0, missed: 1 });
+  await r.runs(6 * DAY, HOUR);
+  assert.equal((await waiting()).missed, 0, 'a week later nobody can do anything about it');
+});
+
+test('a read, late as it is, takes the missed one away', async (t) => {
+  const r = await clientsLine(t);
+  r.says(ANA);
+  await r.runs(25 * HOUR, 5 * MINUTE);
+  const missed = async () => (await r.ask('GET /status')).json.waiting.missed;
+  assert.equal(await missed(), 1);
+  r.line.people.seen(ANA.id, 1);
+  assert.equal(await missed(), 0);
 });

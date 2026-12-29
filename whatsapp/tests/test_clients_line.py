@@ -41,7 +41,7 @@ def city(tmp_path):
     owners = root / '.gc/services/whatsapp/secrets/env'
     owners.parent.mkdir(parents=True)
     owners.write_text("WHATSAPP_GATEWAY_URL=https://gw.invalid\nWHATSAPP_GATEWAY_CREDENTIAL='owners-credential'\n")
-    return {'HOME': str(tmp_path), 'GC_CITY_PATH': str(root), 'GC_CITY_NAME': 'fixture-city',
+    return {'HOME': str(tmp_path), 'GC_CITY_PATH': str(root), 'GC_CITY_NAME': 'fixture-city', 'GC_BIN': '/usr/bin/false',
             'GC_API_BASE_URL': 'http://127.0.0.1:9', 'GC_WHATSAPP_ADAPTER_ENV': str(owners),
             'GC_SERVICE_SECRETS_DIR': str(owners.parent), 'WHATSAPP_GATEWAY_URL': 'https://gw.invalid'}
 

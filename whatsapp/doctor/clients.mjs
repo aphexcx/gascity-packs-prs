@@ -16,10 +16,12 @@ import { readFileSync } from 'node:fs';
 const LOOK_SECONDS = 60 * 60; // the gateway looks at Meta every 15 minutes
 const MARK_DAYS = 31; // the owner is asked about training once a month
 const WAIT_SECONDS = 10 * 60;
+const DAY_SECONDS = 24 * 60 * 60;
 
-const now = Math.floor(Date.now() / 1000);
+const ago = (seconds) => Math.max(0, Math.floor(Date.now() / 1000) - seconds);
 const at = (seconds) => (Number.isFinite(seconds) ? `${new Date(seconds * 1000).toISOString().slice(0, 16).replace('T', ' ')}Z` : 'an unknown time');
-const minutes = (since) => { const n = Math.floor((now - since) / 60); return `${n} minute${n === 1 ? '' : 's'}`; };
+const minutes = (since) => { const n = Math.floor(ago(since) / 60); return `${n} minute${n === 1 ? '' : 's'}`; };
+const people = (n) => `${n} ${n === 1 ? 'person' : 'people'}`;
 // Another program's words, on one line.
 const plain = (words) => String(words).replace(/[\s\p{C}]+/gu, ' ').trim().slice(0, 300);
 const same = (value, name) => String(value ?? '').trim() === name;
@@ -44,15 +46,17 @@ const ofTheCity = {
   session({ NamedSessions, Agents }) {
     const session = NamedSessions?.find((s) => same(s.Name || s.Template, 'clients') && !s.Dir);
     if (!session) return [2, 'there is no session clients in this city ([[named_session]]), so nobody answers'];
-    const agent = session.Template.split('.').at(-1);
-    if (!Agents?.some((a) => same(a.Name, agent) && !a.Dir)) return [2, 'the session clients has no agent behind it, so nobody answers'];
+    const agent = Agents?.find((a) => same(a.Name, session.Template.split('.').at(-1)) && !a.Dir);
+    if (!agent) return [2, 'the session clients has no agent behind it, so nobody answers'];
+    if (agent.Suspended) return [2, 'the agent of the session clients is suspended, so nobody answers'];
     return [0, 'clients is there'];
   },
 };
 
 const ofTheLine = {
-  gateway({ door_error: error }) {
+  gateway({ door, door_error: error }) {
     if (error) return [2, GATEWAY[error] ?? `answers with ${plain(error).replace(/^http_/, 'HTTP ')}`];
+    if (!door?.state) return null;
     return [0, "answers, and is this line's own"];
   },
   door({ door }) {
@@ -71,7 +75,7 @@ const ofTheLine = {
     const look = door?.health;
     if (!look) return null;
     const last = look.checked_at ?? door.joined_at; // both null before the sign-up
-    if (last && now - last > LOOK_SECONDS) return [2, `not looked at since ${at(last)}: the check does not run, or Meta does not answer it`];
+    if (last && ago(last) > LOOK_SECONDS) return [2, `not looked at since ${at(last)}: the check does not run, or Meta does not answer it`];
     if (!look.checked_at) return [1, 'not looked at yet: that begins with the sign-up'];
     const found = [
       look.fault && `the last look found a fault (${plain(look.fault)})`,
@@ -85,19 +89,23 @@ const ofTheLine = {
   training({ door }) {
     const seen = door?.no_training;
     if (seen === null) return [2, 'there is no mark that it does not train on what it reads'];
-    const age = Math.floor((now - Date.parse(seen) / 1000) / 86400);
+    const age = Math.floor(ago(Date.parse(seen) / 1000) / DAY_SECONDS);
     if (Number.isNaN(age)) return null;
     if (age > MARK_DAYS) return [1, `does not train, but that was seen on ${seen}: ask the owner again`];
     return [0, `does not train, seen on ${seen}`];
   },
-  waiting({ waiting, wake }) {
+  waiting({ waiting, wake, door }) {
     if (!waiting) return null;
-    const { count, since } = waiting;
-    if (!count) return [0, 'nobody'];
-    const words = `${count === 1 ? '1 person,' : `${count} people, the longest`} for ${minutes(since)}`;
+    const { count, since, spent, missed } = waiting;
     // The line's last try to wake the session did not land.
-    if (wake?.tried > wake?.last) return [1, `${words}; the session clients was not woken (the service's log says why)`];
-    return [now - since > WAIT_SECONDS ? 1 : 0, words];
+    const asleep = wake?.tried > wake?.last && (count || ago(wake.tried) < DAY_SECONDS);
+    const wrong = [
+      spent && `the owner's figure of ${plain(door?.figures?.day)} answers a day is spent`,
+      asleep && "the session clients was not woken (the service's log says why)",
+      missed && `${people(missed)} had no answer within the 24 hours in the last 7 days`,
+    ].filter(Boolean);
+    const who = count ? `${people(count)},${count === 1 ? '' : ' the longest'} for ${minutes(since)}` : `nobody${wrong.length ? ' now' : ''}`;
+    return [wrong.length || (count && ago(since) > WAIT_SECONDS) ? 1 : 0, [who, ...wrong].join('; ')];
   },
 };
 
@@ -121,6 +129,8 @@ function judgeCity(row, config) {
 
 function judgeLine(row, said) {
   if (!said) return row === 'gateway' ? [2, 'not known: the service whatsapp-clients does not answer (gc service list, and its log)'] : [1, 'not known'];
+  // What gc itself prints when it refuses the command is JSON too.
+  if (said.line !== 'clients') return [1, `not known: gc whatsapp status gave no answer that can be read${said.error?.code ? ` (${plain(said.error.code)})` : ''}`];
   return ofTheLine[row](said) ?? [1, `not known: ${said.door_error ? 'the gateway gave no answer' : 'this gateway does not say'}`];
 }
 
