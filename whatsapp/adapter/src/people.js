@@ -31,6 +31,7 @@ const WANTS = new Set(['text', 'image', 'audio', 'video', 'document', 'sticker',
 
 const SAYS = {
   text: (m) => m.body,
+  order: (m) => m.text,
   reaction: (m) => m.emoji,
   button: (m) => m.text,
   interactive: (m) => (m.button_reply ?? m.list_reply)?.title,
@@ -58,6 +59,13 @@ function lineOf({ kind, message = {}, received_at: received }, now) {
   };
 }
 
+// All of it, or an error: a disk that fills up takes a part and says so only by
+// the count.
+function write(fd, text) {
+  const bytes = Buffer.from(text);
+  for (let done = 0; done < bytes.length;) done += fs.writeSync(fd, bytes, done);
+}
+
 function sync(fd) {
   try { fs.fsyncSync(fd); } finally { fs.closeSync(fd); }
 }
@@ -65,7 +73,7 @@ function sync(fd) {
 // The whole file or the old one, never a half, also after a power cut.
 export function saveJSON(file, value) {
   const fd = fs.openSync(`${file}.new`, 'w', 0o600);
-  try { fs.writeSync(fd, JSON.stringify(value)); } finally { sync(fd); }
+  try { write(fd, JSON.stringify(value)); } finally { sync(fd); }
   fs.renameSync(`${file}.new`, file);
   sync(fs.openSync(path.dirname(file), 'r'));
 }
@@ -119,7 +127,7 @@ export function openPeople({ dir, now }) {
       try {
         const whole = fs.readFileSync(fd).lastIndexOf(0x0a) + 1;
         if (whole < fs.fstatSync(fd).size) fs.ftruncateSync(fd, whole);
-        fs.writeSync(fd, text);
+        write(fd, text);
       } finally { sync(fd); }
     }
     person.n = last;
@@ -138,12 +146,18 @@ export function openPeople({ dir, now }) {
     return person;
   }
 
-  // The signs a person is named by: the number's, or those of Meta's id.
-  const signs = (id, person) => person.number ?? id.replace(/[^0-9A-Za-z]/g, '');
-  const ending = (end) => [...people].filter(([id, person]) => signs(id, person).endsWith(end));
+  // The signs a person is named by: the number's, or those of Meta's id when it
+  // gives no number, or when two have the same (a number that somebody new has).
+  function ending(end) {
+    const has = new Map();
+    for (const { number } of people.values()) has.set(number, (has.get(number) ?? 0) + 1);
+    return [...people]
+      .map(([id, { number }]) => ({ id, signs: number && has.get(number) === 1 ? number : id.replace(/[^0-9A-Za-z]/g, '') }))
+      .filter(({ signs }) => signs.endsWith(end));
+  }
 
   function nameOf(id) {
-    const own = signs(id, entry(id));
+    const own = ending('').find((p) => p.id === id).signs;
     let k = 4;
     while (k < own.length && ending(own.slice(-k)).length > 1) k += 1;
     return `p-${own.slice(-k)}`;
@@ -158,13 +172,19 @@ export function openPeople({ dir, now }) {
   }
 
   function forget(ids) {
-    // The words first: a crash in between leaves an entry, never a talk that
-    // nobody finds again.
+    // The words first: what ends in between leaves an entry, which can be
+    // forgotten again, and never a talk that nobody finds.
+    const gone = ids.map((id) => [id, people.get(id)]);
     for (const id of ids) {
       fs.rmSync(talkFile(id), { force: true });
       people.delete(id);
     }
-    if (ids.length) save();
+    try {
+      if (ids.length) save();
+    } catch (err) {
+      for (const [id, person] of gone) people.set(id, person);
+      throw new Error(`the talk is gone, but the list of people could not be written (${err.code}): say it again`);
+    }
     return ids.length;
   }
 
@@ -217,9 +237,9 @@ export function openPeople({ dir, now }) {
     find(chat) {
       const end = /^p-([0-9A-Za-z]{4,})$/.exec(String(chat ?? ''))?.[1];
       if (!end) throw refuse(400, 'a person is named p- and the last four signs or more, as gc whatsapp people prints them');
-      const [one, two] = ending(end).map(([id]) => id);
-      if (!one) throw refuse(404, 'nobody with these last signs has written here: gc whatsapp people lists who has. Nobody is written to who did not write first');
-      if (two) throw refuse(409, `more than one person has these last signs: say ${ending(end).map(([id]) => nameOf(id)).join(' or ')}`);
+      const [one, two] = ending(end).map(({ id }) => id);
+      if (!one) throw refuse(404, 'nobody with these last signs is kept here (gc whatsapp people lists who wrote in the last 24 hours). Nobody is written to who did not write first');
+      if (two) throw refuse(409, `more than one person has these last signs: say ${ending(end).map(({ id }) => nameOf(id)).join(' or ')}`);
       return { id: one, chat: nameOf(one), ...entry(one) };
     },
 
@@ -254,12 +274,9 @@ export function openPeople({ dir, now }) {
 
     forget,
     forgetAll() {
-      const n = people.size;
       fs.rmSync(talks, { recursive: true, force: true });
       fs.mkdirSync(talks, { mode: 0o700 });
-      people.clear();
-      save();
-      return n;
+      return forget([...people.keys()]);
     },
     // 90 days after a person's last line.
     forgetOld: () => forget([...people].filter(([, p]) => p.last < now() - KEPT_SECONDS).map(([id]) => id)),

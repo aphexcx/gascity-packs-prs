@@ -585,7 +585,9 @@ What it does with a message (`adapter/src/people.js`, `wake.js`):
   command asks for something. Each person has one file, `data/talk/<hash>.jsonl`,
   with both sides of the talk; `data/people.json` says how far each talk is read and
   answered. A message is confirmed to the gateway when it stands there. No picture,
-  voice note or file is fetched.
+  voice note or file is fetched, and of a contact card or an order's goods only that
+  it came. What cannot be written stays at the gateway, and `gc whatsapp status
+  --line clients --json` counts it (`stuck`).
 - **No client's words, name, number or id go to gc**, whose store cannot give up one
   person's lines again. So 90 days after a person's last line, or on `gc whatsapp
   forget`, everything that is kept of them here is one file and one entry less.

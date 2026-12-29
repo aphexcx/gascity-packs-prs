@@ -43,6 +43,8 @@ const MAX_BODY_BYTES = 1024 * 1024;
 const DYNASTY_GATEWAY = 'whatsapp.dynasty.computer';
 const ACK_IDS = 500; // the gateway's most in one call
 const REFUSED_POLL_MS = 5 * 60 * 1000;
+const MINUTE = 60; // the times of the files and of the gateway are seconds
+const DAY = 24 * 60 * MINUTE;
 // Refusals that say the assistant has no part in the chat, not only that no
 // line may go now: nothing of such a chat is shown.
 const NOT_OURS = new Set(['not_bound', 'door_closed', 'no_line', 'stopped', 'office_chat']);
@@ -114,11 +116,13 @@ export function createLine({ cfg, clock, log: say = log }) {
   const wake = createWake({ dir: cfg.dir, now, gc, city: cfg.city, log: say });
   let auth = cfg.credential ? 'not tried' : 'not enrolled';
   let took = null;
+  let stuck = 0;
 
   async function takeAll() {
     try {
       const deliveries = await readWholeInbox(gateway);
       const safe = people.take(deliveries, (err) => say(`messages stay at the gateway, they cannot be written down: ${err.code ?? err.message}`));
+      stuck = deliveries.length - safe.length;
       for (let i = 0; i < safe.length; i += ACK_IDS) await gateway.ack(safe.slice(i, i + ACK_IDS));
       auth = 'ok';
       took = now();
@@ -127,8 +131,15 @@ export function createLine({ cfg, clock, log: say = log }) {
       throw err;
     }
   }
+  // One at a time. A look that is under way can have asked before the newest line
+  // came, so whoever calls then gets the next one.
   let taking;
-  const take = () => { taking ??= takeAll().finally(() => { taking = undefined; }); return taking; };
+  let next;
+  function take() {
+    if (!taking) return (taking = takeAll().finally(() => { taking = undefined; }));
+    next ??= taking.catch(() => {}).then(() => { next = undefined; return take(); });
+    return next;
+  }
 
   // By person, the gateway's word on everybody whose last line is less than a day old.
   const windows = async () => new Map((await gateway.window()).windows.map((w) => [w.conversation_id, w]));
@@ -170,7 +181,7 @@ export function createLine({ cfg, clock, log: say = log }) {
       return {
         status: 200,
         json: {
-          line: 'clients', health: health(), taking: true, took,
+          line: 'clients', health: health(), taking: true, took, stuck,
           people: people.all().length, unread: unread.length, since: Math.min(...unread.map((p) => p.since)) || null, wake: wake.status(),
         },
       };
@@ -207,11 +218,17 @@ export function createLine({ cfg, clock, log: say = log }) {
     },
     'POST /forget': async ({ chat, all }) => {
       if (all && chat) return { status: 400, json: { error: 'one person or everybody, not both' } };
+      // What still lies at the gateway would bring them back with their old words.
+      // It holds up nobody's word when the gateway does not answer.
+      const whole = await take().then(() => true, () => false);
       const forgotten = all === true ? people.forgetAll() : people.forget([people.find(chat).id]);
       say(`forgot ${forgotten} at the owner's word`);
-      return { status: 200, json: { forgotten } };
+      return { status: 200, json: { forgotten, whole } };
     },
   };
+
+  // Whom the gateway refused at the last look, and when that was.
+  let notNow = { at: 0, ids: new Set() };
 
   return {
     ...line,
@@ -223,9 +240,14 @@ export function createLine({ cfg, clock, log: say = log }) {
       const old = people.forgetOld();
       if (old) say(`forgot ${old} whose last line is 90 days old`);
       await take();
-      // The gateway is asked who may be answered only when a wake would go.
-      if (!wake.due(people.all().filter((p) => p.unread))) return;
+      // The gateway is asked who may be answered only when a wake would go, and once
+      // a minute about those whom it refused. After a day nobody is answered.
+      const lately = now() >= notNow.at && now() < notNow.at + MINUTE;
+      const open = people.all().filter((p) => p.unread && p.last > now() - DAY);
+      if (!wake.due(open.filter((p) => !(lately && notNow.ids.has(p.id))))) return;
       const told = waiting(await windows());
+      const may = new Set(told.map((p) => p.id));
+      notNow = { at: now(), ids: new Set(open.map((p) => p.id).filter((id) => !may.has(id))) };
       if (wake.due(told) && await wake.tell(told)) people.told(told, now());
     },
   };
