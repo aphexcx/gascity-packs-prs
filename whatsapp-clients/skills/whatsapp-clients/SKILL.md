@@ -42,9 +42,10 @@ another way. These lines ask for something, so do it:
 - "Meta refused it": hand the person over, or nobody hears of them.
 - A limit is reached ("answers of the last 24 hours", "of your lines stand after their last
   one", "more than 24 hours old"): hand this person over. You have read them, so no wake
-  comes for them again; and the hand-over goes through, without its fixed line. When it was
-  the answers of the day, read nobody else and end your turn: whom you have not read waits
-  on, and you are woken for them once there is room.
+  comes for them again; and the hand-over goes through, without its fixed line. Only whoever
+  wrote nothing but thanks or goodbye is left as they are. When it was the answers of the
+  day, read nobody else and end your turn: whom you have not read waits on, and you are
+  woken for them once there is room.
 - No answer ("the gateway did not answer", "run it again in a minute"): `sleep 20`, then the same
   command once more. When it fails again, go on with the next person and come back to this
   one at the end. Never wait in the background: a session that waits so is put to sleep.
@@ -114,7 +115,8 @@ do you repair?"): it then counts in the owner's line of the day as a question wi
 answer. Not for what concerns this one person ("is my bicycle ready?").
 
 `--urgent` is for somebody in danger and for nothing else, not for a client who is angry or in
-a hurry. The team reads that line at once, in a message of its own.
+a hurry. The team reads that line at once, in a message that begins with "urgent" by itself, so
+your line does not say it once more.
 
 The command tells the client by itself that the team answers them, and tells the team. So
 you write nothing that announces it, and nothing after it. Never say when somebody will
