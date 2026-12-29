@@ -390,6 +390,28 @@ describe("a line that comes in", () => {
       expect((await g.inbox(box)).body.deliveries).toHaveLength(2);
     });
 
+    // Meta does not say whether the full message comes later under the same id.
+    it.each(["a stranger's", "a known person's"])("the full message under the same id still reaches the box and is a line: %s", async (whose) => {
+      const { g, box } = await openLine();
+      const who = person();
+      if (whose === "a known person's") await g.sayAs(who, "hello");
+      const wamid = `wamid.IN${uniq()}`;
+      const notice = typed(who, "unsupported", LOST, g.clock.now);
+      notice.entry[0].changes[0].value.messages[0].id = wamid;
+      await g.webhook(notice);
+      await g.webhook(notice);
+      const before = (await g.inbox(box)).body.deliveries;
+      expect(before.filter((d: any) => d.message.id === wamid)).toHaveLength(1);
+      await g.ack(box, before.map((d: any) => d.id));
+      g.clock.now += 5;
+      await g.sayAs(who, "Do you have a table?", { wamid });
+      await g.sayAs(who, "Do you have a table?", { wamid });
+      expect((await g.inbox(box)).body.deliveries.map((d: any) => [d.kind, d.message.text?.body])).toEqual([["message", "Do you have a table?"]]);
+      expect(await lastLine(who)).toBe(T0 + 65);
+      const r = await g.send(box, text(who.user, { context: { message_id: wamid } }));
+      expect([r.status, r.headers.get("x-gc-quoted")]).toEqual([200, "true"]);
+    });
+
     it("a stranger's to a shut door is counted and takes nobody in", async () => {
       const { g, box } = await newLine();
       await g.webhook(typed(person(), "unsupported", LOST, g.clock.now));
