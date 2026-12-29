@@ -9,6 +9,14 @@ export function check(condition, kind) {
   if (!condition) throw new Error(kind);
 }
 
+// A refusal whose words name a setting, never a value. It may be printed.
+export class Refusal extends Error {}
+export function need(values) {
+  for (const [name, value] of Object.entries(values)) {
+    if (!present(value)) throw new Refusal('Missing ' + name + '.');
+  }
+}
+
 function syncDir(dir) {
   const fd = fs.openSync(dir, 'r');
   try { fs.fsyncSync(fd); } finally { fs.closeSync(fd); }

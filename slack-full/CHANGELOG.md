@@ -90,6 +90,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **The hourglass goes from every message that was answered** (gp-i9lia). An answer
+  in a thread took it off that thread only: four messages at the top of a channel
+  and one answer to the last of them left three hourglasses. It now also goes from
+  the older messages at the top of the channel by the same person for the same
+  assistant; two bot apps in one room are two assistants. A held line that was
+  answered this way gets none when it is recovered.
+  After 30 minutes without an answer the adapter only forgot the hourglass and
+  nothing took it off any more. Now the next message or answer that passes takes
+  it off, and an answer after 30 minutes clears it like any other. After a restart
+  of the adapter an answer in a thread takes it off the message that it answers.
 - **A line whose post got no answer from gc, and that a conversation on its way out
   was given, is that conversation's line** (gp-ctksr): when that one is over, the
   receipt no longer says `given_to_a_conversation_on_its_way_out`, the mail about an

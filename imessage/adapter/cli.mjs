@@ -1,8 +1,8 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { parseArgs } from 'node:util';
-import { cityRoot, request } from './service.mjs';
-import { check, present } from './state.mjs';
+import { cityRoot, doctorRows, request } from './service.mjs';
+import { check, present, Refusal } from './state.mjs';
 
 const [kind, verb, ...args] = process.argv.slice(2);
 const { GC_CITY_NAME: city, GC_CITY_PATH: base, GC_API_BASE_URL: api } = process.env;
@@ -23,7 +23,7 @@ async function execute() {
       console.log('Red. This service requires a Mac.');
       return 2;
     }
-    const rows = await request(root() + '/doctor');
+    const rows = await doctorRows(base);
     const color = rows[verb];
     check(['green', 'yellow', 'red'].includes(color), 'row');
     const cause = { account: rows.accountCause, store: rows.storeCause }[verb];
@@ -48,7 +48,8 @@ async function execute() {
   console.log(JSON.stringify(result));
   return ['failed', 'unsure'].includes(result.state) ? 1 : 0;
 }
-execute().then(code => { process.exitCode = code; }).catch(() => {
-  console.log('Refused. Check arguments, status, permission and the approval reference. Preserve the original key.');
+execute().then(code => { process.exitCode = code; }).catch(e => {
+  console.log('Refused.', e instanceof Refusal ? e.message
+    : 'Check arguments, status, permission and the approval reference. Preserve the original key.');
   process.exitCode = 2;
 });

@@ -9,7 +9,13 @@ import { hash, storage } from '../state.mjs';
 import { fixture } from './fake.mjs';
 import { chosen, testBuild } from './program.mjs';
 
-async function prepare(t) {
+// Every store but a new one has held an old chat before the first look.
+const used = ({ chat, add }) => {
+  const old = chat('old-target', 'old-account');
+  add(old, 'never read', { at: 1, account: 'old-account' });
+  return old;
+};
+async function prepare(t, seed = used) {
   const { createDoor } = await import('../door/reader.mjs');
   const f = fixture(t);
   const dbFile = path.join(f.dir, 'made-up.sqlite');
@@ -20,8 +26,8 @@ async function prepare(t) {
     'CREATE TABLE chat (id INTEGER PRIMARY KEY AUTOINCREMENT, guid, display_name, account_login, account_id, last_addressed_handle, service_name, style INTEGER);' +
     'CREATE TABLE handle (id TEXT); CREATE TABLE chat_handle_join (chat_id INTEGER, handle_id INTEGER);' +
     'CREATE TABLE chat_message_join (chat_id INTEGER, message_id INTEGER);' +
-    'CREATE TABLE message (id INTEGER PRIMARY KEY AUTOINCREMENT, guid, date INTEGER, text, service, is_from_me INTEGER, handle_id INTEGER, error INTEGER, is_sent INTEGER, is_delivered INTEGER, date_edited INTEGER, date_retracted INTEGER, associated_message_guid, associated_message_type INTEGER, associated_message_emoji, thread_originator_guid, account, destination_caller_id);' +
-    'CREATE TABLE attachment (filename, mime_type, total_bytes INTEGER, transfer_name, uti, is_sticker INTEGER); CREATE TABLE message_attachment_join (message_id INTEGER, attachment_id INTEGER);');
+    'CREATE TABLE message (id INTEGER PRIMARY KEY AUTOINCREMENT, guid, date INTEGER, text, service, is_from_me INTEGER, handle_id INTEGER, error INTEGER, is_sent INTEGER, is_delivered INTEGER, date_edited INTEGER, date_retracted INTEGER, associated_message_guid, associated_message_type INTEGER, associated_message_emoji, thread_originator_guid, account, destination_caller_id, attributedBody BLOB, message_summary_info BLOB, is_audio_message INTEGER);' +
+    'CREATE TABLE attachment (filename, mime_type, total_bytes INTEGER, transfer_name, uti, is_sticker INTEGER, user_info BLOB); CREATE TABLE message_attachment_join (message_id INTEGER, attachment_id INTEGER);');
   const handle = f.policy.founders[0];
   db.prepare('INSERT INTO handle VALUES (?)').run(handle);
   const accountID = 'iMessage;+;' + f.pin.account;
@@ -40,13 +46,12 @@ async function prepare(t) {
     account = f.pin.account, line = f.pin.line } = {}) {
     const date = BigInt(at - Date.UTC(2001, 0, 1)) * 1000000n;
     const guid = 'row-' + (++f.meta.newest);
-    const mid = db.prepare('INSERT INTO message VALUES(NULL,?,?,?,?,?,1,?,1,1,0,0,NULL,0,NULL,NULL,?,?)')
+    const mid = db.prepare('INSERT INTO message VALUES(NULL,?,?,?,?,?,1,?,1,1,0,0,NULL,0,NULL,NULL,?,?,NULL,NULL,0)')
       .run(guid, date, text, service, +mine, error, account, line).lastInsertRowid;
     db.prepare('INSERT INTO chat_message_join VALUES(?,?)').run(id, mid);
     return mid;
   }
-  const old = chat('old-target', 'old-account');
-  add(old, 'never read', { at: 1, account: 'old-account' });
+  const old = seed({ chat, add, db });
   const script = {
     inspect: () => ({ ...f.meta, accountID }),
     send: request => {
@@ -187,6 +192,71 @@ test('an edit to stop cannot slip between polls without advancing the cursor', a
   assert.equal(f.sent.length, 0);
 });
 
+test('an edit of the first message to stop closes the chat before a send', async t => {
+  const { f, chat, add, a, db } = await prepare(t);
+  const id = chat('fresh');
+  const first = add(id, f.policy.opening);
+  await a.poll();
+  db.prepare("UPDATE message SET date_edited=2,text='stop' WHERE ROWID=?").run(first);
+  await assert.rejects(a.send(send(id)), /closed/);
+  assert.deepEqual([f.sent.length, a.list(), f.alerts.map(x => x.kind)], [0, [], ['stop']]);
+});
+
+for (const which of ['first', 'later']) {
+  test('one failed inspection before a send cannot hide a stop: an edit of the ' + which + ' message', async t => {
+    const { f, chat, add, a, db, door } = await prepare(t);
+    const id = chat('fresh');
+    let row = add(id, f.policy.opening);
+    await a.poll();
+    if (which === 'later') {
+      row = add(id, 'earlier');
+      await a.poll();
+    }
+    db.prepare("UPDATE message SET date_edited=2,text='stop' WHERE ROWID=?").run(row);
+    // Only the first inspection fails, the one in the poll. Every later one is good.
+    const { inspect } = door.reader;
+    let asked = 0;
+    door.reader.inspect = () => asked++ ? inspect() : { version: f.meta.version, store: false };
+    const outcome = await a.send(send(id)).then(() => 'went on', e => e.message);
+    assert.deepEqual([outcome, f.sent.length], ['catching-up', 0]);
+    assert.ok(asked > 1);
+    await a.poll();
+    await assert.rejects(a.send(send(id)), /closed/);
+    assert.deepEqual([f.sent.length, a.list(), f.alerts.map(x => x.kind)], [0, [], ['stop']]);
+  });
+}
+
+for (const [event, change, later] of [
+  ['edit', "date_edited=2,text='corrected'", "date_edited=3,text='again'"],
+  ['unsend', 'date_retracted=2,text=NULL', 'date_retracted=3'],
+]) {
+  test('a change of the first message reaches gc once, also over a restart: ' + event, async t => {
+    const { f, chat, add, a, db, restart } = await prepare(t);
+    const id = chat('fresh');
+    const first = add(id, f.policy.opening);
+    const heard = () => f.posts.map(x => x.turn.text.split('\n')[2].split(' ')[0]);
+    await a.poll();
+    await a.poll();
+    assert.deepEqual(heard(), ['message']);
+    db.prepare('UPDATE message SET ' + change + ' WHERE ROWID=?').run(first);
+    await a.poll();
+    await a.poll();
+    const b = restart().a;
+    await b.poll();
+    await b.poll();
+    assert.deepEqual(heard(), ['message', event]);
+    // The next change comes while the service is down.
+    db.prepare('UPDATE message SET ' + later + ' WHERE ROWID=?').run(first);
+    const c = restart().a;
+    await c.poll();
+    await c.poll();
+    assert.deepEqual(heard(), ['message', event, event]);
+    assert.deepEqual([c.status().state, c.status().row, c.list().length], ['ready', first, 1]);
+    // The history stays strictly above the floor.
+    assert.deepEqual(await c.read(String(id)), []);
+  });
+}
+
 test('pre-floor edits are never queried or replayed, newer edits reach gc once', async t => {
   const { f, chat, add, a, db, restart } = await prepare(t);
   const id = chat('fresh');
@@ -195,7 +265,11 @@ test('pre-floor edits are never queried or replayed, newer edits reach gc once',
   f.tick();
   const next = add(id, 'before');
   await a.poll();
-  db.exec("UPDATE message SET date_edited=1,text='forbidden' WHERE ROWID=1");
+  // The row right below the floor. All but its number is made to fit.
+  assert.equal(f.read('state').floor, 2);
+  db.prepare("UPDATE message SET date_edited=1,text='forbidden',account=?,date=(SELECT date FROM message WHERE ROWID=2) WHERE ROWID=1")
+    .run(f.pin.account);
+  db.prepare('UPDATE chat_message_join SET chat_id=? WHERE message_id=1').run(id);
   db.prepare("UPDATE message SET date_edited=2,text='changed' WHERE ROWID=?").run(next);
   const b = restart().a;
   await b.poll();
@@ -270,6 +344,50 @@ test('reviewed rows stay out of an open chat even after a later edit fixes their
   assert.deepEqual([b.status().row, b.status().rejected, f.posts.length], [good, 1, 2]);
   assert.doesNotMatch(JSON.stringify([f.read('state'), f.posts]), /withheld row/);
 });
+
+for (const [held, seed] of Object.entries({
+  'no chat and no message': () => {},
+  'a chat and no message': ({ chat }) => { chat('old-target'); },
+  'a message and no chat': ({ add, db }) => { add(1, 'never read'); db.exec('DELETE FROM chat_message_join'); },
+})) {
+  test('a new account passes the inspection and its first message opens the line: ' + held, async t => {
+    const { f, chat, add, a, door } = await prepare(t, seed);
+    const { store, newest, newestChat } = await door.reader.inspect();
+    assert.deepEqual([store, newest, newestChat], [true, +held.startsWith('a message'), +held.startsWith('a chat')]);
+    assert.equal(a.status().state, 'ready');
+    const id = chat('fresh');
+    const first = add(id, f.policy.opening);
+    await a.poll();
+    const s = f.read('state');
+    assert.deepEqual([s.floor, s.chatFloor, s.rejected, a.status().state], [first, newestChat, 0, 'ready']);
+    assert.deepEqual([f.posts.length, f.alerts.length, a.list()], [1, 0, [{ chat: String(id), kind: 'dm' }]]);
+    assert.equal((await a.send(send(id))).state, 'delivered');
+    assert.deepEqual([f.sent.length, f.sent[0].guid], [1, 'fresh']);
+  });
+}
+
+for (const [fault, spoil] of Object.entries({
+  'a message and no number for it': ({ db }) => db.exec("DELETE FROM sqlite_sequence WHERE name='message'"),
+  'a chat and no number for it': ({ db }) => db.exec("DELETE FROM sqlite_sequence WHERE name='chat'"),
+  'a message under the number 0': ({ db }) => db.exec("UPDATE sqlite_sequence SET seq=0 WHERE name='message'"),
+  'a chat under the number 0': ({ db }) => db.exec("UPDATE sqlite_sequence SET seq=0 WHERE name='chat'"),
+  'empty tables and no table of numbers': ({ db, dbFile }) => {
+    const tables = db.prepare("SELECT sql FROM sqlite_master WHERE name NOT LIKE 'sqlite_%'").all();
+    fs.renameSync(dbFile, dbFile + '.previous');
+    const plain = new DatabaseSync(dbFile);
+    for (const { sql } of tables) plain.exec(sql.replace(' AUTOINCREMENT', ''));
+    plain.close();
+  },
+  'no database in the file': ({ dbFile }) => fs.writeFileSync(dbFile, 'not a database, '.repeat(64)),
+  'no file': ({ dbFile }) => fs.unlinkSync(dbFile),
+})) {
+  test('a broken store still fails the inspection: ' + fault, async t => {
+    const made = await prepare(t);
+    assert.equal((await made.door.reader.inspect()).store, true);
+    spoil(made);
+    assert.equal((await made.door.reader.inspect()).store, false);
+  });
+}
 
 test('install floor counts only unreviewed refusals and still checks new early dates', async t => {
   const { f, chat, add, a, door } = await prepare(t);
@@ -559,7 +677,7 @@ test('a received file arrives whole, and a wrong type, size or place is withheld
   fs.symlinkSync(inside, back);
   const attach = (name, type, size) => {
     const row = add(id, 'with a file');
-    const file = db.prepare('INSERT INTO attachment VALUES (?,?,?,?,?,0)')
+    const file = db.prepare('INSERT INTO attachment VALUES (?,?,?,?,?,0,NULL)')
       .run(name, type, size, 'made-up', 'made-up').lastInsertRowid;
     db.prepare('INSERT INTO message_attachment_join VALUES (?,?)').run(row, file);
   };

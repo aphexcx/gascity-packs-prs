@@ -41,6 +41,7 @@ enabled = true
 invocation_logs = false
 
 [vars]
+LATE_SECONDS = "300"
 WAKE = "on"
 PUBLIC_URL = "https://whatsapp.dynasty.computer"
 DISPLAY_NAME = "Dynasty"

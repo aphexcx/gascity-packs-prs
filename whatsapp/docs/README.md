@@ -3,6 +3,11 @@
 The human-facing half of the Dynasty WhatsApp door.
 [`owner-onboarding.md`](owner-onboarding.md) is the one page an owner gets
 at the invite, in English and Portuguese.
+For a business's own number, a road that is not open yet,
+[`own-number-first-day.md`](own-number-first-day.md) is the owner's sheet for the
+first day, in Portuguese and English, and
+[`own-number-setup-note.md`](own-number-setup-note.md) is what our desk checks
+before it.
 [`meta-setup.md`](meta-setup.md) is Afik's page for the Meta side: the
 business account, the number, the token, the webhook and the one template,
 each step marked done, waiting or his.

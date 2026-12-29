@@ -1,5 +1,23 @@
 # Changelog
 
+## Unreleased (fewer questions back)
+
+- The WhatsApp skill sends the assistant to nobody for leave. When it is not
+  sure that a file went out, it asks the person whether it came. A file whose
+  path the adapter cannot verify is copied into the city directory and sent from
+  there. A file that helps the owner is sent to the owner without asking.
+  Anybody else gets only a file about their own part of the work, or one the
+  owner wants them to have.
+- The rule for the update template stays: only for an actual update. The skill
+  and the prompt fragment no longer name a founder for it.
+
+## Unreleased (gp-s2kf)
+
+The gateway keeps the original inbound send time after acknowledgment.
+Health checks now report late arrivals and missing or future timestamps
+for the past hour. Administrators can see the same counts per hosted box.
+Apply migration 0006 before deploying the gateway.
+
 ## Unreleased (gp-e9hdv)
 
 - When an owner sends several pictures at once, WhatsApp first sends a
