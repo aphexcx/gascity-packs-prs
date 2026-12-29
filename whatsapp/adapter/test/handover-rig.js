@@ -47,7 +47,7 @@ export async function handoverLine(t) {
   Object.assign(r, {
     door, marks, stops, mark, sec,
     chatsDown: 0, // so many calls to /v1/chats that the gateway answers with 503
-    published: [],
+    published: [], // what the owner reads there: one for each key
     publishing: [], // what the Dynasty number's adapter answers next, in place of delivered: a reason, or an HTTP status
     asked: [], // every key and text that /publish was asked with, also when it did not answer
   });
@@ -65,8 +65,17 @@ export async function handoverLine(t) {
     const refusal = r.publishing.shift();
     if (typeof refusal === 'number') return [refusal, { error: 'service unavailable' }];
     if (refusal) return [200, { delivered: false, error: refusal, metadata: { reason: refusal } }];
-    r.published.push(body);
+    if (!r.published.some((p) => p.idempotency_key === body.idempotency_key)) r.published.push(body);
     return [200, { delivered: true, message_id: `wamid.dyn.${r.published.length}` }];
+  };
+  // gc takes the next message for the Dynasty number and is gone before it answers.
+  r.gcGoes = () => {
+    const { more } = r.gc;
+    r.gc.more = (route, body) => {
+      const answer = more(route, body);
+      if (route === 'POST /svc/whatsapp/publish') { r.gc.more = more; void r.gc.down(); }
+      return answer;
+    };
   };
   const tools = path.join(path.dirname(r.dir), 'linked');
   fs.mkdirSync(tools);
