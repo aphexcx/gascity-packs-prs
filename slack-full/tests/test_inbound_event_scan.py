@@ -127,9 +127,10 @@ def test_name_bound_session_matched_via_gc_alias(gc_mock: "GcMock") -> None:
     # whose target_session is the NAME, while the calling environment
     # knows the session by GC_SESSION_ID. The lookup must resolve the
     # id's alias/session_name via GET /sessions and match on any of
-    # them (hw-94w5k finding #2).
+    # them (hw-94w5k finding #2). The name counts, because gc's own record
+    # gives it to the session's seat for good (gp-h9smd).
     common = _import_common()
-    gc_mock.register_session(session_id="gc-test-session", alias="mayor")
+    gc_mock.register_session(session_id="gc-test-session", alias="mayor", lasting="mayor")
     gc_mock.register_inbound_event(
         target_session="mayor", conversation_id="C0NAMED",
     )
@@ -146,12 +147,17 @@ def test_name_bound_session_matched_via_env_name(
 ) -> None:
     # Even when gc's /sessions doesn't know the session (restart races,
     # restricted listing), GC_SESSION_NAME from the calling environment
-    # still matches the name-carrying event.
+    # still matches the name-carrying event. gc's record of the session
+    # says that the name is its seat's: without that the line can be
+    # another session's, and nothing is answered (gp-h9smd).
     common = _import_common()
     monkeypatch.setenv("GC_SESSION_NAME", "mayor")
     gc_mock.register_inbound_event(
         target_session="mayor", conversation_id="C0ENVNAME",
     )
+    with pytest.raises(common.InboundOwnerUnknown):
+        common.find_latest_inbound_for_session("gc-test-session")
+    gc_mock.register_session(session_id="gc-test-session", lasting="mayor", listed=False)
 
     event = common.find_latest_inbound_for_session("gc-test-session")
 

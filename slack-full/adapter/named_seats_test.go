@@ -366,6 +366,7 @@ func TestNamedSeat_AnEndedSessionIsAskedAboutOnce(t *testing.T) {
 				t.Errorf("%s, %s: the display name is gone from the store", id, how)
 			}
 		}
+		s.stop() // the next one has a clock of its own
 	}
 }
 

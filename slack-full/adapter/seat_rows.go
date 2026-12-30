@@ -125,7 +125,7 @@ func (r *IngressReceipt) owesSeats() bool { return len(r.SeatRows) > 0 || r.asks
 
 // asksSeats reports a record with a word that is asked.
 func (r *IngressReceipt) asksSeats() bool {
-	return len(r.SeatAsked) > 0 || r.SeatAskedAll || r.olderQuestions()
+	return len(r.SeatAsked) > 0 || r.olderQuestions()
 }
 
 // olderQuestions reports a row without an id. An older adapter wrote its questions so, with
@@ -133,6 +133,12 @@ func (r *IngressReceipt) asksSeats() bool {
 // read.
 func (r *IngressReceipt) olderQuestions() bool {
 	return slices.ContainsFunc(r.SeatRows, func(row SeatRow) bool { return row.Session == "" })
+}
+
+// toldAsked reports that somebody was told about the words that are asked. An older adapter
+// noted it on its questions.
+func (r *IngressReceipt) toldAsked() bool {
+	return r.SeatWarned || slices.ContainsFunc(r.SeatRows, func(row SeatRow) bool { return row.Session == "" && row.Told })
 }
 
 // seatSince is since when the words are asked, and what the clocks of the copies count from.
@@ -269,12 +275,10 @@ const (
 // askWords puts the words of the text on record that the record has the fingerprint of. An
 // older adapter kept none, or its questions by name.
 func (r *IngressReceipt) askWords(print, at string, words []SeatWord) {
-	if r.SeatAskedAll || r.olderQuestions() {
-		for _, row := range r.SeatRows {
-			r.SeatWarned = r.SeatWarned || (row.Session == "" && row.Told)
-		}
+	if r.olderQuestions() {
+		r.SeatWarned = r.toldAsked()
 		r.SeatRows = slices.DeleteFunc(slices.Clone(r.SeatRows), func(row SeatRow) bool { return row.Session == "" })
-		r.SeatAsked, r.SeatAskedAll = words, false
+		r.SeatAsked = words
 	}
 	r.SeatText, r.SeatEdited = print, at
 }
@@ -305,7 +309,7 @@ func (r *IngressReceipt) lineEdited(print, at string, words []SeatWord, now time
 		}
 	}
 	r.SeatRows = slices.DeleteFunc(slices.Clone(r.SeatRows), func(row SeatRow) bool { return row.Session == "" })
-	r.SeatText, r.SeatEdited, r.SeatAsked, r.SeatAskedAll = print, at, words, false
+	r.SeatText, r.SeatEdited, r.SeatAsked = print, at, words
 	r.SeatSince, r.SeatWarned, r.SeatOpen, r.SeatCause, r.SeatNotes = now.UTC(), false, "", "", nil
 	return aside
 }

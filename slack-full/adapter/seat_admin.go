@@ -69,7 +69,7 @@ func (g *companyGateway) handleSeatCopyEnd(w http.ResponseWriter, req *http.Requ
 		writeAdminError(w, http.StatusNotFound, "receipt "+body.Receipt+" not found")
 		return
 	}
-	if body.Question != "" && (r.SeatAskedAll || r.olderQuestions()) {
+	if body.Question != "" && r.olderQuestions() {
 		writeAdminError(w, http.StatusConflict, "nothing was ended: an older adapter wrote this record, and its words have no places before the adapter has read the line again")
 		return
 	}

@@ -145,6 +145,11 @@ func TestMentionOnlyLinesKeepTheirOrderOverARestart(t *testing.T) {
 		r.MentionOnlyLane = &MentionOnlyLaneIntent{BotUserID: companyMOBotUserID}
 	}
 	cutOff := func(r *IngressReceipt) { r.MentionOnlyLane = &MentionOnlyLaneIntent{BotUserID: companyMOBotUserID} }
+	// The text selects nobody, and the older line is owed to that session by its id.
+	notSelected := func(r *IngressReceipt) {
+		unfinished(r)
+		r.Event, _ = json.Marshal(humanMessage(r.Origin.TS, "line one"))
+	}
 	const early, late = "before the start", "after the start"
 	for name, tc := range map[string]struct {
 		one, two func(*IngressReceipt)
@@ -153,6 +158,7 @@ func TestMentionOnlyLinesKeepTheirOrderOverARestart(t *testing.T) {
 		"nobody knows whether the older one landed":     {one: pendingEntry(false), two: pendingEntry(true)},
 		"gc refused both before the restart":            {one: pendingEntry(true), two: pendingEntry(true)},
 		"the older one's selection was not finished":    {one: unfinished, two: pendingEntry(true)},
+		"the older one's text selects nobody now":       {one: notSelected, two: pendingEntry(true)},
 		"the older one's lane was cut off at its start": {one: cutOff, two: pendingEntry(true)},
 		"both lanes were cut off at their start":        {one: cutOff, two: cutOff},
 		"a new line comes in right after the start":     {one: pendingEntry(true), live: late},
@@ -403,10 +409,6 @@ func TestMentionOnlyLineNotTakenUpAgainHoldsNothing(t *testing.T) {
 		"the lane was cut off and chooses another session, which refuses it": func(r *IngressReceipt) {
 			r.MentionOnlyLane = &MentionOnlyLaneIntent{BotUserID: companyMOBotUserID}
 			r.Event, _ = json.Marshal(humanMessage(r.Origin.TS, "@second: line one"))
-		},
-		"the lane selects nobody this time": func(r *IngressReceipt) {
-			pendingEntry(true)(r)
-			r.MentionOnlyLane = &MentionOnlyLaneIntent{BotUserID: companyMOBotUserID}
 		},
 		"nobody knows where it is, for ten minutes": func(r *IngressReceipt) {
 			pendingEntry(false)(r)

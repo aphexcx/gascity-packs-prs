@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -611,10 +612,16 @@ func (s *seatLane) onDisk(t *testing.T) string {
 	t.Helper()
 	var all strings.Builder
 	if err := filepath.WalkDir(filepath.Join(s.dir, "receipts"), func(path string, d os.DirEntry, err error) error {
+		if errors.Is(err, os.ErrNotExist) { // a write that is going on: its new file has its name by now
+			return nil
+		}
 		if err != nil || d.IsDir() {
 			return err
 		}
 		raw, err := os.ReadFile(path)
+		if errors.Is(err, os.ErrNotExist) {
+			return nil
+		}
 		all.Write(raw)
 		return err
 	}); err != nil {

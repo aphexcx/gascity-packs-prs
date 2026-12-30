@@ -799,4 +799,4 @@ def test_company_status_open_has_the_copies_of_named_seats(monkeypatch, capsys) 
     _seat_receipts(mod)
     assert mod.main(["company-status", "--open"]) == 0
     assert [(o["receipt"], o["road"], o["session"], o["state"]) for o in json.loads(capsys.readouterr().out)["open"]] == [
-        ("in-a", "named seat", "ci-1", "typed, not read yet"), ("in-a", "named seat", "", "gc has not said whose the name Quill is")]
+        ("in-a", "named seat", "ci-1", "typed, not read yet"), ("in-a", "named seat", "", "word w4: gc did not say whose the name is")]

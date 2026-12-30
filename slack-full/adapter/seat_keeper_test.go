@@ -816,7 +816,7 @@ func TestSeatRow_AListenersKnownFailureIsNotLookedAt(t *testing.T) {
 		return ""
 	}
 	ts := s.tell(t, "<@"+testBotUserID+"> "+orangesLine)
-	s.soon(t, "the seat has the line", s.isDelivered(t, ts, "ci-1"))
+	s.soonIn(t, "the seat has the line", s.isDelivered(t, ts, "ci-1"), 500*time.Millisecond)
 	if age := s.clock.now().Sub(s.since(t, ts)); age > 2*time.Minute || s.given("ci-1", oranges) != 1 {
 		t.Errorf("the seat has the line %d times, after %s", s.given("ci-1", oranges), age)
 	}

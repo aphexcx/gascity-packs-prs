@@ -702,7 +702,12 @@ def main(argv: list[str]) -> int:
         # miss / gc outage (--via adapter still works then) all keep the
         # channel-level behavior.
         try:
-            match = common.find_latest_inbound_thread_for_session(session_id)
+            try:
+                match = common.find_latest_inbound_thread_for_session(session_id)
+            except common.InboundOwnerUnknown as exc:
+                # The caller named the conversation. Whom its newest line went to
+                # decides nothing then: the anchor is the conversation's (gp-h9smd).
+                match = common.inbound_thread_of_event(exc.event)
         except common.GCAPIError as exc:
             print(f"warning: thread-inheritance lookup failed, posting at "
                   f"channel level: {exc}", file=sys.stderr)

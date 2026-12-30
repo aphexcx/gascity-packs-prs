@@ -412,16 +412,14 @@ type IngressReceipt struct {
 	SeatRows     []SeatRow `json:"seat_rows,omitempty"`
 	SeatRowsDone []SeatRow `json:"seat_rows_done,omitempty"`
 	// SeatAsked are the places of the words that gc has not placed yet: which words of the
-	// text of SeatText are still asked, and no name. SeatAskedAll says it of every word, on a
-	// record of an older adapter whose text nobody has read since. SeatSince is since when
-	// they are asked, zero for the line's arrival, and SeatWarned that the line has its
-	// warning. SeatOpen and SeatCause say what it waits for.
-	SeatAsked    []SeatWord `json:"seat_asked,omitempty"`
-	SeatAskedAll bool       `json:"seat_asked_all,omitempty"`
-	SeatSince    time.Time  `json:"seat_since,omitzero"`
-	SeatWarned   bool       `json:"seat_warned,omitempty"`
-	SeatOpen     string     `json:"seat_open,omitempty"`
-	SeatCause    seatCause  `json:"seat_cause,omitempty"`
+	// text of SeatText are still asked, and no name (olderQuestions for a record of an older
+	// adapter). SeatSince is since when they are asked, zero for the line's arrival, and
+	// SeatWarned that the line has its warning. SeatOpen and SeatCause say what it waits for.
+	SeatAsked  []SeatWord `json:"seat_asked,omitempty"`
+	SeatSince  time.Time  `json:"seat_since,omitzero"`
+	SeatWarned bool       `json:"seat_warned,omitempty"`
+	SeatOpen   string     `json:"seat_open,omitempty"`
+	SeatCause  seatCause  `json:"seat_cause,omitempty"`
 	// SeatNotes are what a person took away from a word that is asked.
 	SeatNotes []SeatNote `json:"seat_notes,omitempty"`
 	// SeatText is a fingerprint of the text that the copies are made for (seatPrint), and

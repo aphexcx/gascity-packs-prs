@@ -47,16 +47,24 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   Everybody else gets the line as before. New for a city that updates: a display name
   that is an everyday word (`Assistant`) wakes its seat for each line that has the word,
   written like that. The README has the rule under "A line that names a seat".
-- **The copy is owed to one session until its transcript shows the line** (gp-e4bit).
-  The debt stands in a receipt, by gc's id of the session, over restarts. It ends when
-  the session has the line, or is set aside with a reason. New command
-  `gc slack seat-copies`: it lists the open copies and the ones set aside, and ends one.
-  A seat's lines keep one order over ordinary channels and company rooms.
+- **The copy is owed to one session until its transcript shows the line** (gp-e4bit,
+  gp-h9smd). The debt stands in a receipt, by gc's id of the session, over restarts. It
+  ends when the session has the line, or is set aside with a reason. Until gc has named
+  the session, the receipt has the places of the words that are asked, and no name: every
+  try reads the line and the registrations anew. While the adapter cannot tell whose a
+  line is, it goes to no seat, the line has its warning, and one mail names all lines that
+  wait for the same cause. New command `gc slack seat-copies`: it lists what is owed or
+  asked and what was set aside, and ends one. A seat's lines keep one order over ordinary
+  channels and company rooms, and an older line holds a newer one for five minutes at most.
   Each line that names a seat now has a receipt in every room; outside company rooms
-  without the line's text. An older adapter ignores the new fields (`seat_rows`,
-  `seat_rows_done`, `seat_edited` and `mention_only_set_aside` of a receipt, `alias` and `session_name`
-  in `identities.json`, `channel_type` in the recovery state) and posts no open copy: run
-  `gc slack seat-copies` before you go back to one.
+  without the line's text. An older adapter ignores the new fields (those that begin with
+  `seat_`, and `mention_only_set_aside`, of a receipt, and `channel_type` in the recovery
+  state) and posts no open copy: run `gc slack seat-copies` before you go back to one.
+- **An edited or deleted line is read anew for the seats it names** (gp-h9smd). The
+  adapter now reads Slack's notice of an edit, for a line that still has a word asked or a
+  copy that did not go out, and for no other. A copy of the older text is set aside, and
+  the names of the new text are asked. The rooms' own copies do not change. It needs no
+  new scope and no new event.
 - **An owed mention-only copy no longer vanishes at a start** (gp-e4bit). The start
   dropped an entry whose registration in the room was gone, or whose session had become
   a member of the room. It now sets the entry aside on the receipt, with a log line and a
@@ -69,6 +77,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- **`reply-current`, `react` and `upload --thread-current` answer only a line that is the
+  session's own** (gp-h9smd). Without a named conversation they answer the session's
+  newest line. A line that gc or the adapter has on record only under a name that can move
+  to another session, such as a handle alias or a worker's alias, does not count any more:
+  the command sends nothing and asks for `--conversation-id`. A line counts by the
+  session's id, or by the lasting name of its seat in gc's own record. A room that is
+  bound to a seat's own name answers as before.
+- **A copy for a listener that a restart left open is finished in that run** (gp-h9smd),
+  also when the listener's handle has changed meanwhile. One that was owed to a name alone
+  is set aside with a warning and a mail when the line does not address it any more.
 - **Names, pictures and handles survive a reboot** (gp-s7ava). With
   `GC_CITY_PATH` set, the identity store and the handle-alias store are now by
   default `identities.json` and `handle-aliases.json` in the city's `.gc/slack`

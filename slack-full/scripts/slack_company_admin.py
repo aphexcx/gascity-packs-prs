@@ -321,7 +321,7 @@ def _seat_selector(word: dict[str, Any]) -> str:
 def _seat_words(receipt: dict[str, Any]) -> list[str]:
     """The words that gc has not placed yet. "" stands for every word of a line that an older
     adapter wrote on record: it has no places before the adapter has read the line again."""
-    if receipt.get("seat_asked_all") or any(not row.get("session") for row in receipt.get("seat_rows") or []):
+    if any(not row.get("session") for row in receipt.get("seat_rows") or []):
         return [""]
     return [_seat_selector(word) for word in receipt.get("seat_asked") or []]
 

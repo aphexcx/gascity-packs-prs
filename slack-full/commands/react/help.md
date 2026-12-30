@@ -39,6 +39,9 @@ directly. Both flags must be set together.
 
 - No recent inbound for this session → exit 1, message tells you to
   pass explicit flags.
+- The latest inbound is on record only under a name that can be another
+  session's by now (see `gc slack reply-current`) → exit 1, nothing is sent,
+  and no older one is taken. Pass both explicit flags.
 - Slack `channel_not_found`/`message_not_found` → receipt
   `delivered=false`, `failure_kind=not_found`.
 - Slack `already_reacted` → benign, treated as success.

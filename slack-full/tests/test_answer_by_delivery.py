@@ -56,31 +56,18 @@ class Rig:
 
         reply.common = common
         self.common, self.reply, self.gc = common, reply, gc_mock
-        self.records: dict[str, dict[str, str]] = {}
-        self.records_down = False
         self.items: list[dict[str, Any]] = []
         self.copies: list[dict[str, Any]] = []
-        real = common.gc_get
-
-        def gc_get(path: str, **kw: Any) -> dict[str, Any]:
-            if path.startswith("/bead/"):
-                record = self.records.get(path[len("/bead/"):])
-                if self.records_down or record is None:
-                    raise common.GCAPIError("GET " + path + " -> 503" if self.records_down else "GET " + path + " -> 404")
-                return {"id": path[len("/bead/"):], "issue_type": "session", "metadata": record}
-            return real(path, **kw)
 
         def adapter_json(method: str, path: str, body: Any = None) -> dict[str, Any]:
             if path == "/mention-only/deliveries?session_id=" + ME:
                 return {"items": self.items, "room_copies": self.copies}
             return {"items": []}
 
-        monkeypatch.setattr(common, "gc_get", gc_get)
         monkeypatch.setattr(common, "_adapter_json", adapter_json)
 
     def session(self, alias: str, lasting: str = "", name: str = "") -> None:
-        self.gc.register_session(session_id=ME, alias=alias, session_name=name)
-        self.records[ME] = {"alias": alias, "session_name": name, "configured_named_identity": lasting}
+        self.gc.register_session(session_id=ME, alias=alias, session_name=name, lasting=lasting)
 
     def line(self, target: str, room: str, age: int, agent: str = "") -> None:
         self.gc.register_inbound_event(target_session=target, conversation_id=room, age_seconds=age)
@@ -111,10 +98,8 @@ def test_a_name_that_moved_gives_no_room(rig: Rig) -> None:
     rig.session("desk", lasting="planner")
     rig.line(ME, "C0MINE", age=300)
     rig.line("desk", "C0THEIRS", age=60)
-    with pytest.raises(rig.common.GCAPIError) as refused:
+    with pytest.raises(rig.common.InboundOwnerUnknown):
         rig.room()
-    assert "--conversation-id" in str(refused.value)
-    assert "C0THEIRS" not in str(refused.value) and "C0MINE" not in str(refused.value)
 
 
 def test_the_reply_command_sends_nothing(rig: Rig, monkeypatch: pytest.MonkeyPatch, tmp_path: pathlib.Path) -> None:
@@ -129,7 +114,42 @@ def test_the_reply_command_sends_nothing(rig: Rig, monkeypatch: pytest.MonkeyPat
     with pytest.raises(SystemExit) as refused:
         rig.reply.main(["--body-file", str(body)])
     assert "--conversation-id" in str(refused.value)
+    assert "C0THEIRS" not in str(refused.value) and "C0MINE" not in str(refused.value)
     assert sent == []
+
+
+def test_a_conversation_that_is_named_keeps_its_thread(
+        rig: Rig, monkeypatch: pytest.MonkeyPatch, tmp_path: pathlib.Path, capsys: pytest.CaptureFixture) -> None:
+    # The caller says where the answer goes. Whom the line went to decides nothing then, and the
+    # answer goes into the thread of the room's newest line, as it does for every room.
+    rig.session("desk", lasting="planner")
+    rig.line("desk", "C0NAMED", age=60)
+    rig.gc.register_transcript_entry(conversation_id="C0NAMED", provider_message_id="2.000", reply_to_message_id="1.000")
+    sent: list[Any] = []
+    monkeypatch.setattr(rig.common, "publish_via_gc_outbound", lambda **kw: sent.append(kw) or {"Receipt": {"Delivered": True}})
+    body = tmp_path / "body.txt"
+    body.write_text("an answer")
+    assert rig.reply.main(["--conversation-id", "C0NAMED", "--body-file", str(body)]) == 0
+    assert [(kw["conversation_id"], kw["reply_to_message_id"]) for kw in sent] == [("C0NAMED", "1.000")]
+    assert "Nothing is sent" not in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("command, args", [("slack_chat_react", ["--emoji", "eyes"]), ("slack_chat_upload", ["--thread-current", "--file"])])
+def test_the_other_commands_send_nothing(rig: Rig, monkeypatch: pytest.MonkeyPatch, tmp_path: pathlib.Path, command: str, args: list[str]) -> None:
+    sys.modules.pop(command, None)
+    other = __import__(command)
+    monkeypatch.setattr(other, "common", rig.common)
+    for sender in ("react_via_adapter", "publish_file_via_adapter", "publish_via_gc_outbound"):
+        monkeypatch.setattr(rig.common, sender, lambda *a, **kw: pytest.fail("something was sent"), raising=False)
+    if args[-1] == "--file":
+        (tmp_path / "shot.png").write_bytes(b"png")
+        args = [*args, str(tmp_path / "shot.png")]
+    rig.session("desk", lasting="planner")
+    rig.line(ME, "C0MINE", age=300)
+    rig.line("desk", "C0THEIRS", age=60)
+    with pytest.raises(SystemExit) as refused:
+        other.main(args)
+    assert "--conversation-id" in str(refused.value)
 
 
 def test_a_note_by_the_id_settles_it(rig: Rig) -> None:
@@ -165,7 +185,7 @@ def test_a_room_that_is_bound_to_the_seat(rig: Rig) -> None:
 
 def test_the_id_counts_while_gc_says_nothing_of_the_seat(rig: Rig) -> None:
     rig.session("planner", lasting="planner")
-    rig.records_down = True
+    rig.gc.records_down = True
     rig.line(ME, "C0MINE", age=60)
     assert rig.room() == "C0MINE"
     rig.line("planner", "C0LATER", age=5)

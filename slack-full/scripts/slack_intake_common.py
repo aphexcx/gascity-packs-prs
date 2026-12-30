@@ -196,7 +196,14 @@ class GCAPIError(RuntimeError):
 
 
 class InboundOwnerUnknown(GCAPIError):
-    """The newest line that may be the session's is known only by a name that can move."""
+    """The newest line that may be the session's is known only by a name that can move.
+
+    ``event`` is that line, for a caller that has the conversation from its own caller.
+    """
+
+    def __init__(self, event: dict[str, Any]) -> None:
+        super().__init__(NAME_THE_CONVERSATION)
+        self.event = event
 
 
 class GCAPIResponseLost(GCAPIError):
@@ -846,9 +853,10 @@ def find_latest_inbound_for_session(session_id: str) -> dict[str, Any] | None:
             newest = mo_event
     if newest is None or _delivered_to(newest, me):
         return newest
-    raise InboundOwnerUnknown(NAME_THE_CONVERSATION)
+    raise InboundOwnerUnknown(newest)
 
 
+# What a command says that would send by such a line.
 NAME_THE_CONVERSATION = (
     "cannot tell whether the newest line that this session could answer was its own: it is on "
     "record under a name that can be another session's by now. Nothing is sent, and no older "
@@ -1375,8 +1383,11 @@ def find_latest_inbound_thread_for_session(
     conversations, threading the reply under a stale message.
     """
     event = find_latest_inbound_for_session(session_id)
-    if event is None:
-        return None
+    return None if event is None else inbound_thread_of_event(event)
+
+
+def inbound_thread_of_event(event: dict[str, Any]) -> tuple[str, str, dict[str, str]] | None:
+    """Steps 2 and 3 of find_latest_inbound_thread_for_session, for this event."""
     payload = event.get("payload") or {}
     conv_id = (payload.get("conversation_id") or "").strip()
     provider = (payload.get("provider") or "").strip()

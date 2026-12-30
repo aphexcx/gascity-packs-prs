@@ -2080,7 +2080,7 @@ def _company_pointer_and_mention_only(
             return {"delivered": True, "message_id": "9.000"}
         return {}
     monkeypatch.setattr(common, "_request", fake_request)
-    monkeypatch.setattr(common, "_scan_gc_inbound_events", lambda _sid: None)
+    monkeypatch.setattr(common, "_scan_gc_inbound_events", lambda *_: None)
     monkeypatch.setattr(
         common, "mention_only_deliveries_via_adapter",
         lambda _sid: [_mention_only_delivery("C0EXAMPLE2", "2.000", "1.000",

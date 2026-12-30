@@ -708,6 +708,8 @@ func (g *companyGateway) replayMentionOnly(replays []mentionOnlyReplay) {
 		origin := r.Origin
 		g.goMentionOnly(func() {
 			defer g.letNewerLinesGo(p, nil)
+			var owed sync.WaitGroup // the listeners that finishOwedListener goes on with
+			defer owed.Wait()
 			// The previous run exited between the ack and the lane's first
 			// write (citadel gate r7), or left its selection unfinished (failed
 			// own-thread scan, a persona copy that cannot see a switchboard
@@ -724,7 +726,13 @@ func (g *companyGateway) replayMentionOnly(replays []mentionOnlyReplay) {
 					return slices.ContainsFunc(targets, func(o mentionOnlyTarget) bool { return o.binding.SessionID == t.binding.SessionID })
 				})
 				chosen(append(slices.Clone(targets), left...))
-				g.goMentionOnly(func() { g.finishOwedListeners(p, left) })
+				for _, t := range left {
+					owed.Add(1)
+					go func() {
+						defer owed.Done()
+						g.finishOwedListener(p, t)
+					}()
+				}
 			})
 			if ran || len(left) == 0 {
 				return
@@ -747,35 +755,28 @@ func (g *companyGateway) endOwedListener(r *IngressReceipt, ev slackMessageEvent
 		detail: a.why, stopped: true, unknown: !a.pt.NotThere || a.pt.BehindCut}, false)
 }
 
-// finishOwedListeners goes on with the copies of the last run whose listeners the line does
-// not select any more: a handle changed meanwhile. One that is owed to an id stays owed to it,
+// finishOwedListener goes on with a copy of the last run whose listener the line does not
+// select any more: a handle changed meanwhile. One that is owed to an id stays owed to it,
 // whatever its handle is today. One that has a name alone was read anew by that selection,
 // and nothing says any more that the line is for whoever has the name now: it is set aside.
-func (g *companyGateway) finishOwedListeners(p mentionOnlyReplay, left []mentionOnlyTarget) {
-	defer g.letNewerLinesGo(p, nil)
-	var wg sync.WaitGroup
-	for _, t := range left {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
-			i := slices.IndexFunc(p.r.MentionOnlyPending, func(pt MentionOnlyPendingTarget) bool { return t.binding.matchesSession(pt.SessionID) })
-			if i < 0 {
-				return
-			}
-			pt := p.r.MentionOnlyPending[i]
-			byID, known := g.bearsAnID(p.r, pt.SessionID)
-			switch {
-			case !known: // the adapter stops, or a day is over
-			case byID:
-				t.binding.SessionID = pt.SessionID
-				explicit, _ := resolveAddressTarget(g.cfg, g.cfg.handleAliases, g.cfg.subteamAliases, p.ev.Text)
-				g.runMentionOnlyTargets(p.r.Origin, p.ev, explicit, []mentionOnlyTarget{t}, true)
-			default:
-				g.endOwedListener(p.r, p.ev, mentionOnlyAside{pt: pt, why: asideNameMoved})
-			}
-		}()
+// The line keeps its place before newer ones for this listener until then.
+func (g *companyGateway) finishOwedListener(p mentionOnlyReplay, t mentionOnlyTarget) {
+	defer g.letNewerLinesGo(mentionOnlyReplay{ev: p.ev, held: []string{t.binding.SessionID}}, nil)
+	i := slices.IndexFunc(p.r.MentionOnlyPending, func(pt MentionOnlyPendingTarget) bool { return t.binding.matchesSession(pt.SessionID) })
+	if i < 0 {
+		return
 	}
-	wg.Wait()
+	pt := p.r.MentionOnlyPending[i]
+	byID, known := g.bearsAnID(p.r, pt.SessionID)
+	switch {
+	case !known: // the adapter stops, or a day is over
+	case byID:
+		t.binding.SessionID = pt.SessionID
+		explicit, _ := resolveAddressTarget(g.cfg, g.cfg.handleAliases, g.cfg.subteamAliases, p.ev.Text)
+		g.runMentionOnlyTargets(p.r.Origin, p.ev, explicit, []mentionOnlyTarget{t}, true)
+	default:
+		g.endOwedListener(p.r, p.ev, mentionOnlyAside{pt: pt, why: asideNameMoved})
+	}
 }
 
 // bearsAnID reports whether an entry is owed to a session by gc's id of it. While gc does not

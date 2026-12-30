@@ -8,6 +8,7 @@ from pathlib import Path
 import re
 import socket
 import subprocess
+import urllib.error
 import urllib.request
 import weakref
 
@@ -107,6 +108,8 @@ def empty_gc_reads(monkeypatch):
 
     def urlopen(req, *, timeout):
         url = req.full_url.partition("?")[0]
+        if req.get_method() == "GET" and url.startswith(root + "/bead/"):
+            raise urllib.error.HTTPError(url, 404, "no such session", {}, io.BytesIO(b"{}"))
         if req.get_method() != "GET" or url not in reads:
             pytest.fail(f"unexpected {req.get_method()} {url}")
         return io.BytesIO(reads[url])

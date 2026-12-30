@@ -301,6 +301,21 @@ func (l *seatLine) hasNews() bool {
 	return len(l.heard) > 0 || l.reread || l.gone
 }
 
+// mayHaveGoneElsewhere reports a line that another road can have brought to a session in an
+// earlier run: the handle that it opens with, a listener of the room, or one of the thread.
+// Outside the directory's rooms those roads are on no record, so nobody can say now whom they
+// reached.
+func (l *seatLine) mayHaveGoneElsewhere(t *seatText) bool {
+	if !l.resumed || l.company {
+		return false
+	}
+	if opens, _ := resolveAddressTarget(l.cfg, l.cfg.handleAliases, l.cfg.subteamAliases, t.ev.Text); opens != "" {
+		return true
+	}
+	posters, _ := l.cfg.ownThreads.posters(l.origin.ChannelID, l.thread)
+	return len(l.cfg.mentionOnly.ForChannel(l.origin.ChannelID)) > 0 || (l.thread != "" && len(posters) > 0)
+}
+
 // waitForPlaces holds a named line's work back until the start has read what the last run
 // left on every road: a newer line would go ahead of an older one that nobody knows yet.
 // It needs neither gc nor Slack. It reports false when the adapter stops.
@@ -550,7 +565,7 @@ func (l *seatLine) settle(r *IngressReceipt) (t *seatText, cause seatCause, open
 			reread = true
 		}
 	}
-	if t != nil && (t.print != r.SeatText || r.SeatAskedAll || r.olderQuestions()) {
+	if t != nil && (t.print != r.SeatText || r.olderQuestions()) {
 		t = nil
 	}
 	if reread || t == nil {
@@ -599,7 +614,7 @@ func (l *seatLine) settleRecorded(r *IngressReceipt, t *seatText, moved int) (*s
 		}
 		t = l.textOf(ev, companyLineInbound(l.cfg, ev, "", seatNote))
 	}
-	if (r.SeatAskedAll || r.olderQuestions()) && !l.takeSame(r, t) {
+	if r.olderQuestions() && !l.takeSame(r, t) {
 		return nil, "", ""
 	}
 	l.mu.Lock()
@@ -637,7 +652,7 @@ func (l *seatLine) takeSame(r *IngressReceipt, t *seatText) bool {
 	if l.company { // the record has the text itself
 		at, print = r.SeatEdited, r.SeatText
 	}
-	older := r.SeatAskedAll || r.olderQuestions()
+	older := r.olderQuestions()
 	if !older && r.SeatText == print && r.SeatEdited == at {
 		return true
 	}
@@ -1022,7 +1037,7 @@ func (l *seatLine) noteAsked(cause seatCause, open string) {
 	if open == "" {
 		return // a record that changed meanwhile: the next step reads it anew
 	}
-	told := l.late(seatWait{place: placeAsked, told: r.SeatWarned, before: r.SeatCause, limit: companyUnreadAge, cause: cause, open: open})
+	told := l.late(seatWait{place: placeAsked, told: r.toldAsked(), before: r.SeatCause, limit: companyUnreadAge, cause: cause, open: open})
 	if told == r.SeatWarned && open == r.SeatOpen && cause == r.SeatCause {
 		return
 	}
@@ -1045,7 +1060,7 @@ func (l *seatLine) endWord(r *IngressReceipt, w SeatWord, refs []SeatAsk, why, d
 // endWords does it for every word that was asked for a day.
 func (l *seatLine) endWords(r *IngressReceipt) {
 	detail := cmp.Or(r.SeatOpen, "nobody said whose the name is")
-	if r.SeatAskedAll || r.olderQuestions() {
+	if r.olderQuestions() {
 		now := mentionOnlyNow()
 		l.write(func(cur *IngressReceipt) {
 			all := SeatWord{}
@@ -1093,7 +1108,7 @@ func (g *companyGateway) seatRowsAtStart() (owing []*IngressReceipt, err error) 
 		if now.Sub(r.seatSince()) >= companyMentionOnlyReplayMaxAge {
 			const detail = "older than a day at a start"
 			if err := g.commitReceipt(r, func(cur *IngressReceipt) {
-				if cur.SeatAskedAll || cur.olderQuestions() {
+				if cur.olderQuestions() {
 					cur.askWords(cur.SeatText, cur.SeatEdited, []SeatWord{{}})
 				}
 				for _, w := range slices.Clone(cur.SeatAsked) {

@@ -438,7 +438,7 @@ func TestSeatDoor_ALineNobodyCanReadHoldsFiveMinutes(t *testing.T) {
 	if s.goesOut("second") {
 		t.Errorf("after less than five minutes the newer line went to %v", s.posts("second"))
 	}
-	s.soon(t, "the newer line is through", s.isDelivered(t, second, "ci-2"))
+	s.soonIn(t, "the newer line is through", s.isDelivered(t, second, "ci-2"), 500*time.Millisecond)
 	if took := s.clock.now().Sub(began); took > 12*time.Minute {
 		t.Errorf("it waited %s", took)
 	}
@@ -691,7 +691,7 @@ func TestSeatDoor_ARefusedLineHoldsFiveMinutes(t *testing.T) {
 		t.Errorf("after three minutes the newer line went to %v", s.posts("lemons"))
 	}
 	s.pass(4 * time.Minute)
-	s.soon(t, "the newer line is through", s.isDelivered(t, second, "ci-1"))
+	s.soonIn(t, "the newer line is through", s.isDelivered(t, second, "ci-1"), 500*time.Millisecond)
 	if took := s.clock.now().Sub(began); took > 12*time.Minute {
 		t.Errorf("the newer line waited %s", took)
 	}

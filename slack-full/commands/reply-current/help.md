@@ -4,6 +4,13 @@ The session's recent transcript is scanned for the most recent
 `extmsg.inbound` system-reminder. The reply is published through the
 local Slack adapter's /publish endpoint to the same conversation.
 
+The line has to be this session's own: gc's record of it, or the adapter's
+note of the delivery, has the session's id, or the lasting name of its seat.
+When the newest line is on record only under a name that can be another
+session's by now, such as a handle alias, nothing is sent, and no older line
+is answered in its place. The command says so. Pass --conversation-id then,
+as the line's reminder has it.
+
 When that latest inbound was a thread reply, the reply inherits its
 thread_ts and lands in the same thread — including when
 --conversation-id names the same conversation explicitly. An

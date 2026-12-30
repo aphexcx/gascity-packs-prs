@@ -37,7 +37,9 @@ gc slack company-status --open
   the adapter is stopped. `folder` is where it looked: it must be the adapter's
   own `SLACK_COMPANY_INGRESS_DIR`. A receipt that cannot be read is an error,
   never an empty list; `set_aside` counts those the adapter could not read and
-  renamed. Outside company rooms only the copies for named seats are on record;
+  renamed. A word whose seat nobody could name yet has no session, and its state
+  says which word it is, as `gc slack seat-copies` lists it. Outside company
+  rooms only the copies for named seats are on record;
   the lines for mention-only sessions there are kept in memory and are not
   listed. Run it before you go back to an older adapter (see the pack's README,
   "Lines for seats and mention-only sessions").

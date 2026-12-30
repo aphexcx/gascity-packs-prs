@@ -134,7 +134,7 @@ func (g *companyGateway) mayName(cfg config, r *IngressReceipt, session string) 
 	g.seatMu.Lock()
 	l := g.seatLines[receiptID(r.Origin)]
 	g.seatMu.Unlock()
-	if l == nil || r.SeatAskedAll || r.olderQuestions() {
+	if l == nil || r.olderQuestions() {
 		return true
 	}
 	t, _, _ := l.standing(r)

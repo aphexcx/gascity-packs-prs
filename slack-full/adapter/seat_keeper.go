@@ -165,6 +165,10 @@ func (l *seatLine) deliver(session string) {
 				}
 			}
 			made = text.print
+			if !row.went() && !row.Elsewhere && l.mayHaveGoneElsewhere(text) {
+				l.elsewhere(session, false) // so it is looked for before it is posted
+				row.Elsewhere = true
+			}
 			if rec, cause, open = l.stillThere(session, row, t, text); rec == nil && open == "" {
 				return // it has ended, and the row with it
 			}
@@ -780,7 +784,7 @@ func (g *companyGateway) namedMembers(dir *CompanyDirectory, r *IngressReceipt, 
 		return agents
 	}
 	found = slices.DeleteFunc(found, func(m seatMatch) bool {
-		return m.unread != "" || (!r.SeatAskedAll && !r.olderQuestions() && !slices.ContainsFunc(r.SeatAsked, m.touches))
+		return m.unread != "" || (!r.olderQuestions() && !slices.ContainsFunc(r.SeatAsked, m.touches))
 	})
 	var members []memberSessions
 	answers := make([][]seatAnswer, len(found))

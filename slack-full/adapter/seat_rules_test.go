@@ -1310,14 +1310,19 @@ func TestSeatRow_ADigestIsWaitedFor(t *testing.T) {
 
 // Whatever a sender or Slack puts into the team, the channel and the time of a line, every
 // write of a named seat's record stays inside the receipts folder: the admission, each move of
-// a row, the claim, the command, the hand-over, the start and the listeners' set-aside.
+// a row, the claim, the command, the hand-over, an edit, the start, the listeners' set-aside,
+// a refused redrive and the clean-up. What lies outside is looked at however a case ends.
 func TestSeatRow_NoValueFromSlackLeadsOutOfTheStore(t *testing.T) {
-	outside := filepath.Join(t.TempDir(), "outside")
-	for _, bad := range []string{"../../outside", "../outside.json", "..", outside, "a/../../b", "in-x/../../y", "x\x00y", strings.Repeat("../", 40) + "etc/example", ".hidden", "C:\\outside"} {
+	const absolute = "an absolute path" // to a place inside the test's own folder, like all the others
+	for _, bad := range []string{"../../outside", "../outside.json", "..", absolute, "a/../../b", "in-x/../../y", "x\x00y", "../../../../outside", ".hidden", "C:\\outside"} {
 		for _, at := range []string{"team", "channel", "ts"} {
 			t.Run(at+" "+fmt.Sprintf("%.24q", bad), func(t *testing.T) {
 				top := t.TempDir()
-				receipts := filepath.Join(top, "a", "b", "receipts")
+				receipts := filepath.Join(top, "a", "b", "c", "d", "receipts")
+				bad := bad
+				if bad == absolute {
+					bad = filepath.Join(top, "outside")
+				}
 				if err := os.MkdirAll(receipts, 0o700); err != nil {
 					t.Fatal(err)
 				}
@@ -1341,6 +1346,23 @@ func TestSeatRow_NoValueFromSlackLeadsOutOfTheStore(t *testing.T) {
 						}
 					}
 				}
+				t.Cleanup(func() {
+					if err := filepath.WalkDir(top, func(p string, d os.DirEntry, err error) error {
+						if err != nil || d.IsDir() || strings.HasPrefix(p, receipts+string(filepath.Separator)) {
+							return err
+						}
+						if raw, _ := os.ReadFile(p); keep[p] == "" || string(raw) != keep[p] {
+							t.Errorf("outside the store %s was written: %q", p, raw)
+						}
+						delete(keep, p)
+						return nil
+					}); err != nil {
+						t.Error(err)
+					}
+					for p := range keep {
+						t.Errorf("%s is gone", p)
+					}
+				})
 				store, err := NewIngressReceiptStore(receipts)
 				if err != nil {
 					t.Fatal(err)
@@ -1352,8 +1374,8 @@ func TestSeatRow_NoValueFromSlackLeadsOutOfTheStore(t *testing.T) {
 				words := []SeatWord{{At: 0, Words: 1}, {At: 1, Words: 1}, {At: 2, Words: 1}, {At: 3, Words: 1}}
 				env := slackEventEnvelope{TeamID: o.TeamID, EventID: "Ev"}
 				r := g.admitSeatWords(cfg, env, ev, words)
-				if r == nil {
-					t.Skip("the store refuses such an origin") // nothing is written then
+				if r == nil { // an origin is refused only when a part of it is missing
+					t.Fatal("the line has no record")
 				}
 				l := &seatLine{g: g, cfg: cfg, origin: r.Origin, since: time.Now(), kept: map[string]bool{}, news: make(chan struct{}, 1)}
 				l.text = l.textOf(ev, externalInboundMessage{})
@@ -1398,25 +1420,27 @@ func TestSeatRow_NoValueFromSlackLeadsOutOfTheStore(t *testing.T) {
 				if cur, err := store.Get(r.Origin); !wrote || serr != nil || err != nil || cur == nil || cur.owesSeats() || len(cur.SeatRowsDone) != 6 || len(cur.MentionOnlySetAside) != 1 {
 					t.Errorf("the paths did not all write: %v, %v, %v, %+v", wrote, serr, err, cur)
 				}
-				if err := filepath.WalkDir(top, func(p string, d os.DirEntry, err error) error {
-					if err != nil || d.IsDir() || strings.HasPrefix(p, receipts+string(filepath.Separator)) {
-						return err
-					}
-					if raw, _ := os.ReadFile(p); keep[p] == "" || string(raw) != keep[p] {
-						t.Errorf("outside the store %s was written: %q", p, raw)
-					}
-					delete(keep, p)
-					return nil
-				}); err != nil {
-					t.Fatal(err)
+				w := httptest.NewRecorder()
+				g.handleCompanyRedrive(w, httptest.NewRequest(http.MethodPost, "/internal/company/redrive", strings.NewReader(fmt.Sprintf(`{"receipt":%q}`, r.ID))))
+				if w.Code != http.StatusBadRequest {
+					t.Errorf("the redrive answers %d %s", w.Code, w.Body)
 				}
-				for p := range keep {
-					t.Errorf("%s is gone", p)
-				}
-				if _, err := os.Stat(outside); err == nil {
-					t.Errorf("%s was made", outside)
+				l.write(func(cur *IngressReceipt) { // a month passes
+					cur.ReceivedAt = now.Add(-30 * 24 * time.Hour)
+					for i := range cur.SeatRowsDone {
+						cur.SeatRowsDone[i].EndedAt = cur.ReceivedAt
+					}
+				})
+				_, _, removed, _, _, err := store.SweepAndPending(ingressRetentionFloor)
+				if left, gerr := store.Get(r.Origin); removed != 1 || err != nil || left != nil || gerr != nil {
+					t.Errorf("the clean-up took %d records (%v), and %+v is left (%v)", removed, err, left, gerr)
 				}
 			})
+		}
+	}
+	for _, o := range []ReceiptOrigin{{ChannelID: "C1", TS: "1"}, {TeamID: "T1", TS: "1"}, {TeamID: "T1", ChannelID: "C1"}} {
+		if err := validateOrigin(o); err == nil {
+			t.Errorf("a line without a part of its origin has a record: %+v", o)
 		}
 	}
 	// The command's receipt is a word of whoever runs it, and leads nowhere either.
