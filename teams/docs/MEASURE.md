@@ -316,11 +316,12 @@ reader. Paths below are relative to the repository root.
   a renamed chat has `"from":null`, the body `<systemEventMessage/>` and an
   `eventDetail`, and a person's message has `"eventDetail":null`. So the reader
   goes by `eventDetail` and sends no header. `unknownFutureValue` without it can
-  be a kind of message that Microsoft adds later: it is handed on. No page shows
-  an event inside a notice, and the page on
-  [system messages](https://learn.microsoft.com/graph/system-messages) does not
-  name `/users/{id}/chats/getAllMessages` among the subscriptions that support
-  them. A test box got them within seconds all the same (2026-12-25), in a form
+  be a kind of message that Microsoft adds later: it is handed on. None of these
+  pages shows an event inside a notice. The page on
+  [system messages](https://learn.microsoft.com/graph/system-messages) (updated
+  2026-12-12, read 2026-12-30) says that they come by notices too and have an
+  `eventDetail`, but does not name `/users/{id}/chats/getAllMessages` among the
+  subscriptions that support them. A test box got them within seconds all the same (2026-12-25), in a form
   that was not kept. So for a notice without the field the reader also goes by
   the copy in the chat's list, which it reads in the same step.
 

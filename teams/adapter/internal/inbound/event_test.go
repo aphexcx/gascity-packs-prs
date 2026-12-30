@@ -40,9 +40,15 @@ func TestAnEventOfTheChatIsNoMessage(t *testing.T) {
 					f.notice(1, event, "created")
 				}
 				f.poll()
-				f.restart()
+				// The next start reads the history again, and knows the event.
 				f.r.s.Gap = true
+				must(t, f.r.save())
+				f.restart()
+				f.events = nil
 				f.poll()
+				if !slices.Contains(f.events, read) {
+					t.Error("the history was not read again")
+				}
 				if st := f.r.Status(); len(f.sent) != 0 || len(f.rows) != 0 || st.Rejected != 0 || st.NotHearing != "" {
 					t.Errorf("gc got %v; %d rows wait, %d dropped, %q", f.sent, len(f.rows), st.Rejected, st.NotHearing)
 				}
@@ -92,6 +98,24 @@ func TestAnEventOfAClosedChatIsNotLost(t *testing.T) {
 	f.poll()
 	if st := f.r.Status(); st.Rejected != 1 || f.r.s.Drops["system event"] != 1 || f.r.s.Drops["Graph 403"] != 1 || len(f.rows) != 0 {
 		t.Errorf("%d dropped: %v, %d rows wait", st.Rejected, f.r.s.Drops, len(f.rows))
+	}
+}
+
+// The list is refused after its first page, which named the event. What the
+// notice leaves out is known all the same.
+func TestTheFirstPageOfATornListIsEnough(t *testing.T) {
+	t.Parallel()
+	f := setup(t)
+	f.now = f.now.Add(time.Second)
+	event := f.event("1", "unknownFutureValue")
+	sealed := maps.Clone(event)
+	delete(sealed, "eventDetail")
+	f.messages, f.torn = append(f.messages, event), true
+	f.notice(1, sealed, "created")
+	f.notice(2, f.message("2"), "created")
+	f.poll()
+	if st := f.r.Status(); st.Rejected != 1 || f.r.s.Drops["system event"] != 1 || f.r.s.Drops["Graph 403"] != 1 || len(f.sent) != 0 || len(f.rows) != 0 {
+		t.Errorf("%d dropped: %v, gc got %d, %d rows wait", st.Rejected, f.r.s.Drops, len(f.sent), len(f.rows))
 	}
 }
 
