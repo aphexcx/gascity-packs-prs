@@ -63,7 +63,11 @@ func (r *Reader) speaker(ctx context.Context, m message) (identity, string, stri
 	address := ""
 	if !bot && u.ID != "" && !strings.EqualFold(u.UserIdentityType, "anonymousGuest") {
 		var found *member
+		own := "" // the account's company. The key holder's can be another one: it is the app's
 		err := pages(ctx, r, "chats/"+url.PathEscape(m.ChatID)+"/members", func(v member) error {
+			if v.UserID == r.me {
+				own = v.TenantID
+			}
 			if v.UserID == u.ID && (u.TenantID == "" || strings.EqualFold(u.TenantID, v.TenantID)) {
 				if found != nil {
 					return errRemote
@@ -84,7 +88,7 @@ func (r *Reader) speaker(ctx context.Context, m message) (identity, string, stri
 			switch {
 			case r.owner(u.TenantID, u.ID):
 				class = "owner"
-			case r.ours(u.TenantID) && !guest:
+			case own != "" && strings.EqualFold(u.TenantID, own) && !guest:
 				class = "organization"
 			}
 		}

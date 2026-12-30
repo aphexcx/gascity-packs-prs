@@ -99,7 +99,7 @@ func TestACompanyThatIsNotFound(t *testing.T) {
 	const nobody = `Microsoft knows no company by the domain "company.example" that the key holder is set to, so no message from Teams is read; ` +
 		`set the key holder to the company's id or to one of its domains, and restart the service`
 	const silent = `Microsoft did not say which company the domain "company.example" belongs to, so no message from Teams is read yet; ` +
-		`the adapter asks again by itself every half minute, and nobody has to act unless this lasts`
+		`the adapter asks again by itself, and nobody has to act unless this lasts`
 	for _, tc := range []struct {
 		name, want string
 		change     func(*fixture)
@@ -132,6 +132,7 @@ func TestACompanyThatIsNotFound(t *testing.T) {
 				t.Errorf("the log says\n%s", log)
 			}
 			f.companies, f.fail, f.failCode, f.drop = map[string]string{domain: ours}, "", 0, ""
+			f.now = f.now.Add(retryAfter)
 			f.poll()
 			if st := f.r.Status(); st.NotHearing != "" {
 				t.Errorf("one cycle after Microsoft's answer: %q", st.NotHearing)
@@ -485,6 +486,7 @@ func TestTheCompanyIsFoundWithoutAPerson(t *testing.T) {
 		q.holder.company = domain
 		q.src = token.New(q.holder, token.Options{Scopes: keyholder.GraphScopes})
 		q.start()
+		q.pass(5 * time.Second)
 		if st := q.r.Status(); st.Enrolled || !strings.HasPrefix(st.NotHearing, "Microsoft knows no company by the domain") {
 			t.Errorf("before the enrolment the status says %q", st.NotHearing)
 		}

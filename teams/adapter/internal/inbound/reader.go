@@ -60,6 +60,7 @@ type Reader struct {
 	account          token.Account // as the key holder reports it
 	domain, company  string        // the domain it names, if it is one, and the company's id
 	lost             string        // why no message is read, in plain words
+	unanswered       unanswered
 	registered       bool
 	wait             time.Duration // what Microsoft's last refusal asked for
 	now              func() time.Time
@@ -82,8 +83,8 @@ func New(cfg config.Config, source *token.Source, log *slog.Logger) *Reader {
 	start := time.Now()
 	return &Reader{cfg: cfg, source: source, log: log, now: time.Now, up: func() time.Duration { return time.Since(start) },
 		answered: -1, isRoot: ownedByRoot, sync: (*os.File).Sync,
-		path: filepath.Join(filepath.Dir(cfg.StateFile), "inbound.json"), keys: keySet{endpoint: signingKeys}, signIn: signInService,
-		status: Status{Enabled: cfg.GatewayURL != "" && cfg.Credential != "", Gateway: origin(cfg.GatewayURL)}}
+		path: filepath.Join(filepath.Dir(cfg.StateFile), "inbound.json"), keys: keySet{endpoint: signingKeys}, signIn: signInService, lost: unsettled,
+		status: Status{Enabled: cfg.GatewayURL != "" && cfg.Credential != "", Gateway: origin(cfg.GatewayURL), lost: unsettled}}
 }
 
 // Status is worked out when it is asked for, so that a reader at a standstill
@@ -143,10 +144,6 @@ func (r *Reader) cycle(ctx context.Context) (err error) {
 	cred, err := credential(r.cfg)
 	st.Enrolled = err == nil
 	if err != nil {
-		_, _ = r.source.Token(ctx) // the key holder's account comes with it
-		if setting := r.source.Status().Tenant; setting != "" {
-			_ = r.tell(r.findCompany(ctx, setting))
-		}
 		return err
 	}
 	if r.bearer != cred {
@@ -205,27 +202,43 @@ func (r *Reader) enrollment(ctx context.Context) string {
 	}
 }
 
+// await waits for the enrolment. Meanwhile it looks for the company, so that
+// the status says before anybody enrols the box that it could not hear. The
+// look never holds the enrolment up: what people write is read from then on.
+func (r *Reader) await(ctx context.Context) {
+	look, stop := context.WithCancel(ctx)
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		for look.Err() == nil {
+			// The account comes with the key holder's first answer.
+			if st := r.source.Status(); st.Tenant != "" || st.State == token.Ready {
+				_ = r.tell(r.findCompany(look, st.Tenant))
+			}
+			select {
+			case <-look.Done():
+			case <-time.After(2 * time.Second):
+			}
+		}
+	}()
+	r.enrollment(ctx)
+	stop()
+	<-done
+}
+
 func (r *Reader) Run(ctx context.Context) {
 	if !r.Status().Enabled {
 		return
 	}
-	waits := false
 	wake := make(chan struct{}, 1)
 	go r.listen(ctx, wake)
 	for ctx.Err() == nil {
 		err := r.cycle(ctx)
 		if !r.Status().Enrolled {
-			if !waits {
-				r.log.Info("Teams inbound waits for gc teams enroll")
-			}
-			waits = true
-			// The next cycle looks again for a company that is not known yet.
-			wait, cancel := context.WithTimeout(ctx, retryAfter)
-			r.enrollment(wait)
-			cancel()
+			r.log.Info("Teams inbound waits for gc teams enroll")
+			r.await(ctx)
 			continue
 		}
-		waits = false
 		if err != nil {
 			r.log.Warn("Teams inbound will retry")
 		}

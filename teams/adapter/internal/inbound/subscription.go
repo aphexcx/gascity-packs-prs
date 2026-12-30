@@ -21,7 +21,10 @@ func (r *Reader) identify(ctx context.Context) error {
 		return errRemote
 	}
 	account := r.source.Status().Account
-	if account.ClientID == "" || account.Tenant == "" {
+	if account.Tenant == "" {
+		return r.findCompany(ctx, "")
+	}
+	if account.ClientID == "" {
 		return errRemote
 	}
 	if r.me != "" && account == r.account {

@@ -302,6 +302,10 @@ reader. Paths below are relative to the repository root.
   2026-12-30: for a known domain HTTP 200 with
   `"issuer":"https://login.microsoftonline.com/<id>/v2.0"`, for a domain that
   no tenant has HTTP 400 with `"error":"invalid_tenant"` (AADSTS90002).
+* Microsoft's example of a
+  [chat's members](https://learn.microsoft.com/graph/api/chat-list-members)
+  lists the calling user, with a `tenantId` (read 2026-12-30). So the account's
+  own company comes with the list that says who a sender is.
 
 ## Starting a chat and adding a person
 

@@ -56,6 +56,7 @@ type fixture struct {
 	hashes                        []string
 	events                        []string
 	rows, sent, messages, members []object
+	own                           string // the company on the account's own row in a chat, none when empty
 	fail                          string
 	failCode                      int
 	after                         string        // the Retry-After of a failure
@@ -89,7 +90,7 @@ func setup(t *testing.T) *fixture {
 // enrolled is a box before its reader's first cycle. Its key holder is set to
 // company, an id or a domain.
 func enrolled(t *testing.T, company string) *fixture {
-	f := &fixture{t: t, now: time.Now().UTC().Truncate(time.Second)}
+	f := &fixture{t: t, own: ours, now: time.Now().UTC().Truncate(time.Second)}
 	var err error
 	f.signer, err = rsa.GenerateKey(rand.Reader, 2048)
 	must(t, err)
@@ -287,7 +288,11 @@ func (f *fixture) serve(w http.ResponseWriter, r *http.Request) {
 	case "GET /v1.0/chats/second/messages":
 		send(object{"value": append([]object{}, f.began...)})
 	case "GET /v1.0/chats/" + chat + "/members":
-		send(object{"value": f.members})
+		members := slices.Clone(f.members)
+		if f.own != "" {
+			members = append(members, object{"userId": "self", "tenantId": f.own, "roles": []string{"owner"}})
+		}
+		send(object{"value": members})
 	case "GET /v1.0/chats/" + chat + "/messages":
 		after, ok := strings.CutPrefix(r.URL.Query().Get("$filter"), "lastModifiedDateTime gt ")
 		cursor, err := time.Parse(time.RFC3339Nano, after)

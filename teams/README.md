@@ -249,11 +249,12 @@ without a sign-in: the `issuer` in the answer carries the id). It keeps the id
 in `inbound.json` and compares with it from then on, so a later start does not
 depend on that answer. Capital letters do not matter in the tenant, on a
 notice or on a token. While the id is not known the state is `not-hearing`,
-before the enrolment too, and the reader asks again every half minute. On an
-enrolled box what people write meanwhile comes in afterwards, from the ingress
-or from the chats' history. The reason names one of three causes: Microsoft
-knows no company by that domain, Microsoft did not answer, or the tenant is
-neither an id nor a domain (`common`, for example). The adapter learns the
+before the enrolment too, and the reader asks again after half a minute, or
+after the time that Microsoft's answer names, up to an hour. On an enrolled box
+what people write meanwhile comes in afterwards, from the ingress or from the
+chats' history. The reason names the cause: Microsoft knows no company by that
+domain, Microsoft did not answer, the key holder names no tenant, or the tenant
+is neither an id nor a domain (`common`, for example). The adapter learns the
 tenant together with a new token, so restart the service after a change of it.
 
 `inbound.json` belongs to one app and one user. A change of the tenant alone
@@ -326,8 +327,10 @@ The box may not hear when
   not ours`, `token company` or `token issuer or version` (below). Microsoft
   then sends and the box refuses, so the times in the status look well. The
   reason has the count since the last message that was taken, also after a
-  restart. The next message that passes the checks ends it, and the reader then
-  reads every chat for what was thrown away before.
+  restart. The next message that passes the checks ends it. The reader then
+  looks for what was thrown away before, as after a time without notices (see
+  below): in every chat it knows, and in one that began since, for which the
+  line can wait for the next daily look.
 
 `gc teams status` then says `not-hearing` in place of `ready`, with the
 reason, and `gc doctor` fails with the same words. Sending does not change:
@@ -357,8 +360,10 @@ Root can list owners as
 `{"owners":[{"tenantId":"<directory>","userId":"<object>"}]}`.
 Both the file and its parent must be root-owned, free of symlinks at
 those two entries, and writable only by root. Missing or untrusted lists
-grant nothing. Other verified members of the account's tenant are
-`organization` unless guests. Other senders, including applications and
+grant nothing. Other verified members of the account's own company are
+`organization` unless guests. The account's own row in the chat's list of
+members says which company that is; the key holder's tenant can be another one,
+the app's. Other senders, including applications and
 unverified members, are `external`. The reader skips the account's own
 messages and system events. It names attachments and reactions without
 downloading them.

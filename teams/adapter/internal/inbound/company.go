@@ -8,6 +8,8 @@ import (
 	"slices"
 	"strings"
 	"time"
+
+	"teams-adapter/internal/graph"
 )
 
 // signInService is Microsoft's public sign-in service. It says without a
@@ -28,7 +30,13 @@ type lack struct{ cause, sentence string }
 
 func (l *lack) Error() string { return l.cause }
 
-// tell keeps the words of a lack for the status, until the reader goes on.
+// unsettled stands from the start until the reader knows its company and that
+// the state file is its own.
+const unsettled = "The adapter does not know yet whose messages this box takes, so no message from Teams is read yet; " +
+	"it asks again by itself, and nobody has to act unless this lasts"
+
+// tell keeps the words of a lack for the status, until the reader goes on. The
+// status has them at once: the rest of a cycle can take a minute.
 func (r *Reader) tell(err error) error {
 	var l *lack
 	switch {
@@ -40,7 +48,18 @@ func (r *Reader) tell(err error) error {
 		}
 		r.lost = l.sentence
 	}
+	r.mu.Lock()
+	r.status.lost = r.lost
+	r.mu.Unlock()
 	return err
+}
+
+// unanswered is a question about a domain that brought no id. Nobody asks
+// again before until, whatever wakes the reader.
+type unanswered struct {
+	name  string
+	why   *lack
+	until time.Duration
 }
 
 // findCompany settles which company this box takes notices of. Microsoft names
@@ -59,21 +78,36 @@ func (r *Reader) findCompany(ctx context.Context, setting string) error {
 		r.domain, r.company = name, r.s.Company
 		return nil
 	}
+	if q := r.unanswered; q.why != nil && q.name == name && r.up() < q.until {
+		return q.why
+	}
 	const cure = "so no message from Teams is read; set the key holder to the company's id or to one of its domains, and restart the service"
+	if name == "" {
+		return &lack{"the key holder names no company", "The key holder does not say which company the box is set to, " + cure}
+	}
 	if len(name) > 253 || !companyDomain.MatchString(name) {
 		return &lack{"the company is neither an id nor a domain", fmt.Sprintf("The key holder is set to %q, which is neither a company's id nor a domain, %s", setting, cure)}
 	}
-	ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
+	ask, cancel := context.WithTimeout(ctx, 15*time.Second)
 	defer cancel()
 	var about struct{ Issuer string }
-	err := request(ctx, "GET", r.signIn+name+"/v2.0/.well-known/openid-configuration", "", nil, &about)
-	if err == responseCode(400) || err == responseCode(404) {
-		return &lack{"the company's domain is unknown to Microsoft", fmt.Sprintf("Microsoft knows no company by the domain %q that the key holder is set to, %s", setting, cure)}
+	header, err := exchange(ask, "GET", r.signIn+name+"/v2.0/.well-known/openid-configuration", "", nil, &about)
+	if ctx.Err() != nil {
+		return errRemote // the reader stopped asking, and Microsoft said nothing
 	}
 	found := companyIssuer.FindStringSubmatch(strings.ToLower(about.Issuer))
-	if err != nil || found == nil || !companyID.MatchString(found[1]) {
-		return &lack{"Microsoft did not name the company", fmt.Sprintf("Microsoft did not say which company the domain %q belongs to, so no message from Teams is read yet; "+
-			"the adapter asks again by itself every half minute, and nobody has to act unless this lasts", setting)}
+	var why *lack
+	switch {
+	case err == responseCode(400) || err == responseCode(404):
+		why = &lack{"the company's domain is unknown to Microsoft", fmt.Sprintf("Microsoft knows no company by the domain %q that the key holder is set to, %s", setting, cure)}
+	case err != nil || found == nil || !companyID.MatchString(found[1]):
+		why = &lack{"Microsoft did not name the company", fmt.Sprintf("Microsoft did not say which company the domain %q belongs to, so no message from Teams is read yet; "+
+			"the adapter asks again by itself, and nobody has to act unless this lasts", setting)}
+	}
+	if why != nil {
+		wait := min(max(graph.RetryAfter(header.Get("Retry-After")), retryAfter), longestRetry)
+		r.unanswered = unanswered{name, why, r.up() + wait}
+		return why
 	}
 	r.domain, r.company = name, found[1]
 	r.log.Info("Teams company found by its domain")
