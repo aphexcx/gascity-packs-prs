@@ -33,9 +33,18 @@ A city box never holds a Meta secret. It holds one gateway credential, minted at
 | `migrations/0003_retries.sql` | Meta's retries (gp-0g2s; re-cut in place by gp-lv49 to the design of record): the deliveries dedup key without the city; `phones.bound_stamp`; `links` (each number change, old user id to new), `unbinds` (the user ids an unbind recorded) and `marks` (each number's newest pairing with a user id); `code_attempt_wamids` (every counted wrong-code text, seeded from `unknown_senders.last_code_wamid`, gp-w376). |
 | `migrations/0005_send_attempt.sql` | Nullable opaque attempt identity on sends, for original activity attribution after a lost answer. |
 | `migrations/0007_clients.sql` | The clients' mode (gp-qet27): `door` (one row: its state and the owner's figures) and `chats` (whose chat it is), and two indexes on sends. Additive; the Dynasty number's gateway never reads the two tables. |
-| `src/index.ts` | The Worker entry: env to gateway, the cron to `maintain()`. |
+| `migrations/0008_stops.sql` | Who said stop on a customer's number (gp-gmlvx): `stops`, and `marks.stop_key`. Additive; the Dynasty number's gateway never writes or reads them. |
+| `migrations/0009_signup.sql` | The sign-up of a customer's own number (gp-2drmu): `signup`, one row with the ticket's SHA-256, the sealed key and how far it has got. Additive; the Dynasty number's gateway never reads it. |
+| `migrations/0010_health.sql` | The check of a clients' line (gp-tbnkv): `health`, one row with what the last check found. Additive; the Dynasty number's gateway never reads it. |
+| `migrations/0011_office.sql` | The office's own lines (gp-wotjw): `door.quiet_days`, and `chats` with one row for each id and kind (0007's rows are copied over). The Dynasty number's gateway never reads either. |
+| `src/index.ts` | The Worker entry: env to gateway, the cron to `maintain()` and, on a clients' line, to an unfinished sign-up and to `check()`. |
 | `src/gateway.ts` | The routes, the webhook plan and its one D1 transaction, enrollment, the inbox and ack, send, read, window, media, the operator routes, the cron. |
 | `src/clients.ts` | The clients' mode ("The clients' mode"): the door, whose chat it is, and the one expression that holds back a send. |
+| `src/echoes.ts` | The clients' mode: the lines the office types in the WhatsApp Business app, and the owner's quiet days. |
+| `src/stops.ts` | Who said stop on a customer's number ("Who said stop"): the words, and the list that is one with the box's own. |
+| `src/signup.ts` | The clients' mode: the sign-up, the seal on the customer's key, and the way out. |
+| `src/forget.ts` | The clients' mode: a person is forgotten after 90 days. |
+| `src/health.ts` | The check of a clients' line every 15 minutes, and our own switch ("The check and the switch"). |
 | `src/meta.ts` | The Cloud API wire: the signature, the payload parse, the send bodies, the Graph calls. |
 | `src/window.ts` | The 24-hour window: its arithmetic and which inbound types move it. |
 | `src/wake.ts` | `CityWake`: one hibernating Durable Object per city, holding wake-only sockets without storage, timers or alarms. |
@@ -702,8 +711,8 @@ One row (`door`), with three states: `closed` (at birth, and by the owner's word
 
 | Route (the box's bearer) | What |
 |---|---|
-| `GET /v1/door` | `{state, opened_at, changed_at, why, dropped, answers_last_day, figures: {lines, day}}`. `why` is `never_opened` or `owner`, or what held it. `dropped` counts the lines not taken since the last close, by delivery: one that Meta sends twice counts twice, and it is no number of people. |
-| `POST /v1/door {state?, lines?, day?}` | `state` is `open` or `closed`; `lines` 1 to 99 (starts at 3); `day` 0 to 99999, or null for no limit (starts at 500). At least one. Answers as GET does. Opening an open door changes nothing. 409 `door_held` when it is held, 403 `other_box` for any box but the first that opened it. |
+| `GET /v1/door` | `{state, opened_at, changed_at, why, words, dropped, answers_last_day, figures: {lines, day, quiet_days}, joined_at, health, no_training}`. `joined_at` is the second the sign-up was finished, null before it and after the way out. `why` is `never_opened`, `owner` or `let_go`, or what held it; `words` says a hold, or its end, in a sentence for the owner, else null. `health` and `no_training`: "The check and the switch". `dropped` counts the lines not taken since the last close, by delivery: one that Meta sends twice counts twice, and it is no number of people. |
+| `POST /v1/door {state?, lines?, day?, quiet_days?}` | `state` is `open` or `closed`; `lines` 1 to 99 (starts at 3); `day` 0 to 99999, or null for no limit (starts at 500); `quiet_days` 1 to 365, or null for never (as at birth; "The office's own lines"). At least one. Answers as GET does. Opening an open door changes nothing. 409 `door_held` when it is held, 403 `other_box` for any box but the first that opened it. |
 
 Whoever holds the box's credential can open the door. The owner's yes is asked and proven on the box.
 
@@ -711,7 +720,8 @@ Whoever holds the box's credential can open the door. The owner's yes is asked a
 Then the person is known from this line on, and it reaches the box as a delivery of kind `message`
 (there is no `joined`). Any other line is counted and dropped: its text and the person's name are
 written nowhere. The pair of number and user id is noted as for any stranger, for 8 days ("Data,
-retention, logs", Marks). Every opening starts afresh: who wrote before it has to write again.
+retention, logs", Marks), and the hour of the line for the quiet days (below). Every opening starts
+afresh: who wrote before it has to write again.
 
 A line is text, a picture, voice, a video, a file, a sticker, a place, a contact card, a button's
 answer or an order. A reaction, an edit, a deletion and a type Meta marks unsupported are no lines.
@@ -744,7 +754,139 @@ Two limits, because Meta does not say who the person is:
   made under their number.
 - When Meta's notice of a new number leaves out the old user id, the person is somebody new to the
   gateway. The mark that stands at the notice goes with them. One made later under the old chat does
-  not. The same holds for a mark made under the old number after any change of number.
+  not. The same holds for a mark made under the old number after any change of number or of user id:
+  a number is the person's whom Meta pairs with it today, and after such a change its next holder's.
+
+`keep: true` beside `whose: "office"` is the owner's own word that this person is left alone. The answer
+then has `kept: true`. A keep ends when the chat is given back (`whose: "assistant"`), and by nothing else.
+
+`GET /v1/chats` answers `{chats: [{to, ends, kept, since}]}`: every chat that is the office's now, the
+oldest mark first, each person once. `to` can be used as it stands in `POST /v1/chats`. `ends` is the
+last four digits of the number, or the last four signs of Meta's id when Meta shows no number.
+
+### The office's own lines (gp-wotjw)
+
+The number also lives in the WhatsApp Business app, and Meta reports what somebody does there
+(`smb_message_echoes`). Each such line makes the chat the office's, at Meta's hour of the line:
+a text, a picture, also an edit or a deletion; with the door open, closed or held; for somebody who has
+not written yet too. The rules are in `src/echoes.ts`. No text of it is kept, and the box gets no
+delivery: it sees `whose` in `GET /v1/window`.
+
+A line that this gateway sent is not the office's. Meta's page says that it reports the app's lines
+alone; should it report one of ours, the id tells. While a send to that person that had begun before the
+report is under way, the line decides nothing, because Meta may be faster than the answer that brings
+our id. Once the send has ended, the line is ours or counts. Two cases cannot be told apart and count as
+the office's: a send whose outcome stays unknown, and one whose id could not be written down.
+
+**Quiet days** is the owner's figure `quiet_days` of the door (1 to 365, or null for never, as at birth).
+When neither the client nor the office wrote for so many days of 24 hours, the client's next line gives
+the chat back to the assistant, and that line can already be answered. A client who writes sooner starts
+the count anew. A chat handed over (`whose: "office"` without `keep`) comes back the same way; a kept one
+never does. For this the hour of each client's last line is noted, with the door shut too.
+
+Contacts (`smb_app_state_sync`) and old chats (`history`) that Meta sends from the app are dropped. For
+them a notice may be as large as Meta makes one (3 MB), where the Dynasty number's gateway stops at 1.9 MB.
+The counters of `GET /v1/admin/cities` say how many notices came: `dropped_contacts`, `dropped_history`,
+and beside them `office_lines` (reported lines, one that Meta reports twice counted twice) and
+`unreadable_office_lines` (without an id or a person: they marked nothing).
+
+**After migration 0011, never deploy a version from before it on a gateway in this mode.** On the new
+`chats` that version answers 500 to every message and can send into chats that are the office's. No
+statement that turns the table back is written; one would lose which chats the owner keeps, the quiet
+days and the hour of each client's last line. When something is wrong, close the door (that holds in
+the older version too) and deploy a newer version.
+
+### Who said stop
+
+A person whose message is only a stop word is not answered again on this number until the owner
+allows them. The rules are in `src/stops.ts`, the table is `stops`.
+
+**The words** are English, Portuguese and Spanish: with "please" or "por favor" beside them, with any
+signs and accents, or as the last line of several. They are those of the box's own stop list, which
+another program of the box keeps. They lie in `../stop-words.json` with lines that are a stop and
+lines that are none; both sides run that file (`test/stops.test.ts` here, `../tests/test_stop_words.py`
+against the other program). They count in a text, in the words under a picture, a video or a file, in a
+tapped button and in an edited message, **whatever the state of the door**: while it is shut the line
+is dropped as any other, and the stop stays.
+
+**One list with the box's own.** The box keeps a file for each number that said stop, named by a hash
+of the number. The same hash is the `key` here, so the box can hold the two lists together without
+knowing a number. Meta may leave a number out, so a person has a row for the number and one for each
+of Meta's user ids they were seen with, and all of them say the same. A change of number that Meta
+reports takes the stop along; the old number stays on the list too, for whoever has it now. Where a
+number and an id turn out to be one person, a stop that holds under one of them holds under both, also
+when the other was allowed later: that "allow" may have been meant for whoever had the number before.
+`since` then rises to its minute.
+
+| Route (the box's bearer) | What |
+|---|---|
+| `GET /v1/stops` | `{stops: [{key, ends, stopped, since, off, by}]}`, one row a person, the oldest first. `ends` is the last four digits. `since`: when they said stop. `off`: the minute of the owner's last "allow", or 0. `by`: `person` or `box`. Who was allowed stays in the list with `stopped: false`. Where Meta never showed a number, `key` is Meta's user id and `ends` its last four signs; the box's own list has no file for it, and it goes back as `to`, not as `key`. |
+| `POST /v1/stops {to, stop: true, since?}` | Puts a person on the list; `to` as for `/v1/chats`. `since` is now when left out. |
+| `POST /v1/stops {key, ends, stop: true, since?}` | The same by a file of the box's own list. |
+| `POST /v1/stops {to or key, stop: false, since}` | The owner's "allow". `since` is the minute of the owner's own line and has to be there. The gateway cannot see that line: the box proves it. |
+
+Each change answers the person's row as it stands after it. **The newest word wins**, in whatever order
+they arrive, and at the same second the stop: `stopped` is `since >= off`. So the box may say
+everything again at any time, a stop with the `since` it had the first time: without one it is a new
+stop, and counts from now. An "allow" from before the stop changes nothing that counts; one for
+somebody who never said stop is kept (`since: 0`) but is not in the list. 400, 403 `other_box` and 404
+are as for the door.
+
+The lines of somebody on the list still reach the box while the door is open; what is refused is every
+send to them and `POST /v1/read`. A stop word in a message that Meta withholds (error 131060) is heard
+only when the full message follows.
+
+### The check and the switch
+
+`src/health.ts` (gp-tbnkv). The gateway of a customer's number runs its one timed job every 15 minutes:
+
+```toml
+[triggers]
+crons = ["2,17,32,47 * * * *"]
+```
+
+Every run checks the line; the run between 04:15 and 04:30 UTC also does the daily cleaning. Nothing is
+checked before the sign-up is done or after its key is wiped. The check asks Meta, with the customer's
+key, for the sign-up's own look (our app's subscription, the account's address, the number's) and for
+the number's `quality_rating`, `health_status`, `is_on_biz_app` and `platform_type`.
+
+A fault holds the door. Only an answer that says so is one, or two hours without any. Each sign counts by
+itself: a `RED` or a cut-off holds also when Meta leaves the rest of the answer out, and a `RED` holds at
+once beside an address that is being set again or a first cut-off. Only what a cut-off brings with it (the
+number called blocked, its address lost) waits with the cut-off for the next check.
+
+| `why` | When |
+|---|---|
+| `override_lost` | Meta does not send here: the number's address is not this gateway's, or our app is not subscribed. First the gateway tries to set it again, once in 24 hours and never on a door that is held for a fault or by us. The next check holds the door when that did not help; so does one that finds the address lost again within the 24 hours. The account's address is set again in the same way and is no fault: Meta asks for it only when the number has none. |
+| `key_refused` | Meta answers 401, or one of the codes 0, 3, 10, 33, 190, 200 to 299, 803, 131005, 133010. |
+| `cut_off` | `is_on_biz_app` is false, or `platform_type` is another than `CLOUD_API`: Meta took the number off the app or off the platform, while the key, the subscription and the addresses may all stand. An answer without these fields says nothing. The second check in a row that finds it holds the door: after a change of phone Meta mostly brings the number back by itself within minutes. |
+| `mark_low` | `quality_rating` is `RED`. `YELLOW` is no fault. A missing mark, or one that is none of `GREEN`, `YELLOW` and `RED`, changes nothing. |
+| `account_blocked` | Codes 368 and 131031, or `health_status` says `BLOCKED` on sending for the number, its account, its business or our app. An account that is blocked for want of a card alone (code 141006) is no fault: the box is told `card_missing`. |
+| `no_answer` | Two hours of checks that Meta left without a full answer (one whose `health_status` has no list, an empty one, or an entry without `AVAILABLE`, `LIMITED` or `BLOCKED` on sending is not full), or that the gateway could not ask, because the sealed key does not open. This holds an open door only, and ends by itself: at the first check that Meta answers in full and that finds nothing, the door is open as before. "Close the door" by its owner works meanwhile, and then it stays closed; opened before Meta answers, it is held again at the next check. |
+| `us` | Our own stop. It takes the place of any other reason, and the check never undoes it. It is also the first step of the way out (gp-2drmu), which asks for a held door. |
+
+The first reason stands until we let go; the check changes only `no_answer`. After that the door is
+`closed` with `why` = `let_go`, and its box may open it. Letting go of a door held for `mark_low` accepts
+that `RED`: the door is held for it again only after Meta has given `GREEN` or `YELLOW` in between. A line
+that is signed up again after the way out is still held by our stop: we let go, and its owner opens the door.
+
+| Route (the operator's bearer) | What |
+|---|---|
+| `GET /v1/admin/line` | `{door: {state, why, changed_at}, health, no_training, commit, key, waba_id, joined_at, overrides, subscribed}`. `commit` is the var `LINE_COMMIT`, the commit this gateway runs (null when it is not set): after a deploy the version before may still answer for some seconds. The last five are the sign-up's. |
+| `POST /v1/admin/line {no_training}` | Keeps the day (`YYYY-MM-DD`) on which we last saw that the AI account of the line's box does not train on what it reads. The box reads it in `GET /v1/door` and cannot set it. Answers as the GET does. |
+| `POST /v1/admin/door {state}` | `held` stops the line at once, from any state. `closed` lets go of a held door and changes nothing on another. Answers as the GET does. |
+
+`health` is `{checked_at, fault, mark, card_missing, last_notice_at}`: the last check that Meta answered in full, what the
+last check found (null: nothing; after one without an answer, what stood before it), the last mark
+Meta gave (`GREEN`, `YELLOW`, `RED`, null: none yet), whether a card is missing, and when a notice of Meta's last
+reached this gateway: a message, a report on one of our own sends, or a notice for another number of the
+same account. (Meta sends its notices about the account itself elsewhere.) A `checked_at` older than an
+hour on a signed-up line says that the check does not run, or gets no answer. Hours without a notice hold
+nothing: only the box knows what is usual on its line.
+
+There is no alarm to us. The box reads `GET /v1/door` and its assistant tells the owner. The log has
+`door_held` with the reason, `door_resumed`, `door_let_go`, `override_reset` (`stands`: what
+the sign-up read back), `no_training_marked`, `line_look_broke`, and `line_check` for each run.
 
 ### What holds back a send
 
@@ -758,6 +900,7 @@ past. The answer is `{error, words}`, and `words` can be shown as they stand.
 | 403 | `not_bound` | Nobody by that name has written while the door was open. |
 | 422 | `door_closed` (with `state`) | The door is closed or held. |
 | 422 | `no_line` | Their last line is from before the present opening. |
+| 422 | `stopped` | They said stop, and the owner has not allowed them since. |
 | 422 | `office_chat` | The chat is the office's. |
 | 422 | `window_closed` | The 24 hours less two minutes after their last line are over ("The window"), or Meta's own 131047 (without `words`). |
 | 422 | `lines_spent` (with `figure`) | So many sends of ours stand after their last line. |
@@ -767,12 +910,98 @@ A text, a file and a reaction each count as one send. One that Meta refused does
 outcome is unknown does. A repeated `idempotency_key` gets its first answer whatever the rules say now.
 
 `POST /v1/read` needs `to` beside `message_id` and is held back by the rules on who may be answered
-(`not_bound`, `door_closed`, `no_line`, `office_chat`): it shows "typing" and takes the chat's unread
-mark away. A message of another person's chat is 404 `not_found`, until the box has acknowledged it:
-after that no row says whose it was.
+(`not_bound`, `door_closed`, `no_line`, `stopped`, `office_chat`): it shows "typing" and takes the chat's
+unread mark away. A message of another person's chat is 404 `not_found`, until the box has acknowledged
+it: after that no row says whose it was.
 
 `GET /v1/window` lists only the people whose last line is less than 24 hours old, each with `whose` and
-with `refused`: null, or the code a send would get now.
+with `refused`: null, or the code a send would get now. `office_lines` counts the lines the office typed to
+them in the last 24 hours, and `office_last` is the second the chat last became the office's (a line of
+theirs, a chat handed over or kept), null when it never did.
+
+### The sign-up (gp-2drmu)
+
+How the number gets here (`src/signup.ts`). The owner opens a link with a ticket, signs in at Meta's
+window, and the page hands Meta's code to this gateway. The gateway trades the code for the
+customer's key, seals it into its own store, asks Meta whether the number is that customer's and
+lives in the Business app, subscribes our app to the account, sets the account's and the number's
+address to itself, and reads all of it back.
+
+**The settings of such a gateway:** the vars `LINE_MODE`, `META_APP_ID` (our app's id) and `PUBLIC_URL`
+(its own address, without a path), and the secrets `META_APP_SECRET`, `META_VERIFY_TOKEN`,
+`ADMIN_TOKEN` and `WRAP_KEY` (32 random bytes in base64url, for this gateway alone).
+`META_ACCESS_TOKEN` and `META_PHONE_NUMBER_ID` are not read in this mode: the key and the number come
+from the sign-up. Before it, `/healthz`, Meta's check, the box's enrollment and the admin's routes
+answer. A notice of Meta's gets 503 until Meta has said that the number is the customer's, and a send
+until the sign-up is done.
+
+| Route | Who | What |
+|---|---|---|
+| `POST /v1/admin/signup-tickets {name}` | the admin key | `{ticket, expires_at, name}`: 32 random bytes in base64url, good for 3 days. `name` is the business the link is for: one line, 1 to 80 characters, no space at either end, else 400. An older ticket that was not used ends. 409 `signed_up` while a key is held. 503 `not_configured` when a setting above is missing. |
+| `GET /v1/signup` | the ticket as bearer | `{state, name}`: `open`, `working`, `done` or `ended`. The name, so that the page can say whose link it is, stands beside every state but `ended`. |
+| `POST /v1/signup {code, phone_number_id, account_ids}` | the ticket as bearer | the same, and `error: "code"` beside `open` when Meta did not take the code. One to five account ids. 502 `meta_error` when Meta gave no answer: the same body may come again. |
+
+- **The ticket** is used up by the first code Meta takes. The store has its SHA-256 alone. Too old,
+  replaced and unknown get one answer, `ended`.
+- **Once the key is sealed** the state is `working`, and the gateway finishes by itself: with each
+  question of the page and with each run of the timed job. A second code trades nothing.
+- **The ids come from a browser**, so they are a hint. When Meta says that the number is under none
+  of the accounts, or is not in the Business app, the gateway asks again for ten minutes. Then it
+  wipes the key, and the ticket is `open` again with `error: "number"`. No address is set before Meta
+  has said yes. A key that Meta does not take ends the same way.
+- **After that yes the key stays**, whatever Meta refuses, because something of ours may stand there.
+  The state stays `working`, and the log says `signup_waits` with Meta's code: ours to mend, or to
+  take the way out.
+- **The browser** may call these two from `https://dynasty.computer` alone; every answer of theirs
+  names that origin.
+- **The key** is sealed with AES-256-GCM. The sealed form in the store is its only copy: no route
+  gives it out, and it stands in no log line, no answer and no error. If `WRAP_KEY` is lost, the line
+  goes the way out and the owner signs up again.
+- **No tracing.** Meta takes the code and our app's secret in the address of the call that trades them,
+  and its page shows no other form. So a gateway of this mode runs without tracing, which would write
+  that address down (`wrangler.toml` turns none on).
+- **One line for each account at Meta.** The account's address and our subscription belong to the
+  whole account, so two gateways on two numbers of one account would take them from each other.
+
+### The way out (gp-2drmu)
+
+First our stop: `POST /v1/admin/door {"state": "held"}` ("The check and the switch"). Then
+`POST /v1/admin/leave {step}` with the admin key, one step at a time and in this order. It asks for a
+`held` door (409 `not_held`) and for the steps before it (409 `out_of_order`). Without `META_APP_ID` it
+answers 503 `not_configured` and does nothing: it could not tell whether our app is still there.
+
+| Step | What |
+|---|---|
+| `overrides` | The number's address and the account's are taken away at Meta and read back. One that points elsewhere stays. |
+| `subscription` | Our app is unsubscribed from the whole account, and that is read back. With the subscription goes the account's address, wherever it points. |
+| `key` | The sealed key is wiped, and with it the ids of the account and the number. |
+
+It answers `{step, result}`:
+
+- `gone`: nothing of this gateway's is there, also when it was away before. `none`: the line never had a sign-up.
+- `key_refused` or `refused`, with `meta_status` and `meta_code`: Meta no longer takes the key, or
+  refuses the act. `key_unreadable`: this gateway cannot open the key (another `WRAP_KEY`), so Meta was
+  not asked. In all three the next step may run. The same step said again asks Meta again while the key
+  is here; after that it repeats this answer.
+- 502 `meta_error`: no answer, a fault of Meta's or too many calls. Nothing is marked; say the step
+  again. 409 `busy`: the gateway is asking Meta something right now, for two minutes at most.
+
+The stop stays after the leaving, and after a new sign-up on the same gateway too: let go of it with
+`{"state": "closed"}`, and then the owner opens the door.
+
+The store's own history can still hold the sealed key for some time after the wipe. Without
+`WRAP_KEY` it cannot be opened, so removing the gateway itself is part of a leaving.
+
+### Forgotten after 90 days (gp-2drmu)
+
+The daily run deletes a person 90 days after the last line in their chat, theirs or the office's, with
+the door open, shut or held: their row, their numbers and whose chat it was, a hundred people at a time
+(`src/forget.ts`). An owner's word is no line. Of somebody who never wrote while the door was open the
+marks go by the same count, and by the owner's last word where nobody ever wrote a line.
+
+A stop stays. So does the owner's word to keep somebody from the assistant, with their number and
+Meta's id and nothing else of them, until the owner gives the chat back; the next daily run then deletes
+the word that was taken back. Who writes again is a new person.
 
 ## Develop and test
 
@@ -886,10 +1115,11 @@ then the migrations (step 3), then the deploy (step 4).
    $PNPM exec wrangler d1 migrations apply whatsapp-gateway --remote
    ```
 
+   **A migration that has run on any gateway is never changed: a correction is a new one behind it.**
    On a gateway that is already deployed, the same command applies only the migrations it has not
-   yet seen. 0002 (business-scoped user ids) keeps every bound owner, and that owner's wa_id
-   becomes its conversation id. Run the deploy (step 4) right after it. Between the two commands,
-   the Worker still running behaves like this:
+   yet seen, by their names, so it would miss the change. 0002 (business-scoped user ids) keeps
+   every bound owner, and that owner's wa_id becomes its conversation id. Run the deploy (step 4)
+   right after it. Between the two commands, the Worker still running behaves like this:
    - **It serves** bound owners' messages, sends, statuses and the window.
    - **It answers 500 to** a payload that holds a stranger's text or an invite text, because that
      code knows neither the new key nor `sender_key`. The owners' messages in the same payload
@@ -1111,7 +1341,12 @@ Admin calls carry `Authorization: Bearer $ADMIN_TOKEN`.
 ## Data, retention, logs
 
 - **On a clients' line** a person's row keeps the `conversation_id`, the user id and the times, and no
-  name. It and the marks in `chats` stay until the gateway goes; nothing deletes them yet.
+  name. It and the rows in `chats` (whose chat it is, and the hour of the client's last line, also of
+  somebody who wrote to a closed door) go 90 days after the last line in the chat ("Forgotten after 90
+  days"). A line the office typed keeps Meta's id for a day; then the daily cron leaves its hour alone.
+  Whom a stop or an "allow" was about stays for good, and needs no other table: a hash of the number,
+  its last four digits, Meta's user id, the times and who said it. No name, no text, no whole number.
+  The customer's key is there sealed until the way out wipes it.
 - **Bodies.** A delivery's body is deleted on the city's ack, or by the daily cron 7 days after
   receipt, and its wa_id, user_id, username, conversation_id and profile name go with it. The
   body-less row keeps its timing fields and deduplication data until the existing
@@ -1135,7 +1370,9 @@ Admin calls carry `Authorization: Bearer $ADMIN_TOKEN`.
 - **Marks.** Each phone number's newest pairing with a user id, and Meta's stamp of it (`marks`).
   A mark naming an owner's current user id is the number that owner shows, kept while it does. Any
   other mark (a stranger's number, an unbound owner's, one a notice cleared) is deleted 8 days
-  after its stamp. A stranger's number beside its user id is kept nowhere else.
+  after its stamp. A stranger's number beside its user id is kept nowhere else. On a clients' line a
+  mark also stays while the office has the chat of its user id and the owner has not given it back, so
+  that the owner can name that person by the number.
 - **Orphan statuses** (a status no send has recorded) are pruned after one day. The gateway's own
   lines leave theirs there.
 - **Codes and keys.** Spent and expired invite codes are pruned 7 days after expiry, enrollment

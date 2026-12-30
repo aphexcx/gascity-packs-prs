@@ -8,6 +8,71 @@
   within the last 31 days, that the box's AI account does not train on what it
   reads. Nothing changes on a box or at the Dynasty number's gateway.
 
+## Unreleased (gp-2drmu)
+
+- A customer's own WhatsApp number can join its gateway, and leave it (the
+  clients' mode alone). The owner connects the number in Meta's window; the
+  gateway trades Meta's code for the customer's key, seals the key into its own
+  store, has Meta send the number's messages to itself, and reads that back. The
+  key has no other copy, and no route gives it out. An admin route takes the
+  same back step by step when the customer leaves, and wipes the key.
+- The link of a sign-up carries the business's name, for the page to show.
+- On such a number a person is forgotten 90 days after the last line in their
+  chat, theirs or the office's. A stop stays, and so does the owner's word to
+  keep somebody from the assistant until the owner takes it back.
+
+The Dynasty number's gateway does nothing differently. Its store gets one table
+that it never reads (`0009_signup.sql`). No box changes.
+
+## Unreleased (gp-wotjw)
+
+For the gateway on a customer's own number (`LINE_MODE` = `clients`):
+
+- When somebody of the office types in the WhatsApp Business app, that chat is
+  theirs and the assistant no longer answers there. This holds with the door
+  closed too, and for people who have not written yet.
+- The owner can have quiet chats come back to the assistant after so many days
+  (`quiet_days`, off at birth). A chat the owner keeps by name (`keep`) never
+  comes back by itself.
+- `GET /v1/chats` lists the chats the office has. `GET /v1/window` says how many
+  lines the office typed to a person in the last 24 hours (`office_lines`) and
+  when the chat last became theirs (`office_last`), without a word of them.
+- Contacts and old chats that Meta sends from the app are counted and dropped.
+
+The Dynasty number's gateway does nothing differently. `0011_office.sql` changes
+two tables that it never reads. No box changes.
+
+## Unreleased (gp-tbnkv)
+
+- The gateway of a customer's own number checks every 15 minutes whether Meta
+  still sends that number's messages here, whether its key works, whether the
+  number is still in the Business app and on Meta's platform, what mark Meta
+  gives it and whether the account may send. When not, it closes the door
+  itself, and `GET /v1/door` has the reason, a sentence for the owner and when
+  Meta's last notice came. An
+  address that got lost is set again once a day. After two hours without an
+  answer from Meta the door closes too, and opens again when Meta answers.
+- Our own switch: `POST /v1/admin/door` stops one line at once and lets go of
+  it; `GET /v1/admin/line` shows it. The box cannot open a door that we hold.
+- `POST /v1/admin/line` keeps the day on which we last saw that the box's AI
+  account does not train; the box reads it in `GET /v1/door`.
+
+The Dynasty number's gateway does nothing differently: its timed job, its routes
+and its answers are as they were. Its store gets one table that it never reads
+(`0010_health.sql`). No box changes.
+
+## Unreleased (gp-gmlvx)
+
+- On a customer's own WhatsApp number (the gateway's clients' mode, below), a
+  person who writes only a stop word ("stop", "pare", "no me escribas") is not
+  answered again until the owner allows them. The gateway hears it, also while
+  the door is shut, and refuses every send to them. It uses the words of the
+  box's own stop list and its key for a number, so that the two can be kept as
+  one (`GET` and `POST /v1/stops`; the gateway README, "Who said stop").
+
+The Dynasty number's gateway does nothing differently. Its store gets one table
+and one column that it never uses (`0008_stops.sql`). No box changes.
+
 ## Unreleased (gp-qet27)
 
 - The gateway has a second mode, for a customer's own WhatsApp number: people
