@@ -94,24 +94,30 @@ jobs:
         working-directory: follow-through/test
         run: node --test
 
+      # GC_VERSION is the one line that says which gc this check runs: an exact
+      # release, never @latest, so that a release upstream cannot turn every open
+      # pull request red. It moves only by a pull request, whose own run shows what
+      # the new release breaks. v1.6.0 breaks 37 of the role prompt tests below. It
+      # refuses a pack command whose --city and --rig select another city than the
+      # caller's, and with both flags it does so before the pack binding too.
+      #
       # Building gc from source takes about three minutes, so the built gc is kept
-      # between runs. The key names the release that @latest resolves to, so a new
-      # release is built again, and kept once this part has passed with it. The
-      # key also names the runner's Ubuntu release and the installed Go. gc asks
-      # for a newer Go than that one, and go install fetches it for the build.
-      # The release and the installed Go are looked up outside the checkout and
-      # without a Go workspace: with an `exclude` in the root go.mod, @latest
-      # would name an older release there.
-      - name: Find the gc release that @latest names
+      # between runs, under a key that also names the runner's Ubuntu release and
+      # the installed Go. gc asks for a newer Go than that one, and go install
+      # fetches it for the build. The installed Go is looked up outside the
+      # checkout and without a Go workspace: a toolchain line there would name
+      # another one.
+      - name: Name the gc release to install
         if: matrix.part == 'gc'
         id: gc-release
+        env:
+          GC_VERSION: v1.5.3
         run: |
           cd "$RUNNER_TEMP"
           export GOWORK=off
-          version="$(go list -m -f '{{.Version}}' github.com/gastownhall/gascity@latest)"
           go_version="$(go env GOVERSION)"
-          echo "version=$version" >> "$GITHUB_OUTPUT"
-          echo "key=gc-$RUNNER_OS-$RUNNER_ARCH-$ImageOS-$go_version-$version" >> "$GITHUB_OUTPUT"
+          echo "version=$GC_VERSION" >> "$GITHUB_OUTPUT"
+          echo "key=gc-$RUNNER_OS-$RUNNER_ARCH-$ImageOS-$go_version-$GC_VERSION" >> "$GITHUB_OUTPUT"
 
       - name: Restore the built gc
         if: matrix.part == 'gc'
@@ -121,9 +127,8 @@ jobs:
           path: ~/go/bin/gc
           key: ${{ steps.gc-release.outputs.key }}
 
-      # Installed by the version found above, not by @latest a second time: a
-      # release in between would be kept under the older one's key. The last line
-      # prints the release the binary says it is, and fails if it is another.
+      # Installed by the version named above, which the key names too. The last
+      # line prints the release the binary says it is, and fails if it is another.
       - name: Install gc
         if: matrix.part == 'gc'
         env:
@@ -226,8 +231,8 @@ jobs:
       # RPP conformance gate. Non-blocking until gascity main ships the
       # Runtime Provider Protocol (the runtime-provider-packs PoC branch
       # merges) — `gc runtime check` does not exist on gascity main yet, so
-      # `@latest` cannot satisfy this today. Flip continue-on-error to false
-      # (and pin @<version>) once RPP lands on gascity main. The gc is the one
+      # the gc installed above cannot satisfy this. Flip continue-on-error to
+      # false once the release named above has the command. The gc is the one
       # the step "Install gc" put there: a tool install, not a Go import, so the
       # pack keeps zero gascity deps.
       - name: Run runtime-cloudflare RPP conformance
