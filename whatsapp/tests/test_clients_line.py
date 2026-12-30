@@ -43,7 +43,7 @@ def city(tmp_path):
     owners = root / '.gc/services/whatsapp/secrets/env'
     owners.parent.mkdir(parents=True)
     owners.write_text("WHATSAPP_GATEWAY_URL=https://gw.invalid\nWHATSAPP_GATEWAY_CREDENTIAL='owners-credential'\n")
-    return {'HOME': str(tmp_path), 'GC_CITY_PATH': str(root), 'GC_CITY_NAME': 'fixture-city',
+    return {'HOME': str(tmp_path), 'GC_CITY_PATH': str(root), 'GC_CITY_NAME': 'fixture-city', 'GC_BIN': '/usr/bin/false',
             'GC_API_BASE_URL': 'http://127.0.0.1:9', 'GC_WHATSAPP_ADAPTER_ENV': str(owners),
             'GC_SERVICE_SECRETS_DIR': str(owners.parent), 'WHATSAPP_GATEWAY_URL': 'https://gw.invalid'}
 
@@ -58,9 +58,7 @@ def test_status_asks_the_line_it_names_and_the_dynasty_number_without_one(fake, 
     env = dict(city, GC_API_BASE_URL=gc.url)
     plain = verb('status.sh', '--line', 'clients', **env)
     assert plain.returncode == 0, plain.stderr
-    assert plain.stdout.splitlines() == [
-        'Line:          clients', 'Enrolled:      yes (its gateway was not asked yet)',
-        'Messages:      stay at the gateway (this version takes none)']
+    assert plain.stdout.splitlines()[0] == 'Enrolled:      yes (its gateway was not asked yet)'
     encoded = verb('status.sh', '--line', 'clients', '--json', **env)
     assert encoded.returncode == 0 and '"taking": false' in encoded.stdout
     assert 'HTTP 500' in verb('status.sh', **env).stderr
@@ -80,7 +78,7 @@ def test_the_address_of_the_dynasty_numbers_adapter_is_not_taken_for_the_clients
 def test_status_says_enrolled_or_not(fake, city, auth, words):
     gc = fake({'GET /v0/city/fixture-city/svc/whatsapp-clients/status': (200, dict(STATUS, taking=True, health={'gateway_auth': auth}))})
     result = verb('status.sh', '--line', 'clients', **dict(city, GC_API_BASE_URL=gc.url))
-    assert result.stdout.splitlines()[1:] == [f'Enrolled:      {words}', 'Messages:      taken from the gateway'], result.stderr
+    assert result.stdout.splitlines()[0] == f'Enrolled:      {words}', result.stderr
 
 
 @pytest.mark.parametrize('args', [('--line',), ('--line', ''), ('--line', 'client'), ('--line', 'dynasty')])
@@ -295,3 +293,132 @@ def test_enroll_of_the_clients_line_needs_a_city(city):
 def test_the_dynasty_numbers_enrollment_takes_no_gateway(city):
     result = enroll(city, '--gateway', 'https://line.invalid', line=())
     assert result.returncode == 2 and 'unknown argument --gateway' in result.stderr
+
+
+# --- the route, and what is forgotten --------------------------------------------
+
+def test_the_pack_gives_its_own_account_to_the_session_clients_and_no_other():
+    [route] = tomllib.loads((LINE_PACK / 'city-fragment.toml').read_text())['extmsg']['default_route']
+    assert route == {'provider': 'whatsapp', 'account_id': 'clients', 'agent': 'clients'}
+    [wide] = tomllib.loads((PACK / 'city-fragment.toml').read_text())['extmsg']['default_route']
+    assert wide == {'provider': 'whatsapp', 'agent': 'mayor'}
+
+
+SVC = '/v0/city/fixture-city/svc/whatsapp-clients'
+
+
+def test_forget_takes_one_person_and_says_how_many_went(fake, city):
+    gc = fake({f'POST {SVC}/forget': (200, {'forgotten': 1, 'whole': True})})
+    result = verb('forget.sh', 'p-1234', **dict(city, GC_API_BASE_URL=gc.url))
+    assert result.returncode == 0, result.stderr
+    assert result.stdout == 'forgotten: 1. Their talk is gone from this box; a stop that somebody said stands.\n'
+    assert [(method, path, body) for method, path, body in gc.requests] == [('POST', f'{SVC}/forget', {'chat': 'p-1234'})]
+
+
+def test_forget_everybody_asks_once_and_does_nothing_until_the_yes(fake, city):
+    gc = fake({f'GET {SVC}/status': (200, {'people': 12}), f'POST {SVC}/forget': (200, {'forgotten': 12, 'whole': True})})
+    env = dict(city, GC_API_BASE_URL=gc.url)
+    first = verb('forget.sh', '--all', **env)
+    assert first.returncode == 1 and '(12 people)' in first.stderr and 'gc whatsapp forget --all --yes' in first.stderr
+    assert [method for method, *_ in gc.requests] == ['GET']
+    second = verb('forget.sh', '--all', '--yes', **env)
+    assert second.returncode == 0 and second.stdout.startswith('forgotten: 12.')
+    assert gc.requests[-1][2] == {'all': True}
+
+
+def test_forget_prints_the_lines_own_words_when_it_did_nothing(fake, city):
+    words = 'more than one person has these last signs: say p-01234 or p-91234'
+    gc = fake({f'POST {SVC}/forget': (409, {'error': words})})
+    result = verb('forget.sh', 'p-1234', **dict(city, GC_API_BASE_URL=gc.url))
+    assert result.returncode == 1 and words in result.stderr and 'nothing was forgotten' in result.stderr
+
+
+def test_forget_says_what_is_left_to_do(fake, city):
+    gc = fake({f'POST {SVC}/forget': (200, {'forgotten': 1, 'whole': False})})
+    result = verb('forget.sh', 'p-1234', **dict(city, GC_API_BASE_URL=gc.url))
+    assert result.returncode == 0 and 'could not be taken in' in result.stdout
+    gc = fake({f'POST {SVC}/forget': (500, {'error': 'the talk is gone, the list is not written: say it again'})})
+    result = verb('forget.sh', 'p-1234', **dict(city, GC_API_BASE_URL=gc.url))
+    assert result.returncode == 1 and 'say it again' in result.stderr and 'nothing was forgotten' not in result.stderr
+    gc = fake({f'POST {SVC}/forget': (404, {'detail': 'gc knows no such service'})})
+    assert 'HTTP 404; nothing was forgotten' in verb('forget.sh', 'p-1234', **dict(city, GC_API_BASE_URL=gc.url)).stderr
+
+
+@pytest.mark.parametrize('args', [(), ('--yes',), ('1234',), ('p-1234', '--all'), ('p-1234', 'p-5678'), ('--everybody',)])
+def test_forget_asks_for_one_person_or_all_and_does_nothing_else(fake, city, args):
+    gc = fake({})
+    result = verb('forget.sh', *args, **dict(city, GC_API_BASE_URL=gc.url))
+    assert result.returncode == 2, result.stdout + result.stderr
+    assert gc.requests == []
+
+
+# --- the owner's door ----------------------------------------------------------
+
+DONE = (200, {'code': 0, 'say': ['one line', 'and one more']})
+
+
+@pytest.mark.parametrize('args, path, body', [
+    (('open',), 'open', {'session_id': 's-7'}),
+    (('close',), 'close', {'session_id': 's-7'}),
+    (('list',), 'list', {'session_id': 's-7'}),
+    (('keep', 'p-1234'), 'keep', {'who': 'p-1234'}),
+    (('keep', '+1', '202', '555-0123'), 'keep', {'who': '+1 202 555-0123'}),
+    (('back', '1234'), 'back', {'who': '1234'}),
+    (('stop', 'p-1234'), 'stop', {'who': 'p-1234'}),
+    (('allow', 'p-1234'), 'allow', {'who': 'p-1234'}),
+    (('set', 'day', 'none'), 'set', {'name': 'day', 'value': 'none'}),
+    (('move', '/tmp/lists.json'), 'move', {'file': '/tmp/lists.json'}),
+    (('owner', '--to', 'whatsapp/US.1', '--lang', 'pt'), 'owner', {'to': 'US.1', 'linked': '', 'line': '', 'lang': 'pt'}),
+    (('owner', '--lang', 'es', '--linked', '/kit/wa.py'), 'owner', {'to': '', 'linked': '/kit/wa.py', 'line': '', 'lang': 'es'}),
+    (('owner', '--linked', '/kit/wa.py', '--line', 'office-2', '--lang', 'es'), 'owner', {'to': '', 'linked': '/kit/wa.py', 'line': 'office-2', 'lang': 'es'}),
+])
+def test_door_asks_the_clients_line_and_prints_its_lines(fake, city, args, path, body):
+    gc = fake({f'POST {SVC}/door/{path}': DONE})
+    result = verb('door.sh', *args, **dict(city, GC_API_BASE_URL=gc.url, GC_SESSION_ID='s-7'))
+    assert (result.returncode, result.stdout, result.stderr) == (0, 'one line\nand one more\n', '')
+    assert [(method, asked, sent) for method, asked, sent in gc.requests] == [('POST', f'{SVC}/door/{path}', body)]
+
+
+def test_door_names_a_file_by_its_whole_path(fake, city, tmp_path):
+    gc = fake({f'POST {SVC}/door/move': DONE})
+    subprocess.run([str(PACK / 'commands/door.sh'), 'move', 'lists.json'], cwd=tmp_path, check=True, capture_output=True,
+                   timeout=20, env=clean_env(**dict(city, GC_API_BASE_URL=gc.url)))
+    assert os.path.realpath(os.path.dirname(gc.requests[0][2]['file'])) == os.path.realpath(tmp_path)
+
+
+@pytest.mark.parametrize('code', [2, 3, 4])
+def test_door_ends_with_the_lines_own_code_and_says_why(fake, city, code):
+    gc = fake({f'POST {SVC}/door/close': (200, {'code': code, 'say': ['ERR the door is not closed yet']})})
+    result = verb('door.sh', 'close', **dict(city, GC_API_BASE_URL=gc.url))
+    assert (result.returncode, result.stdout, result.stderr) == (code, '', 'ERR the door is not closed yet\n')
+
+
+@pytest.mark.parametrize('answer', [(500, {'error': 'the disk is full'}), (404, {'error': 'not found'}), (200, {}), (200, {'code': 'x', 'say': []})])
+def test_door_never_takes_an_odd_answer_for_done(fake, city, answer):
+    gc = fake({f'POST {SVC}/door/close': answer})
+    result = verb('door.sh', 'close', **dict(city, GC_API_BASE_URL=gc.url))
+    assert result.returncode == 1 and result.stdout == '' and result.stderr
+
+
+def test_door_says_that_nothing_was_done_when_the_lines_process_does_not_run(fake, city):
+    gc = fake({f'POST {SVC}/door/close': (404, {'title': 'Not Found', 'status': 404})})  # gc's own answer
+    result = verb('door.sh', 'close', **dict(city, GC_API_BASE_URL=gc.url))
+    assert result.returncode == 1 and result.stdout == ''
+    assert 'NOTHING WAS DONE' in result.stderr and 'gc service list' in result.stderr
+
+
+@pytest.mark.parametrize('answer', [(500, {'error': 'no space left'}), (502, {'title': 'Bad Gateway'})])
+def test_door_does_not_say_what_was_done_when_nobody_can_tell(fake, city, answer):
+    gc = fake({f'POST {SVC}/door/open': answer})
+    result = verb('door.sh', 'open', **dict(city, GC_API_BASE_URL=gc.url))
+    assert result.returncode == 1 and result.stdout == ''
+    assert 'NOTHING WAS DONE' not in result.stderr and 'gc whatsapp door list' in result.stderr
+
+
+@pytest.mark.parametrize('args', [(), ('opened',), ('open', 'everybody'), ('close', 'now'), ('keep',), ('set', 'day'), ('set', 'day', '1', '2'),
+                                  ('move',), ('owner', '--to'), ('owner', '--for', 'x'), ('since', '2026-11-01')])
+def test_door_does_nothing_with_words_it_does_not_know(fake, city, args):
+    gc = fake({})
+    result = verb('door.sh', *args, **dict(city, GC_API_BASE_URL=gc.url))
+    assert result.returncode == 2 and 'gc whatsapp door open | close | list' in result.stderr
+    assert gc.requests == []

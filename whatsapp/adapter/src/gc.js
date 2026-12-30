@@ -18,6 +18,10 @@
 //     (huma_handlers_sessions_query.go:255-286 log, 306-325 pane peek)
 //   POST /v0/city/{city}/extmsg/adapters                   (registration)
 //   POST /v0/city/{city}/extmsg/outbound                   (outbound transcript)
+//   POST /v0/city/{city}/extmsg/bind {conversation, agent_name}  (a clients' line; 400 without such an
+//     agent, 409 when somebody else has the conversation: huma_handlers_extmsg.go humaHandleExtMsgBind)
+//   GET  /v0/city/{city}/extmsg/bindings?{conversation}    -> {items: [SessionBindingRecord]}: the active one, on an
+//     AgentName or a SessionID (gc from 54fc25550 on; before that 400: humaHandleExtMsgBindingList)
 
 import { requestJSON } from './http.js';
 
@@ -58,6 +62,8 @@ export function createGcClient({ base, city, account = 'dynasty', postTimeoutMs 
     sessionTranscript: (id, timeoutMs) => get(`/session/${encodeURIComponent(id)}/transcript`, timeoutMs),
     register: (body) => post('/extmsg/adapters', body),
     recordOutbound: (body) => post('/extmsg/outbound', body),
+    bind: (body) => post('/extmsg/bind', body),
+    bindings: (conversationId) => get(`/extmsg/bindings?${new URLSearchParams(conversationRef(city, conversationId, account))}`),
   };
 }
 
