@@ -24,10 +24,18 @@ For shipped, staged or ran, pair --artifact with --sha256 and omit --commit.
 Supply the absolute path to a regular file and the SHA-256 of its contents in
 64 lowercase hex digits. For a staged directory, pass the path to SHA256SUMS
 and hash that file. When recording SHA256SUMS, the recorder verifies each
-listed file in the folder against its digest, and the summary reads only the
-stored records. List at least one file, one per line, with 64 lowercase hex
+listed digest and rejects any unlisted regular file or link in the folder
+tree except the manifest itself. The summary reads only the stored records.
+The recorder resolves links before matching SHA256SUMS without regard to
+case and checks only the file itself for any other name.
+SHA256SUMS must not list itself and must name files relative
+to its own folder. Run this command inside the folder.
+  find . ! -path ./SHA256SUMS \( -type f -o -type l \) -exec shasum -a 256 {} + > SHA256SUMS
+List at least one file, one per line, with 64 lowercase hex
 digits, two spaces or a space and a star, and a unique relative path without
 .. components. Each path must resolve to a regular file inside the folder.
+Blank lines, lines starting with # and CRLF endings are allowed. The seal
+covers all bytes, including comments and line endings.
 If the artifact is in a Git work tree, Git must ignore it.
 The recorder stores the verified path in gc.work_commit. A run can include a
 report as evidence. Without a file, use ran alone.
@@ -49,13 +57,16 @@ workflow-control contract or promote it first. The close recipe stops before
 metadata updates, branch release, and close.
 Summary reads typed records only. It shows the outcome, verified artifact path
 and digest prefix when present. Sealed reviews must match that artifact's digest.
+Artifact reviews must match the latest outcome's PR, including an omitted PR.
 For staged and ran artifacts, only matching seals count. For shipped artifacts,
-Git SHA reviews in the same PR scope also count. Distinct qualifying SHAs
-appear as conflicting.
-With neither a commit nor an artifact, the summary shows a sealed review as the
-lane's statement because no deliverable on the record carries that digest.
+Git SHA reviews in the same PR scope also count. The summary names each
+qualifying SHA with its latest gate and read verdicts, so a BLOCK at one SHA
+stays visible beside a CLEAN at another.
+With neither a commit nor an artifact, the summary marks a sealed review
+as reported because no deliverable on the record carries that digest.
+The seal is the lane's statement.
 Missing facts and stale reviews are unknown.
-For a read ticket with no commit, the summary names the reviewed SHA and the
+For a read ticket with no commit or artifact, the summary names the reviewed SHA and the
 latest gate and read verdicts. Multiple reviewed SHAs are reported as conflicting.
 Older commitless records show their historical verdicts with the PR association
 marked unknown. A new record uses reviews explicitly scoped to its PR.
