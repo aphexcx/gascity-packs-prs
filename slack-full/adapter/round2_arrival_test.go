@@ -35,13 +35,16 @@ func (b *syncBuffer) String() string { b.mu.Lock(); defer b.mu.Unlock(); return 
 // The arrival task decides beside the delivery worker and never adds to its
 // counter, its operator log line or its membership probe, switch on or off.
 // On a cold member cache the worker starts the acknowledgement itself once it
-// admits the wake, so the message still gets exactly one reaction.
+// admits the wake, so the message still gets exactly one reaction. In the
+// thread cases the wake is a thread_ambient one: an untagged reply in a thread
+// the agent has posted in.
 func TestArrivalNeverCountsRosterDrift(t *testing.T) {
 	for _, tc := range []struct {
-		name, mode string
-		warm       bool
+		name, mode   string
+		warm, thread bool
 	}{
-		{"off cold", "", false}, {"off warm", "", true}, {"eyes cold", "eyes", false}, {"eyes warm", "eyes", true},
+		{name: "off cold"}, {name: "off warm", warm: true}, {name: "eyes cold", mode: "eyes"}, {name: "eyes warm", mode: "eyes", warm: true},
+		{name: "thread, eyes cold", mode: "eyes", thread: true}, {name: "thread, eyes warm", mode: "eyes", warm: true, thread: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			var reactions atomic.Int32
@@ -64,11 +67,26 @@ func TestArrivalNeverCountsRosterDrift(t *testing.T) {
 			df.Rooms[0].MentionWake = []string{"ollie"}
 			bf := baseBindingsFile()
 			h := newCompanyHarness(t, gc.server.URL, &df, &bf, 4)
+			env := map[string]string{"ACK_REACTION": tc.mode, "GC_SERVICE_STATE_ROOT": t.TempDir()}
+			const root = "1700000000.070000"
+			if tc.thread {
+				var connect func()
+				h, connect = unlistedRileyHarness(t, gc.server.URL, false)
+				connect()
+				env["ACK_SCOPE"] = "all" // an untagged reply is addressed to nobody
+			}
 			setFixedClock(h)
 			var probes int32
 			h.gw.channelMembersProbe = countingMembersProbe(map[string]bool{botRiley: true}, true, &probes)
 			h.gw.slackToken = "test-token"
-			env := map[string]string{"ACK_REACTION": tc.mode, "GC_SERVICE_STATE_ROOT": t.TempDir()}
+			if tc.thread {
+				if _, handled := h.admitViaHandler(t, rileyThreadPost("1700000001.070000", root, "on it"), 0); !handled {
+					t.Fatal("the agent's post not handled")
+				}
+				h.wait()
+				h.gw.channelMembersCache = nil // the post filled it
+				atomic.StoreInt32(&probes, 0)
+			}
 			if err := configureArrival(&h.gw.cfg, func(k string) string { return env[k] }); err != nil {
 				t.Fatal(err)
 			}
@@ -85,7 +103,11 @@ func TestArrivalNeverCountsRosterDrift(t *testing.T) {
 			// A live message: the acknowledgement ignores one older than 60 s.
 			now := time.Now()
 			ts := fmt.Sprintf("%d.%06d", now.Unix(), now.Nanosecond()/1000)
-			if _, handled := h.admitViaHandler(t, humanMessage(ts, driftMention(botRiley)), 0); !handled {
+			message := humanMessage(ts, driftMention(botRiley))
+			if tc.thread {
+				message.ThreadTS, message.Text = root, "any update?"
+			}
+			if _, handled := h.admitViaHandler(t, message, 0); !handled {
 				t.Fatal("not handled")
 			}
 			h.wait()

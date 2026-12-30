@@ -316,11 +316,14 @@ const sessionCacheTTL = 10 * time.Minute
 // channel for companyChannelMembersTTL (the design's 5-minute TTL); the probe
 // follows conversations.members cursor pages to a bounded cap so a pathological
 // channel cannot wedge the delivery worker, and honors at most one Retry-After
-// no longer than companyChannelMembersRetryCap before failing closed.
+// no longer than companyChannelMembersRetryCap before failing closed. A room's
+// configured readers wait for the probe, so all of it together, the pages and
+// the wait before the repeat, ends within companyChannelMembersMaxWait.
 const (
 	companyChannelMembersTTL      = 5 * time.Minute
 	companyChannelMembersMaxPages = 20
 	companyChannelMembersRetryCap = 10 * time.Second
+	companyChannelMembersMaxWait  = 15 * time.Second
 )
 
 // channelMemberSet is one cached live-membership snapshot for a channel: the
@@ -1417,7 +1420,7 @@ func (g *companyGateway) admitRosterDriftWakes(dir *CompanyDirectory, room *Comp
 	}
 	members, ok := g.liveChannelMembers(msg.ChannelID)
 	if !ok {
-		return nil // probe failed — keep today's fail-closed mentioned_no_eligible
+		return nil // no answer from Slack: neither a tagged agent nor a thread participant is admitted
 	}
 	out := rosterDriftOverlay(decision, members)
 	for _, w := range out {
@@ -1428,9 +1431,10 @@ func (g *companyGateway) admitRosterDriftWakes(dir *CompanyDirectory, room *Comp
 	return out
 }
 
-// rosterDriftOverlay is the overlay's decision alone: the mentioned overlay
-// candidates whose bots are in the live member set. It counts, logs and
-// probes nothing, so the arrival task can share it with the worker.
+// rosterDriftOverlay is the overlay's decision alone: the candidates, tagged
+// agents or verified thread participants, whose bots are in the live member
+// set. It counts, logs and probes nothing, so the arrival task can share it
+// with the worker.
 func rosterDriftOverlay(decision RouteDecision, members map[string]bool) []WakeTarget {
 	var out []WakeTarget
 	for _, candidate := range decision.OverlayCandidates {
@@ -1461,7 +1465,7 @@ func (g *companyGateway) cachedChannelMembers(channel string) (map[string]bool, 
 // positive per-channel cache with a companyChannelMembersTTL window so a burst of
 // stale-roster mentions fires at most one Slack call per channel per TTL. A probe
 // failure is never cached (each mention re-probes until it succeeds) and returns
-// ok=false so the caller fails closed.
+// ok=false: nobody is woken on it.
 func (g *companyGateway) liveChannelMembers(channel string) (map[string]bool, bool) {
 	if channel == "" {
 		return nil, false
@@ -1507,12 +1511,16 @@ type slackConversationsMembersResp struct {
 // conversations.members over the switchboard token. Cursor pages are followed to
 // a bounded cap; a single Retry-After (no longer than companyChannelMembersRetryCap)
 // is honored on a 429 before giving up. ANY failure — network, missing scope,
-// repeated/large 429, non-ok body, or an unexhausted page cap — returns ok=false
-// so the overlay fails closed (membership can only add availability).
+// repeated/large 429, non-ok body, an unexhausted page cap, or no complete list
+// within companyChannelMembersMaxWait — returns ok=false so the overlay fails
+// closed (membership can only add availability).
 func fetchChannelMembers(token string, client *http.Client, channel string) (map[string]bool, bool) {
 	if token == "" || channel == "" || client == nil {
 		return nil, false
 	}
+	deadline := time.Now().Add(companyChannelMembersMaxWait)
+	ctx, cancel := context.WithDeadline(context.Background(), deadline)
+	defer cancel()
 	members := make(map[string]bool)
 	cursor := ""
 	retried := false
@@ -1523,7 +1531,7 @@ func fetchChannelMembers(token string, client *http.Client, channel string) (map
 		if cursor != "" {
 			q.Set("cursor", cursor)
 		}
-		req, err := http.NewRequest(http.MethodGet, slackAPIBase+"/conversations.members?"+q.Encode(), nil)
+		req, err := http.NewRequestWithContext(ctx, http.MethodGet, slackAPIBase+"/conversations.members?"+q.Encode(), nil)
 		if err != nil {
 			return nil, false
 		}
@@ -1538,7 +1546,7 @@ func fetchChannelMembers(token string, client *http.Client, channel string) (map
 			// than an unbounded worker stall.
 			delay := time.Duration(retryAfterSeconds(resp.Header)) * time.Second
 			resp.Body.Close()
-			if retried || delay <= 0 || delay > companyChannelMembersRetryCap {
+			if retried || delay <= 0 || delay > companyChannelMembersRetryCap || time.Until(deadline) <= delay {
 				return nil, false
 			}
 			retried = true

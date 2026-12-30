@@ -1,10 +1,12 @@
 package main
 
 import (
+	"io"
 	"net/http"
 	"strings"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 )
 
@@ -374,5 +376,67 @@ func TestFetchChannelMembersSecond429FailsClosed(t *testing.T) {
 	}
 	if n := atomic.LoadInt32(&reqs); n != 2 {
 		t.Errorf("requests = %d, want 2 (initial + one retry)", n)
+	}
+}
+
+// A room's other readers wait for this look, so all its pages and its one
+// repeat share one limit, however slow Slack is. The clock is a test clock.
+func TestFetchChannelMembersKeepsOneLimit(t *testing.T) {
+	const lastPage = `{"ok":true,"members":["U1"]}`
+	for _, tc := range []struct {
+		name  string
+		slow  time.Duration // how long each answer takes
+		page  func(call int) (status int, retryAfter, body string)
+		found bool
+	}{
+		{name: "each page is slow", slow: 6 * time.Second, page: func(int) (int, string, string) {
+			return http.StatusOK, "", `{"ok":true,"members":["U1"],"response_metadata":{"next_cursor":"more"}}`
+		}},
+		{name: "no answer at all", slow: time.Hour, page: func(int) (int, string, string) {
+			return http.StatusOK, "", lastPage
+		}},
+		{name: "the repeat would end too late", slow: 6 * time.Second, page: func(call int) (int, string, string) {
+			if call == 1 {
+				return http.StatusTooManyRequests, "10", ""
+			}
+			return http.StatusOK, "", lastPage
+		}},
+		{name: "one slow page", slow: 14 * time.Second, found: true, page: func(int) (int, string, string) {
+			return http.StatusOK, "", lastPage
+		}},
+		{name: "the longest wait before a repeat", slow: time.Second, found: true, page: func(call int) (int, string, string) {
+			if call == 1 {
+				return http.StatusTooManyRequests, "10", ""
+			}
+			return http.StatusOK, "", lastPage
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				calls := 0
+				client := &http.Client{Timeout: companyDeliverTimeout, Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+					calls++
+					select {
+					case <-time.After(tc.slow):
+					case <-r.Context().Done():
+						return nil, r.Context().Err()
+					}
+					status, retryAfter, body := tc.page(calls)
+					header := http.Header{}
+					if retryAfter != "" {
+						header.Set("Retry-After", retryAfter)
+					}
+					return &http.Response{StatusCode: status, Header: header, Body: io.NopCloser(strings.NewReader(body)), Request: r}, nil
+				})}
+				begun := time.Now()
+				members, ok := fetchChannelMembers("test-token", client, testChannelID)
+				if took := time.Since(begun); took > 15*time.Second {
+					t.Errorf("the look took %s, want 15s at most", took)
+				}
+				if ok != tc.found || members["U1"] != tc.found {
+					t.Errorf("ok=%t members=%v, want found=%t", ok, members, tc.found)
+				}
+			})
+		})
 	}
 }

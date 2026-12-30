@@ -41,9 +41,9 @@ rooms keeps the legacy pipeline unchanged.
   room. Membership does not cause the session to run for every message.
 - **Ambient wake**: a member that receives a human message containing no
   native mention of a company agent.
-- **Thread ambient wake**: a member whose authenticated agent identity has
-  already posted in a thread and therefore receives later untagged human turns
-  in that same thread.
+- **Thread ambient wake**: an agent in the room whose authenticated identity
+  has already posted in a thread, or begun it, and therefore receives later
+  untagged human turns in that same thread.
 - **Mention wake**: a member that receives a message whose native mention
   tokens include that member's registered bot user ID.
 - **Delegation**: a visible, directed company-bot message created with
@@ -308,15 +308,31 @@ receiver exactly once. The v0 delegation command emits one target per
 message so requests and results remain individually correlated.
 
 Thread participation is fail-closed and receipt-backed. An agent joins the
-ambient reader set only after a bot-authored reply in that exact
-`(team_id, channel_id, thread_root_ts)` passes the `bots.info` company-author
-corroboration and the agent is a current room member. Unknown bots, raw
-`user`/`app_id` claims, switchboard posts, root channel posts, and arbitrary
-text cannot enroll a participant. Later untagged human replies retain the
-configured room ambient set and add those participants with wake kind
-`thread_ambient`; a native company-agent mention remains exclusive and adds no
-thread readers. The verified author name is stored on the ingress receipt, so
-participation survives adapter restarts and expires with receipt retention.
+ambient reader set of a thread only with a bot-authored post of its own, either
+a reply in that exact `(team_id, channel_id, thread_root_ts)` or the root
+channel post that begins the thread. The post must pass the `bots.info`
+company-author corroboration, and the agent must be in the room: on the saved
+roster or, where the roster lacks it, by Slack's own list. Unknown bots, raw
+`user`/`app_id` claims, switchboard posts, and arbitrary text cannot enroll a
+participant. Later untagged human replies retain the configured room ambient set
+and add those participants with wake kind `thread_ambient`; a native
+company-agent mention remains exclusive and adds no thread readers. The verified
+author name is stored on the ingress receipt, so participation survives adapter
+restarts and expires with receipt retention.
+
+The roster can lack an agent whose bot is already in the channel, for example
+until the next directory import. Slack's live member list
+(`conversations.members`) then decides:
+
+- **At the agent's post**, the post does not count when the list says that the
+  bot is not in the channel. When Slack gives no list, it does count.
+- **At a later untagged reply**, the agent is woken only when the list shows its
+  bot. When the list does not, or Slack gives no list, that reply wakes the
+  room's other readers without it. The agent stays a participant, and the next
+  reply asks again.
+
+A list is used for five minutes. One lookup takes at most 15 seconds, and the
+room's other readers wait for it.
 
 Plain text such as `riley` is intentionally not adapter-level addressing. A
 thread participant or configured ambient reader receives that turn and applies

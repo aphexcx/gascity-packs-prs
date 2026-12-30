@@ -42,16 +42,17 @@ func isCompanyThreadOrRoot(msg CompanyMessage) bool {
 // verifiedThreadParticipant returns the agent identity that may be persisted as
 // participation evidence for this bot-authored turn (root or in-thread). Text
 // and raw event identity are never authority: the delivery worker must already
-// have corroborated the author through bots.info, ComputeWakeSet must classify
-// it as a company bot, and the roster or Slack must confirm membership in this
-// exact room.
+// have corroborated the author through bots.info, and ComputeWakeSet must
+// classify it as a company bot. An agent the roster of this room lacks does not
+// count when Slack's member list says that its bot is not in the room. When
+// Slack gives no list, the post counts: it is the one proof of authorship, while
+// membership is asked again before a later reply wakes such an agent.
 func (g *companyGateway) verifiedThreadParticipant(dir *CompanyDirectory, room *CompanyRoom, msg CompanyMessage, decision RouteDecision, author *CompanyAgent) string {
 	if dir == nil || room == nil || author == nil || decision.Author != AuthorCompanyBot || !isCompanyThreadOrRoot(msg) {
 		return ""
 	}
 	if !dir.IsMember(room, author.Name) {
-		members, ok := g.liveChannelMembers(room.ChannelID)
-		if !ok || !members[author.BotUserID] {
+		if members, ok := g.liveChannelMembers(room.ChannelID); ok && !members[author.BotUserID] {
 			return ""
 		}
 	}
@@ -65,8 +66,10 @@ func (g *companyGateway) verifiedThreadParticipant(dir *CompanyDirectory, room *
 //
 // Existing native company mentions stay exclusive: the pure router has already
 // selected targeted wakes, and this function returns without adding readers.
-// Stored identities are revalidated against the current directory and room
-// membership before use. Only earlier Slack timestamps count, so a delayed
+// Stored identities are revalidated against the current directory. A
+// participant on the room's roster becomes a wake here; one the roster lacks
+// becomes an overlay candidate, which admitRosterDriftWakes checks against the
+// live channel members. Only earlier Slack timestamps count, so a delayed
 // redrive cannot enroll an agent from a future message in the same thread.
 func (g *companyGateway) addThreadAmbientWakes(dir *CompanyDirectory, room *CompanyRoom, current *IngressReceipt, msg CompanyMessage, decision RouteDecision) RouteDecision {
 	if g == nil || dir == nil || room == nil || decision.Author != AuthorHuman || !isCompanyThreadReply(msg) {
