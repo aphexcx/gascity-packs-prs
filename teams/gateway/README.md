@@ -294,7 +294,7 @@ The admin key is opened by `teams-code.py` alone.
 - **End a box's credential**, when a customer leaves, a box is rebuilt or a credential leaks:
 
   ```sh
-  teams-code.py end <box name>   # the plan; its last line is the command that does it
+  teams-code.py end <box name>   # the plan; its last line, with the id, is the command that does it
   ```
 
   It takes the place of the SQL below that sets `revoked_at`: nobody types it any more. For a
@@ -304,7 +304,7 @@ The admin key is opened by `teams-code.py` alone.
 
   Microsoft is not told. Its subscription goes on posting to the old addresses, and the Worker
   answers as before: it stores what carries a registered clientState, nobody can fetch it, and the
-  cron deletes it after 72 hours. The box asks Microsoft for 23 hours at a time, so the subscription
+  daily cron deletes it once it is 72 hours old, so after four days at the most. The box asks Microsoft for 23 hours at a time, so the subscription
   ends by itself at most 23 hours after its last renewal. But a box whose Teams service still runs
   goes on renewing it about every half hour, for that call goes to Microsoft and not through this
   Worker. It stops when that service starts again, or when the file that `TEAMS_GATEWAY_CREDENTIAL`

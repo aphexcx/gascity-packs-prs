@@ -327,7 +327,7 @@ def test_a_name_with_a_live_key_is_refused(world, row):
     run = world.enrol()
     assert run.code == 1 and world.codes == {} and len(world.kept()) == 1
     assert f"{BOX} is enrolled already: on the gateway's list {row['id']}, named {row['name'].strip()}, since 20" in run.all
-    assert "wait two minutes and run this again" in run.all and "five minutes" not in run.all and f"end {BOX} --id {row['id']}" in run.all and NO_CODE in run.all
+    assert "wait two minutes and run this again" in run.all and "five minutes" not in run.all and f"teams-code.py end {BOX} shows" in run.all and NO_CODE in run.all
 
 
 def test_every_live_enrolment_of_a_name_is_named_by_its_id(world):
@@ -735,12 +735,15 @@ def test_the_plan_of_an_end_shows_the_row_and_changes_nothing(world):
 
 def test_the_command_of_the_plan_ends_that_one_row_once_it_has_the_reason(world):
     world.cities += [tw.city(OURS), tw.city(BOX)]
-    for name, more in ((OURS, []), (BOX, ["--owner-yes", "the owner's word; it's over"])):
-        command = tw.shlex.split(world.run("end", name, *more).out.rstrip().splitlines()[-1].partition(": ")[2])
-        assert command[0].endswith("teams-code.py")
-        run = world.run(*command[1:])
-        assert run.code == 0 and ENDED in run.out, run.all
-    assert world.live() == []
+    words = "the owner's word; it's over"
+    for name, more in ((OURS, []), (BOX, ["--owner-yes", words])):
+        plan = world.run("end", name, *more)
+        assert "the owner's word" not in plan.all and ("Add --owner-yes and the reason" in plan.all) == bool(more)
+        command = tw.shlex.split(plan.out.rstrip().splitlines()[-1].partition(": ")[2])
+        assert command[0].endswith("teams-code.py") and "--owner-yes" not in command
+        run = world.run(*command[1:], *more)
+        assert run.code == 0 and ENDED in run.out and "the owner's word" not in run.all, run.all
+    assert world.live() == [] and world.log()[-1].endswith(words)
 
 
 def test_an_end(world):
@@ -755,51 +758,114 @@ def test_an_end(world):
     assert len(world.log()) == 1 and world.log()[0].endswith(f" {BOX} end done | {row['id']} | she said yes on the phone")
 
 
-def test_a_second_end_finds_no_live_key_and_says_so(world):
+def test_a_second_end_ends_none_and_goes_to_the_gateway_again(world):
+    """The first one may have left a connection open. Only the gateway can close it, so it is asked once more."""
     world.cities.append(tw.city(BOX))
     row = world.cities[0]
-    assert world.end_key().code == 0
-    for more in ([], ["--id", row["id"]]):
-        world.calls.clear()
-        for run in (world.run("end", BOX, *more), world.end_key(*more)):
-            assert run.code == 1 and END not in world.calls and NONE_ENDED in run.all
-            assert (f"{row['id']}: {ENDED}" if more else f"the gateway has no live key for {BOX}") in run.all
-
-
-def test_no_live_key_of_that_name_ends_it(world):
-    world.cities += [tw.city(BOX + "-2"), tw.city("x" + BOX), tw.city(BOX, credentials=0)]
-    for ends in (lambda: world.run("end", BOX), world.end_key):
-        run = ends()
-        assert run.code == 1 and world.calls == [CITIES] and f"the gateway has no live key for {BOX}" in run.all
-        assert run.all.endswith("teams-code.py list")
-        world.calls.clear()
-
-
-@pytest.mark.parametrize("row", [tw.city(BOX, box_name="x"), tw.city("x", box_name=BOX), tw.city(" Corner-Bakery ", box_name="x")])
-def test_an_end_finds_the_rows_that_an_enrolment_stops_at(world, row):
-    world.cities.append(dict(row))
+    world.sockets_close = False
+    first = world.end_key()
+    assert first.code == 0 and "or when the same command runs again" in first.all
+    world.sockets_close = True
+    world.calls.clear()
     run = world.end_key()
-    assert run.code == 0 and ENDED in run.out and world.live() == []
-    world.cities.append(dict(row))
-    assert f"(the box says: {row['box_name']})" in world.run("end", BOX).all
+    assert run.code == 0 and world.calls == [CITIES, END, CITIES] and "may still be open" not in run.all
+    assert run.out.startswith(f"DONE: {BOX}, {row['id']}: {ENDED}, by the gateway's list.") and "It was so before this run, which ended no key" in run.all
+    plan = world.run("end", BOX, "--id", row["id"])
+    assert plan.code == 1 and f"{row['id']}: {ENDED}" in plan.all and NONE_ENDED in plan.all and world.calls.count(END) == 1
 
 
-def test_of_two_live_rows_the_id_says_which(world):
-    world.cities += [tw.city(BOX), tw.city("asked-as", box_name=BOX, last_received_at=1798550000), tw.city(BOX, credentials=0)]
-    first, second, dead = world.cities
-    for run in (world.run("end", BOX), world.end_key()):
-        ended_nothing(world, run, f"{BOX} has 2 live enrolments", f"{first['id']}, named {BOX}, since 20", f"{second['id']}, named asked-as (the box says: {BOX}), since 20", "--id")
-        assert dead["id"] not in run.all
-    run = world.end_key("--id", second["id"])
-    assert run.code == 0 and f"{second['id']}: {ENDED}" in run.out and first["credentials"] == 1 and second["credentials"] == 0
-    assert f"This name has another live enrolment: {first['id']}, named {BOX}" in run.all
+def test_no_live_key_of_that_name(world):
+    world.cities += [tw.city(BOX + "-2"), tw.city("x" + BOX), tw.city(BOX, credentials=0), tw.city("x", box_name=BOX, credentials=0)]
+    run = world.run("end", BOX)
+    assert run.code == 1 and world.calls == [CITIES] and f"the gateway has no live key for {BOX}" in run.all
+    assert run.all.endswith("teams-code.py list")
 
 
-def test_an_id_that_is_not_of_this_name_is_refused(world):
+# which enrolment it is: our own name on it says it, never the name that a box gave itself
+
+
+@pytest.mark.parametrize("more", [[], ["--customer"]])
+def test_a_live_end_always_wants_the_id(world, more):
+    world.cities.append(tw.city(BOX))
+    run = world.run("end", BOX, "--customer", "--live", "--owner-yes", "a reason") if more else world.end_key(number=None)
+    refused_before_the_key(world, run, "a live end names its enrolment", NONE_ENDED)
+    assert run.all.endswith(f"teams-code.py end {BOX}") and "a reason" not in run.all
+
+
+def test_a_customers_key_is_never_ended_as_one_of_our_own(world):
+    """The sequence of the outside read: a customer's box that calls itself like one of ours."""
+    world.cities.append(tw.city(BOX, box_name=OURS))
+    row = world.cities[0]
+    for more in ([], ["--id", row["id"]]):
+        run = world.run("end", OURS, "--ours", "--live", *more)
+        assert run.code == 1 and END not in world.calls and row["credentials"] == 1, run.all
+    plan = world.run("end", OURS)
+    assert plan.code == 1 and "Do it:" not in plan.all and f"{row['id']}, named {BOX} (the box says: {OURS})" in plan.all
+    named = world.run("end", OURS, "--id", row["id"])
+    assert named.code == 1 and f"our own name for it is {BOX}, and only the box itself said {OURS}" in named.all and named.all.endswith(f"teams-code.py end {BOX} --id {row['id']}")
+
+
+def test_ours_does_not_reach_an_enrolment_that_a_customers_name_fits_as_well(world):
+    world.cities.append(tw.city(OURS, box_name=BOX))
+    row = world.cities[0]
+    for run in (world.run("end", OURS, "--id", row["id"]), world.end_key(name=OURS, whose="--ours", yes=None), world.end_key(name=OURS, whose="--ours")):
+        ended_nothing(world, run, f"the box calls itself {BOX}, and that is a customer's", "Ask the boxes desk")
+    world.cities[0] = tw.city("left-long-ago", box_name=BOX)
+    ended_nothing(world, world.end_key(name="left-long-ago", whose="--ours"), "that is a customer's")
+    assert world.live() == ["left-long-ago"]
+
+
+@pytest.mark.parametrize("rows", [[tw.city(BOX, box_name="x")], [tw.city("x", box_name=BOX)], [tw.city(BOX), tw.city(BOX)], [tw.city(BOX), tw.city("x", box_name=BOX)]],
+                         ids=["two names", "only the box says so", "two of them", "one and a stranger"])
+def test_when_it_is_not_plain_which_one_is_meant_the_plan_shows_them_and_wants_the_id(world, rows):
+    world.cities += [{**row, "id": tw.city("")["id"]} for row in rows] + [tw.city(BOX, credentials=0)]
+    run = world.run("end", BOX)
+    ended_nothing(world, run, "it is not plain which enrolment is meant", *(row["id"] for row in world.cities[:-1]), "--id")
+    assert world.cities[-1]["id"] not in run.all and "Do it:" not in run.all and run.all.endswith(f"end {BOX} --id ID")
+
+
+def test_the_exact_id_ends_one_of_them(world):
+    world.cities += [tw.city(BOX, box_name="calls-itself"), tw.city(BOX), tw.city("asked-as", box_name=BOX)]
+    first, second, stranger = world.cities
+    plan = world.run("end", BOX, "--id", first["id"])
+    assert plan.code == 0 and f"{first['id']}, named {BOX} (the box says: calls-itself)" in plan.all and plan.out.rstrip().endswith(f"--live --id {first['id']}")
+    run = world.end_key(number=first["id"])
+    assert run.code == 0 and [row["credentials"] for row in world.cities] == [0, 1, 1]
+    assert f"Live enrolments that have to do with this name: {second['id']}, named {BOX}" in run.all and stranger["id"] in run.all
+    ended_nothing(world, world.end_key(number=stranger["id"]), "our own name for it is asked-as") if not world.calls.clear() else None
+    assert world.end_key(name="asked-as", number=stranger["id"]).code == 0   # under our own name for it, with a reason
+
+
+def test_a_name_that_is_no_boxs_name_is_no_command(world):
+    world.cities.append(tw.city("Asked As; reboot", box_name=BOX))
+    run = world.run("end", BOX, "--id", world.cities[0]["id"])
+    assert run.code == 1 and "NEXT" not in run.all and "our own name for it is Asked As; reboot" in run.all
+
+
+def test_the_last_words_come_from_the_look_afterwards(world):
+    world.cities.append(tw.city(BOX))
+
+    def another(body):
+        world.cities.append(tw.city(BOX))
+    world.faults = {END: another}
+    assert f"Live enrolments that have to do with this name: {world.cities[0]['id']}" not in (run := world.end_key()).all
+    assert run.code == 0 and f"Live enrolments that have to do with this name: {world.cities[1]['id']}" in run.all
+
+
+def test_an_id_that_no_enrolment_of_this_name_has(world):
     world.cities += [tw.city(BOX), tw.city("quiet-shop")]
     for wanted in (world.cities[1]["id"], "city_" + "0" * 24, BOX, "", "city_"):
-        ended_nothing(world, world.end_key("--id", wanted), f"no enrolment of {BOX} has the id")
+        ended_nothing(world, world.end_key(number=wanted), f"no enrolment of {BOX} has the id")
     assert world.live() == [BOX, "quiet-shop"]
+
+
+@pytest.mark.parametrize("live", [[], ["--live"]])
+def test_an_id_that_is_given_twice_is_refused(world, live):
+    world.cities += [tw.city(BOX), tw.city(BOX)]
+    one, two = (row["id"] for row in world.cities)
+    for ids in (["--id", one, "--id", two], ["--id", one, f"--id={one}"]):
+        run = world.run("end", BOX, "--customer", *live, *ids, "--owner-yes", "a reason")
+        assert run.code == 2 and "--id is given twice" in run.err and run.opened == world.calls == world.log() == []
 
 
 # whose box it is, and the word for it
@@ -816,10 +882,11 @@ def test_an_end_wants_the_callers_word(world):
     refused_before_the_key(world, world.end_key(name="Corner-Bakery"), "no box has exactly this name")
 
 
-@pytest.mark.parametrize("yes", [None, "", " \t"])
+@pytest.mark.parametrize("yes", [None, "", " \t", "\u200b", "\x1b\x07", "\u2060 \u00ad", "--", "..."])
 def test_a_customers_key_ends_only_with_a_reason(world, yes):
     world.cities += [tw.city(BOX), tw.city(OURS)]
-    refused_before_the_key(world, world.end_key(yes=yes), "--owner-yes", NONE_ENDED)
+    refused_before_the_key(world, world.run("end", BOX, "--customer", "--live", "--id", world.cities[0]["id"], *([] if yes is None else [f"--owner-yes={yes}"])), "--owner-yes", NONE_ENDED)
+    yes = None   # one of our own needs none
     assert world.end_key(name=OURS, whose="--ours", yes=yes).code == 0
     assert world.live() == [BOX] and world.log()[-1].endswith(f" {OURS} end done | {world.cities[1]['id']}")
 
@@ -828,6 +895,16 @@ def test_the_reason_stands_in_the_log_on_one_line_and_without_a_key(world):
     world.cities.append(tw.city(BOX))
     assert world.end_key(yes=f"yes,\nshe said\x1b[2J {TOKEN}" + " and more" * 60).code == 0
     assert len(world.log()) == 1 and " | yes, she said [2J (a key) and more" in world.log()[0] and len(world.log()[0]) < 400
+
+
+def test_the_reason_is_shown_nowhere_not_even_when_the_log_cannot_be_written(world):
+    world.cities.append(tw.city(BOX))
+    world.breaks = "add_line"
+    run = world.end_key(yes="a word of the owner")
+    assert run.code == 0 and "not in the log" in run.err and f"{BOX} end done" in run.err and "a word of the owner" not in run.all
+    world.breaks, world.faults = "", {END: (500, {"error": "internal"})}
+    world.cities[0]["credentials"] = 1
+    assert "a word of the owner" not in world.end_key(yes="a word of the owner").all and world.log()[-1].endswith(" | a word of the owner")
 
 
 @pytest.mark.parametrize("whose", ["--customer", "--ours"])
@@ -854,6 +931,9 @@ def test_a_gone_box_that_our_own_list_still_has_is_ours(world):
     world.lists()
     world.cities.append(tw.city("old-try"))
     refused_before_the_key(world, world.end_key(name="old-try"), "old-try is one of our own boxes, and the call says --customer")
+    plan = world.run("end", "old-try")
+    assert "The list of our own still has it" in plan.all and "--customer or --ours" not in plan.all and "end old-try --ours --live" in plan.out
+    refused_before_the_key(world, world.end_key(name="old-try", whose="--ours", yes=None), "--owner-yes") if not world.calls.clear() else None
     assert world.end_key(name="old-try", whose="--ours").code == 0
 
 
@@ -1002,7 +1082,8 @@ def test_the_page_has_every_sentence_that_a_run_ends_with():
     for words in ("DONE", "is not ready for a code", "holds a key to a Teams gateway already", "is enrolled already", "No code was made, and the box got no key",
                   "It is not known whether the gateway made a code", "is NOT enrolled", "but the box did not say that it keeps its key", "last notification", "five minutes", "wait two minutes", "default_route", "can still lie in `/tmp`", "speaks to another gateway",
                   "It is not known here whether", "nothing was sent to the box", "more than one box", "do not agree whose box", "another teams-code is running",
-                  "not enrolled (its key was ended)", "has no live key for", "live enrolments", "It is not known whether the key of", "may still be open", "does not have this command yet",
+                  "not enrolled (its key was ended)", "has no live key for", "it is not plain which enrolment is meant", "It is not known whether the key of", "our own name for it is",
+                  "that is a customer's", "a live end names its enrolment", "It was so before this run", "Live enrolments that have to do with this name", "four days", ".config/gc-teams-adapter", "may still be open", "does not have this command yet",
                   "This run ended no key", "has the id", "ends only with a reason",
                   "still has `inbound.json`: wait a whole day, then `enrol`", "does not have it: `enrol` at once", "`end` the new key, delete its file, and wait the day"):
         assert words in page, words

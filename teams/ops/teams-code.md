@@ -78,9 +78,18 @@ wound back. **It cannot be undone:** the way back is a new key, below.
 1. **`teams-code.py end BOX`** prints the plan. It opens the admin key, reads the
    gateway's list and changes nothing. It shows the one enrolment that it would end: its
    id, since when it stands, and when its last notification came.
-2. **The last line of the plan** does it, once. For a customer's box it also wants
-   `--owner-yes WORDS`, the reason in your words: the owner's answer, or the ticket of a
-   customer who leaves. The words go into the log on this Mac and nowhere else.
+2. **The last line of the plan** does it, once. It names the enrolment by its id, and
+   without an id nothing is ended. For a customer's box add `--owner-yes WORDS`, the
+   reason in your words: the owner's answer, or the ticket of a customer who leaves. The
+   words go into the log on this Mac and are shown nowhere.
+
+**Which enrolment it is, our own name on it says.** That is the name we gave it when its code
+was made. A box also gives a name itself, and that one decides nothing. When the two differ, or
+more than one live enrolment has to do with the name, the plan takes none: it shows them, and
+you say with `--id` which one. An id counts only when our own name for that enrolment is the
+box's. As one of our own (`--ours`) no enrolment is ended whose box calls itself like a customer's.
+The gateway knows a name and a date, and not which machine it was. So when a name was used twice,
+look at the date.
 
 The city's lists say whose box it is, as for `enrol`. A box that was deleted is on no list,
 and its key lives on. `end` takes such a name too: it goes by your word, `--customer` or
@@ -92,26 +101,33 @@ more, and it can still write there. `gc teams status` on it goes on to say `enro
 service is started again, within 45 minutes of that. So nobody on the box is told: tell the owner.
 
 **What Microsoft does.** It is not told either. What it still sends for the box is kept
-unread at the gateway for 72 hours and then deleted. `teams/gateway/README.md`, "End a
-box's credential", says when that ends.
+unread at the gateway for 72 hours. The daily clean-up after that deletes it, so after four days
+at the most. `teams/gateway/README.md`, "End a box's credential", says when the sending ends.
 
 | The words | What stands | What to do |
 |---|---|---|
-| `DONE` ... "not enrolled (its key was ended), by the gateway's list" | the key is dead: from now on the gateway refuses it | nothing. A second live enrolment of the same name is named below it, when there is one |
-| "may still be open" | the key is dead, and a connection of the box could not be closed at once. It carries no message | nothing: it closes at the next notification that comes for the box |
+| `DONE` ... "not enrolled (its key was ended), by the gateway's list" | the key is dead: from now on the gateway refuses it | nothing. "Live enrolments that have to do with this name" stands below it when there are others |
+| "It was so before this run" | the key was ended earlier. This run asked the gateway once more to close the box's connections | nothing |
+| "may still be open" | the key is dead, and a connection of the box could not be closed at once. It carries no message | the same command again. Without it the connection closes at the next notification that comes for the box |
 | "This run ended no key" | everything is as it was | what the line before it says |
 | "not enrolled (its key was ended)" behind a `STOP` | an earlier run, or somebody else, ended this key | nothing |
 | "has no live key for" | no key of this name is live | `list` shows each name |
-| "live enrolments" | the name has more than one, and each stands there with its id and its time | the plan once more, with `--id` and the id that is meant |
+| "a live end names its enrolment" | the same; no key was opened | the plan. Its last line has the id |
+| "it is not plain which enrolment is meant" | everything is as it was. Each live one stands there with its id, its names and its time | the plan once more, with `--id` and the id that is meant |
 | "has the id" | no enrolment of this name has the id you gave | the plan without `--id` |
+| "our own name for it is" | the id is another box's. Only the box itself used this name | the `NEXT` command, when it is that one you mean |
+| "that is a customer's" | the enrolment has our name for one of our own boxes, and its box calls itself like a customer's | ask the boxes desk |
 | "ends only with a reason" | the same; no key was opened | the command again, with `--owner-yes` |
 | "does not have this command yet" | the gateway that runs is older than this program | ask the boxes desk to have it deployed |
 | "It is not known whether the key of BOX was ended" | the gateway's answer was lost or unclear, and its list did not show the end | the `NEXT` command, the plan for this one id: it says "its key was ended", or shows it as live |
 
 **A new key for the same box.** `enrol` stops at a box that still holds a key, dead or not. So
 first delete the file that `TEAMS_GATEWAY_CREDENTIAL` names on the box, if it is there. What comes
-next depends on `inbound.json`. The adapter keeps its subscription in it, in the folder of the
-file that `TEAMS_STATE_FILE` names. A box that was made anew does not have it.
+next depends on `inbound.json`, in which the adapter keeps its subscription. It lies in the folder of
+the file that `TEAMS_STATE_FILE` names. When that is not set: beside the service's `secrets`
+folder, in a city `.gc/services/teams/inbound.json`; for an adapter that a person started by
+hand, `~/.config/gc-teams-adapter/inbound.json`. A box that was made anew does not have it. Look
+before you say so: with the file there, the second road is the wrong one.
 
 - **The box still has `inbound.json`: wait a whole day, then `enrol`.** The adapter keeps the
   subscription it had, and that one sends to the old address until it ends, at most 23 hours
@@ -119,10 +135,11 @@ file that `TEAMS_STATE_FILE` names. A box that was made anew does not have it.
   between. With a new key before that, the adapter renews the old subscription again and again,
   so it never ends: the box says `enrolled` and looks well, and what people write comes in about
   once a day. The way out: `end` the new key, delete its file, and wait the day.
-- **The box does not have it: `enrol` at once.** Such a box begins with what is written after it
-  has its new key, so each hour of waiting is lost. As long as Microsoft's old subscription
+- **The box does not have it: `enrol` at once.** Such a box begins with what is written after its
+  service has found the new key, some seconds after the enrolment when it runs. So each hour of
+  waiting is lost. As long as Microsoft's old subscription
   stands, up to 23 hours, `gc teams status` on the box shows `not-hearing` and `HTTP 409`. That ends
-  by itself, and then the box reads what was written since the enrolment.
+  by itself, and then the box reads what was written since it began.
 
 An adapter that needs no such day is not released yet. Ask the boxes desk when a day is too long.
 
@@ -182,4 +199,5 @@ The admin key goes to `https://teams.dynasty.computer` alone, and to no box.
 
 `~/.config/teams-code/log` has one line for each live run: the time, the box and the
 outcome. For an `end` the enrolment's id and your reason stand behind it, also when it is not
-known whether the key was ended.
+known whether the key was ended. A run that stopped before it had its enrolment ended
+nothing, and has neither.
