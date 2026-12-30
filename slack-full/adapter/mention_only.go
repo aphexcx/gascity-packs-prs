@@ -669,6 +669,9 @@ type mentionOnlyTarget struct {
 	// per-(session, channel, ts) claim key so a binding registered by name
 	// and an own_threads row recorded by session id contend on one key.
 	claimSessionID string
+	// seatHold is this target's hold on the line against the seat's own app's
+	// copy (company_seat_lines.go); nil when no such copy can come.
+	seatHold *seatLineHold
 	// request is set while gc's acceptance of this target's injection is
 	// unconfirmed: the retry ladder asks about it instead of posting again.
 	request *mentionOnlyAcceptance
@@ -1161,6 +1164,7 @@ func retryMentionOnlyFailed(cfg config, lane mentionOnlyLane, o mentionOnlyOutco
 		return stopped && t.open != nil && (t.waited() || (t.open.typed() && (lane.durable || observed)))
 	}
 	for _, t := range o.uncertain {
+		t.seatHold.leave(t.open != nil && !t.open.postedAt.IsZero())
 		if !carriedOn(t) {
 			markMentionOnlyMiss(cfg, channel, ts, t.binding.SessionID)
 		}
@@ -1296,6 +1300,12 @@ func deliverMentionOnlyEach(cfg config, targets []mentionOnlyTarget, inbound ext
 				out.uncertain = append(out.uncertain, t)
 				continue
 			}
+			if !t.takeSeatLine(cfg, inbound) {
+				cfg.channelClaims.commit(key)
+				cfg.mentionOnlyOrder.set(t.binding.SessionID, ts, false) // a start put it on record
+				out.settled = append(out.settled, t)
+				continue
+			}
 			// The anchor is logged BEFORE the POST (codex r3 P2): gc can
 			// hand the reminder to the session — and the session can run
 			// the prescribed react/reply — before the HTTP response
@@ -1313,6 +1323,19 @@ func deliverMentionOnlyEach(cfg config, targets []mentionOnlyTarget, inbound ext
 			})
 			t.cutBefore = t.cutBefore || mentionOnlyFailures.behindCut(channel, ts, t.binding.SessionID)
 			openMentionOnly(&t, ts, body)
+		} else if t.seatHold.letGo() && !t.takeSeatLine(cfg, inbound) {
+			// The seat's own copy took the line in the meantime, so the lane's
+			// place in the order, its record and its sign go.
+			cfg.channelClaims.commit(key)
+			cfg.mentionOnlyOrder.set(t.binding.SessionID, ts, false)
+			if t.open.postedAt.IsZero() {
+				cfg.mentionOnlyDeliveries.remove(t.binding, channel, ts)
+			}
+			if mentionOnlyFailures.recovered(channel, ts, t.binding.SessionID) {
+				clearMentionOnlyDispatchFailure(cfg.slackBotToken, channel, ts)
+			}
+			out.settled = append(out.settled, t)
+			continue
 		}
 		p := stepMentionOnly(cfg, lane, &t, inbound)
 		body = t.open.copied // a repost, and a recovery copy after a hold, repeat it with its marks
@@ -1331,6 +1354,7 @@ func deliverMentionOnlyEach(cfg config, targets []mentionOnlyTarget, inbound ext
 		}
 		if p.uncertain || p.refused || p.over {
 			if !p.over && keepMentionOnlyOpen(cfg, lane, &t, inbound, &p) {
+				t.shareSeatLine(p)
 				out.uncertain = append(out.uncertain, t)
 				continue
 			}
@@ -1359,6 +1383,7 @@ func deliverMentionOnlyEach(cfg config, targets []mentionOnlyTarget, inbound ext
 				mentionOnlyFailures.leaveDoubt(channel, ts, t.binding.SessionID) // the twin minds it too
 			}
 			cfg.channelClaims.forget(key)
+			t.seatHold.leave(false)
 			log.Printf("mention-only: FAILED session=%s chan=%s ts=%s reason=%s — claim released for a twin/redelivery retry",
 				t.binding.SessionID, channel, ts, t.reason)
 			out.failed = append(out.failed, t)
@@ -1370,6 +1395,7 @@ func deliverMentionOnlyEach(cfg config, targets []mentionOnlyTarget, inbound ext
 			// re-post — a second POST resolves the same empty route. The
 			// claim commits so a twin does not try either.
 			cfg.channelClaims.commit(key)
+			t.seatHold.leave(false)
 			cfg.mentionOnlyDeliveries.remove(t.binding, channel, ts)
 			markMentionOnlyMiss(cfg, channel, ts, t.binding.SessionID)
 			log.Printf("mention-only: UNDELIVERED session=%s chan=%s ts=%s gc had no route to the session — not re-posting — %s",
@@ -1381,6 +1407,8 @@ func deliverMentionOnlyEach(cfg config, targets []mentionOnlyTarget, inbound ext
 			// pending=HOLD (gp-32q): gc has not finished trying, and a twin
 			// must not post a second copy, so the claim commits. The record
 			// stays provisional until the follow-up hears gc conclude.
+			// The hold on the line against the seat's own copy ends with gc's
+			// answer (noteMentionOnlyHold).
 			cfg.channelClaims.commit(key)
 			log.Printf("mention-only: HELD session=%s chan=%s ts=%s thread=%s reason=%s gc accepted the injection and has not finished delivering it — the record stays provisional until gc concludes — %s",
 				t.binding.SessionID, channel, ts, inbound.ReplyToMessageID, t.reason, receipt.logField(verdict))
@@ -1389,6 +1417,7 @@ func deliverMentionOnlyEach(cfg config, targets []mentionOnlyTarget, inbound ext
 			continue
 		}
 		cfg.channelClaims.commit(key)
+		t.seatHold.leave(true)
 		cfg.mentionOnlyDeliveries.confirm(t.binding, channel, ts)
 		if mentionOnlyFailures.recovered(channel, ts, t.binding.SessionID) {
 			clearMentionOnlyDispatchFailure(cfg.slackBotToken, channel, ts)
@@ -1419,6 +1448,7 @@ func giveUpMentionOnly(cfg config, lane mentionOnlyLane, t mentionOnlyTarget, in
 	cfg.channelClaims.commit(t.claimKey(channel, ts))
 	cfg.mentionOnlyOrder.set(t.binding.SessionID, ts, false)
 	notThere := (p.refused || p.over) && !t.behindCut()
+	t.seatHold.leave(!notThere)
 	if notThere {
 		cfg.mentionOnlyDeliveries.remove(t.binding, channel, ts)
 	}
@@ -1438,6 +1468,9 @@ func noteMentionOnlyHold(cfg config, lane mentionOnlyLane, t mentionOnlyTarget, 
 	session := t.binding.SessionID
 	channel, ts := inbound.Conversation.ConversationID, inbound.ProviderMessageID
 	inbound.injectionLane = "" // the lane is done with it, and the observer is not
+	if cfg.receiptFollowUps == nil {
+		t.seatHold.leave(true) // nothing will tell; the session may have it
+	}
 	cfg.receiptFollowUps.note(heldDelivery{
 		unknownIsInconclusive: true,
 		receiptID:             receipt.id,
@@ -1464,6 +1497,7 @@ func noteMentionOnlyHold(cfg config, lane mentionOnlyLane, t mentionOnlyTarget, 
 			return p.receipt, nil
 		},
 		settled: func(s heldSettlement) {
+			t.seatHold.leave(s != heldNoRoute && s != heldLost)
 			switch s {
 			case heldLanded:
 				cfg.mentionOnlyDeliveries.confirm(t.binding, channel, ts)

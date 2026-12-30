@@ -173,6 +173,15 @@ interactivity/Socket Mode/token rotation off. For **room** traffic the
 switchboard (`app.json`) stays the single admission owner — the agent app
 observes no room events.
 
+**A seat that should hear channels** gets a regular app instead: create it
+from [`app.json`](./app.json), unchanged, and give it the seat's name. Then
+follow "Per agent" below: the directory's `[[agents]]` row,
+`register-agent-app` before the Request URL, `secrets/bot-token-<agent>.txt`,
+Delayed Events and `bind-company-dm`. Invite it into any channel; each line a
+person writes there wakes the seat's one session. No room entry is needed.
+Set `SLACK_APP_ID` to the switchboard's app so the two are never confused.
+See `docs/company-rooms.md`, "A Seat's Own App in Channels".
+
 The **per-agent DM phase (Phase 4)** turns each agent app into the
 admission owner of its own DMs. The template now declares:
 

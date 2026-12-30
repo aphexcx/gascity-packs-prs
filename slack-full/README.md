@@ -741,8 +741,9 @@ The alarm works independently of `NEVER_SILENT`, checks for arrival before each 
 
 ### Lines for seats and mention-only sessions
 
-A person's line in an imported company room, a seat's DM or group DM, or on the
-mention-only road goes to gc as a session message. gc accepts it first and
+A person's line in an imported company room, a seat's DM or group DM, a channel
+that a seat's own app hears, or on the mention-only road goes to gc as a session
+message. gc accepts it first and
 looks at the session's pane afterwards. The adapter goes by what happened to the
 line:
 
@@ -765,8 +766,8 @@ line:
   posted again, and holds no newer line back.
 
 A person's line that could not go to the session when it came keeps its place in
-company rooms, DMs and group DMs: the newer ones wait until it is typed or its end
-is known, also while it has no session yet and while gc has a post of it. A line
+company rooms, DMs, group DMs and the channels of a seat's own app: the newer ones
+wait until it is typed or its end is known, also while it has no session yet and while gc has a post of it. A line
 that goes out at once holds nothing. If gc takes a newer one and then refuses the older, the
 older lands later and says when it was written.
 
@@ -883,15 +884,15 @@ than the first ten minutes of that conversation. When gc refuses that post, the 
 waits like any other that gc refused, and the newer ones behind it.
 
 Three roads bring a person's line to a session. Company rooms, direct messages to
-an agent's own app and group messages keep this rule, and so does the mention-only
-road. A direct message to the switchboard app goes through gc's own inbound road:
-there the handoff carry below brings an unread line to the next conversation, and
+an agent's own app, group messages and channels that app hears keep this rule, and
+so does the mention-only road. A direct message to the switchboard app goes through
+gc's own inbound road: there the handoff carry below brings an unread line to the next conversation, and
 the observer of ingested lines mails about it after three minutes. None of this
 needs `SLACK_ACKED_DELIVERY`.
 
-With `SLACK_COMPANY_VISIBLE_ACKS` set, a message in a company room or in a direct
-message to an agent's app gets the eyes when a live session has it, in its queue or
-in a turn, and the check mark when it is read. A message that no session has gets
+With `SLACK_COMPANY_VISIBLE_ACKS` set, a message in a company room, in a direct
+message to an agent's app or in a channel that app hears gets the eyes when a live
+session has it, in its queue or in a turn, and the check mark when it is read. A message that no session has gets
 no eyes.
 
 A look knows a company line by the Reply line at the end of its own reminder:
@@ -1671,7 +1672,9 @@ assume only the switchboard app subscribes `app_mention`; set
 `SLACK_APP_ID` (and ideally `SLACK_SWITCHBOARD_BOT_USER_ID`) so a persona
 app's copy of an event is never read as a switchboard mention — with
 `SLACK_APP_ID` unset, every delivering app's `app_mention` and bot user
-id are taken as the switchboard's. Delivery is at-least-once: the
+id are taken as the switchboard's (a registered seat app's copies never
+reach this lane: `docs/company-rooms.md`, "A Seat's Own App in
+Channels"). Delivery is at-least-once: the
 sessions the lane reached are recorded on the durable ingress receipt,
 so Slack redeliveries after a restart are not injected again.
 
