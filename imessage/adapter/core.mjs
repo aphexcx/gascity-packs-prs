@@ -194,15 +194,20 @@ export function createAdapter({ dir, reader, sender, gc, now = Date.now, platfor
     const members = membersOf(row);
     const valid = members?.includes(row.sender) && row.service === 'iMessage';
     const c = s.chats[key] ??= { chat: row.chat, open: false, kind: row.kind };
+    const wasOpen = c.open;
     const opens = valid && event === 'message' && p.founders.includes(row.sender)
       && row.text.startsWith(p.opening) && now() - row.at <= week;
     if (!valid || c.kind !== row.kind) c.open = false;
-    if (opens && !c.open) Object.assign(c, { open: true, since: row.at, kind: row.kind });
+    if (opens && !c.open) Object.assign(c, { open: true, closed: undefined, since: row.at, kind: row.kind });
     if (opens && row.kind === 'dm') s.proofChat ??= row.chat;
     if (valid) Object.assign(c, { members, service: row.service });
     if (valid && event === 'message') c.answered = true;
     const stopped = stop(row.text);
     if (stopped) c.open = false;
+    const closes = wasOpen && !c.open;
+    const why = stopped ? 'stop' : !closes ? undefined
+      : row.service !== 'iMessage' ? 'service' : valid ? 'kind' : 'members';
+    if (closes) c.closed = { at: now(), by: rid, why };
     if (s.proof?.chat === row.chat && event === 'message' && row.at >= s.proof.at
         && p.founders.includes(row.sender)) s.proof.answered = true;
     s.inbound = row.at;
@@ -227,7 +232,7 @@ export function createAdapter({ dir, reader, sender, gc, now = Date.now, platfor
       if (row.target) turn.reply_to_message_id = row.target;
     }
     const entry = s.journal[rid] = { state: old ? 'late' : 'received', at: now(), chat: row.chat,
-      guid: opened ? row.guid : undefined, turn };
+      event, why, guid: opened ? row.guid : undefined, turn };
     save();
     if (stopped) await alert('stop');
     if (!old) await handover(entry);
@@ -464,13 +469,14 @@ export function createAdapter({ dir, reader, sender, gc, now = Date.now, platfor
       const member = c?.members?.[0] ?? (Object.hasOwn(p.contacts ?? {}, chat) && p.contacts[chat]);
       check((!c || (c.kind === 'dm' && c.service === 'iMessage')) && present(member), 'direct only');
       s.chats[key] = { ...c, chat, kind: 'dm', members: [member], service: 'iMessage',
-        open: true, since: now(), word, askFirst };
+        open: true, closed: undefined, since: now(), word, askFirst };
       save();
     }),
     close: serial(chat => {
       const c = s.chats[chatKey(chat)];
       check(c?.open, 'closed');
       c.open = false;
+      c.closed = { at: now(), by: 'operator', why: 'close' };
       save();
     }),
     resolve: serial((key, outcome) => {

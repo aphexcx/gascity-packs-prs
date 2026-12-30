@@ -200,6 +200,12 @@ test('an edit of the first message to stop closes the chat before a send', async
   db.prepare("UPDATE message SET date_edited=2,text='stop' WHERE ROWID=?").run(first);
   await assert.rejects(a.send(send(id)), /closed/);
   assert.deepEqual([f.sent.length, a.list(), f.alerts.map(x => x.kind)], [0, [], ['stop']]);
+  // Its cause can be read afterwards: the chat names the entry, the entry names the event.
+  const { chats, journal } = f.read('state');
+  const [c] = Object.values(chats);
+  const entry = journal[c.closed.by];
+  assert.deepEqual([c.open, c.closed.why, entry.state, entry.chat, entry.event, entry.why],
+    [false, 'stop', 'done', c.chat, 'edit', 'stop']);
 });
 
 for (const which of ['first', 'later']) {
