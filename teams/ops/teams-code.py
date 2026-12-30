@@ -486,7 +486,7 @@ def end(args, settings):
         box = the_box(settings, args)
         plan_of_the_end(box, meant(Gateway(), box, args.id)[0])
         return
-    with logged(args) as done:
+    with logged(args) as notes:
         box = the_box(settings, args)
         again = f"{ME} end {box.name}"
         try:
@@ -495,12 +495,11 @@ def end(args, settings):
             gateway = Gateway()
             row, others = meant(gateway, box, args.id)
             again += f" --id {row['id']}"
+            notes += [row["id"], on_one_line(args.owner_yes or "")[:200]]
             closed, fault = end_it(gateway, box, row)
         except Stop as stop:
             stop.then = stop.then or again
             raise
-        reason = on_one_line(args.owner_yes or "")[:200]
-        done.append(f": {row['id']}" + (f", on the word: {reason}" if reason else ""))
     say(f"DONE: {box.name}, {row['id']}: {ENDED}, by the gateway's list.")
     if fault:
         say(f"The gateway did it, and its answer was lost: {fault}.")
@@ -518,7 +517,7 @@ def add_line(file, line):
 @contextmanager
 def logged(args):
     """One line for each live run: time, box, the act when it is not enrol, outcome. The file is there before anything begins, and holds a second run off.
-    What the run puts into the list it gets here stands behind "done"."""
+    What the run puts into the list it gets here stands behind the outcome, whatever that is."""
     path = FOLDER / "log"
     try:
         file = os.open(path, os.O_WRONLY | os.O_APPEND | os.O_CREAT | os.O_NOFOLLOW, 0o600)   # the end of the program closes it
@@ -528,10 +527,10 @@ def logged(args):
         fcntl.flock(file, fcntl.LOCK_EX | fcntl.LOCK_NB)
     except BlockingIOError:
         raise Stop("another teams-code is running: wait for its end") from None
-    outcome, done = "STOP: a fault in the program", []
+    outcome, notes = "STOP: a fault in the program", []
     try:
-        yield done
-        outcome = "done" + "".join(done)
+        yield notes
+        outcome = "done"
     except Stop as stop:
         outcome = f"STOP: {stop}. {stop.stands or args.nothing}."
         raise
@@ -539,7 +538,7 @@ def logged(args):
         outcome = f"STOP: broken off. {args.nothing}."
         raise
     finally:
-        line = scrub(f"{datetime.now(timezone.utc):%Y-%m-%dT%H:%M:%SZ} {on_one_line(args.box)[:100] or '(none)'} {'' if args.act == 'enrol' else args.act + ' '}{outcome}\n")
+        line = scrub(f"{datetime.now(timezone.utc):%Y-%m-%dT%H:%M:%SZ} {on_one_line(args.box)[:100] or '(none)'} {'' if args.act == 'enrol' else args.act + ' '}{' | '.join([outcome, *filter(None, notes)])}\n")
         try:
             add_line(file, line)
         except OSError:

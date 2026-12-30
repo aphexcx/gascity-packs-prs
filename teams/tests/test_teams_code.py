@@ -752,7 +752,7 @@ def test_an_end(world):
     assert run.out.startswith(f"DONE: {BOX}, {row['id']}: {ENDED}, by the gateway's list.")
     assert world.live() == ["quiet-shop", BOX + "-2"]
     assert "may still be open" not in run.all and "another live enrolment" not in run.all
-    assert len(world.log()) == 1 and world.log()[0].endswith(f" {BOX} end done: {row['id']}, on the word: she said yes on the phone")
+    assert len(world.log()) == 1 and world.log()[0].endswith(f" {BOX} end done | {row['id']} | she said yes on the phone")
 
 
 def test_a_second_end_finds_no_live_key_and_says_so(world):
@@ -821,13 +821,13 @@ def test_a_customers_key_ends_only_with_a_reason(world, yes):
     world.cities += [tw.city(BOX), tw.city(OURS)]
     refused_before_the_key(world, world.end_key(yes=yes), "--owner-yes", NONE_ENDED)
     assert world.end_key(name=OURS, whose="--ours", yes=yes).code == 0
-    assert world.live() == [BOX] and world.log()[-1].endswith(f" {OURS} end done: {world.cities[1]['id']}")
+    assert world.live() == [BOX] and world.log()[-1].endswith(f" {OURS} end done | {world.cities[1]['id']}")
 
 
 def test_the_reason_stands_in_the_log_on_one_line_and_without_a_key(world):
     world.cities.append(tw.city(BOX))
     assert world.end_key(yes=f"yes,\nshe said\x1b[2J {TOKEN}" + " and more" * 60).code == 0
-    assert len(world.log()) == 1 and "on the word: yes, she said [2J (a key) and more" in world.log()[0] and len(world.log()[0]) < 400
+    assert len(world.log()) == 1 and " | yes, she said [2J (a key) and more" in world.log()[0] and len(world.log()[0]) < 400
 
 
 @pytest.mark.parametrize("whose", ["--customer", "--ours"])
@@ -885,7 +885,7 @@ def test_without_a_clear_answer_it_is_not_known(world, answer):
     assert run.code == 1 and ENDED not in run.all and world.calls == [CITIES, END, CITIES]
     assert f"It is not known whether the key of {BOX} was ended" in run.all and "still shows it as live" in run.all
     assert run.all.endswith(f"end {BOX} --id {row['id']}")
-    assert "It is not known whether" in world.log()[0]
+    assert "It is not known whether" in world.log()[0] and world.log()[0].endswith(f" | {row['id']} | she said yes on the phone")
     row["credentials"] = 0   # the gateway came to it a little later: the next command says so
     assert f"{row['id']}: {ENDED}" in world.run("end", BOX, "--id", row["id"]).all
 
@@ -896,7 +896,7 @@ def test_an_answer_that_was_lost_after_the_end_is_made_good_by_the_list(world):
     run = world.end_key()
     assert run.code == 0 and f"{world.cities[0]['id']}: {ENDED}, by the gateway's list" in run.out
     assert "its answer was lost" in run.all and "may still be open" in run.all
-    assert " end done: " in world.log()[0]
+    assert " end done | " in world.log()[0]
 
 
 @pytest.mark.parametrize("lost", [False, True])
@@ -961,7 +961,8 @@ def test_an_end_that_is_broken_off_while_it_asks_the_list(world):
     world.faults = {CITIES: lambda _: next(looks)()}
     run = world.end_key()
     assert run.code == 1 and "broken off" in run.all and NONE_ENDED not in run.all and f"It is not known whether the key of {BOX} was ended" in run.all
-    assert ENDED not in run.all and f"end {BOX} --id {world.cities[0]['id']}" in run.all and "It is not known" in world.log()[0]
+    assert ENDED not in run.all and f"end {BOX} --id {world.cities[0]['id']}" in run.all
+    assert "It is not known" in world.log()[0] and world.log()[0].endswith(f" | {world.cities[0]['id']} | she said yes on the phone")
 
 
 def test_an_end_that_is_broken_off_before_it_began(world):

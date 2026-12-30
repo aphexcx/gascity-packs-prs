@@ -110,15 +110,15 @@ box's credential", says when that ends.
 
 **A new key for the same box.** `enrol` stops at a box that still holds a key, dead or not. So
 first delete the file that `TEAMS_GATEWAY_CREDENTIAL` names on the box, if it is there. What comes
-next depends on `inbound.json`, the file beside the service's state file in which the adapter keeps
-its subscription. A box that was made anew does not have it.
+next depends on `inbound.json`. The adapter keeps its subscription in it, in the folder of the
+file that `TEAMS_STATE_FILE` names. A box that was made anew does not have it.
 
 - **The box still has `inbound.json`: wait a whole day, then `enrol`.** The adapter keeps the
   subscription it had, and that one sends to the old address until it ends, at most 23 hours
   after the key's file is gone. Then the adapter makes a new one, and reads what was written in
   between. With a new key before that, the adapter renews the old subscription again and again,
-  so it never ends: the box says `enrolled` and looks well, and what people write comes in once a
-  day at the most. The way out: `end` the new key, delete its file, and wait the day.
+  so it never ends: the box says `enrolled` and looks well, and what people write comes in about
+  once a day. The way out: `end` the new key, delete its file, and wait the day.
 - **The box does not have it: `enrol` at once.** Such a box begins with what is written after it
   has its new key, so each hour of waiting is lost. As long as Microsoft's old subscription
   stands, up to 23 hours, `gc teams status` on the box shows `not-hearing` and `HTTP 409`. That ends
@@ -181,4 +181,5 @@ was ended)". It does not stop a new one.
 The admin key goes to `https://teams.dynasty.computer` alone, and to no box.
 
 `~/.config/teams-code/log` has one line for each live run: the time, the box and the
-outcome, and for an `end` the enrolment's id and your reason.
+outcome. For an `end` the enrolment's id and your reason stand behind it, also when it is not
+known whether the key was ended.
