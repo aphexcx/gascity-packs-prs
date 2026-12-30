@@ -47,6 +47,12 @@ on:
       - gascity-release-compatibility
       - pack-release-compatibility
 
+# A newer push to a pull request cancels the run of the commit it replaces.
+# Every other run is alone in its group, so none on main is ever cancelled.
+concurrency:
+  group: pack-release-compatibility-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 permissions:
   contents: read
 

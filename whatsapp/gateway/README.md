@@ -1061,9 +1061,15 @@ in place. The deployment commands below are operator steps, not actions taken by
    first message id with no duplicate on the phone. This live proof, the
    deploy and city pin rolls are the mayor's work; lane tests use fakes only.
 4. If the checks fail, stop file publishes and restore each affected city's
-   previous pack pin and adapter env, then restart its adapter. From
-   `whatsapp/gateway/`, run `$PNPM exec wrangler rollback <previous-version-id>`
-   using the recorded Worker version and repeat the text check. Leave 0004
+   previous pack pin and adapter env, then restart its adapter. Then the Worker,
+   from `whatsapp/gateway/`. First `$PNPM exec wrangler versions list`: when a
+   "Secret Change" is newer than the recorded version, or that version is not on
+   the list, it may have an old Meta token that is dead, and a rollback would
+   silence the number. Then run no rollback: deploy the older commit with
+   `$PNPM exec wrangler deploy` ([`ops/wa-token.md`](../ops/wa-token.md) says why).
+   Only when the list shows the version and no such change after it, run
+   `$PNPM exec wrangler rollback <previous-version-id>`
+   using the recorded Worker version. Repeat the text check. Leave 0004
    and its upload rows in place: the previous Worker ignores the additive
    table. Preserve adapter journals and retry keys for recovery when files
    out is restored; do not resend an uncertain file under a fresh key.
@@ -1162,6 +1168,11 @@ then the migrations (step 3), then the deploy (step 4).
 
    `META_VERIFY_TOKEN` and `ADMIN_TOKEN` are ours to generate (`openssl rand -base64 32`). The
    verify token goes to Afik for the webhook form. The admin token stays with the mayor.
+
+   This is the first setting. A gateway that serves customers gets another
+   `META_ACCESS_TOKEN` through [`ops/wa-token.py`](../ops/wa-token.md) alone: it checks the new
+   token first and ends the old one last. Never press "Revoke tokens" at Meta: that ends every
+   token of the system user, the live one with it.
 6. **Check.**
 
    ```sh
