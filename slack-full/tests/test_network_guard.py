@@ -29,7 +29,7 @@ def test_guard_fails_on_swallowed_connections(tmp_path):
         result = subprocess.run(
             [sys.executable, "-I", "-m", "pytest", "-q", "--tb=short", "pack", "test_neighbor.py"],
             cwd=tmp_path, capture_output=True, text=True, timeout=30,
-            env={**os.environ, "PYTEST_DISABLE_PLUGIN_AUTOLOAD": "1",
+            env={**os.environ, "PYTEST_DISABLE_PLUGIN_AUTOLOAD": "1", "PYTEST_ADDOPTS": "",
                  "PROBE_PORT": str(reserved.getsockname()[1])},
         )
     assert result.returncode == 1, result.stdout + result.stderr
