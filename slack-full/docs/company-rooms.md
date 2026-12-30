@@ -291,6 +291,7 @@ for that message; they do not add to it.
 | Allowed human root, no native company-agent mention | The room's `ambient_wake` members |
 | Allowed human thread reply, no native company-agent mention | The room's `ambient_wake` members plus authenticated prior agent participants in that thread |
 | Allowed human, one or more native company-agent mentions | Only the mentioned, eligible members |
+| Allowed human, a display name or `@handle` of an eligible member in the text | That member as `targeted`, beside those the rows above wake |
 | Registered company bot, no native company-agent mention | Nobody |
 | Registered company bot with native company-agent mentions | Only the mentioned, eligible members |
 | Unknown bot, webhook/integration, or the switchboard itself | Nobody |
@@ -300,10 +301,12 @@ in its `rich_text` blocks and canonical `<@U…>` / `<@U…|label>` tokens in
 its top-level `text`, matched exactly against directory `bot_user_id`s.
 Slack guarantees `rich_text` blocks only for end-user client messages;
 bot-composed messages may carry mentions only as text tokens, so neither
-source alone is sufficient. Plain text that merely resembles `@riley`
-contains no canonical token and never wakes anyone; over-inclusion is
-bounded because a matched ID still passes membership and
-mention-eligibility checks. Multiple eligible mentions wake each named
+source alone is sufficient. A name that a person types is no native mention: it
+adds a wake for the seat it names and takes the line from nobody (see "A line that
+names a seat" in the README). A bot's typed names wake nobody. Over-inclusion is
+bounded because a matched ID or name still passes membership and
+mention-eligibility checks. A named seat that is no member of the room gets a copy
+of its own beside the room's delivery. Multiple eligible mentions wake each named
 receiver exactly once. The v0 delegation command emits one target per
 message so requests and results remain individually correlated.
 
@@ -318,10 +321,12 @@ configured room ambient set and add those participants with wake kind
 thread readers. The verified author name is stored on the ingress receipt, so
 participation survives adapter restarts and expires with receipt retention.
 
-Plain text such as `riley` is intentionally not adapter-level addressing. A
+Plain text such as `riley` is intentionally not adapter-level addressing: an
+agent's directory name counts only as `@riley`, and without `@` only the display
+name does that the agent's session posts under. A
 thread participant or configured ambient reader receives that turn and applies
 the agent response policy; an agent outside those reader sets must first be
-introduced with a native Slack mention.
+introduced with a native Slack mention, or named.
 
 Author classification is fail-closed. A human author has a `user` ID, no
 `bot_id`, and an allowlisted subtype (absent, `file_share`,

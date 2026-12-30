@@ -39,6 +39,25 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   switchboard app again; an older `bind-company-agent` drops the list when it
   writes the file.
 
+- **A person's line that names a seat reaches that seat** (gp-tbsgf), as a
+  targeted turn, in every channel the adapter reads. It names the seat by the
+  mention of the seat's own Slack app, by the display name of `gc slack identity`
+  (with or without `@`), or by its `@handle`. Before, a mention of a seat's app in
+  a channel that gc gives to another seat went to that other seat alone, and a
+  typed name reached nobody. Everybody else gets the line as before. New for a city
+  that updates: a display name that is an everyday word (`Assistant`) wakes its seat
+  for each line that has the word, written like that. The README has the rule under
+  "A line that names a seat". `identities.json` gets two more fields per session,
+  `alias` and `session_name`; an older adapter ignores them. So it does with the new
+  fields of a company receipt (`named_as`, `names`, `mention_only_set_aside`) and of
+  the recovery state (`channel_type`).
+- **An owed mention-only copy no longer vanishes at a start** (gp-1gnsw). The start
+  dropped an entry whose registration in the room was gone. It now sets the entry aside
+  on the receipt, with a log line and a mail.
+- **Two cities can have a session of the same name in one company room** (gp-1gnsw).
+  The line went to the first of the two alone. A target of another city now stands on
+  the receipt under that city, and its `Idempotency-Key` names it.
+
 ### Changed
 
 - **Names, pictures and handles survive a reboot** (gp-s7ava). With

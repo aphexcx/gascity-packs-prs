@@ -394,6 +394,9 @@ type IngressReceipt struct {
 	// the gateway replays these after the next startup recovery (codex r6
 	// P1). An entry leaves the list when its session is reached.
 	MentionOnlyPending []MentionOnlyPendingTarget `json:"mention_only_pending,omitempty"`
+	// MentionOnlySetAside keeps the injections that ended without a delivery, for a
+	// person to read. Nothing posts them again.
+	MentionOnlySetAside []MentionOnlyPendingTarget `json:"mention_only_set_aside,omitempty"`
 	// MentionOnlyLane is the lane's replay intent, written IN the admission
 	// write — before the Slack ack — whenever the room has mention-only
 	// sessions outside company membership (citadel gate r7): selection runs
@@ -445,6 +448,13 @@ type MentionOnlyPendingTarget struct {
 	// Run is the run of the adapter that wrote the entry. A line of this run
 	// is still the lane's, so nobody has to look for it.
 	Run string `json:"run,omitempty"`
+	// NamedAs is the session as the record names it that the line's words led to, and
+	// Names what gc called that session, its id first. The next start finds the seat by
+	// them, whatever became of the record. Empty for a listener of the room.
+	NamedAs string   `json:"named_as,omitempty"`
+	Names   []string `json:"names,omitempty"`
+	// SetAside says why the lane stopped working on the entry (MentionOnlySetAside).
+	SetAside string `json:"set_aside,omitempty"`
 }
 
 // take puts on record what the lane knows about its line now.

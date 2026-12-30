@@ -9,6 +9,11 @@ Identity is stored once at session start; every subsequent
 `gc slack reply-current` / `gc slack publish` from the same session
 picks it up automatically — no per-message flags needed.
 
+The name also works the other way: a person's line that has it, with or without
+`@`, reaches this session as a targeted turn, in every channel the adapter reads.
+Of `"Robin, Front Desk Lead"` the name `Robin` alone counts too. Choose a name that
+is no everyday word.
+
 ## Usage
 
 ```
@@ -42,7 +47,9 @@ with no identity fields fails closed.
    adapter `/identity` endpoint.
 3. The adapter stores the override in an in-memory map and persists
    to `${IDENTITY_STORE_PATH:-$GC_CITY_PATH/.gc/slack/identities.json}`
-   so it survives adapter restarts and reboots.
+   so it survives adapter restarts and reboots. It adds the alias and the name
+   that gc has for the session, so the display name goes on naming the seat when
+   the session is replaced.
 4. Every subsequent `/publish` for this `session_id` injects the
    stored fields into Slack's `chat.postMessage`.
 

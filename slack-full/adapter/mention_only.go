@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"cmp"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -83,6 +84,11 @@ type mentionOnlyBinding struct {
 	// (codex r6 P2: a company member bound under its session name was not
 	// recognized and got the gateway copy AND the mention-only copy).
 	Aliases []string `json:"aliases,omitempty"`
+	// namedAs is set for one line that names the seat (named_seats.go): the id
+	// under which every copy of that line claims it. settle is what the lane has to
+	// settle before it posts (named_seat_lane.go). Neither is stored here.
+	namedAs string
+	settle  *seatSettle
 }
 
 // matchesSession reports whether id names this binding's session under
@@ -634,6 +640,7 @@ const (
 	mentionOnlyReasonBotMention = "bot_mention"
 	mentionOnlyReasonHandle     = "handle"
 	mentionOnlyReasonOwnThread  = "own_thread"
+	mentionOnlyReasonNamed      = "named"
 )
 
 // mentionOnlyInput is everything selectMentionOnlyTargets needs, gathered
@@ -686,10 +693,12 @@ type mentionOnlyTarget struct {
 	detail    string // what gc said last
 	// earlier is what the receipt keeps of the line's last run (openMentionOnly).
 	earlier MentionOnlyPendingTarget
+	// seatKey is the claim under the id of the seat's session, while the lane holds it.
+	seatKey string
 }
 
 func (t mentionOnlyTarget) claimKey(channel, ts string) string {
-	sid := t.claimSessionID
+	sid := cmp.Or(t.binding.namedAs, t.claimSessionID)
 	if sid == "" {
 		sid = t.binding.SessionID
 	}
@@ -710,6 +719,8 @@ func selectMentionOnlyTargets(in mentionOnlyInput) []mentionOnlyTarget {
 			reason = mentionOnlyReasonHandle
 		case in.isThreadReply && threadPostedBySession(in, b):
 			reason = mentionOnlyReasonOwnThread
+		case b.namedAs != "":
+			reason = mentionOnlyReasonNamed
 		}
 		if reason == "" {
 			continue
@@ -767,12 +778,18 @@ func mentionOnlyDeliveryClaimKey(sessionID, channel, ts string) string {
 // Every interpolated field is neutralized so a workspace member cannot
 // forge a </system-reminder> boundary (cby.33 contract, same as the
 // alias dispatcher). Standing instructions live in slack-v0.template.md;
-// reason and handle are routing metadata, not repeated message text.
-func formatMentionOnlyReminder(cfg config, msg externalInboundMessage, _, _ string) string {
-	return formatRoomReminder(cfg, msg, "mention-only room")
+// reason and handle are routing metadata, not repeated message text. One reason is
+// said: the seat of a line that names it can be in no way bound to the room.
+func formatMentionOnlyReminder(cfg config, msg externalInboundMessage, reason, _ string) string {
+	note := ""
+	if reason == mentionOnlyReasonNamed {
+		note = "\n" + targetedNote + "you.\n"
+	}
+	return formatRoomReminder(cfg, msg, "mention-only room", note)
 }
 
-func formatRoomReminder(cfg config, msg externalInboundMessage, kind string) string {
+func formatRoomReminder(cfg config, msg externalInboundMessage, kind string, note ...string) string {
+	said := strings.Join(note, "")
 	msg = redactInboundMessage(msg)
 	attachmentsBlock := ""
 	if len(msg.Attachments) > 0 {
@@ -799,13 +816,13 @@ func formatRoomReminder(cfg config, msg externalInboundMessage, kind string) str
 	}
 	channelID := neutralizeMarkupBoundaries(msg.Conversation.ConversationID)
 	if cfg.minimalInjection() {
-		return "<system-reminder>\n" + neutralizeMarkupBoundaries(minimalDispatchText(cfg, msg)) + attachmentsBlock + "\nreply-to " + neutralizeMarkupBoundaries(replyThreadTS) + "\n</system-reminder>"
+		return "<system-reminder>\n" + neutralizeMarkupBoundaries(minimalDispatchText(cfg, msg)) + attachmentsBlock + said + "\nreply-to " + neutralizeMarkupBoundaries(replyThreadTS) + "\n</system-reminder>"
 	}
 	return fmt.Sprintf(
 		"<system-reminder>\n"+
 			"Slack %s delivery: %s in %s (ts=%s; thread=%s)\n\n"+
 			"%s\n"+
-			"%s"+
+			"%s%s"+
 			"\n"+
 			"Reply: gc slack publish-to-channel --conversation-id %s --thread-ts %s --body-file <file>\n"+
 			"</system-reminder>",
@@ -814,7 +831,7 @@ func formatRoomReminder(cfg config, msg externalInboundMessage, kind string) str
 		neutralizeMarkupBoundaries(msg.ProviderMessageID),
 		neutralizeMarkupBoundaries(replyThreadTS),
 		neutralizeMarkupBoundaries(msg.Text),
-		attachmentsBlock,
+		attachmentsBlock, said,
 		channelID,
 		neutralizeMarkupBoundaries(replyThreadTS),
 	)
@@ -1044,6 +1061,7 @@ type mentionOnlyLane struct {
 	// onOpen, when set, records what the next start has to know about a line
 	// that is typed, or that was told about.
 	onOpen func(t mentionOnlyTarget)
+	line   laneLine
 }
 
 // looksForReading reports a lane whose line is delivered when the session's
@@ -1164,7 +1182,7 @@ func retryMentionOnlyFailed(cfg config, lane mentionOnlyLane, o mentionOnlyOutco
 		if !carriedOn(t) {
 			markMentionOnlyMiss(cfg, channel, ts, t.binding.SessionID)
 		}
-		cfg.channelClaims.forget(t.claimKey(channel, ts)) // a waiting twin ends too
+		t.freeClaims(cfg, channel, ts) // a waiting twin ends too
 	}
 	for _, t := range append(slices.Clone(o.failed), o.uncertain...) {
 		if carriedOn(t) || (stopped && lane.durable) {
@@ -1267,10 +1285,16 @@ func deliverMentionOnlyEach(cfg config, targets []mentionOnlyTarget, inbound ext
 	channel := inbound.Conversation.ConversationID
 	ts := inbound.ProviderMessageID
 	inbound.injectionLane = lane.watch()
+	stripped := inbound.Text
 	for _, t := range targets {
 		key := t.claimKey(channel, ts)
-		body := formatMentionOnlyReminder(cfg, inbound, t.reason, t.binding.Handle)
-		if t.open == nil {
+		reason := t.reason
+		if inbound.Text = stripped; t.binding.namedAs != "" {
+			reason, inbound.Text = mentionOnlyReasonNamed, cmp.Or(lane.line.whole, stripped)
+		}
+		body := formatMentionOnlyReminder(cfg, inbound, reason, t.binding.Handle)
+		begun := t.open == nil
+		if begun {
 			proceed, wait := cfg.channelClaims.begin(key)
 			skipped, waited := false, false
 			for !proceed {
@@ -1296,6 +1320,28 @@ func deliverMentionOnlyEach(cfg config, targets []mentionOnlyTarget, inbound ext
 				out.uncertain = append(out.uncertain, t)
 				continue
 			}
+			t.cutBefore = t.cutBefore || mentionOnlyFailures.behindCut(channel, ts, t.binding.SessionID)
+			openMentionOnly(&t, ts, body)
+		}
+		if o := t.binding.settle; o != nil && !o.settled {
+			switch step, detail := lane.settle(cfg, &t, channel, ts); step {
+			case seatWaits:
+				lane.waitToSettle(cfg, &t, inbound, detail)
+				out.uncertain = append(out.uncertain, t)
+				continue
+			case seatNone:
+				lane.noCopyDue(cfg, &t, channel, ts, detail)
+				out.settled = append(out.settled, t)
+				continue
+			case seatFailed:
+				// An earlier run may have posted it to the session that has ended.
+				giveUpMentionOnly(cfg, lane, t, inbound, mentionOnlyPost{over: t.open.postedAt.IsZero(), detail: detail})
+				out.ended = append(out.ended, t)
+				continue
+			}
+			begun = true
+		}
+		if begun {
 			// The anchor is logged BEFORE the POST (codex r3 P2): gc can
 			// hand the reminder to the session — and the session can run
 			// the prescribed react/reply — before the HTTP response
@@ -1311,8 +1357,6 @@ func deliverMentionOnlyEach(cfg config, targets []mentionOnlyTarget, inbound ext
 				ReceivedAt:  inbound.ReceivedAt,
 				Provisional: true,
 			})
-			t.cutBefore = t.cutBefore || mentionOnlyFailures.behindCut(channel, ts, t.binding.SessionID)
-			openMentionOnly(&t, ts, body)
 		}
 		p := stepMentionOnly(cfg, lane, &t, inbound)
 		body = t.open.copied // a repost, and a recovery copy after a hold, repeat it with its marks
@@ -1358,7 +1402,7 @@ func deliverMentionOnlyEach(cfg config, targets []mentionOnlyTarget, inbound ext
 			if t.behindCut() {
 				mentionOnlyFailures.leaveDoubt(channel, ts, t.binding.SessionID) // the twin minds it too
 			}
-			cfg.channelClaims.forget(key)
+			t.freeClaims(cfg, channel, ts)
 			log.Printf("mention-only: FAILED session=%s chan=%s ts=%s reason=%s — claim released for a twin/redelivery retry",
 				t.binding.SessionID, channel, ts, t.reason)
 			out.failed = append(out.failed, t)
@@ -1369,7 +1413,7 @@ func deliverMentionOnlyEach(cfg config, targets []mentionOnlyTarget, inbound ext
 			// gc had no session to deliver to (D1): no destination, and no
 			// re-post — a second POST resolves the same empty route. The
 			// claim commits so a twin does not try either.
-			cfg.channelClaims.commit(key)
+			t.commitClaims(cfg, channel, ts)
 			cfg.mentionOnlyDeliveries.remove(t.binding, channel, ts)
 			markMentionOnlyMiss(cfg, channel, ts, t.binding.SessionID)
 			log.Printf("mention-only: UNDELIVERED session=%s chan=%s ts=%s gc had no route to the session — not re-posting — %s",
@@ -1381,14 +1425,14 @@ func deliverMentionOnlyEach(cfg config, targets []mentionOnlyTarget, inbound ext
 			// pending=HOLD (gp-32q): gc has not finished trying, and a twin
 			// must not post a second copy, so the claim commits. The record
 			// stays provisional until the follow-up hears gc conclude.
-			cfg.channelClaims.commit(key)
+			t.commitClaims(cfg, channel, ts)
 			log.Printf("mention-only: HELD session=%s chan=%s ts=%s thread=%s reason=%s gc accepted the injection and has not finished delivering it — the record stays provisional until gc concludes — %s",
 				t.binding.SessionID, channel, ts, inbound.ReplyToMessageID, t.reason, receipt.logField(verdict))
 			noteMentionOnlyHold(cfg, lane, t, inbound, body, receipt)
 			out.held = append(out.held, t)
 			continue
 		}
-		cfg.channelClaims.commit(key)
+		t.commitClaims(cfg, channel, ts)
 		cfg.mentionOnlyDeliveries.confirm(t.binding, channel, ts)
 		if mentionOnlyFailures.recovered(channel, ts, t.binding.SessionID) {
 			clearMentionOnlyDispatchFailure(cfg.slackBotToken, channel, ts)
@@ -1416,7 +1460,7 @@ func markMentionOnlyMiss(cfg config, channel, ts, sessionID string) {
 // inbounds or company pointers; one gc never took leaves no record.
 func giveUpMentionOnly(cfg config, lane mentionOnlyLane, t mentionOnlyTarget, inbound externalInboundMessage, p mentionOnlyPost) {
 	channel, ts := inbound.Conversation.ConversationID, inbound.ProviderMessageID
-	cfg.channelClaims.commit(t.claimKey(channel, ts))
+	t.commitClaims(cfg, channel, ts)
 	cfg.mentionOnlyOrder.set(t.binding.SessionID, ts, false)
 	notThere := (p.refused || p.over) && !t.behindCut()
 	if notThere {
@@ -1573,6 +1617,17 @@ func (f *mentionOnlyFailureMarks) behindCut(channel, ts, sessionID string) bool 
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	return f.m[channel+"|"+ts][sessionID]
+}
+
+// rename moves a session's miss to the name that gc has for it now.
+func (f *mentionOnlyFailureMarks) rename(channel, ts, from, to string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	set := f.m[channel+"|"+ts]
+	if doubt, missed := set[from]; missed && from != to {
+		delete(set, from)
+		set[to] = doubt || set[to]
+	}
 }
 
 // recovered drops the session's miss; true when it was the last one the

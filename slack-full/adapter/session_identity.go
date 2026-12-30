@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -46,7 +47,12 @@ type gcSessionIdentityRecord struct {
 	ID    string `json:"id"`
 	Alias string `json:"alias"`
 	Name  string `json:"session_name"`
+	// State is "closed" for a session that has ended. Its names can stay.
+	State string `json:"state"`
 }
+
+// live reports a session of gc's that has not ended.
+func (r gcSessionIdentityRecord) live() bool { return r.ID != "" && r.State != "closed" }
 
 // sessionIdentityAnswer is gc's answer about one session. Failed means gc gave
 // none (no connection, timeout, an error status, an unreadable body); neither
@@ -157,6 +163,7 @@ func askGCSessionIdentity(cfg config, session string, timeout time.Duration) ses
 	var bead struct {
 		ID       string            `json:"id"`
 		Type     string            `json:"issue_type"`
+		Status   string            `json:"status"`
 		Labels   []string          `json:"labels"`
 		Metadata map[string]string `json:"metadata"`
 	}
@@ -167,6 +174,7 @@ func askGCSessionIdentity(cfg config, session string, timeout time.Duration) ses
 			ID:    bead.ID,
 			Alias: strings.TrimSpace(bead.Metadata["alias"]),
 			Name:  strings.TrimSpace(bead.Metadata["session_name"]),
+			State: bead.Status,
 		}}
 	}
 
@@ -207,6 +215,9 @@ func getGCIdentity(ctx context.Context, cfg config, kind, id string, out any) (i
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		if body, _ := io.ReadAll(io.LimitReader(resp.Body, 64<<10)); gcCityIsDown.Match(body) {
+			return resp.StatusCode, errors.New("the city is not up") // that is no word about the record
+		}
 		return resp.StatusCode, nil
 	}
 	body, err := io.ReadAll(io.LimitReader(resp.Body, 256<<10))

@@ -236,7 +236,7 @@ func (g *companyGateway) deliverMpimReceipt(r *IngressReceipt, origin ReceiptOri
 			cur.Status = ingressStatusRouting
 			cur.Reason = ""
 			for _, a := range woken {
-				addDMFamilyTarget(cur, a, dmb, now, wakeKindMpim)
+				addDMFamilyTarget(cur, a, dmb, now, wakeKindMpim, g.farCity)
 			}
 		}); err != nil {
 			log.Printf("company mpim: claim routing %s: %v", id, err)
@@ -599,7 +599,7 @@ func mpimExcerptAuthorIsBot(dir *CompanyDirectory, user string) bool {
 // definitive FAILED target (failed_dm_unbound) under the unbound key namespace,
 // recoverable via company-redrive after a binding is imported. Shared by the DM
 // worker (single owner target) and the mpim worker (one per mentioned agent).
-func addDMFamilyTarget(r *IngressReceipt, agent *CompanyAgent, dmb *DMBindings, now time.Time, wakeKind string) {
+func addDMFamilyTarget(r *IngressReceipt, agent *CompanyAgent, dmb *DMBindings, now time.Time, wakeKind string, farCity func(string) string) {
 	if r.Targets == nil {
 		r.Targets = make(map[string]TargetDelivery, 1)
 	}
@@ -618,7 +618,7 @@ func addDMFamilyTarget(r *IngressReceipt, agent *CompanyAgent, dmb *DMBindings, 
 		}
 		return
 	}
-	key := companyBoundTargetKeyPrefix + binding.Session
+	key, idempotencyKey := companyTargetIdentity(r.ID, farCity(binding.City), binding.Session)
 	if _, exists := r.Targets[key]; exists {
 		return
 	}
@@ -627,7 +627,7 @@ func addDMFamilyTarget(r *IngressReceipt, agent *CompanyAgent, dmb *DMBindings, 
 		City:           binding.City,
 		Kind:           wakeKind,
 		Status:         companyTargetPending,
-		IdempotencyKey: companyIdempotencyKey(r.ID, binding.Session),
+		IdempotencyKey: idempotencyKey,
 		UpdatedAt:      now,
 		Agent:          agent.Name,
 	}

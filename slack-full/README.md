@@ -278,7 +278,8 @@ Implemented:
 - [x] `gc slack react` — add an emoji reaction to a Slack message
 - [x] `gc slack identity` — register/unregister a per-session
       `chat:write.customize` identity (display name + icon) so each
-      bound session posts under its own persona
+      bound session posts under its own persona; a person's line that
+      has the name reaches the seat ("A line that names a seat")
 - [x] `gc slack handle-alias` — register/unregister a cross-channel
       `@handle` → session-id alias used by the address-by-handle
       protocol
@@ -1574,6 +1575,68 @@ conversation members. When the publishing session calls
 in the conversation transcript and fans out a peer-publication
 reminder to the other bound sessions so they see what their peer just
 said.
+
+#### A line that names a seat
+
+When a person's line names a seat, the seat gets the line as a targeted turn, in
+every channel the adapter reads, also where nothing binds the seat to it. A line
+names a seat in one of three ways:
+
+| In the line | Counts |
+| --- | --- |
+| The mention of the seat's own Slack app | anywhere in the line, whichever app brings it |
+| The display name the seat posts under (`gc slack identity`) | anywhere, with or without `@`. Of `Robin, Front Desk Lead` the name `Robin` alone counts too |
+| Its handle: a `gc slack handle-alias`, the handle of a mention-only binding, or the agent's name in the company directory | anywhere, only with `@`. Handles are ordinary words such as `ops` |
+
+- A name is a word of its own: `Robinson`, `Robin's` and `desk@robin.example` name
+  nobody. After an `@` the case of the letters does not matter; without one the name
+  is written as registered. The comma before a title may be left out. Every other
+  sign counts: `R&D Desk` and `R D Desk` are two names. No name goes on across a
+  mention, a link, the end of a line or another `@`: `@ops @desk` names two seats, also
+  where a third one is called `Ops Desk`.
+- When several seats share a name, the longest match decides (`Robin, Back Office
+  Lead`), and of two as long the one that is written as registered. For `Robin` alone
+  all of them get the line, except one that only posts through another seat's app (a
+  posts-only row). A worker that posts under a seat's name leaves the line to the seat,
+  and its name and its handle end with its session.
+- The seat gets one copy, in the form of a mention-only delivery (below), with the
+  whole line and the note `Targeted: this message names you.` Everybody else gets the
+  line as before. A seat that has the line anyway gets no second copy. Where that is
+  the room's own copy, the copy says whom the line names (`[Targeted: this message
+  names @planner]`), and gc gets the seat as the line's target when the room is that
+  seat's alone.
+- In a company room a member that is named is woken as `targeted` in the session that
+  the room's row names, if the room's `mention_wake` lists it; the ambient readers keep
+  their wake. A seat that is no member gets a copy of its own. A mention of an app keeps
+  the company room's rules
+  ([docs/company-rooms.md](docs/company-rooms.md#routing-contract)).
+- A direct message reaches nobody else. Nor does a group direct message that a
+  seat's own app is in: there the mention of an app wakes its seat, as before. In one
+  with the main app alone a mention counts, and a typed name only with `@`. While the
+  adapter cannot learn whose the group is, no copy goes out, and the lane asks again. A
+  line that it reads back from Slack's history counts as a group's as long as neither
+  its own notes nor Slack say what the conversation is.
+- A seat that lives in another city (its `bind-company-dm` names one) is not reached.
+- Whose a name is, gc says, for each line: an alias that went to another session takes
+  no line along. When gc does not answer, the copy waits in the lane and the lane asks
+  again. The seat's newer lines wait behind it for five minutes. Then it is told about
+  like any late line, and after a day it ends with a ⚠️ and a mail.
+- gc gives a new channel to the city's default seat with the first line that it gets
+  there. So the copy for a seat that the first line names goes out after the room's own
+  copy, and only when gc did not give the channel to that seat.
+- The adapter keeps gc's alias and name of a session beside its display name, so the
+  name goes on naming the seat when the session is replaced. When a seat is given up,
+  take its name away (`gc slack identity --session ID --remove`): else each line that
+  has the name is marked ⚠️, because it cannot be delivered.
+
+In a company room an owed copy stands on the line's receipt
+(`mention_only_pending`), with the session that the name led to (`named_as`) and what
+gc called it (`names`), so the next start finds the seat without the name's record. It
+leaves that list when the seat has the line. A copy that nobody can post any more goes
+to `mention_only_set_aside` on the same receipt with the reason (`set_aside`), and the
+adapter's log says `SET ASIDE`: the lane gave it up, the listener's registration in the
+room is gone, or it was older than a day at a start. An older adapter ignores the new
+fields.
 
 #### Mention-only rooms
 

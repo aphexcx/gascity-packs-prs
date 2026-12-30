@@ -523,15 +523,17 @@ func (g *companyGateway) applyRedrive(r *IngressReceipt, body companyRedriveRequ
 				td.Session = pt.Session
 				td.City = pt.City
 				td.forgetSession() // the other session had the copies
-				td.IdempotencyKey = companyIdempotencyKey(cur.ID, pt.Session)
+				newKey, idempotencyKey := companyTargetIdentity(cur.ID, g.farCity(pt.City), pt.Session)
+				td.IdempotencyKey = idempotencyKey
 				// A view frozen for the old session never describes the new one;
 				// the next POST freezes a view of its own.
 				td.View = nil
 				delete(cur.Targets, key)
-				key = companyBoundTargetKeyPrefix + pt.Session
+				key = newKey
 			} else if td.City != pt.City {
-				// Same session, city qualifier moved: update the city but keep the
-				// key and IdempotencyKey (gc dedups a re-post to the same session).
+				// Same session, city qualifier moved. Within this city's names for
+				// itself the key and IdempotencyKey stay (gc dedups a re-post to the
+				// same session); another city's session is another destination.
 				// The view was frozen for the old city (its whole-command decision
 				// and its turn-rules claim): drop it, re-arming that claim, so the
 				// next POST freezes one for the new city. The receipt keeps it:
@@ -540,6 +542,10 @@ func (g *companyGateway) applyRedrive(r *IngressReceipt, body companyRedriveRequ
 					td.PastViews = append(td.PastViews, companyPastView{City: td.City, View: td.View})
 				}
 				td = g.dropCompanyView(td)
+				if g.farCity(td.City) != g.farCity(pt.City) {
+					delete(cur.Targets, key)
+					key, td.IdempotencyKey = companyTargetIdentity(cur.ID, g.farCity(pt.City), pt.Session)
+				}
 				td.City = pt.City
 			}
 			// A same-session re-resolution leaves the IdempotencyKey untouched.
