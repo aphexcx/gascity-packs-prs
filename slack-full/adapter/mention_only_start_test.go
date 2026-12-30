@@ -40,12 +40,13 @@ func newRestartedLane(t *testing.T, refuse func(n int, session, body string) str
 	t.Helper()
 	gc, srv := newPasteGC(t, refuse)
 	clock := virtualLaneClock(t)
-	// Several lines wait side by side, so no wait moves the clock. It moves when gc
-	// has nothing to answer and every line on record waits, and then to the first
+	// Several lines wait side by side, so no wait moves the clock. It runs by
+	// itself while gc has nothing to answer and every line on record waits: a second
+	// in three milliseconds, so that a test can follow, and never past the first
 	// moment that one of them waits for. That line is at work from then on, and the
 	// clock stands still until it waits again or is off the record, however slow
 	// the machine is. A line that waits off the record, as one past its ten minutes
-	// does, would let the clock move beside one at work: a test that has such a line
+	// does, would let the clock run beside one at work: a test that has such a line
 	// keeps gc busy meanwhile.
 	var mu sync.Mutex
 	waits := map[*laneWait]bool{}
@@ -66,7 +67,7 @@ func newRestartedLane(t *testing.T, refuse func(n int, session, body string) str
 		mu.Unlock()
 		return false
 	}
-	move := func() {
+	tick := func() {
 		mu.Lock()
 		defer mu.Unlock()
 		var first *laneWait
@@ -78,7 +79,7 @@ func newRestartedLane(t *testing.T, refuse func(n int, session, body string) str
 		if first == nil || gc.open.Load() > 0 || len(waits) < first.order.lines() {
 			return
 		}
-		clock.sleep(config{}, max(0, first.until.Sub(clock.now())))
+		clock.sleep(config{}, min(time.Second, max(0, first.until.Sub(clock.now()))))
 		for w := range waits {
 			if !w.until.After(clock.now()) {
 				delete(waits, w)
@@ -93,8 +94,8 @@ func newRestartedLane(t *testing.T, refuse func(n int, session, body string) str
 			select {
 			case <-stop:
 				return
-			case <-time.After(time.Millisecond):
-				move()
+			case <-time.After(3 * time.Millisecond):
+				tick()
 			}
 		}
 	}()
