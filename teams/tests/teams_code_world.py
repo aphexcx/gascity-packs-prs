@@ -12,6 +12,7 @@ import json
 import os
 import re
 import secrets
+import shlex
 import signal
 import subprocess
 import sys
@@ -133,6 +134,7 @@ class World:
         self.cities, self.codes, self.calls, self.faults = [], {}, [], {}
         self.env = {}
         self.pause = 0.1   # between two looks at the gateway's list
+        self.sockets_close = True   # the gateway can close a box's open connections
         self.breaks = ""   # a function of the program that fails, with words that nobody may see
         self.lock = threading.RLock()
         self.server = ThreadingHTTPServer(("127.0.0.1", 0), self._handler())
@@ -237,6 +239,14 @@ class World:
     def enrol(self, *more, name=BOX, whose="--customer", **how):
         return self.run("enrol", name, *([whose] if whose else []), "--live", *more, **how)
 
+    def end_key(self, *more, name=BOX, whose="--customer", yes="she said yes on the phone", number=True, **how):
+        """A live end. `number`: the id to give, True for the one that a plan would print, None for none."""
+        if number is True:
+            its = sorted((row for row in self.cities if row["name"].strip().lower() == name), key=lambda row: not row["credentials"])
+            number = its[0]["id"] if its else "city_" + "0" * 24
+        return self.run("end", name, *([whose] if whose else []), "--live", *([] if number is None else ["--id", number]),
+                        *(["--owner-yes", yes] if yes is not None else []), *more, **how)
+
     def close(self):
         self.server.shutdown()
         self.server.server_close()
@@ -268,6 +278,8 @@ class World:
             return 200, {"cities": self.cities, "stats": {}}
         if (method, path) == ("POST", "/v1/admin/enroll-codes"):
             return self.mint(body)
+        if (method, path) == ("POST", "/v1/admin/end-credentials"):
+            return self.end(body)
         return 404, {"error": "not_found"}
 
     def mint(self, body):
@@ -277,6 +289,18 @@ class World:
 
     def mint_and_lose_the_answer(self, body):
         self.mint(body)
+        return 0, ""
+
+    def end(self, body):
+        assert list(body) == ["city_id"]
+        row = next((row for row in self.cities if row["id"] == body["city_id"]), None)
+        if not row:
+            return 404, {"error": "unknown_city"}
+        ended, row["credentials"] = row["credentials"], 0
+        return 200, {"ended": ended, "sockets_closed": self.sockets_close}
+
+    def end_and_lose_the_answer(self, body):
+        self.end(body)
         return 0, ""
 
     def _handler(world):
