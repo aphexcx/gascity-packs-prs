@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- An event of a chat (somebody is added, the chat gets a new name) does not
+  reach the agent any more. Before, it came as an empty message from
+  `unknown`, because Microsoft gives it the type `unknownFutureValue`. The
+  reader now goes by Microsoft's `eventDetail` too, on the notice or in the
+  chat's list. A message without that field is handed on as before, also when
+  its type or its sender is not known.
 - A key holder that names the company by one of its domains works. Before, the
   reader compared that domain with the company's id on Microsoft's notices,
   letter by letter, and threw every message away, while `gc teams status` and

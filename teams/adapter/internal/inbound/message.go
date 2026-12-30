@@ -2,6 +2,7 @@ package inbound
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"net/url"
 	"slices"
@@ -25,8 +26,18 @@ type message struct {
 	Body                                struct{ Content, ContentType string }
 	Attachments                         []struct{ Name, ContentType string }
 	Reactions                           []struct{ ReactionType string }
+	EventDetail                         json.RawMessage // only a chat's own event has it
 	change                              string
 	row                                 int64 // at the ingress; 0 for one from the chat's history
+}
+
+// event says that this is an event of the chat, such as a new member or a new
+// name, and nothing that somebody wrote. Its type alone does not say it:
+// Microsoft gives "unknownFutureValue" to a request that does not ask for the
+// real name, and may give that to a new kind of message too.
+func (m message) event() bool {
+	detail := string(m.EventDetail)
+	return m.MessageType == "systemEventMessage" || m.MessageType == "chatEvent" || (detail != "" && detail != "null")
 }
 
 func clean(s string) string {
@@ -208,7 +219,7 @@ func (r *Reader) deliver(ctx context.Context, m message) error {
 	if _, ok := r.s.Results[key]; ok {
 		return nil
 	}
-	if m.MessageType == "systemEventMessage" || m.MessageType == "chatEvent" {
+	if m.event() {
 		r.drop("system event")
 		return r.remember(key, "system event")
 	}

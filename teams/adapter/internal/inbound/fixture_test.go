@@ -65,6 +65,7 @@ type fixture struct {
 	grant                         time.Duration // Microsoft allows no more than this
 	gone                          bool          // Microsoft does not know the subscription any more
 	began                         []object      // the messages of a second chat, once there is one
+	torn                          bool          // the chat's list has a second page, and that one is refused
 	refusal                       string
 	pending                       bool
 	delivery, receipt             object // gc's word on the POST and on its receipt
@@ -295,15 +296,23 @@ func (f *fixture) serve(w http.ResponseWriter, r *http.Request) {
 		}
 		send(object{"value": members})
 	case "GET /v1.0/chats/" + chat + "/messages":
+		if r.URL.Query().Has("$skiptoken") {
+			w.WriteHeader(403)
+			return
+		}
 		after, ok := strings.CutPrefix(r.URL.Query().Get("$filter"), "lastModifiedDateTime gt ")
 		cursor, err := time.Parse(time.RFC3339Nano, after)
 		if !ok || err != nil {
 			f.t.Error("missing cursor")
 		}
-		send(object{"value": slices.DeleteFunc(slices.Clone(f.messages), func(m object) bool {
+		list := object{"value": slices.DeleteFunc(slices.Clone(f.messages), func(m object) bool {
 			at, err := time.Parse(time.RFC3339Nano, m["lastModifiedDateTime"].(string))
 			return err != nil || !at.After(cursor)
-		})})
+		})}
+		if f.torn {
+			list["@odata.nextLink"] = f.cfg.GraphBase + p + "?$skiptoken=2"
+		}
+		send(list)
 	case "GET /v1.0/chats/" + chat + "/messages/42":
 		send(f.single)
 	case "GET /keys":

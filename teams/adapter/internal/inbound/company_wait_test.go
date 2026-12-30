@@ -125,6 +125,7 @@ func TestAnotherAccountWithoutACompanyIsNotRead(t *testing.T) {
 			m := f.message("1")
 			f.messages = append(f.messages, m)
 			f.notice(1, m, "created")
+			f.rows[0]["payload"].(object)["validationTokens"] = []string{f.jwt(object{"exp": f.now.Add(24 * time.Hour).Unix()})}
 			f.events = nil
 			for range 3 {
 				if f.r.cycle(t.Context()) == nil {
@@ -143,12 +144,13 @@ func TestAnotherAccountWithoutACompanyIsNotRead(t *testing.T) {
 			if got := f.r.Status().NotHearing; !strings.HasPrefix(got, "The key holder does not say which company") {
 				t.Errorf("the status says %q", got)
 			}
-			// The first account is back.
+			// The first account is back. The notice that waited brings the
+			// message: the history does not have it any more.
 			sign("self", object{"tenant": setting})
-			f.fail = ""
+			f.fail, f.messages = "", nil
 			f.poll()
-			if st := f.r.Status(); st.NotHearing != "" || len(f.sent) != 1 || len(f.rows) != 0 {
-				t.Errorf("%q, gc got %d messages, and %d rows wait", st.NotHearing, len(f.sent), len(f.rows))
+			if st := f.r.Status(); st.NotHearing != "" || len(f.sent) != 1 || len(f.rows) != 0 || st.Rejected != 0 {
+				t.Errorf("%q, gc got %d messages, %d rows wait, %d dropped", st.NotHearing, len(f.sent), len(f.rows), st.Rejected)
 			}
 		})
 	}
