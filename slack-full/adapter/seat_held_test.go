@@ -332,7 +332,9 @@ func TestSeatHeld_OneMailForASessionThatTakesNothing(t *testing.T) {
 			blocks(true)
 			var lines []string
 			for i := range 4 {
-				lines = append(lines, s.tell(t, fmt.Sprintf("please ask @ops about the oranges, part %d", i)))
+				ts := s.tell(t, fmt.Sprintf("please ask @ops about the oranges, part %d", i))
+				lines = append(lines, ts)
+				s.soonIn(t, "the line is owed to the session", func() bool { held, _, _ := s.owes(t, ts); return len(held) == 1 }, 100*time.Millisecond)
 				s.clock.pass(20 * time.Second)
 			}
 			s.pass(20 * time.Minute)
