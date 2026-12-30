@@ -9,7 +9,8 @@ path, no commit, no address, no key and no option. The list of names is closed, 
 
 It runs on the operator's Mac, on no box. It opens a key, so it is run only as an
 installed program: the bytes that were reviewed, at one fixed path, with their sum on the
-list of installed programs.
+list of installed programs. A copy in a clone of this repository is never run. Below,
+`gateway-deploy.py` stands for the installed one with its whole path.
 
 ## Before the first run
 
@@ -31,7 +32,7 @@ list of installed programs beside the program's:
   "tool_sum": "<the sum of these two, see below>",
   "teams": {
     "database_id": "<the id of the gateway's D1 database>",
-    "first_day": "<the day of the version that is live before the first run, as 2026-01-31>",
+    "first_version": "<the id of the version that is live before the first run; empty at first>",
     "first_commit": "<the commit of main that this version was built from, in full>",
     "looked_at": "<empty, or a commit of main in full: see below>"
   }
@@ -43,7 +44,11 @@ list of installed programs beside the program's:
   stops and names the sum that it found. Take it into the settings only when you installed the
   packages yourself, from the lock file of main.
 - **The first version.** A version that this program brought carries its commit as a tag at
-  Cloudflare. The one from before has none, so the settings name its day and its commit.
+  Cloudflare. The one from before has none, so the settings name its id and its commit. Leave
+  `first_version` empty at first. The plan then stops and names the id and the day of the
+  version that is live. When that is the day of the last deploy by hand, the id goes into the
+  settings. Any other version without a tag is unknown to the program, and it deploys nothing
+  over it.
 - **`looked_at`.** When the plan stops at "A person looks first at", that person does what is to
   be done, applies a migration for example or installs the packages anew. Then `looked_at` gets
   the commit of main up to which that is done, and the program goes on. It does not help with a
@@ -52,8 +57,8 @@ list of installed programs beside the program's:
   Cloudflare does not go back at all. A person deploys that one, by `teams/gateway/README.md`.
 
 It needs git beside it. Whichever Python starts it (3.9 or newer), the work is done by the one
-that the settings name, started anew with an empty environment. That one is the program itself,
-and no script that starts it. The program's sum is taken from the merged commit,
+that the settings name, started anew with an empty environment. The program checks that it
+runs in that very one. The program's sum is taken from the merged commit,
 never from a working copy:
 
 ```sh
@@ -67,7 +72,7 @@ git -C <clone> show <merged commit>:teams/ops/gateway-deploy.py | shasum -a 256
    changes nothing. It says what is live, what main has, what would change, by title, and
    what stands in the way.
 2. **`gateway-deploy.py teams live`** does it, once. It makes the same looks again first.
-   Then main's commit is uploaded and takes over at once. The boxes' open connections break
+   What was built without the key goes up as it is, and takes over at once. The boxes' open connections break
    and come back by themselves within about half a minute, and no message is lost.
    There is one other case. When the look after the last deploy never came to a good end, the
    run makes that look up and uploads nothing. It says so, and main's newer code needs another
@@ -82,7 +87,10 @@ they are run before the merge.
 **The look before and after.** For a minute after the change, every few seconds: Cloudflare
 names the new version, bound to the same database, objects, values and secrets as the one
 before. The gateway says that it is well. Its last notification is not older than before,
-which another database would show. A caller without a key is refused as before. Three bad
+which another database would show. A caller without a key is refused as before. How the
+gateway answered before the deploy stands in the log, and each later look is held against
+that, the look after a `back` too. After a way back the first good look is waited for, up to a
+minute, because Cloudflare takes its time to bring a version everywhere. Three bad
 looks in a row are a bad look, and so are more bad ones than good ones. Then it goes back.
 
 It does not see everything. Whether a message reaches an assistant, a person sees: one line
@@ -99,19 +107,23 @@ the `NEXT` command. Each live run stands in the log.
 | "NOTHING TO DO" | the code that is live is main's | nothing |
 | "Nothing was changed" | everything is as it was | what the line before it says |
 | "A person looks first at" | the same. Main has more than new code since the live version: other settings, other packages or another form of the database | the lines name the files. A person does that step first, a migration for example. Then `looked_at` in the settings, above |
-| "it is not known which commit is live" | the same. Somebody deployed, or changed a secret, by another way | look at Cloudflare who did what. Then the settings name that version's day and commit |
+| "it is not known which commit is live" ... "has no tag of this program" | the same. Before the first run: the settings do not name the first version yet. Later: somebody deployed, or changed a secret, by another way | before the first run see "The first version", above. Later look at Cloudflare who did what. Then the settings name that version's id and commit |
+| "builds into more than the one file" | the same. This program brings one file | a change of this program comes first |
+| "is a script", "did not start anew" | the same; no key was opened. `python` in the settings is not the program itself | the settings |
 | "Its sum is" | the same; the tool got no key | find out who changed Node or the packages before you change the settings |
 | "the gateway does not" ... before a deploy | the same: the gateway was not well before | look at the gateway first. `back` works all the same |
 | "another gateway-deploy is running" | the same | wait for its end |
-| "The version from before is live" | the upload brought nothing | what the line before it says, then the plan |
 | "It went back" | the look was bad, and the version from before is live and well | the reason stands there and in the log. The plan says that the look after this commit was bad |
 | "made the look up and uploaded nothing" | the version of the deploy before is live, and it is well | the plan: main may have newer code |
 | "The gateway needs a person now" | the look was bad, and the way back did not end well | the plan says what is live. Then Cloudflare's own page, Deployments |
 | "somebody else deployed" | another version came in the same minute, or "while this run got ready". This run left it alone | the plan |
-| "It is not known which version is live" | Cloudflare did not answer after the upload | the plan. When the new version is live, it wants the look made up |
+| "It is not known whether the new version came" | the tool named a fault, or Cloudflare still named the version from before, or gave no answer. An upload can come late | the plan: it holds this run against what is live. When the new version is there, it wants the look made up. When not, `live` again |
+| "had no clear end" | the same, said by the next run, with what is live now | what the plan says |
 | "was cut off in the middle" | an earlier run was killed. The plan says what is live now | what the plan says |
 | "DID NOT COME TO A GOOD END" | the version of the last deploy is live, and nobody has looked at it for long enough. At this one look it is well | `live`: it makes the look up, uploads nothing, and goes back when it is bad |
 | "has no good end" ... "the gateway is not well" | the same, and at this one look it is not well. One lost answer can do that | `live`: it looks for the whole time and goes back by itself. `back` goes back at once |
+| "was bad, and its version is still live" | the way back was refused or cut off. The reason stands there | `back`. When that is refused again, a person goes back at Cloudflare's own page, Deployments |
+| "is not in the log" | a line of the log could not be written. The run went on to its end | keep the line that the screen shows, and look why the log cannot be written |
 | "The act had begun" | the run was broken off, or the program has a fault. The new version may be live | the plan |
 | "is live already" | there is nothing to go back from | nothing |
 | "something else is live" | the version that is live is not from the last deploy of this program | a person looks at Cloudflare first |
@@ -125,9 +137,12 @@ The database is never touched, forward or back. So a key of a box that was ended
 - In the memory of this program, once in a run, and in the header of its calls to
   `https://api.cloudflare.com`.
 - In the environment of one child, wrangler, for as long as the upload runs. A program of the
-  same user on this Mac could read it there in that time. It is on no command line.
+  same user on this Mac could read it there in that time. It is on no command line. Nothing is
+  built there: the build runs before that, in a child without the key, and the one file that it
+  made goes up from a folder of its own, which nobody writes to.
 - What wrangler prints is never shown as it is. The program takes out every part of the key,
   of six signs or more, before it shows or logs a word. Wrangler writes no log file.
 
 `~/.config/gateway-deploy/log` has a line at the beginning and one at the end of each live
-run: when, the act, the commit, the version before and after, and who called.
+run, and one between them when a look was bad: when, the act, the commit, the version before
+and after, and who called. The first one also says how the gateway answered before.

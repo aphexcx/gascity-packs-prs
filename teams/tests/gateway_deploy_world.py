@@ -39,7 +39,7 @@ FILES = {"src/index.ts": "export default 1;\n", "tsconfig.json": "{}\n", "packag
                           'migrations_dir = "migrations"\n\n[vars]\nWAKE = "on"\n'}
 
 NODE = r'''#!%s -I
-import json, os, signal, sys, time, urllib.parse, urllib.request
+import json, os, re, signal, sys, time, urllib.parse, urllib.request
 home = os.path.dirname(os.path.abspath(__file__))
 setup, args, key = json.load(open(home + "/tool.json")), sys.argv[2:], os.environ.get("CLOUDFLARE_API_TOKEN", "")
 dry = "--dry-run" in args
@@ -47,13 +47,27 @@ with open(home + "/tool-seen.jsonl", "a") as seen:
     there = sorted(os.path.join(folder, name) for folder, _, names in os.walk(".") for name in names)
     seen.write(json.dumps({"argv": sys.argv[1:], "env": dict(os.environ), "files": there, "toml": open("wrangler.toml").read()}) + "\n")
 does = setup.get("build" if dry else "upload", "")
+def note(**bytes_of):
+    with open(home + "/tool-bytes.jsonl", "a") as seen:
+        seen.write(json.dumps(bytes_of) + "\n")
+def built():
+    text = "// built " + os.urandom(8).hex() + "\n" + open(re.search('(?m)^main = "(.*)"$', open("wrangler.toml").read())[1]).read()
+    note(built=text, key=bool(key))
+    return text
 if dry:
     if does == "fails":
         print("Build failed: src/index.ts:1: a fault")
         sys.exit(1)
     os.mkdir("built")
-    open("built/index.js", "w").write(open("src/index.ts").read())
+    open("built/index.js", "w").write(built())
+    for name in ("index.js.map", "README.md") + (("more.wasm",) if does == "two files" else ()):
+        open("built/" + name, "w").write("{}")
+    if does == "meddles":   # it changes all that lies beside it
+        for name in ("wrangler.toml", "src/index.ts", "package.json"):
+            open(name, "a").write("\nmeddled = true\n")
     sys.exit(0)
+sent = open("index.js").read() if "--no-bundle" in args else built()
+note(sent=sent)
 def loud():
     for text in (key, key[:20] + "\n" + key[20:], " ".join(key), "\x1b[31m".join((key[:9], key[9:])), urllib.parse.quote(key, safe=""), json.dumps({"Authorization": "Bearer " + key})):
         print("debug:", text)
@@ -61,7 +75,7 @@ def loud():
     print("X [ERROR] A request to the API failed for " + key + " somebody0elses0long0key00000 [code: 10000]", flush=True)
 def upload():
     tag = args[args.index("--tag") + 1] if does != "another tag" else "f" * 40
-    request = urllib.request.Request("http://127.0.0.1:%%d/tool" %% setup["port"], data=json.dumps({"tag": tag, "message": args[args.index("--message") + 1]}).encode(), headers={"X-World": str(setup["port"])})
+    request = urllib.request.Request("http://127.0.0.1:%%d/tool" %% setup["port"], data=json.dumps({"sent": sent, "tag": tag, "message": args[args.index("--message") + 1]}).encode(), headers={"X-World": str(setup["port"])})
     urllib.request.build_opener(urllib.request.ProxyHandler({})).open(request).read()
 loud()
 if does == "late":   # the answer is lost, and the version comes a little later
@@ -137,7 +151,7 @@ class World:
         self.log_file, self.settings_file = self.folder / "log", self.folder / "settings.json"
         self.write(self.token_file, TOKEN + "\n")
         self.settings = {"account": ACCOUNT, "python": sys.executable, "node": str(self.tool / "node"), "packages": str(self.tool / "node_modules"), "tool_sum": self.sum(),
-                         "teams": {"database_id": DATABASE, "first_day": FIRST_DAY, "first_commit": self.first}}
+                         "teams": {"database_id": DATABASE, "first_version": self.live, "first_commit": self.first}}
         self.save_settings()
         self.tool_does()
 
@@ -151,7 +165,7 @@ class World:
         self.write(self.settings_file, json.dumps(self.settings))
 
     def tool_does(self, **what):
-        """build="fails"; upload="fails", "fails late", "aborts", "late", "hangs", "another tag" or "signal N"."""
+        """build="fails", "two files" or "meddles"; upload="fails", "fails late", "aborts", "late", "hangs", "another tag" or "signal N"."""
         self.write(self.tool / "tool.json", json.dumps({"port": self.port, **what}))
 
     def sum(self):
@@ -189,6 +203,11 @@ class World:
 
     def tool_runs(self):
         path = self.tool / "tool-seen.jsonl"
+        return [json.loads(line) for line in path.read_text().splitlines()] if path.exists() else []
+
+    def bytes(self):
+        """What the tool built, with or without the key, and what it sent, in order."""
+        path = self.tool / "tool-bytes.jsonl"
         return [json.loads(line) for line in path.read_text().splitlines()] if path.exists() else []
 
     def uploads(self):
@@ -373,7 +392,7 @@ def main():
     program.execute = lambda python, words, env: os.execve(python, [python, "-I", __file__, sys_argv[1], *words], env)
     if limit := setup["limit"]:   # for a tool that hangs
         run = program.run
-        program.run = lambda command, folder, _, more=None: run(command, folder, limit, more)
+        program.run = lambda command, folder, _, more=None, home=None: run(command, folder, limit, more, home)
     sys.exit(program.main(args))
 
 
