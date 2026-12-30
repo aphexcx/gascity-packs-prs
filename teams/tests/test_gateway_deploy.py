@@ -327,10 +327,10 @@ def test_a_bad_look_goes_back_by_itself(world, brings):
     assert run.code == 1 and world.live == before and len(world.changes()) == 1, run.all
     assert "A BAD LOOK: " in run.out and "DONE" not in run.all
     assert f"NOW: It went back: version {before} is live again, and the gateway answers as it should." in run.err
-    assert world.ends() == ["BEGIN", "BAD_LOOK", "WENT_BACK"] and f"before={before} after={before}" in world.log()[2]
+    assert world.ends() == ["BEGIN", "BAD_LOOK", "WENT_BACK"] and f"before={before} after={list(world.versions)[1]}" in world.log()[2]
     assert world.looks[-1] == before   # it looked again
     plan = world.run("teams").all
-    assert "This very commit was deployed before, and the look after it was bad at " in plan
+    assert "This very code was deployed before, as commit " in plan
 
 
 def test_a_way_back_that_is_broken_off_keeps_the_reason(world):
@@ -343,7 +343,7 @@ def test_a_way_back_that_is_broken_off_keeps_the_reason(world):
     world.faults = {}
     plan = world.run("teams")
     assert plan.code == 0 and "was cut off in the middle, on its way back after a bad look. Now the version from before it is live." in plan.out
-    assert "This very commit was deployed before, and the look after it was bad at " in plan.out
+    assert "This very code was deployed before, as commit " in plan.out
 
 
 def test_a_bad_look_or_two_in_between_is_no_bad_look(world):
@@ -414,7 +414,24 @@ def test_a_plan_finds_nothing_to_deploy_and_the_look_after_that_commit_was_bad(w
     assert world.live == before and world.ends()[-1] == "WENT_BACK"
     world.live = list(world.versions)[1]   # by another hand
     plan = world.run("teams")
-    assert plan.code == 1 and "the last look after this very commit was bad" in plan.err and "NOTHING TO DO" not in plan.all
+    assert plan.code == 1 and "the last look after this very code was bad" in plan.err and "NOTHING TO DO" not in plan.all
+
+
+def test_a_plan_remembers_a_bad_look_until_the_gateways_code_has_changed(world):
+    """Main moves many times a day, and most of it is not the gateway. The same ill code is not offered again as if nothing had been."""
+    world.next["answers"] = ILL["not ok"]
+    world.deploy()
+    ill = world.head
+    world.merge("a page (#3)", {"README.md": "x\n"})
+    plan = world.run("teams")
+    assert plan.code == 0 and f"This very code was deployed before, as commit {ill[:12]}, and the look after it was bad at" in plan.out
+    world.live = list(world.versions)[1]   # by another hand
+    plan = world.run("teams")
+    assert plan.code == 1 and "the last look after this very code was bad" in plan.err and "NOTHING TO DO" not in plan.all
+    assert world.run("teams", "back").code == 0 and world.live == list(world.versions)[0]   # it is the version of our last deploy
+    world.merge("the mend (#4)", {"src/index.ts": "4\n"})
+    plan = world.run("teams")
+    assert plan.code == 0 and "was bad" not in plan.out
 
 
 def test_a_way_back_whose_answer_was_lost(world):
@@ -436,7 +453,7 @@ def test_a_gateway_that_stays_ill_after_the_way_back(world):
     world.faults = {}
     world.tool_does(upload="fails")
     for _ in range(2):   # also when a later run brought nothing
-        assert "This very commit was deployed before, and the look after it was bad at " in world.run("teams").out
+        assert "This very code was deployed before, as commit " in world.run("teams").out
         assert world.deploy().code == 1 and world.ends()[-1] == "NOT_KNOWN"
 
 
@@ -1097,5 +1114,5 @@ def test_the_page_has_every_sentence_that_a_run_ends_with():
                   "A person looks first at", "it is not known which commit is live", "Its sum is", "was cut off in the middle", "another gateway-deploy is running",
                   "something else is live", "has no tag of this program", "the gateway does not", "is live already", "takes the gateway's name and nothing else", "DID NOT COME TO A GOOD END",
                   "has no good end", "Not all the time", "The act had begun", "looked_at", "while this run got ready",
-                  "the last look after this very commit was bad", "which this program does not write", "does not count: then it goes back from the deploy before that one", "without its source map"):
+                  "the last look after this very code was bad", "which this program does not write", "does not count: then it goes back from the deploy before that one", "without its source map"):
         assert words in page, words

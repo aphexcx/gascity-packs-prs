@@ -263,14 +263,13 @@ def compared(gateway, before, now):
 
 def watch(gateway, before, now):
     """Looks for WATCH seconds. Gives back what the bad look saw, "" when it is well, and words about bad looks in between. BAD of them in a
-    row are a bad look, and so are more bad ones than good ones. `now` asks Cloudflare. When nobody knows how the gateway answered before, the
-    first good look is what the later ones are held against."""
+    row are a bad look, and so are more bad ones than good ones. `now` asks Cloudflare."""
     looks, all_bad, bad, why, end = 0, 0, 0, "", time.monotonic() + WATCH
     while True:
         looks += 1
         try:
-            good, bad = compared(gateway, before, now), 0
-            before = before if before[1] is not None else good
+            compared(gateway, before, now)
+            bad = 0
         except Stop as seen:
             bad, all_bad, why = bad + 1, all_bad + 1, str(seen)
         if bad >= BAD:
@@ -283,7 +282,8 @@ def watch(gateway, before, now):
 
 def watch_the_way_back(gateway, before, now):
     """The look after a way back, "" when it is well. Cloudflare takes its time to bring the earlier version everywhere, and until then the ill one
-    may answer. So the first good look is waited for, as long as a watch takes."""
+    may answer. So the first good look is waited for, as long as a watch takes. When nobody knows how the gateway answered before, that look is
+    what the later ones are held against."""
     end = time.monotonic() + WATCH
     while True:
         try:
@@ -668,15 +668,16 @@ MAIN: commit {source.head[:12]}: {source.title(source.head)}.""")
             say(f"THE LOOK AFTER THE DEPLOY OF {last.at} DID NOT COME TO A GOOD END, and its version is live. At this one look the gateway is well.\nMake the whole look up first, nothing new is uploaded: {ME} {gateway.name} live")
             return
     clear = [run for run in log.runs() if run.act == "live" and run.end not in ("", "NOT_KNOWN")]
-    bad = clear and clear[-1].end in ("WENT_BACK", *BAD_ENDS) and clear[-1].commit == source.head
+    last = clear[-1] if clear and clear[-1].end in ("WENT_BACK", *BAD_ENDS) else None
+    bad = last and source.on_main(last.commit) and not source.changed(last.commit, "src")   # main moves many times a day, and mostly elsewhere
     if bad:
-        say(f"This very commit was deployed before, and the look after it was bad at {clear[-1].at}. The log says why.")
+        say(f"This very code was deployed before, as commit {last.commit[:12]}, and the look after it was bad at {last.at}. The log says why.")
     try:
         titles, _, _ = ready(settings, gateway, source, live)
     except Same as same:
         if bad:
-            raise Stop("the code that is live is main's, and the last look after this very commit was bad",
-                       "There is nothing to deploy. A person looks at Cloudflare's page, Deployments, which version should be live") from None
+            raise Stop("the code that is live is main's, and the last look after this very code was bad",
+                       "There is nothing to deploy. When the way back is refused, a person goes back at Cloudflare, on the page Deployments", f"{ME} {gateway.name} back") from None
         say(f"NOTHING TO DO: {same}.")
         return
     say("WHAT CHANGES, by title:\n  " + "\n  ".join(titles or ["(no title: the code goes back to an earlier form)"]))
@@ -776,14 +777,14 @@ def look_after(gateway, cloudflare, log, now, was, before, fault):
         say(f"DONE: commit {now.commit[:12]} is live as version {now.version}. For {WATCH} seconds the gateway was looked at, and it is well."
             + (f"\nNot all the time: {some}." if some else "") + (f"\nThe tool did not say so: {fault}." if fault else "") + f"\nBack, if it is ever needed: {ME} {gateway.name} back")
         return
-    log.write("live", "BAD_LOOK", now.commit, was.version, now.version, why)
+    log.write("live", "BAD_LOOK", now.commit, was.version, now.version, why)   # each line names the version that came, wherever the gateway goes
     say(f"A BAD LOOK: {why}. Going back to version {was.version}.")
     refused = switched(cloudflare, was.version)
     wrong = refused or watch_the_way_back(gateway, before, same_as(cloudflare, was.version, was.bindings))
     if wrong:
-        log.write("live", "NOT_BACK", now.commit, was.version, now.version, f"{why}. Then: {wrong}")   # the version that came, wherever the gateway is
+        log.write("live", "NOT_BACK", now.commit, was.version, now.version, f"{why}. Then: {wrong}")
         raise Stop(f"the look after the deploy was bad: {why}. The way back did not end well either: {wrong}", "The gateway needs a person now", f"{ME} {gateway.name}")
-    log.write("live", "WENT_BACK", now.commit, was.version, was.version, why)
+    log.write("live", "WENT_BACK", now.commit, was.version, now.version, why)
     raise Stop(f"the look after the deploy was bad: {why}", f"It went back: version {was.version} is live again, and the gateway answers as it should")
 
 

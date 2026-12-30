@@ -111,7 +111,7 @@ the `NEXT` command. Each live run stands in the log.
 |---|---|---|
 | `DONE` | the new version is live, and it was well for a minute. "Not all the time" names bad looks in between | one line in Teams on a box of our own |
 | "NOTHING TO DO" | the code that is live is main's | nothing |
-| "the last look after this very commit was bad" | the code that is live is main's, and it was not well after its deploy | a person looks at Cloudflare's own page, Deployments, which version should be live |
+| "the last look after this very code was bad" | the code that is live is main's, and it was not well after its deploy | `back`. When that is refused, a person goes back at Cloudflare's own page, Deployments |
 | "which this program does not write" | the log has a line of an older form of this program, or of another hand. No key was opened | a person looks at Cloudflare which version should be live, and puts the log aside. After that `back` knows of no deploy |
 | "Nothing was changed" | everything is as it was | what the line before it says |
 | "A person looks first at" | the same. Main has more than new code since the live version: other settings, other packages or another form of the database | the lines name the files. A person does that step first, a migration for example. Then `looked_at` in the settings, above |
@@ -154,5 +154,6 @@ The database is never touched, forward or back. So a key of a box that was ended
   of six signs or more, before it shows or logs a word. Wrangler writes no log file.
 
 `~/.config/gateway-deploy/log` has a line at the beginning and one at the end of each live
-run, and one between them when a look was bad: when, the act, the commit, the version before
-and after, and who called. The first one also says how the gateway answered before.
+run, and one between them when a look was bad: when, the act, the commit, the version from
+before (`before=`), the one that came or that a `back` goes to (`after=`), and who called. The
+first one also says how the gateway answered before.
