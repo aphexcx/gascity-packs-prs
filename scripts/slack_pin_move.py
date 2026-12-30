@@ -647,6 +647,12 @@ class PinMove:
                 return None
             return f.read().decode("utf-8", "replace")
 
+    def copies_end(self):
+        """The end of the names of the three files' copies: the time, and a number when a run of the same second has that name."""
+        base = ".bak-slack-pin-%s" % time.strftime("%Y%m%dT%H%M%SZ", time.gmtime())
+        return next(end for end in [base] + ["%s-%d" % (base, n) for n in range(2, 100)] if not any(
+            os.path.lexists(f + end) for f in self.files))
+
     def write_pin(self, to, end):
         text = read(self.toml)
         new = moved(text, self.other(to), to)
@@ -692,7 +698,7 @@ class PinMove:
     def shift_alone(self, to):
         self.gc_is_free()
         pin, lock = self.files_at()
-        rec, end = self.record(), ".bak-slack-pin-%s" % time.strftime("%Y%m%dT%H%M%SZ", time.gmtime())
+        rec, end = self.record(), self.copies_end()
         ready = self.checked(self.folder(to), to) if to == self.new else ""
         if to == self.new and pin == self.old:  # a first move, not the rest of one that was cut off
             if lock != [self.old]:

@@ -13,6 +13,7 @@ import subprocess
 import sys
 import tempfile
 import time
+from types import SimpleNamespace
 
 import pytest
 
@@ -49,6 +50,18 @@ def test_only_the_slack_pin_moves_when_another_pack_stands_at_the_same_commit():
 def test_a_pin_that_is_not_as_expected_is_refused(text):
     with pytest.raises(tool.Stop):
         tool.moved(text, OLD, NEW)
+
+
+def test_a_move_and_a_way_back_in_the_same_second_keep_their_own_copies(tmp_path, monkeypatch):
+    for name in ("pack.toml", "packs.lock", "city.toml"):
+        (tmp_path / name).write_text(table("slack", OLD))
+    monkeypatch.setattr(tool.time, "strftime", lambda *_: "20260101T000000Z")
+    move = tool.PinMove(SimpleNamespace(old=OLD, new=NEW, city=str(tmp_path)))
+    for to in (NEW, OLD):
+        move.write_pin(to, move.copies_end())
+    assert (tmp_path / "pack.toml.bak-slack-pin-20260101T000000Z").read_text() == table("slack", OLD)
+    assert (tmp_path / "pack.toml.bak-slack-pin-20260101T000000Z-2").read_text() == table("slack", NEW)
+    assert (tmp_path / "pack.toml").read_text() == table("slack", OLD)
 
 
 def page(**changes):
