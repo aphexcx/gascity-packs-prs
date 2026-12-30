@@ -612,6 +612,65 @@ not open a number to it before they are.
   itself, and when gc refuses (no such session, or somebody else has the
   conversation) it posts nothing and says so in its log.
 
+**The owner's door** (`adapter/src/owner.js`, `owner-words.js`; the command is `gc
+whatsapp door`, its help has each word):
+
+- Nobody is answered before the owner's yes, and nobody after "close the door". The
+  first yes is the sign-up sitting: `door open` opens at once when the gateway says
+  that it was done and nobody has closed the door since. Every later yes is a line of
+  the owner's own with the code of one fixed question (`door-words.json`) and nothing
+  else. "Give back", "allow" and a figure count by such a line too. The process finds
+  it itself, in the owner's own chat; no word of the assistant's is taken for one. The
+  lines count by their own time, not by their arrival, and at the same second the one
+  that shuts. A figure is taken back by any newer line with a number, a limit or a no.
+  The yes to the question is taken back, until the door has opened, by a line that is or
+  begins with one of a short list of words ("no", "wait", "espera") or by a thumb down.
+  The code is used up then. Any other word lets the door open.
+- **Whom four digits mean** is looked up among all whom the box and the gateway know,
+  after the inbox was fetched once: who wrote, whose chat is the office's, who was kept
+  before they wrote, who said stop on any number of the box. Two that fit, and nobody is
+  touched. Somebody of whom only four digits are known is never picked by a longer number
+  that ends in them, and stands in its way; whoever was allowed again and is known by
+  nothing else stands in nobody's way. A number with its + is that number and no other,
+  a Brazilian mobile in both its spellings; one written with a gap ("98765 0123") is one
+  number. The signs of Meta's id count letter by letter. `stop` and `keep` by a name do
+  nothing when a read under it had shown somebody else.
+- **Where that chat is** has to be said once: `gc whatsapp door owner`. On the Dynasty
+  number the process reads gc's own record of that one conversation every five
+  seconds; "close the door", "keep 1234" and the code act by themselves there, a
+  close before all else that came with it. A line stands in that record once the
+  Dynasty number's adapter has handed it to the owner's session, so while an earlier
+  message of theirs is held there, a close behind it waits too. That number's adapter
+  is only asked to send the question (`/publish`, as `gc whatsapp publish` does, so it
+  stands in gc's record of that chat). On the assistant's own number the linked road's
+  tool does both, when a command asks: `wa.py ask FILE` types the question (it ends with
+  0: the question stands; 2, 3, 4, 8 or 9: nothing was typed; anything else: nobody can
+  tell), `wa.py asked --after UTC` answers with the owner's lines since then, `{"lines":
+  [{"id", "utc", "text"}]}`, the oldest first. `door owner --line NAME` goes before both
+  as `wa.py --line NAME`, for a box with two linked lines. There a "close the door" that
+  was written after the sitting is looked for before the first opening.
+- **A close is written down before the gateway is asked**, and is tried every five
+  seconds until the gateway has it. Until then this process lets no send and no read
+  out, whichever command asks: they are refused as at a closed door.
+- **Who said stop** is one list for all numbers of the box: the linked road's folder
+  `~/.whatsapp-stopped` and the gateway are held equal, the newer time wins on both
+  sides (`adapter/stop-list.py`, in Python for that folder's lock). It is looked at
+  every five seconds and compared whole once a minute. A box without the folder has
+  no linked road, and none is made.
+- `data/door.json` holds where the owner's chat is, how far it is read, a standing
+  question, the last yes and closing, and the hour of the day's line. No client's
+  number and no client's word.
+
+**The move** from the linked road, `gc whatsapp door move FILE`, once. The file (mode
+600) is what that road's tool writes: `{form: 1, written, number_ends, yes: {utc} or
+null, figures: {lines}, chats: [{number, kept, since}], kept: [{digits, since}],
+stops: [{key, ends, utc, off, by}]}`, each time as `2026-01-31T12:00:00Z`. `chats` are
+the office's now, `kept` those whom the owner keeps before they ever wrote: they are
+only named, by four digits, for the owner to be asked once more. None is marked, for the
+file does not say which has its country code, and one without it names nobody here. `key`
+is a stop file's name. `yes` is not read: nobody can tell here on which number it was
+given. The move opens nothing.
+
 What it does with a message (`adapter/src/people.js`, `wake.js`):
 
 - It asks the gateway every 15 seconds (`WHATSAPP_POLL_MS`), and at once when a

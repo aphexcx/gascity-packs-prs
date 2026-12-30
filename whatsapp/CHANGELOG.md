@@ -1,5 +1,17 @@
 # Changelog
 
+## Unreleased (gp-vpaqv)
+
+- The owner's door of a clients' line: the new command `gc whatsapp door`. The first
+  yes is the sign-up sitting; a yes after a close is one question with a code, in
+  English, Portuguese or Spanish, and only the owner's own line with that code opens
+  the door, unless a line after it takes it back. "Close the door" in the owner's chat
+  on the Dynasty number closes it within seconds, and needs no proof. The owner keeps a
+  chat or gives it back, allows somebody who said stop, and sets the figures. Who said
+  stop on one road is not answered on the other. The linked road's lists are taken along
+  once. Last digits that fit two people touch nobody, and neither does a name that is
+  somebody else's since it was read. The Dynasty number's adapter is not changed.
+
 ## Unreleased (gp-dwqhe)
 
 - The clients' line can be read and answered: `gc whatsapp people`, `read`, `send`,
