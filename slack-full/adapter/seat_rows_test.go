@@ -74,8 +74,9 @@ func TestSeatRow_EachKindOfHeldHasItsOwnReplay(t *testing.T) {
 				defer s.gc.mu.Unlock()
 				s.gc.refuse = func(int, string, string) string { return "" }
 			}, -1},
-		{"posted", func(s *seatLane) { s.gc.silent = func(int) bool { return true } }, func(*seatLane) {}, 1},
-		{"typed", func(s *seatLane) { s.gc.typedAway(1) }, func(*seatLane) {}, 1},
+		// These two are looked for, whatever gc says or does not say about the room.
+		{"posted", func(s *seatLane) { s.gc.silent = func(int) bool { return true } }, func(s *seatLane) { s.set(func(c *seatCity) { c.roomsUnread = true }) }, 1},
+		{"typed", func(s *seatLane) { s.gc.typedAway(1) }, func(s *seatLane) { s.set(func(c *seatCity) { c.roomsUnread = true }) }, 1},
 	} {
 		t.Run(c.held, func(t *testing.T) {
 			s := newSeatLane(t, planner(), map[string]string{"ops": "ci-1"})

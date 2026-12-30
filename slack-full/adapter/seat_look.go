@@ -37,29 +37,29 @@ func anyLine(ms ...lineMatch) lineMatch {
 // batchHeader opens the room's copy of several lines at once (formatCoalescedBlock).
 var batchHeader = regexp.MustCompile(` \((?:human|agent)\): (?:[^\n]*\n)*?\[\d+ messages in [^\n]*, coalesced\. Reply with `)
 
-// roomCopyMatch recognizes the room's own copy of a line in gc's reminder: by the message
-// that its last footer names, or by the line's own mark in a batch.
+// roomCopyMatch recognizes the room's own copy of a line in gc's reminder, and the one of a
+// company room, which has the same form: by the message that its last footer names, or by the
+// line's own mark in a batch. Both stand behind the text, so a reminder that was cut can be
+// this line.
 func roomCopyMatch(channel, ts string) lineMatch {
 	channel, ts = neutralizeMarkupBoundaries(channel), neutralizeMarkupBoundaries(ts)
 	inBatch := "\n[" + ts + "] "
-	own := func(reminder string, _ bool) (is, may bool) {
+	footer := regexp.MustCompile("(?:" + regexp.QuoteMeta(extmsgEnvelopeShort.footerLabel()) + "|" + regexp.QuoteMeta(extmsgEnvelopeLong.footerLabel()) + ")" + regexp.QuoteMeta(ts) + "(?:[\n ]|$)")
+	own := func(reminder string, whole bool) (is, may bool) {
 		for _, env := range extmsgEnvelopes {
 			if !strings.HasPrefix(reminder, env.header("slack", channel)) {
 				continue
 			}
-			if at := strings.LastIndex(reminder, env.footerLabel()); at >= 0 {
-				rest, named := strings.CutPrefix(reminder[at:], env.footer(ts, ""))
-				if named && (rest == "" || rest[0] == '\n' || rest[0] == ' ') {
-					return true, false
-				}
+			if !whole {
+				return false, true
 			}
-			return batchHeader.MatchString(reminder) && strings.Contains(reminder, inBatch), false
+			at := footer.FindStringIndex(reminder[max(0, strings.LastIndex(reminder, env.footerLabel())):])
+			return (at != nil && at[0] == 0) || (batchHeader.MatchString(reminder) && strings.Contains(reminder, inBatch)), false
 		}
 		return false, false
 	}
-	return lineMatch{own: own, begins: func(string) bool { return false }, names: []string{ts}, anywhere: func(s string) bool {
-		return slices.ContainsFunc(extmsgEnvelopes, func(env extmsgEnvelope) bool { return strings.Contains(s, env.footer(ts, "")+"\n") })
-	}}
+	anywhere := func(s string) bool { return footer.MatchString(s) || strings.Contains(s, inBatch) }
+	return lineMatch{own: own, begins: func(string) bool { return false }, names: []string{ts}, anywhere: anywhere}
 }
 
 // handleAddressMatch recognizes the copy that a line's own handle address sent
@@ -72,16 +72,10 @@ func handleAddressMatch(channel, ts string) lineMatch {
 }
 
 // seatLineMatch recognizes a line in every form that a road gives it: a named seat's own
-// copy and a listener's, the room's, the handle address's, and the company room's.
-func seatLineMatch(inbound externalInboundMessage, r *IngressReceipt) *lineMatch {
+// copy and a listener's, the room's, and the handle address's.
+func seatLineMatch(inbound externalInboundMessage) *lineMatch {
 	channel, ts := inbound.Conversation.ConversationID, inbound.ProviderMessageID
-	forms := []lineMatch{mentionOnlyMatch(inbound), roomCopyMatch(channel, ts), handleAddressMatch(channel, ts)}
-	if r != nil {
-		for _, td := range r.Targets {
-			forms = append(forms, companyLineMatch(r, td))
-		}
-	}
-	m := anyLine(forms...)
+	m := anyLine(mentionOnlyMatch(inbound), roomCopyMatch(channel, ts), handleAddressMatch(channel, ts))
 	return &m
 }
 

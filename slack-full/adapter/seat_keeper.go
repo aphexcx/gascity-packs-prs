@@ -609,7 +609,7 @@ func (l *seatLine) startRow(session string, rec gcSessionIdentityRecord, row *Se
 func (l *seatLine) target(row SeatRow, rec gcSessionIdentityRecord, cover seatCover) *mentionOnlyTarget {
 	t := &mentionOnlyTarget{binding: mentionOnlyBinding{SessionID: row.Session, SessionName: rec.Alias},
 		reason: mentionOnlyReasonNamed, claimSessionID: "seat|" + row.Session, cameIn: l.since, retried: row.Held == seatRefused, cutBefore: row.BehindCut, again: row.Again, once: row.NoRepost, detail: row.Detail,
-		match: seatLineMatch(l.inbound, l.read()), earlier: MentionOnlyPendingTarget{TypedAt: row.TypedAt, TypedInto: row.TypedInto, PastQueue: row.PastQueue, Told: row.Told}}
+		match: seatLineMatch(l.inbound), earlier: MentionOnlyPendingTarget{TypedAt: row.TypedAt, TypedInto: row.TypedInto, PastQueue: row.PastQueue, Told: row.Told}}
 	if rec.Name != "" {
 		t.binding.Aliases = []string{rec.Name}
 	}

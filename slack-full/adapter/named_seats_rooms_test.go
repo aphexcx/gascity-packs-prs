@@ -166,6 +166,7 @@ func TestNamedSeat_InADirectoryRoom(t *testing.T) {
 		"a seat that is no member":            {text: "@Quill, City Planner look at this", wakes: []string{"ollie ambient"}, copies: []string{"ci-planner"}, rows: []string{"ci-planner delivered"}},
 		"a mention, and a seat not a member":  {text: "<@U0AAAAAA2> ask Quill", wakes: []string{"riley targeted"}, copies: []string{"ci-planner"}, rows: []string{"ci-planner delivered"}},
 		"a posts-only seat by its whole name": {text: "@Robin, Back Office Lead look", wakes: []string{"ollie ambient"}, copies: []string{"ci-back"}, rows: []string{"ci-back delivered"}},
+		"a far member and its namesake here":  {text: "<@U0AAAAAA2> ask Robin, Front Desk Lead", tune: elsewhere, wakes: []string{"riley targeted"}, copies: []string{"ci-riley"}, rows: []string{riley}},
 		"a member's namesake in another city": {text: "@Robin, Front Desk Lead look", tune: elsewhere, wakes: []string{"ollie ambient"}, copies: []string{"ci-riley"}, rows: []string{riley}},
 	} {
 		t.Run(name, func(t *testing.T) {

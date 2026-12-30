@@ -39,6 +39,31 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   switchboard app again; an older `bind-company-agent` drops the list when it
   writes the file.
 
+- **A person's line that names a seat reaches that seat** (gp-e4bit), as a targeted
+  turn, in every channel the adapter reads. It names the seat by the mention of the
+  seat's own Slack app, by the display name of `gc slack identity` (with or without
+  `@`), or by its `@handle`. Before, a mention of a seat's app in a channel that gc
+  gives to another seat went to that other seat alone, and a typed name reached nobody.
+  Everybody else gets the line as before. New for a city that updates: a display name
+  that is an everyday word (`Assistant`) wakes its seat for each line that has the word,
+  written like that. The README has the rule under "A line that names a seat".
+- **The copy is owed to one session until its transcript shows the line** (gp-e4bit).
+  The debt stands in a receipt, by gc's id of the session, over restarts. It ends when
+  the session has the line, or is set aside with a reason. New command
+  `gc slack seat-copies`: it lists the open copies and the ones set aside, and ends one.
+  Each line that names a seat now has a receipt in every room; outside company rooms
+  without the line's text. An older adapter ignores the new fields (`seat_rows`,
+  `seat_rows_done` and `mention_only_set_aside` of a receipt, `alias` and `session_name`
+  in `identities.json`, `channel_type` in the recovery state) and posts no open copy: run
+  `gc slack seat-copies` before you go back to one.
+- **An owed mention-only copy no longer vanishes at a start** (gp-e4bit). The start
+  dropped an entry whose registration in the room was gone. It now sets the entry aside
+  on the receipt, with a log line and a mail.
+- **Two cities can have a session of the same name in one company room** (gp-e4bit).
+  The line went to the first of the two alone. A target of another city now stands on
+  the receipt under that city, its `Idempotency-Key` names it, and
+  `company-redrive --target` takes `CITY/SESSION`.
+
 ### Changed
 
 - **Names, pictures and handles survive a reboot** (gp-s7ava). With

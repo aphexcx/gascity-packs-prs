@@ -262,10 +262,11 @@ func TestSeatRow_ListenersThatNobodyChoseHoldOnlyThemselves(t *testing.T) {
 }
 
 // A listener's copy that gc refuses is late, and that road mails about it. The seat of the
-// same session adds no second mail.
+// same session adds no second mail and no second copy, though the registration spells the
+// session by its alias.
 func TestSeatRow_AListenersLateCopyIsOneMail(t *testing.T) {
 	s := newSeatLane(t, planner(), map[string]string{"ops": "ci-1"})
-	if err := s.cfg.mentionOnly.Set(seatRoom, mentionOnlyBinding{SessionID: "ci-1", SessionName: "planner"}); err != nil {
+	if err := s.cfg.mentionOnly.Set(seatRoom, mentionOnlyBinding{SessionID: "planner"}); err != nil {
 		t.Fatal(err)
 	}
 	s.gc.refuse = func(int, string, string) string { return refusedHooksRunning }
@@ -280,5 +281,77 @@ func TestSeatRow_AListenersLateCopyIsOneMail(t *testing.T) {
 	s.soon(t, "the seat has the line", s.isDelivered(t, ts, "ci-1"))
 	if n := s.given("ci-1", oranges); n != 1 {
 		t.Errorf("the session was given the line %d times", n)
+	}
+}
+
+// A display name means a member of a directory room. The room's own road wakes it, and gc
+// says that it typed the text. The seat's row waits until the session's transcript shows the
+// line in the form that this road gives it, and nothing is posted a second time.
+func TestSeatRow_TheLookKnowsTheRoomsOwnForm(t *testing.T) {
+	s := newSeatRoomRun(t, map[string]citySession{"ci-riley": {alias: "riley", name: "riley-main", lasting: "riley"}}, map[string]string{"ci-riley": "Quill"}, nil, noAmbient)
+	clock, mails := newHandClock(t, time.Now()), &noticeSpy{}
+	gc := &pasteGC{failed: map[string]string{}, entries: map[string][]pasteEntry{}, now: clock.now, start: clock.now(), refuse: func(int, string, string) string { return "" }}
+	s.base, s.paste = http.HandlerFunc(gc.serve), gc
+	s.h.looks, s.h.gw.assumeRead, s.h.gw.now, s.h.gw.sendLateNotice = true, false, clock.now, mails.send
+	s.h.gw.cfg.cityPath, s.h.gw.cfg.draining = t.TempDir(), &atomic.Bool{}
+	t.Cleanup(func() { s.h.gw.cfg.draining.Store(true) })
+	gc.typedAway(1)
+	ts := slackTSFromTime(clock.now())
+	s.say(t, ts, "please ask Quill about the oranges")
+	pass := func(d time.Duration) {
+		for ; d > 0; d -= 15 * time.Second {
+			clock.pass(15 * time.Second)
+			s.h.gw.sweepOnce()
+			time.Sleep(10 * time.Millisecond)
+		}
+	}
+	pass(3 * time.Minute)
+	if r, to := s.receipt(t, ts), s.posts(oranges); len(r.SeatRows) != 1 || r.SeatRows[0].Session != "ci-riley" || len(r.SeatRowsDone) != 0 || !slices.Equal(to, []string{"riley-main"}) {
+		t.Fatalf("gc typed the room's copy and nobody read it: rows %+v, ended %+v, posts %v; want the row held and one post by the room's road", r.SeatRows, r.SeatRowsDone, to)
+	}
+	gc.readQueue(clock.now())
+	for deadline := time.Now().Add(20 * time.Second); s.receipt(t, ts).owesSeats() && time.Now().Before(deadline); {
+		pass(15 * time.Second)
+	}
+	wakes, rows := s.ends(t, ts)
+	if !slices.Equal(wakes, []string{"riley targeted"}) || !slices.Equal(rows, []string{"ci-riley delivered"}) || len(s.posts(oranges)) != 1 {
+		t.Errorf("the room woke %v, the record says %q, posts %v", wakes, rows, s.posts(oranges))
+	}
+	if n := len(mails.all()); n != 0 {
+		t.Errorf("%d mails about a line that arrived", n)
+	}
+}
+
+// The record of a line outside the company rooms holds the seats' copies and nothing for the
+// company road, which could never finish it. company-redrive refuses it and says where to look.
+func TestSeatRow_TheCompanyRoadsRedriveRefusesTheRecord(t *testing.T) {
+	s := newSeatLane(t, planner(), map[string]string{"ops": "ci-1"})
+	ts := s.tell(t, orangesLine)
+	s.soon(t, "the seat has the line", s.isDelivered(t, ts, "ci-1"))
+	w := httptest.NewRecorder()
+	s.cfg.companyGateway.handleCompanyRedrive(w, httptest.NewRequest(http.MethodPost, "/internal/company/redrive", strings.NewReader(fmt.Sprintf(`{"receipt":%q}`, s.record(t, ts).ID))))
+	s.quiet(t)
+	r, err := s.cfg.companyGateway.store().GetByID(s.record(t, ts).ID)
+	if err != nil || w.Code != http.StatusBadRequest || !strings.Contains(w.Body.String(), "seat-copies") || r.Status != ingressStatusNoDelivery {
+		t.Errorf("HTTP %d %s, and the record is %q (%v)", w.Code, w.Body, r.Status, err)
+	}
+}
+
+// The seat reads the room, gc takes the room's own copy, and it lands nowhere. gc's word about
+// that copy ends no debt: the row is held as a line that gc typed, somebody is told, and the
+// seat's own copy goes out when the conversation it was typed into is over without it.
+func TestSeatRow_ARoomsCopyThatNeverLandedEndsNothing(t *testing.T) {
+	s := newSeatLane(t, planner(), map[string]string{"ops": "ci-1"})
+	s.rooms[seatRoom], s.deaf = "planner", true
+	ts := s.tell(t, orangesLine)
+	s.soon(t, "the row is held as typed", s.heldAs(t, ts, "ci-1", "typed"))
+	s.pass(15 * time.Minute)
+	if v := s.record(t, ts); len(v.Rows) != 1 || len(v.Done) != 0 || len(s.posts(oranges)) != 0 || s.told() != 1 {
+		t.Fatalf("after 15 minutes the record has %+v, posts %v, %d mails; want the row held, no second copy and one mail", v, s.posts(oranges), s.told())
+	}
+	s.gc.handoff(s.clock.now())
+	s.soon(t, "the next conversation has the line", s.isDelivered(t, ts, "ci-1"))
+	if n, to := s.given("ci-1", oranges), s.posts(oranges); n != 1 || !slices.Equal(to, []string{"ci-1"}) {
+		t.Errorf("the session was given the line %d times, posts to %v; want its own copy, once", n, to)
 	}
 }

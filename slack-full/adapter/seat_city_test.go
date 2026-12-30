@@ -199,6 +199,14 @@ func (c *seatCity) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 		}
+	case r.Method == http.MethodGet && c.paste != nil && (strings.HasSuffix(r.URL.Path, "/transcript") || r.URL.Query().Get("peek") != ""):
+		// A transcript and a pane are asked for by a name too. They are the session's.
+		if parts := strings.Split(r.URL.Path, "/"); len(parts) > 5 {
+			if id, ok := c.called(parts[5]); ok {
+				parts[5] = id
+				r.URL.Path = strings.Join(parts, "/")
+			}
+		}
 	case r.Method != http.MethodGet || strings.Contains(r.URL.Path, "/events/"):
 	case strings.HasSuffix(r.URL.Path, "/extmsg/bindings"):
 		room := r.URL.Query().Get("conversation_id")

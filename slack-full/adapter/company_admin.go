@@ -223,6 +223,12 @@ func (g *companyGateway) handleCompanyRedrive(w http.ResponseWriter, req *http.R
 		return
 	}
 
+	if r.Kind == receiptKindSeats {
+		g.releaseSingleFlight(id)
+		writeAdminError(w, http.StatusBadRequest, "receipt "+r.ID+" is of a line outside the company rooms, with nothing to redrive: gc slack seat-copies lists its copies")
+		return
+	}
+
 	res, cerr := g.applyRedrive(r, body)
 	g.releaseSingleFlight(id)
 	if cerr != nil {
