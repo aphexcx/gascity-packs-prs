@@ -3,6 +3,7 @@ package main
 import (
 	"cmp"
 	"context"
+	"errors"
 	"fmt"
 	"log"
 	"net/url"
@@ -119,7 +120,11 @@ func (l *inboundLiveness) readUnmarkedRooms(ctx context.Context, gap roomGap) (a
 			log.Printf("inbound liveness: could not read %s: %s — a first line written there after %s is not known unless a later try reads it; rooms with a mark are read as ever", what, scrubSlackSecrets(err.Error()), slackTSClock(gap.from))
 		}
 	}
-	bot, err := l.learnBotUser(ctx)
+	bot, err := l.askBotUser(ctx, client)
+	if errors.Is(err, errOtherWorkspace) {
+		refused("any room without a mark", err)
+		return true // the token stays the same
+	}
 	if err != nil {
 		refused("the bot's own user, so the rooms without a mark", err)
 		return all
@@ -148,7 +153,7 @@ func (l *inboundLiveness) readUnmarkedRooms(ctx context.Context, gap roomGap) (a
 			for !l.probe(ctx, probeModeRetry, "rooms without a mark", found...) && livenessPause(ctx, livenessRoomEvery) {
 			}
 			l.mu.Lock()
-			reconnected := l.reconnectOwed
+			reconnected := len(l.reconnectMarks) > 0
 			l.mu.Unlock()
 			if reconnected { // during that probe, which read no room with a mark
 				l.probe(ctx, probeModeReconnect, "socket reconnect during a replay")
@@ -172,15 +177,24 @@ func (l *inboundLiveness) markRoom(ctx context.Context, from, bot, room string) 
 	if floor := slackTSFromTime(now.Add(-l.cfg.backfillMaxWindow)); compareSlackTS(from, floor) < 0 {
 		from = floor
 	}
-	msgs, more, err := l.fetchHistoryPage(ctx, room, from, "", livenessHistoryLimit)
-	if err != nil {
-		return false, err
-	}
-	if more {
-		log.Printf("inbound liveness: channel=%s has no mark and more than %d messages since %s — the older ones are NOT read", room, livenessHistoryLimit, slackTSClock(from))
+	var msgs []slackHistoryMessage // oldest first
+	for latest := ""; ; livenessPause(ctx, livenessRoomEvery) {
+		page, more, err := l.fetchHistoryPage(ctx, room, from, latest, livenessHistoryLimit-len(msgs))
+		if err != nil {
+			return false, err
+		}
+		msgs = append(page, msgs...)
+		if !more {
+			break
+		}
+		if len(page) == 0 || len(msgs) >= livenessHistoryLimit {
+			log.Printf("inbound liveness: channel=%s has no mark and more than %d messages since %s — the older ones are NOT read", room, len(msgs), slackTSClock(from))
+			break
+		}
+		latest = page[0].TS // a short page with more to come: go on below it
 	}
 	first, last := "", ""
-	for _, m := range msgs { // oldest first
+	for _, m := range msgs {
 		if (m.Subtype == "channel_join" || m.Subtype == "group_join") && m.User == bot {
 			first, last = "", "" // the lines so far were written before the bot was here
 		}
@@ -218,9 +232,20 @@ func (l *inboundLiveness) learnBotUser(ctx context.Context) (string, error) {
 	if bot != "" || !ok {
 		return bot, nil
 	}
+	return l.askBotUser(ctx, client)
+}
+
+var errOtherWorkspace = errors.New("the bot token belongs to another workspace")
+
+// askBotUser asks Slack for the token's bot user. A token of another workspace
+// than the configured one tells nothing about this one: errOtherWorkspace.
+func (l *inboundLiveness) askBotUser(ctx context.Context, client *slackHistoryClient) (string, error) {
 	self, err := (&installChecker{botToken: client.token, httpClient: client.client}).callAuthTest(ctx)
 	if err != nil {
 		return "", fmt.Errorf("auth.test: %w", err)
+	}
+	if self.TeamID != l.cfg.accountID {
+		return "", fmt.Errorf("%w (%s, and SLACK_WORKSPACE_ID is %s)", errOtherWorkspace, clipTeamIDForLog(self.TeamID), clipTeamIDForLog(l.cfg.accountID))
 	}
 	l.mu.Lock()
 	defer l.mu.Unlock()

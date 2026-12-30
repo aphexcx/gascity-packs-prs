@@ -448,9 +448,10 @@ type inboundLiveness struct {
 	// reader's goroutine only).
 	roomGaps    chan roomGap
 	roomRefused map[string]bool
-	// reconnectOwed: a reconnect's probe found another in flight since that one
-	// began. The reader makes up for it when the other was its own.
-	reconnectOwed bool
+	// reconnectMarks are the watched rooms' marks at a reconnect whose probe
+	// found another in flight. When that one was the reader's own, a full probe
+	// follows it and begins at these: a live line may have moved a mark since.
+	reconnectMarks map[string]string
 
 	probesTotal     atomic.Uint64
 	missedTotal     atomic.Uint64
@@ -1680,11 +1681,20 @@ func (l *inboundLiveness) probe(ctx context.Context, mode probeMode, reason stri
 		if deliverMissed && mode == probeModeReconnect {
 			l.markRememberedOwedLocked()
 		}
-		l.reconnectOwed = l.reconnectOwed || mode == probeModeReconnect
+		if mode == probeModeReconnect {
+			if l.reconnectMarks == nil {
+				l.reconnectMarks = make(map[string]string)
+			}
+			for id, ch := range l.channels {
+				if _, noted := l.reconnectMarks[id]; !noted {
+					l.reconnectMarks[id] = ch.WatermarkTS
+				}
+			}
+		}
 		l.mu.Unlock()
 		return false
 	}
-	l.probing, l.reconnectOwed, ran = true, false, true
+	l.probing, ran = true, true
 	now := l.now()
 	if len(only) == 0 {
 		l.lastProbeAt = now
@@ -1717,6 +1727,12 @@ func (l *inboundLiveness) probe(ctx context.Context, mode probeMode, reason stri
 	channels := l.snapshotChannelsLocked()
 	if len(only) > 0 {
 		channels = slices.DeleteFunc(channels, func(c watchedChannel) bool { return !slices.Contains(only, c.id) })
+	} else {
+		for i, c := range channels {
+			if mark, noted := l.reconnectMarks[c.id]; noted && compareSlackTS(mark, c.ch.WatermarkTS) < 0 {
+				channels[i].ch.WatermarkTS = mark
+			}
+		}
 	}
 	// This probe reads the stretches as they stand: what was added into
 	// them before now is part of the read, not of what this probe's
@@ -1730,6 +1746,9 @@ func (l *inboundLiveness) probe(ctx context.Context, mode probeMode, reason stri
 	defer func() {
 		l.mu.Lock()
 		l.probing = false
+		if len(only) == 0 {
+			clear(l.reconnectMarks)
+		}
 		l.mu.Unlock()
 	}()
 	l.deadLetterRetiredHolds(retired)

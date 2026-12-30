@@ -1,6 +1,7 @@
 package main
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -10,6 +11,7 @@ import (
 	"path/filepath"
 	"runtime/pprof"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -30,6 +32,9 @@ type roomsSlack struct {
 	msgs    map[string][]map[string]any
 	calls   []string
 	onRead  func(room string) // runs before a room's history is answered
+	page    int               // the most lines of a history page, whatever was asked for; 0 = as asked for
+	hollow  string            // a room whose history is an empty page with more to come
+	team    string            // the workspace auth.test names; "" = T1
 }
 
 func newRoomsSlack(t *testing.T) *roomsSlack {
@@ -77,7 +82,7 @@ func (s *roomsSlack) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	switch r.URL.Path {
 	case "/auth.test":
 		s.calls = append(s.calls, "auth.test")
-		answer["team_id"], answer["user_id"] = "T1", "UBOT"
+		answer["team_id"], answer["user_id"] = cmp.Or(s.team, "T1"), "UBOT"
 		if why := s.refusedLocked("auth.test"); why != "" {
 			answer = map[string]any{"ok": false, "error": why}
 		}
@@ -115,8 +120,15 @@ func (s *roomsSlack) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 		slices.SortFunc(out, func(a, b map[string]any) int { return compareSlackTS(b["ts"].(string), a["ts"].(string)) })
-		if len(out) > livenessHistoryLimit {
-			out, answer["has_more"] = out[:livenessHistoryLimit], true
+		limit, _ := strconv.Atoi(q.Get("limit"))
+		if s.page > 0 {
+			limit = min(limit, s.page)
+		}
+		if len(out) > limit {
+			out, answer["has_more"] = out[:limit], true
+		}
+		if room == s.hollow {
+			answer["has_more"] = true
 		}
 		answer["messages"] = out
 	default:
@@ -299,6 +311,32 @@ func TestOldLinesOfANewRoomAreNotDelivered(t *testing.T) {
 	}
 }
 
+// Slack may answer with fewer lines than it was asked for and say that there
+// are more. The reader goes on: the first line of a room is found below a newer
+// one, and so is the bot's own join line, with nothing from before it.
+func TestAShortHistoryPageHidesNoFirstLine(t *testing.T) {
+	now := time.Now()
+	slack := newRoomsSlack(t)
+	slack.page = 1
+	slack.rooms["public_channel"] = []string{"CJOINED", "CNEW"}
+	first, second := tsAt(now, -10*time.Minute), tsAt(now, -9*time.Minute)
+	slack.say("CNEW", first, "U1", "hello")
+	slack.say("CNEW", second, "U1", "is anybody there?")
+	slack.say("CJOINED", tsAt(now, -8*time.Minute), "U1", "among ourselves")
+	slack.msgs["CJOINED"] = append(slack.msgs["CJOINED"], join(tsAt(now, -7*time.Minute), "UBOT"))
+	third, fourth := tsAt(now, -6*time.Minute), tsAt(now, -5*time.Minute)
+	slack.say("CJOINED", third, "U1", "welcome")
+	slack.say("CJOINED", fourth, "U1", "and a question")
+
+	l, rec, stop := startAdapter(t, roomsConfig(t, now, 20*time.Minute))
+	waitPass(t, l)
+	stop()
+	want := []string{"backfill:CNEW:" + first, "backfill:CNEW:" + second, "backfill:CJOINED:" + third, "backfill:CJOINED:" + fourth}
+	if got := roomLines(rec); !slices.Equal(got, want) {
+		t.Errorf("delivered %v, want %v", got, want)
+	}
+}
+
 // After an outage longer than the window only its last part is read, without
 // an alarm about the rest.
 func TestNewRoomsAreReadInsideTheWindowOnly(t *testing.T) {
@@ -345,6 +383,44 @@ func TestRefusedListsLeaveTheKnownRoomsAlone(t *testing.T) {
 		}
 		if n := strings.Count(read(), "could not read the list of "+kind+" rooms"); n != 1 {
 			t.Errorf("the refused list of %s rooms is in the log %d times, want 1", kind, n)
+		}
+	}
+}
+
+// The bot token is one of another workspace than the configured one: that
+// workspace's rooms are none of ours. No room is listed, whether or not a live
+// event named the bot before; the log says so once, also after another refusal,
+// and it is not tried again.
+func TestATokenOfAnotherWorkspaceListsNoRoom(t *testing.T) {
+	now := time.Now()
+	for _, live := range []bool{false, true} {
+		slack := newRoomsSlack(t)
+		slack.team = "T2"
+		slack.refuse["auth.test"], slack.refusal["auth.test"] = "ratelimited", 1
+		slack.rooms["public_channel"] = []string{"CTHEIRS"}
+		slack.say("CTHEIRS", tsAt(now, -5*time.Minute), "U1", "not for us")
+		read, cleanup := captureLog(t)
+		l := newInboundLiveness(roomsConfig(t, now, 20*time.Minute), newSlackHistoryClient("xoxb-made-up"))
+		rec := &deliveryRecorder{}
+		l.deliver = rec.deliver
+		if live {
+			l.botUserID = "UBOT"
+		}
+		gap := <-l.roomGaps
+		for i := range 3 {
+			if done := l.readUnmarkedRooms(context.Background(), gap); done != (i > 0) {
+				t.Errorf("live=%v: pass %d is the last one = %v; want another only after the rate limit", live, i+1, done)
+			}
+		}
+		cleanup()
+		if lists, got := slack.called("list:"), roomLines(rec); len(lists) != 0 || len(got) != 0 {
+			t.Errorf("live=%v: asked for %v and delivered %v, want neither", live, lists, got)
+		}
+		if n := strings.Count(read(), "T2"); n != 1 {
+			t.Errorf("live=%v: the log names the token's workspace %d times, want 1:\n%s", live, n, read())
+		}
+		if !live && l.botUserID != "" {
+			t.Errorf("the other workspace's bot %q was taken for ours", l.botUserID)
 		}
 	}
 }
@@ -559,7 +635,9 @@ func TestAPinnedRoomWithoutAMarkIsReadToo(t *testing.T) {
 func TestWhatIsNotReadIsInTheLog(t *testing.T) {
 	now := time.Now()
 	slack := newRoomsSlack(t)
-	slack.rooms["public_channel"] = []string{"CBUSY"}
+	slack.page = 90 // the allowance counts lines, not pages
+	slack.hollow = "CHOLLOW"
+	slack.rooms["public_channel"] = []string{"CHOLLOW", "CBUSY"}
 	for i := range livenessHistoryLimit + 1 {
 		slack.say("CBUSY", tsAt(now, time.Duration(i-1000)*time.Second), "U1", "hello")
 	}
@@ -569,11 +647,13 @@ func TestWhatIsNotReadIsInTheLog(t *testing.T) {
 	l, rec, stop := startAdapter(t, roomsConfig(t, now, 20*time.Minute))
 	waitPass(t, l)
 	stop()
-	if got := roomLines(rec); len(got) == 0 || slices.Contains(got, "backfill:CBUSY:"+oldest) {
-		t.Errorf("%d lines delivered, want the newest ones without %s", len(got), oldest)
+	if got := roomLines(rec); len(got) == 0 || got[0] != "backfill:CBUSY:"+tsAt(now, -999*time.Second) || slices.Contains(got, "backfill:CBUSY:"+oldest) {
+		t.Errorf("delivered %v, want the newest %d lines, so none before %s", got, livenessHistoryLimit, tsAt(now, -999*time.Second))
 	}
-	if !strings.Contains(read(), "channel=CBUSY has no mark and more than 200 messages") {
-		t.Errorf("the log does not name the lines left out:\n%s", read())
+	for _, want := range []string{"channel=CBUSY has no mark and more than 200 messages", "channel=CHOLLOW has no mark and more than 0 messages"} {
+		if !strings.Contains(read(), want) {
+			t.Errorf("the log does not say %q:\n%s", want, read())
+		}
 	}
 }
 
@@ -689,12 +769,14 @@ func TestAnExtraRoomStaysWhileItIsNeeded(t *testing.T) {
 }
 
 // The socket reconnects while the reader's own replay is under way. The rooms
-// with a mark are read right after it: they have an outage behind them.
+// with a mark are read right after it, each from its mark at the reconnect: a
+// line that comes in live before that read, and a second reconnect after the
+// line, hide nothing that was missed.
 func TestAReconnectDuringTheReplayStillReadsTheKnownRooms(t *testing.T) {
 	now := time.Now()
 	slack := newRoomsSlack(t)
 	slack.rooms["im"] = []string{"DNEW"}
-	first, missed := tsAt(now, -5*time.Minute), tsAt(now, -time.Second)
+	first, missed, live := tsAt(now, -5*time.Minute), tsAt(now, -2*time.Second), tsAt(now, -time.Second)
 	slack.say("DNEW", first, "U1", "hello")
 	l := newInboundLiveness(roomsConfig(t, now, 20*time.Minute), newSlackHistoryClient("xoxb-made-up"))
 	rec := &deliveryRecorder{}
@@ -702,12 +784,18 @@ func TestAReconnectDuringTheReplayStillReadsTheKnownRooms(t *testing.T) {
 		if env.EventID == "backfill:DNEW:"+first {
 			slack.say("CKNOWN", missed, "U1", "written while the socket was down")
 			l.onTransportConnected(ctx, true)
+			slack.say("CKNOWN", live, "U1", "written after the reconnect")
+			l.noteInboundEnvelope(liveMessageEnvelope(t, "EvLive", "CKNOWN", live, "U1", "written after the reconnect"), "")
+			l.onTransportConnected(ctx, true)
 		}
 		return rec.deliver(ctx, env)
 	}
 	l.readUnmarkedRooms(context.Background(), <-l.roomGaps)
 	if got, want := roomLines(rec), []string{"backfill:DNEW:" + first, "backfill:CKNOWN:" + missed}; !slices.Equal(got, want) {
 		t.Errorf("delivered %v, want %v", got, want)
+	}
+	if len(l.reconnectMarks) != 0 {
+		t.Errorf("the marks %v are still owed after the full probe", l.reconnectMarks)
 	}
 }
 
