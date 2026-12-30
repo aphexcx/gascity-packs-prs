@@ -4,7 +4,7 @@
  * Real D1 in workerd, a fake Graph API: nothing here reaches Meta.
  */
 import { describe, expect, it } from "vitest";
-import { bsuid, DAY, HOUR, phone, setup, statusAs, T0, uniq, userOf } from "./harness.js";
+import { bsuid, DAY, HOUR, phone, setup, statusAs, T0, textPayload, uniq, userOf } from "./harness.js";
 
 const CANNED = "This is Dynasty Computer. To connect, send the six-digit code from your page: press Get my code there.";
 const WEEK = 7 * DAY;
@@ -22,6 +22,9 @@ function report(wamid: string, status: string, wa: string, ts: number, code: unk
   if (status === "failed") s.errors = [{ code, title: `Undeliverable to ${wa}`, message: `Undeliverable to ${wa}` }];
   return p;
 }
+
+/** One webhook that carries all of these, in this order. */
+const together = (payloads: any[]) => ({ ...payloads[0], entry: payloads.flatMap((p) => p.entry) });
 
 /** Each test has days of its own: the store is one for the whole file, and the figures count everybody's lines. */
 let days = 0;
@@ -116,6 +119,59 @@ describe("the fixed line to a stranger, when it did not go out", () => {
     expect(await figures()).toEqual([0, 131049, start + 3]);
   });
 
+  it.each(["the report first", "the text first"])("one webhook brings the report and the person's next text, %s: that text is answered", async (order) => {
+    const { t, start, wamids } = gateway();
+    const wa = phone();
+    await t.say(wa, "Hello");
+    const both = async (text: string) => {
+      const payloads = [report(wamids[0]!, "failed", wa, start + 3), textPayload(wa, text, { wamid: `wamid.IN${uniq()}`, ts: t.clock.now })];
+      expect((await t.webhook(together(order === "the text first" ? payloads.reverse() : payloads))).status).toBe(200);
+    };
+    t.clock.now = start + 2 * HOUR;
+    await both("Hello?");
+    expect(tried(t, wa)).toEqual([CANNED, CANNED]);
+    // Meta took the second line: the first one's report, come again, gives nothing back for it.
+    t.clock.now = start + 4 * HOUR;
+    await both("thanks");
+    expect(tried(t, wa)).toHaveLength(2);
+  });
+
+  it("an old report that comes again does not shorten the wait after a newer refusal, also 167 hours later", async () => {
+    const { t, start, wamids } = gateway();
+    const wa = phone();
+    await t.say(wa, "Hello");
+    const failed = report(wamids[0]!, "failed", wa, start);
+    await t.webhook(failed);
+    const again = start + WEEK - HOUR;
+    t.clock.now = again;
+    t.graph.failNext(refusal(130497));
+    await t.say(wa, "Hello?");
+    expect(tried(t, wa)).toHaveLength(2);
+    await t.webhook(failed);
+    t.clock.now = again + HOUR - 1;
+    await t.say(wa, "Is anybody there?");
+    expect(tried(t, wa)).toHaveLength(2);
+    t.clock.now = again + HOUR;
+    await t.say(wa, "Is anybody there?");
+    expect(tried(t, wa)).toHaveLength(3);
+  });
+
+  it("the note of a refused line keeps the hour of the try, and is pruned seven days after it like any other", async () => {
+    const { t, start } = gateway();
+    const wa = phone();
+    t.graph.failNext(refusal(131026));
+    await t.say(wa, "Hello");
+    const note = async () => (await t.deps.db.prepare("SELECT last_replied_at AS at FROM unknown_senders WHERE sender_key = ?").bind(userOf(wa)).first<{ at: number }>())?.at;
+    for (const later of [2 * HOUR, WEEK - 1]) {
+      t.clock.now = start + later;
+      await t.gateway.maintain();
+      expect(await note()).toBe(start);
+    }
+    t.clock.now = start + WEEK;
+    await t.gateway.maintain();
+    expect(await note()).toBeUndefined();
+  });
+
   it("the report overtakes the send's own answer: the same", async () => {
     const { t, start, figures } = gateway();
     const wa = phone();
@@ -203,6 +259,21 @@ describe("the health page on the gateway's own lines", () => {
     expect(await figures()).toEqual([0, 131049, start + 120]);
   });
 
+  it("names the time at which the refusal came in, not the time of the text it answers; the hour's wait runs from the try", async () => {
+    const { t, start, figures } = gateway();
+    const wa = phone();
+    // Meta takes nine seconds to say no: the clock moves while its answer is on the way.
+    t.graph.failNext({ status: 400, get body() {
+      t.clock.now = start + 9;
+      return refusal(130497).body;
+    } });
+    await t.say(wa, "Hello");
+    expect(await figures()).toEqual([1, 130497, start + 9]);
+    t.clock.now = start + HOUR;
+    await t.say(wa, "Hello?");
+    expect(tried(t, wa)).toHaveLength(2);
+  });
+
   it("shows numbers alone: no number of a phone, no country, no text of Meta's, also where Meta's code is no number", async () => {
     const { t, start, wamids } = gateway();
     const [a, b, c] = [phone(), phone(), phone()];
@@ -218,20 +289,32 @@ describe("the health page on the gateway's own lines", () => {
     for (const wa of [a, b, c]) for (const needle of [wa, userOf(wa), "refused for", "Undeliverable", "undeliverable"]) expect(said).not.toContain(needle);
   });
 
-  it("the daily job forgets each line, and whom it was for, 8 days after it", async () => {
+  it("the daily job forgets each line, and whom it was for, 8 days after it, refused or taken", async () => {
     const { t, start, figures } = gateway();
-    const wa = phone();
+    const [refused, taken] = [phone(), phone()];
     t.graph.failNext(refusal(130497));
-    await t.say(wa, "Hello");
-    const kept = async () => (await t.deps.db.prepare("SELECT COUNT(*) AS n FROM own_lines WHERE canned_for = ?").bind(userOf(wa)).first<{ n: number }>())?.n;
+    await t.say(refused, "Hello");
+    await t.say(taken, "Hello");
+    const kept = async () => (await t.deps.db.prepare("SELECT refused_at FROM own_lines WHERE canned_for IN (?, ?) ORDER BY refused_at").bind(userOf(refused), userOf(taken)).all<{ refused_at: number | null }>()).results.map((r) => r.refused_at);
     t.clock.now = start + 8 * DAY - 1;
     await t.gateway.maintain();
-    expect(await kept()).toBe(1);
+    expect(await kept()).toEqual([null, start]);
     t.clock.now = start + 8 * DAY;
-    expect((await t.gateway.maintain()).own_lines_deleted).toBeGreaterThanOrEqual(1);
-    expect(await kept()).toBe(0);
+    expect((await t.gateway.maintain()).own_lines_deleted).toBeGreaterThanOrEqual(2);
+    expect(await kept()).toEqual([]);
     expect(await figures()).toEqual([0, null, null]);
   });
+});
+
+it("a box sees one webhook in the order it always did: the person's line, then the report on the box's own send", async () => {
+  const { t, start } = gateway();
+  const city = await t.enrollCity();
+  const owner = await t.join(city);
+  const sent = await t.send(city, { to: owner, idempotency_key: uniq(), type: "text", text: "hi" });
+  const line = textPayload(owner, "Hello?", { wamid: `wamid.IN${uniq()}`, ts: start });
+  await t.webhook(together([report(sent.body.message_id, "failed", owner, start), line]));
+  const seen = (await t.inbox(city)).body.deliveries.slice(-2).map((d: any) => [d.kind, d.message.id]);
+  expect(seen).toEqual([["message", line.entry[0].changes[0].value.messages[0].id], ["status", sent.body.message_id]]);
 });
 
 it("a store that fails after the send costs no answer to Meta: the note stands, as before", async () => {

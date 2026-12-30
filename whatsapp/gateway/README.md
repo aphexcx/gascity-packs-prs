@@ -215,12 +215,14 @@ to a code that did not join. Meta can refuse one, at once or by a report a momen
 line. One example is code 130497: Meta does not let the account write to people in that country.
 
 **The person.** A stranger hears the canned line at most once in 7 days, and the gateway notes this
-before it sends. When Meta refuses the line, the note is given back: the person's next text is
-answered, from an hour after the refused try. So a refusal that lasts costs at most one call an hour
-for one person, however much they write. The gateway never writes to them unasked: somebody who does not
-write again hears nothing. When Meta gives no answer, a 5xx, or a yes without the message's id, the line
-may have gone out, and the note stays: never two lines. The welcome and a code's answer are not sent
-again.
+before it sends. When Meta refuses the line, that note holds for one hour in place of the 7 days: the
+person's next text is answered, from an hour after the refused try. So a refusal that lasts costs at
+most one call an hour for one person, however much they write. Meta's report and the person's next text
+can come in one webhook: the report is taken in first, whatever their order. A report counts once, and
+only for the line it names, so an old one that comes again shortens no newer wait. The gateway never
+writes to them unasked: somebody who does not write again hears nothing. When Meta gives no answer, a
+5xx, or a yes without the message's id, the line may have gone out, and the note holds for its 7 days:
+never two lines. The welcome and a code's answer are not sent again.
 
 **Us.** Public `GET /healthz` says how often it happened:
 
@@ -228,7 +230,7 @@ again.
 | --- | --- |
 | `own_lines_refused` | How many of these lines Meta refused in the last 24 hours, or reported failed |
 | `last_refused_code` | Meta's error code of the last one, or null when Meta gave none |
-| `last_refused_at` | When the last one was refused or reported failed, in Unix seconds |
+| `last_refused_at` | When Meta's refusal or its report of the last one came in, in Unix seconds |
 
 The daily job forgets a line 8 days after it; with no refusal left they are 0, null and null. A line
 that may have gone out is no refusal and is not counted here; the counters of `GET /v1/admin/cities`
@@ -238,9 +240,10 @@ page of error codes. A clients' gateway shows the three fields too, always 0, nu
 no line of its own.
 
 Apply `0012_own_lines.sql` before deploying the Worker. Without its table `/healthz` answers 500, and so
-does a payload with a failed status, and the daily job stops. Older code ignores the table, so the way
-back is the older Worker, and the table stays. Whom Meta refused before that deploy stays without an
-answer until 7 days after that line: nothing says which of the older notes were refusals.
+does a payload with a stranger's text or a failed status, and the daily job stops. Older code ignores
+the table, so the way back is the older Worker, and the table stays; under the older Worker a refused
+person waits the 7 days again. Whom Meta refused before that deploy stays without an answer until 7 days
+after that line: nothing says which of the older notes were refusals.
 
 ## Quoted replies
 

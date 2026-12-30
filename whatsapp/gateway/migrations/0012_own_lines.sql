@@ -9,3 +9,5 @@ CREATE TABLE own_lines (
   code INTEGER                  -- Meta's error code of that, where it gave one
 );
 CREATE INDEX own_lines_refused ON own_lines(refused_at) WHERE refused_at IS NOT NULL;
+-- A stranger's next text asks whether the line of its last try was refused.
+CREATE INDEX own_lines_canned ON own_lines(canned_for, at) WHERE canned_for IS NOT NULL;
