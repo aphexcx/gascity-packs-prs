@@ -168,9 +168,9 @@ test('no owners\' keeper and no never-silent on a clients\' line, whatever its s
   const clients = city.start('whatsapp-clients');
   await clients.up();
   for (let hour = 0; hour < 26; hour += 1) { city.clock.advance(60 * 60 * 1000); await sleep(40); }
-  // It takes what came in, and does nothing else at the gateway. (This stand-in
-  // does not say that anybody may be answered, so nobody waits.)
-  const TAKES = new Set(['GET /v1/inbox', 'POST /v1/inbox/ack', 'GET /v1/window']);
+  // It takes what came in, looks how its door stands, and does nothing else at the
+  // gateway. (This stand-in does not say that anybody may be answered, so nobody waits.)
+  const TAKES = new Set(['GET /v1/inbox', 'POST /v1/inbox/ack', 'GET /v1/window', 'GET /v1/door']);
   const more = () => city.clients.requests.filter((r) => !TAKES.has(r.route));
   assert.ok(city.clients.requests.length > 20);
   assert.deepEqual(city.gc.requests, []);
@@ -198,6 +198,7 @@ test('the clients\' line says who it is, that its gateway knows it, and since wh
     line: 'clients', health: { ok: true, line: 'clients', city: CITY, gateway_auth: 'ok' }, taking: true, took: Math.floor(city.clock.now() / 1000),
     stuck: 0, people: 0, unread: 0, since: null, wake: { form: 1, last: 0, count: 0, tried: 0 },
     door: null, door_error: 'not_ours', waiting: { count: 0, since: null, spent: 0, missed: 0, unwoken: 0 }, // the stand-in gateway has no door
+    owed: { count: 0, since: null },
   });
   const { code } = await clients.stop();
   assert.equal(code, 0);
