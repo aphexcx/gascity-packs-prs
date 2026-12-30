@@ -1210,11 +1210,11 @@ Lines from before the bot was added to a channel are left out by its "has
 joined the channel" line; where a workspace hides those lines, lines
 written between the last event and the invitation are delivered too. The
 adapter reads one room every two seconds, the newest first, so 200 rooms
-take about seven minutes; it does so beside the other work, and asks four
-times in all, a minute apart, for what Slack refuses (once for a missing
-scope). When the bot token belongs to another workspace than
-`SLACK_WORKSPACE_ID`, no room is listed, and the log says so once per
-start.
+take about seven minutes, longer where a room needs more than one page; it
+does so beside the other work, and asks four times in all, a minute apart,
+for what Slack refuses (once for a missing scope). When the bot token
+belongs to another workspace than `SLACK_WORKSPACE_ID`, no room is listed,
+and the log says so once per start.
 
 **Threads a session took part in** (gp-y1sa): the probe's thread
 listing finds a thread by its parent's `latest_reply` on the history it
