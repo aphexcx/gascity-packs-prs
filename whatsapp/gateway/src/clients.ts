@@ -9,6 +9,7 @@
  * same moment, slips past it), and for each person GET /v1/window lists. A send goes out on 'go'
  * and on nothing else: a row that is not there, or a value that is missing, is no 'go'.
  */
+import { stopList, stopped } from "./stops.js";
 import { movesWindow, WINDOW_MARGIN_SECONDS, WINDOW_SECONDS } from "./window.js";
 
 const DAY = 86_400;
@@ -19,6 +20,7 @@ const WORDS = {
   not_bound: () => "Nobody by that name has written to this number while the door was open. Nothing was sent.",
   door_closed: () => "The door is closed: nobody is answered on this number until it is opened again. Nothing was sent.",
   no_line: () => "They have not written since the door was opened. Nothing was sent.",
+  stopped: () => "They said stop, and that holds until your owner allows them again. Nothing was sent.",
   office_chat: () => "The office answered here; nothing sent. The chat is theirs until your owner gives it back.",
   window_closed: () => "Their last line is more than 24 hours old, and nobody is written to so late. Nothing was sent.",
   lines_spent: (n?: number) => `${n} of your lines stand after their last one: nothing more until they write again. Nothing was sent.`,
@@ -97,6 +99,7 @@ const verdict = (who: string, now: string) =>
   `(SELECT CASE
       WHEN d.state <> 'open' THEN 'door_closed'
       WHEN NOT COALESCE(p.last_inbound_at > d.opened_at, 0) THEN 'no_line'
+      WHEN ${stopped("p")} THEN 'stopped'
       WHEN ${whose("p")} = 'office' THEN 'office_chat'
       WHEN ${now} >= p.last_inbound_at + ${WINDOW_SECONDS - WINDOW_MARGIN_SECONDS} THEN 'window_closed'
       WHEN (SELECT COUNT(*) FROM sends s WHERE s.conversation_id = p.conversation_id AND s.created_at >= p.last_inbound_at) >= d.lines THEN 'lines_spent'
@@ -128,6 +131,7 @@ export function clientsMode(db: D1Database, { holder, newestId, stranger }: Iden
     `COALESCE(${holder(id)}, (SELECT p.conversation_id FROM marks k JOIN phones p ON p.user_id = k.user_id WHERE k.number IN (${id}, ${twin(id)}) ORDER BY k.number = ${id} DESC LIMIT 1), ${newestId(id)}, ${id})`;
 
   return {
+    stops: stopList(db, holder),
     refusal,
     /** Put behind a statement on a message of Meta's stamp `stamp`: only what the door takes. */
     onlyTaken: (stamp: string) => ` AND ${taken(stamp)}`,
