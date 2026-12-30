@@ -125,7 +125,7 @@ jobs:
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
         with:
           path: ~/go/bin/gc
-          key: ${{ steps.gc-release.outputs.key }}
+          key: cold-once-${{ steps.gc-release.outputs.key }}  # TEMPORARY, taken back by the next commit: no run has kept a gc under this name
 
       # Installed by the version named above, which the key names too. The last
       # line prints the release the binary says it is, and fails if it is another.
