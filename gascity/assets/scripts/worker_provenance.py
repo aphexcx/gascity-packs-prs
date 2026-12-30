@@ -112,15 +112,42 @@ def file_sha256(path: str) -> str:
     return checksum.hexdigest()
 
 
+def check_manifest_coverage(folder: Path, manifest: Path, seen: set[Path]) -> None:
+    # Walk actual entries, including dangling links, without following directory
+    # links or silently skipping unreadable directories.
+    entries = sorted(folder.iterdir())
+    for entry in entries:
+        if entry == manifest:
+            continue
+        mode = entry.lstat().st_mode
+        if stat.S_ISDIR(mode):
+            check_manifest_coverage(entry, manifest, seen)
+        elif stat.S_ISREG(mode) or stat.S_ISLNK(mode):
+            # A case-insensitive disk can return a different spelling for the
+            # manifest. Never exempt a second directory entry or a link to it.
+            if (folder == manifest.parent and stat.S_ISREG(mode)
+                    and entry.name.casefold() == manifest.name.casefold()
+                    and manifest not in entries and entry.samefile(manifest)):
+                continue
+            relative = entry.relative_to(manifest.parent)
+            if relative not in seen:
+                raise ValueError(f"{manifest}: unlisted path {str(relative)!r}")
+
+
 def verified_manifest_sha256(path: Path) -> str:
-    """Hash the very lines we check, relative to the submitted manifest's folder."""
-    folder = path.parent.resolve()
+    """Hash the very lines we check, relative to the resolved manifest's folder."""
+    folder = path.parent
     checksum = hashlib.sha256()
     seen = set()
     with path.open("rb") as stream:
+        manifest_stat = os.fstat(stream.fileno())
         for number, line in enumerate(stream, 1):
             checksum.update(line)
+            if line.startswith(b"#") or not line.strip():
+                continue
             prefix = f"{path} line {number}"
+            if line.endswith(b"\r\n"):
+                line = line[:-2]
             match = re.fullmatch(rb"([0-9a-f]{64}) [ *](.+)\n?", line)
             if not match:
                 raise ValueError(f"{prefix}: expected a SHA-256 sum and relative path")
@@ -136,7 +163,10 @@ def verified_manifest_sha256(path: Path) -> str:
             try:
                 if folder not in Path(member).resolve(strict=True).parents:
                     raise ValueError("path leaves the manifest folder")
-                if not stat.S_ISREG(os.stat(member).st_mode):
+                member_stat = os.stat(member)
+                if os.path.samestat(manifest_stat, member_stat):
+                    raise ValueError("the sums file must not list itself")
+                if not stat.S_ISREG(member_stat.st_mode):
                     raise ValueError("not a regular file")
                 if file_sha256(member) != match[1].decode("ascii"):
                     raise ValueError("checksum mismatch")
@@ -144,6 +174,7 @@ def verified_manifest_sha256(path: Path) -> str:
                 raise ValueError(f"{prefix}: {name!r}: {exc}") from None
     if not seen:
         raise ValueError(f"{path} line 1: empty manifest")
+    check_manifest_coverage(folder, path, seen)
     return checksum.hexdigest()
 
 
@@ -162,9 +193,10 @@ def verified_artifact(value: str, digest: str) -> dict:
         raise ValueError(f"{value}: not a regular file")
     # A link and its target can belong to different work trees.
     entry = path.parent.resolve() / path.name
-    for candidate in dict.fromkeys((entry, path.resolve())):
+    target = path.resolve(strict=True)
+    for candidate in dict.fromkeys((entry, target)):
         require_ignored_in_worktree(candidate, value)
-    actual = verified_manifest_sha256(path) if path.name == "SHA256SUMS" else file_sha256(value)
+    actual = verified_manifest_sha256(target) if target.name.casefold() == "sha256sums" else file_sha256(value)
     if actual != digest:
         raise ValueError(f"{value}: checksum mismatch")
     # Store the full path in the payload. Beads limits the indexed ref to 255 characters.
@@ -352,6 +384,18 @@ def latest_outcome(facts: list[tuple]) -> tuple | None:
     return outcomes[tip]
 
 
+def review_clause(head: str, reviews: list[dict]) -> str:
+    """Select the latest round separately for each stage at one revision."""
+    rounds = {}
+    for p in reviews:
+        rounds.setdefault(p["stage"], {}).setdefault(p["round"], set()).add(p.get("verdict", "unknown"))
+    verdicts = {}
+    for stage, values in rounds.items():
+        final = values[max(values)]
+        verdicts[stage] = next(iter(final)) if len(final) == 1 else "conflicting"
+    return f"at {head}, gate {verdicts.get('gate', 'unknown')}, read {verdicts.get('read', 'unknown')}"
+
+
 def summary(events: list[dict]) -> str:
     facts = typed_facts(events)
     latest = latest_outcome(facts)
@@ -368,11 +412,11 @@ def summary(events: list[dict]) -> str:
                and p.get("stage") in ("codex", "gate", "read")
                and type(p.get("round")) is int and p["round"] > 0
                and valid_review_sha(p.get("sha"))]
-    head = commit if commits else "unknown"
     subject = f"PR {prs[-1]['number'] if prs else 'unknown'}"
-    review_sha = commit if commits else None
-    verdicts = {}
-    if not commit:
+    if commit:
+        current = [p for p in reviews if commits and p["sha"] == commit]
+        detail = review_clause(commit if commits else "unknown", current)
+    else:
         scoped = [p for p in reviews if p.get("pr") == pr]
         # Legacy writers emitted sha="" for a commitless outcome and omitted the PR
         # from each review. A partial append makes association by proximity unsafe.
@@ -388,22 +432,21 @@ def summary(events: list[dict]) -> str:
             shipped = outcome.get("outcome") == "shipped"
             reviews = [p for p in reviews if (shipped and len(p["sha"]) == 40)
                        or (artifact and p["sha"] == artifact["sha256"])]
-        heads = {p["sha"] for p in reviews}
-        if len(heads) == 1:
-            review_sha, = heads
-            head = f"{review_sha} reviewed"
-        elif heads:
-            head = "conflicting"
-            verdicts = {p["stage"]: "conflicting" for p in reviews}
-    rounds = {}
-    for p in reviews:
-        if p["sha"] == review_sha:
-            rounds.setdefault(p["stage"], {}).setdefault(p["round"], set()).add(p.get("verdict", "unknown"))
-    for stage, values in rounds.items():
-        final = values[max(values)]
-        verdicts[stage] = next(iter(final)) if len(final) == 1 else "conflicting"
-    line = f"{subject} at {head}"
-    line += f", gate {verdicts.get('gate', 'unknown')}, read {verdicts.get('read', 'unknown')}"
+        by_sha = {}
+        for p in reviews:
+            by_sha.setdefault(p["sha"], []).append(p)
+        if not by_sha:
+            detail = review_clause("unknown", [])
+        elif len(by_sha) == 1 or (artifact and outcome.get("outcome") == "shipped"):
+            detail = "; ".join(review_clause(f"{revision} reviewed", by_sha[revision])
+                               for revision in sorted(by_sha, key=lambda sha: (len(sha), sha)))
+        else:
+            stages = {p["stage"] for p in reviews}
+            detail = "at conflicting" + "".join(
+                f", {stage} {'conflicting' if stage in stages else 'unknown'}" for stage in ("gate", "read"))
+        if not outcome.get("sha256") and any(len(revision) == 64 for revision in by_sha):
+            detail += " (reported)"
+    line = f"{subject} {detail}"
     if artifact:
         line = f"{outcome.get('outcome', 'unknown')} {artifact['path']} ({artifact['sha256'][:12]}); " + line
     elif outcome.get("outcome") != "shipped":
