@@ -130,6 +130,9 @@ type companyHydration struct {
 	// the compact form: the renderer falls back to the message's user id.
 	AuthorID string            `json:"author_id,omitempty"`
 	Names    map[string]string `json:"names,omitempty"`
+	// ReadBy names the seat whose own app read a room the switchboard's app
+	// cannot read. Empty when the switchboard read it.
+	ReadBy string `json:"read_by,omitempty"`
 }
 
 // companyHydrationFile is the frozen render-ready record for one attached

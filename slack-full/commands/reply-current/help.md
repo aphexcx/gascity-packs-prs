@@ -34,6 +34,12 @@ Examples:
 
 If the session has no inbound history, --conversation-id is required.
 
+Without --conversation-id, --turn-ref or --turn-ts: the command names no room, so it acts only when one room alone can be meant.
+When lines of more than one room or direct message reached this session, or were
+tried, in the last 4 hours, nothing is sent: the command names the rooms, with
+the flags to add for each. (After a longer quiet it looks at the 4 hours before
+the last line.)
+
 Company reminders include an immutable `turn_ref` and an exact command. Copy
 that command: `--turn-ref` binds the reply to the originating channel/thread
 even if a newer message in another channel wakes the same agent session.

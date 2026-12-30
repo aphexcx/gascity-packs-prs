@@ -417,7 +417,7 @@ func (g *companyGateway) deliverMpimTargets(r *IngressReceipt, origin ReceiptOri
 			log.Printf("company mpim: render view write receipt=%s session=%s: %v", id, td.Session, verr)
 			continue
 		}
-		ptr := companyPointerFromTarget(r, nil, td, threadRootTS, now)
+		ptr := companyPointerFromTarget(r, nil, td, threadRootTS, g.now())
 		ptr.OwnerAppID = appID
 		ptr, perr := persistCurrentTurn(g.turnsDir, ptr)
 		if perr != nil {

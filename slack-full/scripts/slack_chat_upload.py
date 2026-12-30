@@ -49,6 +49,7 @@ import json
 import os
 import pathlib
 import sys
+from typing import Any
 
 import slack_intake_common as common
 import slack_mrkdwn
@@ -68,47 +69,6 @@ def _resolve_conversation(session_id: str) -> dict[str, str]:
         "conversation_id": binding.get("conversation_id", ""),
         "kind": binding.get("kind", "dm"),
     }
-
-
-def _company_turn_not_older_than(session_id: str, conversation_id: str, message_id: str) -> str | None:
-    """Company surface (room/dm/mpim) whose current turn is at least as new
-    as the mention-only delivery --thread-current selected
-    (conversation_id/message_id).
-
-    Company deliveries move current-turn pointers, not the extmsg.inbound
-    events the latest-inbound scan reads — so a mention-only delivery can
-    look "latest" while the session is in fact answering a newer company DM,
-    and --thread-current would upload into the (public) mention-only room
-    (codex r7 P1). The pointer is compared against the EXACT record the
-    destination came from, with reply-current's rule
-    (common.mention_only_delivery_supersedes): a newer record of the same
-    room that was not selected — a still-provisional one — must not outvote
-    the company turn (citadel gate r6 MAJOR). None when the session has no
-    company pointer (or no GC_SESSION_NAME).
-    """
-    session_name = os.environ.get("GC_SESSION_NAME", "").strip()
-    if not session_name:
-        return None
-    try:
-        import slack_company_outbound as outbound  # type: ignore
-    except ImportError:
-        return None
-    readers = {"room": "read_current_turn", "dm": "read_current_turn_dm",
-               "mpim": "read_current_turn_mpim"}
-    try:
-        source = outbound.resolve_reply_pointer_source(session_name)
-        if source is None:
-            return None
-        turn = getattr(outbound, readers[source])(session_name)
-    except outbound.OutboundError:
-        return None
-    selected = next(
-        (d for d in common.mention_only_deliveries_via_adapter(session_id)
-         if d.get("channel_id") == conversation_id and d.get("ts") == message_id),
-        None)
-    if common.mention_only_delivery_supersedes(selected, (turn or {}).get("delivered_at") or ""):
-        return None
-    return source
 
 
 def main(argv: list[str]) -> int:
@@ -205,6 +165,11 @@ def main(argv: list[str]) -> int:
         except common.GCAPIError as exc:
             raise SystemExit(str(exc)) from exc
 
+    rooms: list[dict[str, Any]] = []
+    if not conversation_id:
+        rooms = common.rooms_heard(session_id)
+        common.refuse_to_guess("upload", rooms)
+
     # --thread-current resolves the latest inbound FIRST: when it reached
     # this session through the adapter's mention-only lane (jg-vobf70) the
     # session holds no gc binding for that room, so the upload must go
@@ -224,15 +189,6 @@ def main(argv: list[str]) -> int:
                 # was itself a thread reply anchors at its thread ROOT, not
                 # its own ts (citadel gate r5; same rule as reply-current).
                 thread_current_match = (thread_root or mid, latest_conv)
-                newer = _company_turn_not_older_than(
-                    session_id, latest_conv.get("conversation_id", ""), mid)
-                if newer:
-                    raise SystemExit(
-                        f"--thread-current: this session's company {newer} turn is "
-                        "at least as new as its latest mention-only delivery "
-                        f"({latest_conv.get('conversation_id')}/{mid}); refusing to "
-                        "guess the destination — pass --conversation-id <id> "
-                        "--thread-ts <ts> explicitly")
 
     if conversation_id:
         if not os.environ.get("SLACK_WORKSPACE_ID", "").strip():
@@ -286,6 +242,9 @@ def main(argv: list[str]) -> int:
         # the gc path (gc's reply_to_message_id contract), the thread ROOT
         # for a mention-only (bindingless adapter) delivery.
         thread_ts = match[0]
+    same = (thread_current_match or ("", {}))[1].get("conversation_id") == conv["conversation_id"]
+    common.refuse_to_guess("upload", rooms, {
+        "channel_id": conv["conversation_id"], "ts": thread_ts if same else ""})
 
     try:
         if via == "adapter":

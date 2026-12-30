@@ -84,6 +84,25 @@ def bot_token() -> str:
     return token
 
 
+# Slack's words for an app that is not in the conversation, or may not read any.
+_APP_DOES_NOT_SIT = frozenset({"not_in_channel", "channel_not_found", "missing_scope"})
+
+
+def seat_token() -> tuple[str, str]:
+    """``(token, agent)`` when a seat calls, else ``("", "")``.
+
+    A seat reads with its own app wherever that app sits (gp-rhakg). One whose
+    token is missing is refused: the switchboard's app may reach other things.
+    """
+    import slack_company_outbound as outbound
+    try:
+        return outbound.current_seat_token()
+    except outbound.OutboundError as exc:
+        raise SystemExit(
+            f"gc slack read: this session is a seat with its own Slack app, and its token "
+            f"cannot be used, so nothing was read: {exc}") from exc
+
+
 def _sleep(seconds: float) -> None:
     """Indirection for tests to stub out rate-limit waits."""
     time.sleep(seconds)
@@ -370,12 +389,14 @@ def download_file(url: str, dest: pathlib.Path, token: str) -> None:
 
 
 def spool_files(messages: list[dict[str, Any]], conversation_id: str, store: str,
-                token: str) -> dict[str, str]:
+                token: str, second: str = "") -> dict[str, str]:
     """Download every attachment to the CLI's own namespace at
     ``<store>/<channel>/<ts>-<safe-filename>``, while the adapter uses
     ``<store>/<channel>.adapter/<ts>-<file-index>-<safe-filename>``.
     Returns file-id → local path for the downloads that succeeded;
-    failures warn and are skipped so one bad file doesn't sink the read."""
+    failures warn and are skipped so one bad file doesn't sink the read.
+    ``second`` is tried for a file ``token`` was refused: a direct-message
+    app may read a conversation and not its files."""
     local: dict[str, str] = {}
     base = pathlib.Path(store) / _safe_path_component(conversation_id)
     for msg in messages:
@@ -388,7 +409,12 @@ def spool_files(messages: list[dict[str, Any]], conversation_id: str, store: str
             name = str(f.get("name") or f.get("title") or fid)
             dest = base / f"{ts}-{_safe_path_component(name)}"
             try:
-                download_file(url, dest, token)
+                try:
+                    download_file(url, dest, token)
+                except SlackAPIError:
+                    if not second or second == token:
+                        raise
+                    download_file(url, dest, second)
             except SlackAPIError as exc:
                 print(f"warning: file {fid} ({name}) download failed: {exc}", file=sys.stderr)
                 continue
@@ -505,29 +531,40 @@ def main(argv: list[str]) -> int:
         raise SystemExit("--limit must be a positive integer")
     conversation_id = args.conversation_id.strip()
     thread_ts = args.thread_ts.strip()
-    token = bot_token()
+    token, seat = seat_token()
+    token = token or bot_token()
 
     mode = "replies" if thread_ts else "history"
-    try:
+
+    def fetch(token: str) -> tuple[list[dict[str, Any]], bool]:
+        window: dict[str, Any] = {"limit": args.limit, "oldest": args.oldest.strip(),
+                                  "newest": args.newest.strip(), "token": token}
         if thread_ts:
-            messages, has_more = fetch_replies(
-                conversation_id, thread_ts,
-                limit=args.limit, oldest=args.oldest.strip(),
-                newest=args.newest.strip(), token=token)
-        else:
-            messages, has_more = fetch_history(
-                conversation_id,
-                limit=args.limit, oldest=args.oldest.strip(),
-                newest=args.newest.strip(), token=token)
+            return fetch_replies(conversation_id, thread_ts, **window)
+        return fetch_history(conversation_id, **window)
+
+    try:
+        try:
+            messages, has_more = fetch(token)
+        except SlackAPIError as exc:
+            if not seat or exc.error not in _APP_DOES_NOT_SIT:
+                raise
+            print(f"note: seat {seat}'s own app cannot read {conversation_id} ({exc.error}); "
+                  "read with the mayor's app", file=sys.stderr)
+            token = bot_token()
+            messages, has_more = fetch(token)
     except SlackAPIError as exc:
         raise SystemExit(f"gc slack read: {_friendly_api_error(exc, conversation_id, thread_ts)}") from exc
 
-    names = {} if args.no_names else resolve_authors(messages, token)
+    # Names are people, not this channel, and a seat's app may lack the scope.
+    switchboard = os.environ.get("SLACK_BOT_TOKEN", "").strip()
+    names = {} if args.no_names else resolve_authors(messages, switchboard or token)
     local_files: dict[str, str] = {}
     if args.download:
         store = args.download_dir.strip() or os.environ.get(
             "INBOUND_FILE_STORE", DEFAULT_INBOUND_FILE_STORE)
-        local_files = spool_files(messages, conversation_id, store, token)
+        local_files = spool_files(messages, conversation_id, store, token,
+                                  second=switchboard if seat else "")
 
     records = [message_record(m, names, local_files) for m in messages]
     if args.as_json:

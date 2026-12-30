@@ -62,7 +62,8 @@ import (
 //     (own-thread registry, Slack scan fallback for pre-registry threads).
 //     "The bot" is the SWITCHBOARD's bot user: a company room's copies can
 //     be delivered by persona apps too, whose envelope names the persona's
-//     bot, so the mention is pinned on SLACK_APP_ID /
+//     bot (one that is registered as a seat's own app never enters this
+//     lane: takeOverSeatCopy hands the line to the switchboard's copy), so the mention is pinned on SLACK_APP_ID /
 //     SLACK_SWITCHBOARD_BOT_USER_ID when configured (switchboardBot).
 //     MULTI-APP LAYOUT (SLACK_APP_ID set, persona apps subscribed to the
 //     room's message events): set SLACK_SWITCHBOARD_BOT_USER_ID. Without it
@@ -893,6 +894,9 @@ func (g *companyGateway) deliverMentionOnlyForCompanyRoom(env slackEventEnvelope
 // scan failed): the outcome writes then leave the admission intent in place.
 func (g *companyGateway) runMentionOnlyTargets(origin ReceiptOrigin, ev slackMessageEvent, explicitTarget string, targets []mentionOnlyTarget, selectionUnfinished bool) {
 	cfg := g.cfg
+	// The shared path below asks the gateway whether a seat's own app has the
+	// line, and g.cfg was copied before any gateway was on it.
+	cfg.companyGateway = g
 	targets = g.mentionOnlyAlreadyReached(origin, targets)
 	if len(targets) == 0 {
 		if !selectionUnfinished {

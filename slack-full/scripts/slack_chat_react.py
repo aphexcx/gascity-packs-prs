@@ -86,6 +86,8 @@ def main(argv: list[str]) -> int:
         conv_id = args.conversation_id
         msg_id = args.message_id
     else:
+        rooms = common.rooms_heard(session_id)
+        common.refuse_to_guess("react", rooms)
         match = common.find_latest_inbound_message_id_for_session(session_id)
         if match is None:
             raise SystemExit(
@@ -94,6 +96,7 @@ def main(argv: list[str]) -> int:
             )
         msg_id, conv = match
         conv_id = conv["conversation_id"]
+        common.refuse_to_guess("react", rooms, {"channel_id": conv_id, "ts": msg_id})
 
     try:
         result = common.react_via_adapter(
@@ -105,6 +108,9 @@ def main(argv: list[str]) -> int:
         )
     except common.AdapterError as exc:
         raise SystemExit(str(exc)) from exc
+    # Set only when the adapter refused the call itself: a seat with no token.
+    if isinstance(result, dict) and result.get("error"):
+        raise SystemExit(f"gc slack react: {result['error']}")
 
     print(json.dumps({
         "conversation_id": conv_id,

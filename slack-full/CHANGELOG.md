@@ -10,6 +10,44 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **A seat's regular Slack app hears any channel it is invited into**
+  (gp-rhakg). Each line a person writes there wakes that seat's one
+  `dm_bindings` session, with no directory row for the channel, on durable
+  receipts of its own (`kind: seat_channel`; for a directory room see the next
+  entry). The seat's copy never uses up the switchboard's. One
+  line wakes a seat once, whichever app's copy comes first. The answer goes into
+  the line's thread through `reply-current --turn-ref`. `gc slack react`,
+  `gc slack read` and the read-back after a seat's own post now use the seat's
+  token wherever its app sits, and a seat whose token is missing is refused
+  instead of acting through the switchboard. `/healthz` shows
+  `company_seat_channel_*` once a seat has heard a channel.
+
+- **A directory room is heard where only a seat's own app sits** (gp-0c48l). In
+  such a room the copy of a seat's app and the switchboard's share the room's one
+  receipt: the row alone says who wakes, the line is delivered once with both apps
+  there, and it is delivered with the seat's app alone. A seat whose app sits in a
+  room whose row does not list it does not hear that room. The
+  seat's app reads the context where the switchboard cannot, and places the
+  visible marks where the switchboard's copy has not come. For an app that takes direct messages only, add the
+  channel events and scopes first (`manifest/README.md`).
+- **The adapter says when a seat's app has gone deaf** (gp-0c48l). Its log has
+  `seat_app_ears=ok|deaf|never_heard agent=… last_room_line=… missed=N`, and the
+  rooms, at each change and once a day, from the lines the switchboard heard where
+  the seat's app should have heard them too. It asks nothing of Slack. `/healthz` has how many
+  apps are in each state and no name, because anybody can ask that page. For the
+  same reason `company_store_error` there no longer gives the error's text, which
+  names a folder: it says to see the log.
+- **A command that names no room no longer guesses one** (gp-0c48l). `upload`,
+  a bare `react` and an implicit `reply-current` went to the room of the latest
+  line, which can be the wrong one when gc refuses a line and takes it later.
+  When lines of more than one room or direct message reached the session, or were
+  tried, in the last 4 hours, they now send nothing and name the rooms, with
+  the flags for each; `delegate` without its reference names them too. With one
+  room alone nothing changes, and a command that names its room or carries a turn
+  reference is not touched. `publish` keeps going to the room the session is bound
+  to. A line that names a session by its handle in a room it is not bound to is on
+  record now, too.
+
 - **Seat own-app posting on `/publish` and `/publish-file`** (gp-bs9bt).
   Sessions that resolve to a seat (matched through `dm_bindings.json` or
   `company_bindings.json` to a loaded directory agent with a loadable bot

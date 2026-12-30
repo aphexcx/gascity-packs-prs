@@ -29,18 +29,23 @@ def test_react_sends_calling_session(monkeypatch, explicit, override):
 
     captured = []
 
+    def rooms(session):
+        assert session == expected
+        return []
+
     def request(req, timeout):
         assert req.full_url == "http://adapter/react"
         captured.append(json.loads(req.data))
         return io.BytesIO(b'{"delivered":true}')
 
+    expected = "s-override" if override else "s-current"
+    monkeypatch.setattr(common, "rooms_heard", rooms)
     monkeypatch.setattr(common, "find_latest_inbound_message_id_for_session", latest)
     monkeypatch.setattr(common.urllib.request, "urlopen", request)
     args = ["--conversation-id", "C1", "--message-id", "100.1"] if explicit else []
     if override:
         args += ["--session", "s-override"]
     assert react.main(args) == 0
-    expected = "s-override" if override else "s-current"
     assert captured[0]["session_id"] == expected
     assert captured[0]["conversation"] == {"conversation_id": "C1"}
     assert captured[0]["message_id"] == "100.1"

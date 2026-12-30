@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log"
 	"os"
 	"path/filepath"
 	"strings"
@@ -42,17 +43,25 @@ type companyCurrentTurn struct {
 	OwnerAppID string `json:"owner_app_id,omitempty"`
 	// City is the target session's gc city when a city-qualified binding
 	// delivered this turn cross-city; empty = the adapter's own city.
-	City        string `json:"city,omitempty"`
+	City string `json:"city,omitempty"`
+	// BoundBy is TargetDelivery.BoundBy: the binding a room turn's reply is
+	// checked against when it is not the room's.
+	BoundBy string `json:"bound_by,omitempty"`
+	// DeliveredAt is the time of the line's first try in the by-ref record, and
+	// of the last one in the pointer.
 	DeliveredAt string `json:"delivered_at"`
 }
 
 // companyTurnReference derives one stable opaque reference for a frozen
 // receipt target. Redrives of the same target reuse it; different agents,
-// sessions, cities, or wake kinds under one receipt cannot collide.
+// sessions, cities, or wake kinds under one receipt cannot collide, nor can one
+// session reached first by one binding and then by the other.
 func companyTurnReference(receiptID string, td TargetDelivery) string {
-	sum := sha256.Sum256([]byte(strings.Join([]string{
-		receiptID, td.City, td.Session, td.Agent, td.Kind,
-	}, "\x00")))
+	parts := []string{receiptID, td.City, td.Session, td.Agent, td.Kind}
+	if td.BoundBy != "" {
+		parts = append(parts, td.BoundBy)
+	}
+	sum := sha256.Sum256([]byte(strings.Join(parts, "\x00")))
 	return fmt.Sprintf("gct-%x", sum[:10])
 }
 
@@ -68,11 +77,11 @@ func validCompanyTurnReference(ref string) bool {
 	return true
 }
 
-// persistCurrentTurn creates the immutable by-ref record first, then advances
-// the legacy per-session pointer to the exact bytes that won the create-once
-// claim. The returned value is that durable record and must be used to render
-// the wake, so a retry after a partial write cannot advertise divergent
-// routing metadata.
+// persistCurrentTurn creates the immutable by-ref record first and dates it with
+// this try, then advances the legacy per-session pointer to the bytes that won
+// the create-once claim, with the time of this try. The returned value is that
+// durable record and must be used to render the wake, so a retry after a partial
+// write cannot advertise divergent routing metadata.
 func persistCurrentTurn(turnsDir string, p companyCurrentTurn) (companyCurrentTurn, error) {
 	if strings.TrimSpace(turnsDir) == "" {
 		return companyCurrentTurn{}, errors.New("company: current-turn dir unset")
@@ -85,10 +94,39 @@ func persistCurrentTurn(turnsDir string, p companyCurrentTurn) (companyCurrentTu
 	if err != nil {
 		return companyCurrentTurn{}, err
 	}
-	if err := writeCurrentTurnPointer(turnsDir, persisted); err != nil {
+	tried, err := time.Parse(time.RFC3339, p.DeliveredAt)
+	if err != nil {
+		return companyCurrentTurn{}, err
+	}
+	if err := dateTurnRecord(turnsDir, p.TurnRef, tried); err != nil {
+		return companyCurrentTurn{}, err
+	}
+	pointer := persisted
+	pointer.DeliveredAt = p.DeliveredAt
+	if err := writeCurrentTurnPointer(turnsDir, pointer); err != nil {
 		return companyCurrentTurn{}, err
 	}
 	return persisted, nil
+}
+
+// dateTurnRecord keeps, as the time of the record's file, when its line was last
+// tried or reached the session. A command that names no room asks who was heard
+// lately, and gc can take a line hours after the first try (turns_since in the
+// pack's scripts).
+func dateTurnRecord(turnsDir, turnRef string, at time.Time) error {
+	return os.Chtimes(filepath.Join(turnsDir, "by-ref", turnRef+".json"), at, at)
+}
+
+// dateTurns runs after a delivery pass: UpdatedAt is the time of the last step
+// of each line, a refusal, a look for it, or its arrival, which can come long
+// after the post when the line waits behind a running turn.
+func (g *companyGateway) dateTurns(r *IngressReceipt) {
+	for _, td := range r.Targets {
+		err := dateTurnRecord(g.turnsDir, companyTurnReference(r.ID, td), td.UpdatedAt)
+		if err != nil && !errors.Is(err, os.ErrNotExist) { // without a post there is no record
+			log.Printf("company: the turn record of receipt=%s session=%s keeps an older time: %v", r.ID, td.Session, err)
+		}
+	}
 }
 
 // writeCurrentTurnRecordOnce installs by-ref/<turn_ref>.json without ever
@@ -271,20 +309,21 @@ func writeCurrentTurnPointer(turnsDir string, p companyCurrentTurn) error {
 	if err != nil {
 		return err
 	}
-	dir := turnsDir
-	switch p.Kind {
-	case receiptKindDM:
-		dir = filepath.Join(turnsDir, "dm")
-	case receiptKindMpim:
-		dir = filepath.Join(turnsDir, "mpim")
-	}
-	if dir != turnsDir {
-		if err := os.MkdirAll(dir, 0o700); err != nil {
+	path := currentTurnPointerPath(turnsDir, p.Kind, p.Session)
+	if isDMFamilyKind(p.Kind) {
+		if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
 			return err
 		}
 	}
-	filename := companySanitizeComponent(p.Session) + ".json"
-	return companyWriteFileAtomic(filepath.Join(dir, filename), data)
+	return companyWriteFileAtomic(path, data)
+}
+
+// currentTurnPointerPath names a session's pointer file for one kind of turn.
+func currentTurnPointerPath(turnsDir, kind, session string) string {
+	if isDMFamilyKind(kind) { // dm, mpim, seat_channel
+		turnsDir = filepath.Join(turnsDir, kind)
+	}
+	return filepath.Join(turnsDir, companySanitizeComponent(session)+".json")
 }
 
 // marshalCurrentTurn encodes the pointer with the byte-for-byte fixture shape
@@ -305,6 +344,7 @@ func companyPointerFromTarget(r *IngressReceipt, room *CompanyRoom, td TargetDel
 		TurnRef:       companyTurnReference(r.ID, td),
 		Session:       td.Session,
 		City:          td.City,
+		BoundBy:       td.BoundBy,
 		ReceiptID:     r.ID,
 		TeamID:        r.Origin.TeamID,
 		ChannelID:     r.Origin.ChannelID,
