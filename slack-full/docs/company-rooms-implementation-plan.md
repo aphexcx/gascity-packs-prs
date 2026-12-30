@@ -677,7 +677,9 @@ failed, record create-once (EEXIST adopts), pointer-file consumption +
   bot (terminal for that message); transient (ratelimited — honor
   `Retry-After` — timeout, 5xx, network) → park the receipt
   non-terminally (`author_resolution_pending`) for sweep retry, never
-  a terminal `no_delivery`. Corroboration: the event's own
+  a terminal `no_delivery`; refused (`access_denied`,
+  `team_access_not_granted`) → park it too, but see the exception in S7.
+  Corroboration: the event's own
   `app_id`/`bot_profile` fields pre-check, `bots.info`'s `app_id` must
   match the directory agent's `app_id`, `event.user` must match when
   present; any mismatch → unknown bot.
@@ -1019,6 +1021,12 @@ AckState string `json:"ack_state,omitempty"`
   ambiguity is the accepted tradeoff (noted in Deferred).
   `author_resolution_pending` and `parked_no_directory_room` keep
   their Phase 1/2 every-sweep cadence (no backoff), as on Discord.
+  **Exception (gp-i0qy0, gp-wdx1p):** when Slack refuses to show the bot
+  of an `author_resolution_pending` post that names neither an app nor a
+  bot user of the directory, and whose author no earlier pass has proven,
+  the refusals follow the same backoff schedule and the post ends as
+  `no_delivery` / `unknown_bot` at the sixth. A lookup that Slack does
+  not answer is no refusal and never ends a post.
 - **S8 — One-hop enforcement (rule 9; GW:1174; DOC:195-196;
   discord delegate help.md:10-12; discord_chat_delegate.py:83-84).**
   Strict reference parity: `run_delegate` proceeds only when the
@@ -1192,9 +1200,12 @@ counts as delivery failure.
 Lifecycle hooks in `deliverReceipt`, keyed off the durable `AckState`
 cursor so redrives are idempotent:
 
-1. First delivery attempt for a receipt with `AckState == ""` →
+1. A live session has the line, in its queue or in a turn (gp-stu6i; it
+   was the first delivery attempt before), with `AckState == ""` →
    `reactions.add eyes` on the origin message; success or
-   `already_reacted` → `AckState: "eyes"`.
+   `already_reacted` → `AckState: "eyes"`. A receipt that fails before
+   that is committed with `AckState: "unseen"` and goes on at 3 without
+   the removal.
 2. Terminal `delivered` → `reactions.remove eyes` (best-effort) +
    `reactions.add white_check_mark`; → `AckState: "done"`.
 3. Terminal `failed` → the concise switchboard reply into the

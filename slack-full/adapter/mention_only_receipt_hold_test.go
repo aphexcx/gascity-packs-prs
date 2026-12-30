@@ -144,7 +144,7 @@ func streamDelivered(n int) string {
 
 // streamFailed is gc's failed result for request req-<n>.
 func streamFailed(n int) string {
-	return fmt.Sprintf("event: event\nid: %d\ndata: {\"type\":\"request.failed\",\"payload\":{\"request_id\":\"req-%d\",\"operation\":\"session.message\",\"error_code\":\"message_failed\",\"error_message\":\"queued=false\"}}\n\n", n+1, n)
+	return fmt.Sprintf("event: event\nid: %d\ndata: {\"type\":\"request.failed\",\"payload\":{\"request_id\":\"req-%d\",\"operation\":\"session.message\",\"error_code\":\"message_failed\",\"error_message\":\"nudge: preserved draft deferred delivery: target \\\"s\\\" composer is unreadable\"}}\n\n", n+1, n)
 }
 
 func (s *laneGCStub) snapshot() (posts []mentionOnlyInjection, polls map[string]int) {
@@ -532,7 +532,5 @@ func awaitLaneOnly(t *testing.T) {
 // shortRetryLadder makes the lane's in-place retry ladder fast.
 func shortRetryLadder(t *testing.T) {
 	t.Helper()
-	prev := companyMentionOnlyRetryBackoff
-	companyMentionOnlyRetryBackoff = []time.Duration{10 * time.Millisecond, 10 * time.Millisecond, 10 * time.Millisecond}
-	t.Cleanup(func() { companyMentionOnlyRetryBackoff = prev })
+	virtualLaneClock(t)
 }

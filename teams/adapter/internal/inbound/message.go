@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"net/url"
+	"slices"
 	"strings"
 	"time"
 	"unicode"
@@ -25,6 +26,7 @@ type message struct {
 	Attachments                         []struct{ Name, ContentType string }
 	Reactions                           []struct{ ReactionType string }
 	change                              string
+	row                                 int64 // at the ingress; 0 for one from the chat's history
 }
 
 func clean(s string) string {
@@ -61,8 +63,12 @@ func (r *Reader) speaker(ctx context.Context, m message) (identity, string, stri
 	address := ""
 	if !bot && u.ID != "" && !strings.EqualFold(u.UserIdentityType, "anonymousGuest") {
 		var found *member
+		own := "" // the account's company. The key holder's can be another one: it is the app's
 		err := pages(ctx, r, "chats/"+url.PathEscape(m.ChatID)+"/members", func(v member) error {
-			if v.UserID == u.ID && (u.TenantID == "" || u.TenantID == v.TenantID) {
+			if v.UserID == r.me {
+				own = v.TenantID
+			}
+			if v.UserID == u.ID && (u.TenantID == "" || strings.EqualFold(u.TenantID, v.TenantID)) {
 				if found != nil {
 					return errRemote
 				}
@@ -82,7 +88,7 @@ func (r *Reader) speaker(ctx context.Context, m message) (identity, string, stri
 			switch {
 			case r.owner(u.TenantID, u.ID):
 				class = "owner"
-			case u.TenantID == r.account.Tenant && !guest:
+			case own != "" && strings.EqualFold(u.TenantID, own) && !guest:
 				class = "organization"
 			}
 		}
@@ -188,10 +194,18 @@ func (r *Reader) deliver(ctx context.Context, m message) error {
 	}
 	item := "teams:" + m.ChatID + "/" + m.ID
 	key := m.deliveryKey()
-	if result, ok := r.s.Results[key]; ok {
-		if id, pending := strings.CutPrefix(result, "pending/"); pending {
-			return r.receipt(ctx, key, id)
+	if w, ok := r.s.Waiting[key]; ok {
+		// This cycle has asked for the receipt already. A row that holds the
+		// message again waits with the first one. An older state file did not
+		// name the chat.
+		w.Chat, w.Modified = m.ChatID, m.LastModifiedDateTime
+		if m.row != 0 && !slices.Contains(w.Rows, m.row) {
+			w.Rows = append(w.Rows, m.row)
 		}
+		r.s.Waiting[key] = w
+		return nil
+	}
+	if _, ok := r.s.Results[key]; ok {
 		return nil
 	}
 	if m.MessageType == "systemEventMessage" || m.MessageType == "chatEvent" {
@@ -211,5 +225,9 @@ func (r *Reader) deliver(ctx context.Context, m message) error {
 		"provider_message_id": item + "#" + version, "dedup_key": "teams-" + key,
 		"text": frame + "\n" + m.text(), "received_at": r.now().UTC(),
 	}
-	return r.handoff(ctx, key, msg)
+	w := waiting{Since: r.now(), Chat: m.ChatID, Modified: m.LastModifiedDateTime}
+	if m.row != 0 {
+		w.Rows = []int64{m.row}
+	}
+	return r.handoff(ctx, key, msg, w)
 }

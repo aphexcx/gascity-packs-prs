@@ -313,15 +313,17 @@ for (const verdict of ['delivered', 'pending']) {
     await w.until(() => w.gc.count(first) === 2, 'retry in flight');
     if (pending) {
       w.advance(2000);
-      await w.until(() => w.gc.count(pair[1]) || w.journal.fold.probes.length, 'admission check');
+      let ticks = 0; // a few more after the check, for a follower that it would let go
+      await w.until(() => w.requests('GET /extmsg/inbound/receipts').length && ticks++ > 5, 'admission check');
     }
+    // A receipt that still runs can end as held or failed: the follower waits.
     const followerBeforeGrace = w.gc.count(pair[1]);
+    const checks = w.requests('GET /extmsg/inbound/receipts').length;
     await w.expirePost();
     await w.until(() => entry().accepted.verdict === verdict || w.gc.count(first) === 3, 'retry recovery');
     assert.deepEqual({
-      queries: w.requests('GET /extmsg/inbound/receipts').length,
-      posts: w.gc.count(first), marked: entry().markedPosted, followerBeforeGrace,
-    }, { queries: 1, posts: 2, marked: false, followerBeforeGrace: pending ? 1 : 0 });
+      checks, posts: w.gc.count(first), marked: entry().markedPosted, followerBeforeGrace,
+    }, { checks: pending ? 1 : 0, posts: 2, marked: false, followerBeforeGrace: 0 });
     assert.deepEqual(entry().members, [sessionId]);
     if (pending) {
       assert.ok(w.gw.held(ids[0]));
@@ -365,14 +367,15 @@ test('late inbound admission finds the turn without accepting or acking the in-f
   w.check(pair);
 });
 
-test('late inbound failed marked copy ends in one dead letter without a third post', async (t) => {
+// One that put nothing into the session is tried again: held.test.js.
+test('late inbound marked copy that landed in part ends in one dead letter without a third post', async (t) => {
   const w = await setup(t, { logPaste: false });
   const [id] = w.enqueue([first]);
   await w.until(() => w.gc.pastes.length, 'first paste');
   await w.expirePost();
-  w.gc.policy = () => ({ verdict: 'failed', paste: false });
+  w.gc.policy = () => ({ verdict: 'partial', deliveredBytes: 3, paste: false });
   const entry = w.journal.entries.get(rid(first));
-  await w.until(() => entry.accepted?.verdict === 'failed', 'failed marked copy');
+  await w.until(() => entry.accepted?.verdict === 'partial', 'marked copy that landed in part');
   assert.match(w.gc.posts[1].text, /^\[redelivery /);
   w.advance(1000);
   await w.until(() => w.gw.acked.has(id) || w.gc.posts.length > 2, 'dead letter ack');

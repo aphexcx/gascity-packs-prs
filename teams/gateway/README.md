@@ -125,6 +125,18 @@ route here but enrollment.
 - **`GET /v1/admin/cities`** answers `200 {cities: [{id, name, box_name, created_at,
   last_received_at, dropped, last_dropped_at, held, held_bytes, credentials, client_states}], stats}`:
   counts only. It never shows a hook or a credential.
+- **`POST /v1/admin/end-credentials {city_id}`** ends every live credential of that one city and
+  answers `200 {ended, sockets_closed}`.
+  - It takes the id and never a name: two cities can have one name. An id that no city has is
+    `404 unknown_city`, and anything but a string `400 bad_request`.
+  - `ended` counts them. A second call ends none and answers 0; that is no error.
+  - From the answer on, each new call with the old credential gets `401`.
+  - The city's open sockets are closed before the answer, with `4401` (with `WAKE=off`, `4503`).
+    `sockets_closed: false` says that this failed. A socket that is still open, or that was being
+    opened in the same moment, carries only the word `wake`. It closes at the city's next stored
+    notification or at a second call.
+  - Nothing is deleted: the city, its addresses, its clientState hashes and its held
+    notifications stay.
 
 ## Rule A: a POST must carry a clientState the box registered
 
@@ -243,6 +255,19 @@ and the lockfile are `whatsapp/gateway`'s.
 
 ## Deploy (the mayor's hand)
 
+**After the first deploy nobody types `wrangler`.** The installed `gateway-deploy.py` does it. It is
+installed first, with its sum on the list, as [its page](../ops/gateway-deploy.md#before-the-first-run)
+says. The copy in this repository is never run: it would open the key without having been approved.
+
+```sh
+/<folder of the installed programs>/gateway-deploy.py teams        # the plan: what is live, and what main would change
+/<folder of the installed programs>/gateway-deploy.py teams live   # deploys main's head, and goes back by itself when the look after it is bad
+/<folder of the installed programs>/gateway-deploy.py teams back   # goes back later
+```
+
+It deploys new code alone: a change of `wrangler.toml`, of the packages or of `migrations/` stops it,
+and a person does that step with the commands below.
+
 Nothing in this bead deployed anything. Everything below happens in the Houmanoids Cloudflare
 account, beside `whatsapp-gateway`.
 
@@ -263,26 +288,48 @@ account, beside `whatsapp-gateway`.
    answers 401.
 7. **Check:** `curl -s https://<host>/healthz` must answer
    `{"ok":true,"held_total":0,"last_notification_at":null}`.
-8. **Enroll the first box:** mint a code (Operator runbook), and the box enrolls with it. Graph's
-   first validation request reaches the Worker when the box creates its subscription (T4).
+8. **Enroll the first box** (Operator runbook). Graph's first validation request reaches the Worker
+   when the box creates its subscription (T4).
 
 ## Operator runbook
 
-Admin calls carry `Authorization: Bearer $ADMIN_TOKEN`.
+The admin key is opened by `teams-code.py` alone.
 
-- **Mint an enrollment code** for a city (one per city, valid 72 hours):
+- **Enroll a box**, with the installed copy of `../ops/teams-code.py`:
 
   ```sh
-  curl -s -X POST https://<host>/v1/admin/enroll-codes \
-    -H "Authorization: Bearer $ADMIN_TOKEN" -H 'content-type: application/json' \
-    -d '{"city_name":"<city name>"}'
+  teams-code.py enrol <box name> --customer --live   # for a box of our own: --ours
   ```
 
-- **Read the cities:** `GET /v1/admin/cities` with the same header. It returns counts only.
-- **Revoke a city's credential** (the box gets 401 on its next call, and its sockets close with
-  4401 at the next wake):
+  Without `--live` it prints the plan and changes nothing. It mints the code and hands it to the box
+  in the same run, and shows it to nobody. `../ops/teams-code.md` has its sentences and the next step
+  for each.
+- **End a box's credential**, when a customer leaves, a box is rebuilt or a credential leaks:
 
   ```sh
+  teams-code.py end <box name>   # the plan; its last line, with the id, is the command that does it
+  ```
+
+  It takes the place of the SQL below that sets `revoked_at`: nobody types it any more. For a
+  rebuilt box the old credential ends first and the new enrollment comes after it, for
+  `teams-code.py enrol` stops while the old one lives. `../ops/teams-code.md`, "Ending a box's key",
+  has the order, the wait and the command's sentences.
+
+  Microsoft is not told. Its subscription goes on posting to the old addresses, and the Worker
+  answers as before: it stores what carries a registered clientState, nobody can fetch it, and the
+  daily cron deletes it once it is 72 hours old, so after four days at the most. The box asks Microsoft for 23 hours at a time, so the subscription
+  ends by itself at most 23 hours after its last renewal. But a box whose Teams service still runs
+  goes on renewing it about every half hour, for that call goes to Microsoft and not through this
+  Worker. It stops when that service starts again, or when the file that `TEAMS_GATEWAY_CREDENTIAL`
+  names is deleted on the box.
+- **Read the cities:** `teams-code.py list`: each name, enrolled or not, and when the last
+  notification came.
+- **Revoke a city's credential** (the box gets 401 on its next call, and its sockets close with
+  4401 at the next wake). Two cities can have one name, so look first, and end the one id:
+
+  ```sh
+  $PNPM exec wrangler d1 execute teams-gateway --remote \
+    --command "SELECT id, name, box_name, datetime(created_at, 'unixepoch') AS enrolled FROM cities WHERE '<box name>' IN (name, box_name)"
   $PNPM exec wrangler d1 execute teams-gateway --remote \
     --command "UPDATE credentials SET revoked_at = unixepoch() WHERE city_id = '<city id>'"
   ```
@@ -299,6 +346,7 @@ Admin calls carry `Authorization: Bearer $ADMIN_TOKEN`.
   The rebuilt box then subscribes with its new addresses. What the old subscription posts after
   the move stays with the old city until the cron deletes it, so the box's catch-up covers the
   gap between the move and its new subscription.
+  A box that has had messages needs its subscription made anew after a new key; ask the boxes desk.
 - **A leaked address.** Rule A already keeps a stranger's POSTs out. To retire an address anyway,
   re-key the box as above.
 

@@ -6,8 +6,8 @@
   "original_fixtures_unchanged": 51,
   "round1_red": {
     "python": [
-      "x-live-1700010360-shape",
-      "x-live-1700010480-shape",
+      "x-live-shape-1",
+      "x-live-shape-2",
       "x-markdown-pair",
       "r2-nbsp",
       "r2-ideographic-space",
@@ -31,8 +31,8 @@
       "r2-slack-label-url"
     ],
     "go": [
-      "x-live-1700010360-shape",
-      "x-live-1700010480-shape",
+      "x-live-shape-1",
+      "x-live-shape-2",
       "x-markdown-pair",
       "r2-long-s-scheme",
       "r2-nbsp",
@@ -59,8 +59,8 @@
   },
   "base_round1_red": {
     "python": [
-      "x-live-1700010360-shape",
-      "x-live-1700010480-shape",
+      "x-live-shape-1",
+      "x-live-shape-2",
       "x-path-and-query",
       "x-upper-host",
       "x-ascii-whitespace-boundaries",
@@ -70,8 +70,8 @@
       "base64-padding-not-diversity"
     ],
     "go": [
-      "x-live-1700010360-shape",
-      "x-live-1700010480-shape",
+      "x-live-shape-1",
+      "x-live-shape-2",
       "x-path-and-query",
       "x-upper-host",
       "x-ascii-whitespace-boundaries",

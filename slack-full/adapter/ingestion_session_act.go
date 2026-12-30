@@ -8,6 +8,7 @@ import (
 	"log"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -79,6 +80,12 @@ func validIngestionAct(act ingestionSessionAct) bool {
 // Caller holds j.mu. This cache is only an accelerator: overflow falls back to
 // the bounded durable journal so eviction cannot turn a seen line into an alarm.
 func (j *inboundJournal) cacheSessionActLocked(act ingestionSessionAct) {
+	if act.Kind == "reaction" && act.Emoji != "" && act.Emoji == j.busyEmoji {
+		if j.busyReacted == nil {
+			j.busyReacted = make(map[string]bool)
+		}
+		j.busyReacted[act.Channel+"|"+act.MessageTS] = true
+	}
 	if !validIngestionAct(act) {
 		return
 	}
@@ -96,6 +103,20 @@ func (j *inboundJournal) cacheSessionActLocked(act ingestionSessionAct) {
 		return
 	}
 	j.sessionActs[key] = act
+}
+
+// sessionPutBusy reports that a session put the busy emoji on the message
+// itself. It says so too when nothing is recorded that could tell.
+func (j *inboundJournal) sessionPutBusy(channel, messageTS string) bool {
+	if j == nil {
+		return false
+	}
+	if ingestionObserverDisabled() {
+		return true
+	}
+	j.mu.Lock()
+	defer j.mu.Unlock()
+	return j.busyReacted[channel+"|"+messageTS]
 }
 
 func sessionActEvidence(act ingestionSessionAct, r inboundJournalRecord) *ingestionEvidence {
@@ -149,12 +170,16 @@ func ingestionMessageWindows(r inboundJournalRecord) []injectionWindow {
 // Coalesced messages share the receipt's saved send interval, but each needs
 // its own qualifying act. A partial cache hit must still scan the durable
 // journal on overflow; the returned missing members are only a mail snapshot.
-func (j *inboundJournal) sessionActProof(r inboundJournalRecord) (*ingestionEvidence, []injectionWindow, error) {
+// only can leave acts out; it lets no other act count.
+func (j *inboundJournal) sessionActProof(r inboundJournalRecord, only ...func(ingestionSessionAct) bool) (*ingestionEvidence, []injectionWindow, error) {
 	j.mu.Lock()
 	defer j.mu.Unlock()
 	members := ingestionMessageWindows(r)
 	proofs := make([]*ingestionEvidence, len(members))
 	consider := func(act ingestionSessionAct) {
+		if slices.ContainsFunc(only, func(counts func(ingestionSessionAct) bool) bool { return !counts(act) }) {
+			return
+		}
 		for i, member := range members {
 			message := r
 			message.MessageTS, message.ThreadTS = member.MessageTS, member.ThreadTS

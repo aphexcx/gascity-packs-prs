@@ -67,12 +67,35 @@ def test_blocked_wait_defaults_to_mayor_only_without_a_named_recipient() -> None
 
 def test_blocked_wait_notification_failure_is_recorded_without_skipping_the_wait() -> None:
     wait = blocked_wait_paragraph()
-    assert "If `gc mail send` fails, pause 5 seconds and retry once to the same recipient" in wait
+    assert "If `gc mail send` fails (not exit 4), pause 5 seconds and retry once to the same recipient" in wait
     assert "If the second attempt fails, record the failed notification (recipient and both errors) in the eventual close reason" in wait
     assert "still run the wait and keep the lease as below" in wait
     assert "Never close on send failure alone or retry again" in wait
     assert "the retry does not restart the clock" in wait
     assert wait.index("If the second attempt fails") < wait.index("then keep the claimed bead open")
+
+
+# gc's exit 4 for a mail: stored, and only the recipient's wake was not queued. A
+# second send would put the same mail in the mailbox twice.
+MAIL_EXIT_4 = (
+    "MAIL EXIT 4: a `gc mail send` or `gc mail reply` with `--notify` that exits 4 has stored "
+    "the mail; only the recipient's wake was not queued. That send did not fail: never send it "
+    "again, and never record or report it as failed. Run the `gc session nudge` command from the "
+    "last line of its standard error once, whatever that command answers, and go on. Wherever "
+    "this prompt speaks of a send that fails, it means an exit that is neither 0 nor 4."
+)
+
+
+def test_a_mail_that_exits_4_is_stored_and_never_sent_again() -> None:
+    body = " ".join(fragment().split())
+    assert body.count(MAIL_EXIT_4) == 1
+    assert body.index(MAIL_EXIT_4) < body.index("BOUNDED WAIT:")
+
+
+def test_every_place_that_speaks_of_a_failed_send_leaves_out_exit_4() -> None:
+    body = " ".join(fragment().split()).replace(MAIL_EXIT_4, "")
+    places = re.findall(r"(?:`gc mail send`|that send|that mail|hand-back message) fails(?: to send)?(.{13})", body)
+    assert places == [" (not exit 4)"] * 5
 
 
 def test_blocked_wait_close_performs_remaining_escalation_without_notifying_twice() -> None:
@@ -120,6 +143,8 @@ def test_close_shipped_names_the_commit_keys_and_the_artifact_path() -> None:
 def test_close_ran_no_op_blocked_and_abandoned_carry_their_result_in_the_close_reason() -> None:
     close = flat(close_section())
     assert "`ran`: a completed run with no deliverable; its result goes in the close reason." in close
+    assert ("You can record a run report as evidence with the artifact flags below when the "
+            "recorder's `provenance --help` lists `shipped|staged|ran` for files.") in close
     assert "`no-op`: no change was needed (already satisfied or duplicate); say why in the close reason." in close
     assert "name the blocker (`blocked`) or the reason (`abandoned`) in the close reason" in close
 
@@ -173,8 +198,10 @@ STAGED_HAND_BACK = (
     # (b) the order: record, keys, hand-back message, give the bead back
     '`gc "$PROVENANCE_PACK_ALIAS" provenance record "$CLAIMED_BEAD_ID" --outcome staged`',
     "add every known commit, PR, review and evidence flag",
-    "When the recorder's `provenance --help` lists `shipped|staged|ran` for files, use "
-    "`--artifact` and `--sha256` for a staged file and omit `--commit`.",
+    "With both a commit and a delivered file, record `--commit` so reviews at that SHA count.",
+    "Use `--artifact` and `--sha256` only when the file is the whole deliverable, "
+    "there is no commit and the recorder's `provenance --help` lists "
+    "`shipped|staged|ran` for files.",
     # a delivered file outlives the lane, as a shipped artifact does
     "keep a delivered file at a durable absolute path outside your lane worktree, never a "
     "temporary directory, and name its directory with `--evidence-dir` and its path in the "
@@ -302,7 +329,7 @@ def test_staged_hand_back_failure_has_one_path_for_each_disposition() -> None:
     staged = staged_paragraph()
     for disposition, path in FAILURE_PATHS.items():
         assert staged.count(path) == 1, disposition
-    assert (staged.index("If the hand-back message fails to send")
+    assert (staged.index("If the hand-back message fails to send (not exit 4)")
             < staged.index(FAILURE_PATHS["give back"]) < staged.index(FAILURE_PATHS["close"])
             < staged.index("From then on the bead is not yours"))
     # The failure close the close disposition names is the PR handoff's own.
@@ -403,8 +430,12 @@ RAN_AND_ARTIFACT_CLOSE = (
     "For `shipped`, `staged` or `ran`, pair `--artifact` with `--sha256` and omit `--commit`. "
     "Supply the absolute path to a regular file and the SHA-256 of its contents in 64 lowercase "
     "hex digits. For a staged directory, pass the path to `SHA256SUMS` and hash that file. "
-    "When recording `SHA256SUMS`, the recorder verifies each listed file in the folder "
-    "against its digest, and the summary reads only the stored records. "
+    "When recording `SHA256SUMS`, the recorder verifies each listed digest and rejects any "
+    "unlisted regular file or link in the folder tree except the manifest itself. "
+    "The summary reads only the stored records. "
+    "`SHA256SUMS` must not list itself and must name files relative to its own folder. "
+    "Run this command inside the folder. "
+    r"`find . ! -path ./SHA256SUMS \( -type f -o -type l \) -exec shasum -a 256 {} + > SHA256SUMS` "
     "Git must ignore files inside a work tree. For a shipped file, run "
     '`gc "$PROVENANCE_PACK_ALIAS" provenance record "$CLAIMED_BEAD_ID" --outcome shipped '
     '--artifact "$ARTIFACT_PATH" --sha256 "$ARTIFACT_SHA256"`',
@@ -1026,7 +1057,7 @@ def test_waits_paragraph_reads_the_route_before_it_clears_the_assignee() -> None
     assert waits.count(keep) == 1
     assert clear < step_d.index(keep) < step_d.index("A failed record does not hold the bead")
     # Nothing fails silently: the escalation mail is retried once, then left on the bead.
-    retry = ("If that mail fails, retry it once; if the retry fails too, add a bead comment "
+    retry = ("If that mail fails (not exit 4), retry it once; if the retry fails too, add a bead comment "
              "naming the error.")
     assert waits.count(retry) == 1
     assert step_d.index(keep) < step_d.index(retry) < step_d.index("A failed record does not hold the bead")
@@ -1087,9 +1118,9 @@ def test_close_says_the_recorder_also_records_waits() -> None:
 # Pin the staged artifact instructions and preserve the other hand-back and wait text.
 UNCHANGED = {
     "`staged` is not one of the five and closes nothing.":
-        ("9bf58e2f7ad657d554ed365107fea1239c9b79ac383cf4ef79805a1713ce980e", "\n\n"),
+        ("ef9e06848c9d961d620c3d890dad7a4fbf9e78f5cf067b9126741b710493e59f", "\n\n"),
     "BOUNDED WAIT:":
-        ("d4a017acd025deef98ac950b94dd052db7b71a92256847269f25fc39ec982d3d", "\n\n"),
+        ("78ad8a5fe91ba184af7ed8bdd8b50463c053c7ba0970d69bd8a4d85b351a69d6", "\n\n"),
     "The staged hand-back is the second exception":
         ("788f2df771d75cb2a0e9a8b7102308ccc72ba2aedc664de28275208c7be66ae8", "after a close."),
 }

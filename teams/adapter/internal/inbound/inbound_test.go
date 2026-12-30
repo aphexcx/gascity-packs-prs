@@ -52,7 +52,7 @@ func TestDeliveryAndRestart(t *testing.T) {
 	if c["provider"] != "teams" || c["conversation_id"] != chat || c["scope_id"] != "test" || got["dedup_key"] == "" {
 		t.Fatal("bad envelope")
 	}
-	if got["text"] != "[from: Test member <teams:local/member> | external | item teams:"+chat+"/42]\nprivate & link: https://example.invalid/" {
+	if got["text"] != "[from: Test member <teams:"+ours+"/member> | external | item teams:"+chat+"/42]\nprivate & link: https://example.invalid/" {
 		t.Error("wrong frame or HTML")
 	}
 	f.restart()
@@ -109,12 +109,12 @@ func TestAccountIssuer(t *testing.T) {
 	id := 0
 	for _, version := range []string{"1.0", "2.0", "3.0", ""} {
 		for _, form := range []string{"1.0", "2.0"} {
-			for _, tenant := range []string{"local", "other"} {
+			for _, tenant := range []string{ours, "other"} {
 				issuer := "https://sts.windows.net/" + tenant + "/"
 				if form == "2.0" {
 					issuer = "https://login.microsoftonline.com/" + tenant + "/v2.0"
 				}
-				for _, itemTenant := range []string{"local", "other", ""} {
+				for _, itemTenant := range []string{ours, "other", ""} {
 					id++
 					item := f.notice(id, f.message(strconv.Itoa(id)), "created")
 					item["tenantId"] = itemTenant
@@ -123,7 +123,7 @@ func TestAccountIssuer(t *testing.T) {
 					f.events = nil
 					before := f.r.Status().Rejected
 					f.poll()
-					want := version == form && tenant == "local" && itemTenant == "local"
+					want := version == form && tenant == ours && itemTenant == ours
 					if len(f.rows) != 0 || slices.Contains(f.events, post) != want || slices.Contains(f.events, read) != want ||
 						(f.r.Status().Rejected == before) != want {
 						t.Errorf("ver=%q form=%s tid=%s item=%q: want delivery=%v and ack", version, form, tenant, itemTenant, want)
@@ -138,7 +138,7 @@ func TestTokenAndItemMustEachMatchAccount(t *testing.T) {
 	f := setup(t)
 	for i, claims := range []object{
 		{"tid": "other"},
-		{"ver": "2.0", "azp": "wrong", "iss": "https://login.microsoftonline.com/local/v2.0"},
+		{"ver": "2.0", "azp": "wrong", "iss": "https://login.microsoftonline.com/" + ours + "/v2.0"},
 		{"ver": "2.0", "azp": caller, "iss": "https://login.microsoftonline.com/other/v2.0"},
 		{"ver": nil},
 	} {
@@ -166,19 +166,19 @@ func TestBodyCannotStartAnotherFrame(t *testing.T) {
 
 func TestFrames(t *testing.T) {
 	f := setup(t)
-	owners, _ := json.Marshal(object{"owners": []object{{"tenantId": "local", "userId": "owner-id"}}})
+	owners, _ := json.Marshal(object{"owners": []object{{"tenantId": ours, "userId": "owner-id"}}})
 	must(t, os.WriteFile(f.cfg.Owners, owners, 0600))
 	f.r.isRoot = func(fs.FileInfo) bool { return true }
 	for i, tc := range []struct{ id, tenant, role, kind, want string }{
-		{"owner-id", "local", "member", "aadUser", "owner"},
-		{"member", "local", "member", "aadUser", "organization"},
-		{"guest", "local", "guest", "aadUser", "external"},
+		{"owner-id", ours, "member", "aadUser", "owner"},
+		{"member", ours, "member", "aadUser", "organization"},
+		{"guest", ours, "guest", "aadUser", "external"},
 		{"owner-id", "away", "member", "aadUser", "external"},
-		{"bot", "local", "member", "application", "external"},
-		{"anonymous", "local", "member", "anonymousGuest", "external"},
-		{"unreadable", "local", "member", "aadUser", "external"},
-		{"self", "local", "member", "aadUser", ""},
-		{"event", "local", "member", "systemEventMessage", ""},
+		{"bot", ours, "member", "application", "external"},
+		{"anonymous", ours, "member", "anonymousGuest", "external"},
+		{"unreadable", ours, "member", "aadUser", "external"},
+		{"self", ours, "member", "aadUser", ""},
+		{"event", ours, "member", "systemEventMessage", ""},
 	} {
 		m := f.message(string(rune('a' + i)))
 		who := object{"id": tc.id, "displayName": "same name", "tenantId": tc.tenant, "userIdentityType": tc.kind}
@@ -271,14 +271,16 @@ func TestF2QuietAndActiveGaps(t *testing.T) {
 	}
 	f.restart()
 	f.poll()
-	n := 0
-	for _, e := range f.events {
-		if e == list {
-			n++
-		}
+	// Every step is a time without notices. The first one lists the chats once
+	// more, for one that began in it. The last one is the daily scan.
+	if n := f.count(list); n != 2 {
+		t.Errorf("scans in a day of outages: %d", n)
 	}
-	if n != 1 {
-		t.Errorf("daily scans %d", n)
+	f.now = f.now.Add(5 * time.Hour)
+	f.events = nil
+	f.poll()
+	if f.count(list) != 1 || f.count(read) != 1 {
+		t.Fatal("the first outage after the daily scan must look for new chats")
 	}
 	f.now = f.now.Add(5 * time.Hour)
 	f.events = nil
@@ -314,6 +316,7 @@ func TestF5RenewAndLifecycleFirst(t *testing.T) {
 		t.Fatal("renew by PATCH only")
 	}
 	f.events = nil
+	f.now = f.now.Add(answers)
 	f.notice(1, f.message("42"), "created")
 	f.lifecycle(2, "reauthorizationRequired")
 	f.poll()

@@ -12,9 +12,10 @@ import (
 // company-room reply is live. The router is unchanged; these tests pin what
 // such a tag does.
 
-// TestCompanyLiveSeatTagsWakeEachOtherInTurn: every reply that tags the other
-// seat wakes that seat as peer_input, and nothing in the router bounds how many
-// turns that can go on for. The posting seat is never woken by its own reply.
+// TestCompanyLiveSeatTagsWakeEachOtherInTurn: a reply that tags the other seat
+// wakes that seat as peer_input, three times in a row. The fourth wakes nobody:
+// its receipt ends with its own reason, and one log line names the thread and
+// both seats. The posting seat is never woken by its own reply.
 func TestCompanyLiveSeatTagsWakeEachOtherInTurn(t *testing.T) {
 	gc := newFakeGC(t)
 	df := baseDirectoryFile()
@@ -25,12 +26,14 @@ func TestCompanyLiveSeatTagsWakeEachOtherInTurn(t *testing.T) {
 		"B0RILEY": {UserID: botRiley, AppID: "A0AAAAAA2"},
 	}}
 	h.openBarrier()
+	logs, restore := captureLog(t)
+	defer restore()
 
 	turns := []struct{ bot, user, app, tag, ts, woken string }{
 		{"B0OLLIE", botOllie, "A0AAAAAA1", botRiley, "1700000000.091000", "riley"},
 		{"B0RILEY", botRiley, "A0AAAAAA2", botOllie, "1700000000.091100", "ollie"},
 		{"B0OLLIE", botOllie, "A0AAAAAA1", botRiley, "1700000000.091200", "riley"},
-		{"B0RILEY", botRiley, "A0AAAAAA2", botOllie, "1700000000.091300", "ollie"},
+		{"B0RILEY", botRiley, "A0AAAAAA2", botOllie, "1700000000.091300", ""},
 	}
 	for i, turn := range turns {
 		ev := botEvent(turn.bot, turn.user, turn.app, turn.ts, humanRootTS, "<@"+turn.tag+"> your turn", nil)
@@ -39,6 +42,24 @@ func TestCompanyLiveSeatTagsWakeEachOtherInTurn(t *testing.T) {
 		}
 		h.wait()
 		calls := gc.sessionCalls()
+		if turn.woken == "" {
+			if len(calls) != i {
+				t.Fatalf("turn %d calls = %+v, want no new delivery", i, calls)
+			}
+			r, _ := h.receipts.Get(ReceiptOrigin{TeamID: testTeamID, ChannelID: testChannelID, TS: turn.ts})
+			if r == nil || r.Status != ingressStatusNoDelivery || r.Reason != wakeReasonPeerTurnLimit || len(r.Targets) != 0 {
+				t.Fatalf("turn %d receipt = %+v, want no_delivery, %s, no target", i, r, wakeReasonPeerTurnLimit)
+			}
+			if n := strings.Count(logs(), "peer turn limit"); n != 1 {
+				t.Fatalf("turn %d wrote %d lines about the limit, want one:\n%s", i, n, logs())
+			}
+			for _, want := range []string{testChannelID + "/" + humanRootTS, "author=riley", "not_woken=ollie"} {
+				if !strings.Contains(logs(), want) {
+					t.Errorf("the log line does not name %q:\n%s", want, logs())
+				}
+			}
+			continue
+		}
 		if len(calls) != i+1 || !strings.Contains(calls[i].path, "/session/"+turn.woken+"-main/messages") {
 			t.Fatalf("turn %d calls = %+v, want one new delivery to %s-main", i, calls, turn.woken)
 		}

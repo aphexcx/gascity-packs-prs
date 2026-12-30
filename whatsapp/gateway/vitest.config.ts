@@ -8,7 +8,8 @@ import { defineConfig } from "vitest/config";
 // second, empty D1 that only the migration test touches: it applies 0001, writes v1 rows, then
 // applies the rest, the order a deployed gateway sees them in. BACKFILL_DB is a third, for the
 // 0003 backfill test (gp-w376), which does the same: storage is not reset between tests, so each
-// test that starts from schema v1 has its own D1.
+// test that starts from schema v1 has its own D1. CLIENTS_DB is the store of a clients' gateway
+// (test/clients.test.ts), which is one store for one number.
 export default defineConfig(async () => {
   const migrations = await readD1Migrations("migrations");
   return {
@@ -16,7 +17,7 @@ export default defineConfig(async () => {
       cloudflareTest({
         wrangler: { configPath: "./wrangler.toml" },
         miniflare: {
-          d1Databases: ["MIGRATION_DB", "BACKFILL_DB"],
+          d1Databases: ["MIGRATION_DB", "BACKFILL_DB", "CLIENTS_DB"],
           bindings: {
             TEST_MIGRATIONS: migrations,
             META_ACCESS_TOKEN: "test-access-token-entry",

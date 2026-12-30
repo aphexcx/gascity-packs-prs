@@ -51,12 +51,15 @@ export function tempDir(prefix = 'wa-') {
 export function createTestClock(dir, startMs = Date.parse('2026-11-04T15:00:00Z')) {
   const file = path.join(dir, 'clock');
   let now = startMs;
-  fs.writeFileSync(file, String(now));
+  // By rename: a child that reads while the file is rewritten in place finds
+  // it empty, and takes the time for 0.
+  const put = () => { fs.writeFileSync(`${file}.new`, String(now)); fs.renameSync(`${file}.new`, file); };
+  put();
   return {
     file,
     now: () => now,
-    set(ms) { now = ms; fs.writeFileSync(file, String(now)); },
-    advance(ms) { now += ms; fs.writeFileSync(file, String(now)); return now; },
+    set(ms) { now = ms; put(); },
+    advance(ms) { now += ms; put(); return now; },
   };
 }
 
@@ -105,11 +108,19 @@ export async function startFakeGateway({ clock } = {}) {
     sends: [], // every Graph call the gateway would make
     sendAnswers: new Map(), // idempotency_key -> answer
     quoteHeaders: {}, // opt-in simulated gateway support for quoted replies
+    replayHeaders: {}, // opt-in: what a repeated key is answered with beside its first answer
     uploads: new Map(), // outbound handle -> fake Meta bytes and metadata
     uploadAnswers: new Map(),
     uploadCalls: [],
     uploadFailures: [],
     sendFailOn: new Set(), // idempotency keys that answer 500 once
+    // A clients' line (G1's mode): why a send to this person is refused now, or null: {status, error, words}.
+    // `read` is true when it is asked for POST /v1/read, which the rules on how much and how late do not hold back.
+    verdict: () => null, // (conversation_id, {read}) -> refusal
+    // What becomes of the next sends that no rule refuses: 'ok' | 'unknown' (Meta gave the gateway no answer) | 'taken'
+    // (it went out, and the answer is cut off) | 'lost' (cut off before the gateway had it) | a status Meta refuses with
+    sendBehaviour: [],
+    unknownKeys: new Set(), // keys spent without an answer from Meta
     bound: new Set(),
     // PR 76's additions (gp-ac0u, gp-0g2s at ba82ab46): an owner's user_id
     // on its GET /v1/window entry, which a send's `to` may name; and the
@@ -256,7 +267,14 @@ export async function startFakeGateway({ clock } = {}) {
       const named = g.namedBy(to);
       const owner = named[0];
       if (!owner) return send(res, 403, { error: 'not_bound' });
-      if (g.sendAnswers.has(key)) return send(res, 200, g.sendAnswers.get(key));
+      // A key it knows, a refusal and a handle it never gave out are answered without a call to Meta.
+      const calls = !g.sendAnswers.has(key) && !g.unknownKeys.has(key) && !g.verdict(owner, {}) && (!body.media || g.uploads.has(body.media.id));
+      const behaviour = calls ? takeBehaviour(g.sendBehaviour, 'ok') : 'ok';
+      if (behaviour === 'lost') return req.socket.destroy();
+      if (g.sendAnswers.has(key)) return send(res, 200, g.sendAnswers.get(key), g.replayHeaders);
+      if (g.unknownKeys.has(key)) return send(res, 409, { error: 'outcome_unknown' });
+      const refusal = g.verdict(owner, {});
+      if (refusal) return send(res, refusal.status, refusal);
       if (named.length > 1 || g.ambiguous.has(to)) {
         return send(res, 409, { error: 'ambiguous_recipient', hint: 'send to the owner\'s current id', owner_user_id: g.userIds.get(to) ?? null });
       }
@@ -268,15 +286,23 @@ export async function startFakeGateway({ clock } = {}) {
         const uploaded = g.uploads.get(body.media?.id);
         if (!uploaded || uploaded.kind !== type || uploaded.expires_at <= now() / 1000) return send(res, 404, { error: 'media_not_found' });
       }
+      if (behaviour === 'unknown') { g.unknownKeys.add(key); return send(res, 502, { error: 'outcome_unknown', meta_status: 500, meta_code: null }); }
+      if (Number.isInteger(behaviour)) return send(res, 502, { error: 'meta_error', meta_status: behaviour, meta_code: 131000 });
       const answer = { message_id: `wamid.out.${g.sends.length + 1}` };
       g.sends.push({ ...body, owner, at: now() });
       g.sendAnswers.set(key, answer);
+      if (behaviour === 'taken') return req.socket.destroy();
       return send(res, 200, answer, body.context ? g.quoteHeaders : {});
     }
-    if (route === 'POST /v1/read') { g.reads.push(body.message_id); return send(res, 200, { ok: true }); }
+    if (route === 'POST /v1/read') {
+      const refusal = g.verdict(g.ownerOf(String(body.to)), { read: true });
+      if (refusal) return send(res, refusal.status, refusal);
+      g.reads.push(body.message_id);
+      return send(res, 200, { ok: true });
+    }
     if (route === 'GET /v1/window') {
       g.windowCalls += 1;
-      return send(res, 200, { windows: [...g.bound].map((waId) => g.windowFor(waId)) });
+      return send(res, 200, { windows: [...g.bound].map((waId) => g.windowFor(waId)).filter(Boolean) });
     }
     const media = url.pathname.match(/^\/v1\/media\/(.+)$/);
     if (req.method === 'GET' && media) {
@@ -285,8 +311,10 @@ export async function startFakeGateway({ clock } = {}) {
       if (g.mediaFailures > 0) { g.mediaFailures -= 1; return send(res, 503, { error: 'graph unavailable' }); }
       return send(res, 200, item.bytes, { 'Content-Type': item.mime });
     }
-    return send(res, 404, { error: `no route ${route}` });
+    const more = g.more?.(route, body);
+    return more ? send(res, ...more) : send(res, 404, { error: `no route ${route}` });
   });
+  g.server = server;
   const { attachWakeServer } = await import('./wake-server.js');
   g.link = attachWakeServer(server, g, now);
   g.url = await listen(server);
@@ -342,7 +370,12 @@ export async function startFakeGc({ clock, city = CITY } = {}) {
     // hour); on, it models the fork head's live fan-out dedup (hq-703om).
     dedupFanout: false,
     nextReceipt: 1,
-    policy: () => ({}), // (pmid, message, postIndex) -> {status, verdict, terminal, withhold, noMembers, paste}
+    // On: every try of a message has the same receipt id, as gc has named them
+    // since it keeps the receipts on disk. A new try has a new begun_at.
+    oneReceiptId: false,
+    // answersFirst: gc's quick answer (after 250 ms) is pending, and the
+    // outcome stands on the receipt.
+    policy: () => ({}), // (pmid, message, postIndex) -> {status, verdict, terminal, withhold, noMembers, paste, answersFirst}
     sessions: [{ id: 's-mayor', template: 'mayor', state: 'active', running: true }],
     sessionListDelayMs: 0,
     sessionErrors: [],
@@ -353,6 +386,10 @@ export async function startFakeGc({ clock, city = CITY } = {}) {
     registrations: [],
     registrationStatus: 200,
     outbound: [],
+    binds: [],
+    bindStatus: 200, // 400: no such agent
+    bindings: new Map(), // conversation_id -> the agent that has it, for good
+    callBack: undefined, // (body) -> the answer of the adapter that gc's /svc path names now
     requests: [],
     withheld: [],
   };
@@ -398,11 +435,15 @@ export async function startFakeGc({ clock, city = CITY } = {}) {
   };
 
   function newReceipt(pmid, delivery, state) {
-    const id = `rcpt-${f.nextReceipt++}`;
+    const id = (f.oneReceiptId && [...f.receipts.values()].find((r) => r.pmid === pmid)?.receipt_id) || `rcpt-${f.nextReceipt++}`;
     const receipt = { receipt_id: id, state, pmid, delivery: { receipt_id: id, ...delivery }, begun_at: new Date(now()).toISOString() };
     f.receipts.set(id, receipt);
     return receipt;
   }
+
+  // While a fan-out runs gc names its sessions and has counted nothing.
+  const running = (sessionId) => ({ status: 'pending', delivered_bytes: 0, expected_bytes: 0,
+    members: [{ session_id: sessionId, status: 'pending', delivered_bytes: 0, expected_bytes: 0 }] });
 
   async function inbound(req, res, body) {
     const message = body.message ?? {};
@@ -449,7 +490,10 @@ export async function startFakeGc({ clock, city = CITY } = {}) {
       // The empty-membership arm: the same bytes as the suppression arm.
       receipt = newReceipt(pmid, { status: 'no_route', delivered_bytes: 0, expected_bytes: 0 }, 'concluded');
     } else {
-      const sessionId = plan.sessionId ?? 's-mayor';
+      // Whoever has the conversation gets it. One that nobody has goes to the wide
+      // route, which is the owner's session, and gc keeps that.
+      if (!f.bindings.has(conversationId)) f.bindings.set(conversationId, 'mayor');
+      const sessionId = plan.sessionId ?? `s-${f.bindings.get(conversationId)}`;
       if (plan.paste !== false) f.pastes.push({ pmid, text: message.text, session: sessionId, at: now() });
       if (plan.logPaste) f.logPaste(sessionId, { conversationId, text: message.text, pmid, actor: message.actor?.display_name });
       if (plan.panePaste) f.panes.set(sessionId, pasteText({ conversationId, text: message.text, pmid,
@@ -460,7 +504,8 @@ export async function startFakeGc({ clock, city = CITY } = {}) {
       if (plan.terminal) member.terminal = true;
       const delivery = { status: verdict, delivered_bytes: member.delivered_bytes, expected_bytes: bytes, members: [member] };
       if (plan.terminal) delivery.terminal = true;
-      receipt = newReceipt(pmid, delivery, verdict === 'pending' && !plan.concludedPending ? 'pending' : 'concluded');
+      const runs = verdict === 'pending' && !plan.concludedPending && !plan.terminal;
+      receipt = newReceipt(pmid, runs ? running(sessionId) : delivery, verdict === 'pending' && !plan.concludedPending ? 'pending' : 'concluded');
       if (f.dedupFanout) f.fanout.set(pmid, { receiptId: receipt.receipt_id, status: verdict });
     }
     receipt.conversation = message.conversation;
@@ -468,8 +513,8 @@ export async function startFakeGc({ clock, city = CITY } = {}) {
       Message: message,
       TranscriptEntry: record,
       Duplicate: duplicate,
-      TargetAgentName: 'mayor',
-      delivery: receipt.delivery,
+      TargetAgentName: f.bindings.get(conversationId) ?? 'mayor',
+      delivery: plan.answersFirst ? { receipt_id: receipt.receipt_id, ...running(plan.sessionId ?? `s-${f.bindings.get(conversationId)}`) } : receipt.delivery,
     };
     if (plan.withhold) {
       // gc recorded and pasted, and the answer never reaches the adapter.
@@ -499,8 +544,17 @@ export async function startFakeGc({ clock, city = CITY } = {}) {
 
     if (req.method === 'POST' && p === '/extmsg/inbound') return inbound(req, res, body);
     if (req.method === 'POST' && p === '/extmsg/adapters') { f.registrations.push(body); return send(res, f.registrationStatus, { status: f.registrationStatus === 200 ? 'registered' : 'unavailable' }); }
+    if (req.method === 'POST' && p === '/extmsg/bind') {
+      f.binds.push(body);
+      const { conversation: { conversation_id: id }, agent_name: agent } = body;
+      const status = f.bindStatus === 200 && (f.bindings.get(id) ?? agent) !== agent ? 409 : f.bindStatus;
+      if (status === 200) f.bindings.set(id, agent);
+      return send(res, status, status === 200 ? { Conversation: body.conversation, AgentName: body.agent_name } : { title: 'refused', detail: 'the reason gc gives' });
+    }
     if (req.method === 'POST' && p === '/extmsg/outbound') {
       f.outbound.push(body);
+      // gc hands the send to the registered adapter first, under the same key.
+      if (f.callBack && !(await f.callBack(body)).json?.delivered) return send(res, 200, { ok: true });
       return send(res, 200, f.recordOutbounds ? { TranscriptEntry: { id: f.outbound.length } } : { ok: true });
     }
     if (req.method === 'GET' && p === '/extmsg/inbound/receipts' && f.messageReceipts) {
@@ -511,7 +565,7 @@ export async function startFakeGc({ clock, city = CITY } = {}) {
       return send(res, 200, {
         receipt_id: r.receipt_id, state: r.state,
         session_ids: r.session_ids ?? r.delivery?.members?.map((m) => m.session_id),
-        delivery: r.state === 'concluded' ? r.delivery : undefined,
+        delivery: r.state === 'concluded' ? r.delivery : undefined, begun_at: r.begun_at,
       });
     }
     const receipt = p.match(/^\/extmsg\/inbound\/receipts\/(.+)$/);
@@ -565,8 +619,10 @@ export async function startFakeGc({ clock, city = CITY } = {}) {
       }
       return send(res, 200, { id, template: 'mayor', provider: 'claude', format: 'conversation', turns: [] });
     }
-    return send(res, 404, { title: `no route ${req.method} ${p}` });
+    const more = f.more?.(`${req.method} ${p}`, body);
+    return more ? send(res, ...more) : send(res, 404, { title: `no route ${req.method} ${p}` });
   });
+  f.server = server;
   f.url = await listen(server);
   const port = server.address().port;
   // gc down: the port refuses connections (a connect-phase failure), then up.
@@ -599,7 +655,9 @@ export function adapterEnv({ dir, clock, gw, gc, extra = {} }) {
     // 5 s, not production's 30: a withheld answer still times out quickly,
     // and a child on a loaded host still answers in time.
     WHATSAPP_GC_POST_TIMEOUT_MS: '5000',
-    WHATSAPP_GATEWAY_TIMEOUT_MS: '600',
+    // Long enough for a loaded host: a read that this ends is tried again on
+    // the test clock, which stands still while a test waits.
+    WHATSAPP_GATEWAY_TIMEOUT_MS: '5000',
     WHATSAPP_WATERMARK_CHECK_MS: '60000',
     WHATSAPP_COMPACT_MS: '3600000',
     WHATSAPP_KEEPER_WINDOW_READ_MS: '60000',
@@ -609,6 +667,8 @@ export function adapterEnv({ dir, clock, gw, gc, extra = {} }) {
     WHATSAPP_KEEPER_WINDOW_STAMP_MS: '86400000',
     WHATSAPP_CITY_TZ: 'America/Chicago',
     GC_SERVICE_SOCKET: path.join(dir, 's.sock'),
+    // Never the host's own gc: the adapter mails with it.
+    GC_BIN: '/usr/bin/true',
     GC_SERVICE_URL_PREFIX: '/v0/city/test-city/svc/whatsapp',
     REGISTER_ON_START: 'true',
     ...extra,
@@ -664,7 +724,7 @@ export function adapterRequest(socketPath, method, pathname, body) {
         const text = Buffer.concat(chunks).toString('utf8');
         let json;
         try { json = JSON.parse(text); } catch { json = text; }
-        resolve({ status: res.statusCode, json });
+        resolve({ status: res.statusCode, json, headers: res.headers });
       });
     });
     req.on('error', reject);

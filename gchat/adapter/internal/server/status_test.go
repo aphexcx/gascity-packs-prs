@@ -118,6 +118,69 @@ func TestStatusDeliveryRowsShowAgeCauseAndStuck(t *testing.T) {
 	}
 }
 
+// A line gc holds for the agent and a line that was lost are told apart.
+func TestStatusTellsAHeldLineFromALostOne(t *testing.T) {
+	f := setup(t)
+	at := time.Now().UTC().Add(-time.Minute)
+	f.mu.Lock()
+	f.l.Changes["held-id"] = &ledger.ChangeState{ID: "held-id", Status: "pending", Created: at, QueuedAt: at, QueuedFor: []string{"private-session"}, RepeatOf: "receipt-example", Raised: at, RaisedTo: "front-desk"}
+	f.l.Changes["plain-id"] = &ledger.ChangeState{ID: "plain-id", Status: "pending", Created: at}
+	lost := &ledger.ChangeState{ID: "lost-id", Status: "unresolved", Created: at, Cause: "queued_unseen"}
+	f.l.Changes[lost.ID], f.l.Unresolved[lost.ID] = lost, lost
+	f.mu.Unlock()
+	_, raw, _ := f.call(t, "/status", nil)
+	var status struct {
+		Queued, Pending, Unresolved int
+		Deliveries                  []map[string]any
+	}
+	if err := json.Unmarshal(raw, &status); err != nil || status.Queued != 1 || status.Pending != 2 || status.Unresolved != 1 {
+		t.Fatalf("%v: %s", err, raw)
+	}
+	for _, row := range status.Deliveries {
+		held := row["id"] == "held-id"
+		if (row["repeat"] == true) != held || (row["raised_to"] == "front-desk") != held || (row["queued_at"] != nil) != held {
+			t.Errorf("row %v", row)
+		}
+	}
+	if bytes.Contains(raw, []byte("private-session")) {
+		t.Errorf("status names a session: %s", raw)
+	}
+}
+
+// A message gc gave no answer for is still at work, and is told apart from one
+// that stopped. The record is read from its file form, as after a restart.
+func TestStatusTellsAnUnansweredMessageFromOneThatStopped(t *testing.T) {
+	f := setup(t)
+	at := time.Now().UTC().Add(-time.Minute)
+	f.mu.Lock()
+	for _, id := range []string{"unanswered-id", "asked-id"} {
+		c := &ledger.ChangeState{}
+		status := map[string]string{"unanswered-id": "intent", "asked-id": "pending"}[id]
+		if err := json.Unmarshal([]byte(`{"id":"`+id+`","status":"`+status+`","attempts":3,"unanswered_at":"`+at.Format(time.RFC3339Nano)+`"}`), c); err != nil {
+			t.Fatal(err)
+		}
+		c.Created = at
+		f.l.Changes[id] = c
+	}
+	f.l.Changes["refused-id"] = &ledger.ChangeState{ID: "refused-id", Status: "intent", Reason: "retry", Created: at, Attempts: 5}
+	ended := &ledger.ChangeState{ID: "ended-id", Status: "unresolved", Created: at, Cause: "unanswered"}
+	f.l.Changes[ended.ID], f.l.Unresolved[ended.ID] = ended, ended
+	f.mu.Unlock()
+	_, raw, _ := f.call(t, "/status", nil)
+	var status struct {
+		Unanswered, Pending, Unresolved int
+		Deliveries                      []map[string]any
+	}
+	if err := json.Unmarshal(raw, &status); err != nil || status.Unanswered != 1 || status.Pending != 3 || status.Unresolved != 1 {
+		t.Fatalf("%v: %s", err, raw)
+	}
+	for _, row := range status.Deliveries {
+		if waits := row["id"] == "unanswered-id" || row["id"] == "asked-id"; (row["unanswered_at"] != nil) != waits {
+			t.Errorf("row %v", row)
+		}
+	}
+}
+
 func TestReplayClearsRetryStateAndMailMarks(t *testing.T) {
 	f := setup(t)
 	f.s.SetPoll(func(context.Context) error { return nil })
@@ -126,7 +189,11 @@ func TestReplayClearsRetryStateAndMailMarks(t *testing.T) {
 	b, _ := json.Marshal(m)
 	raised := time.Now().UTC().Add(-time.Hour)
 	c := &ledger.ChangeState{ID: id, Space: "spaces/room", Message: id, Status: "unresolved", Reason: "not delivered within the retry bound", Event: string(b), Attempts: 1400,
-		Created: time.Now().Add(-25 * time.Hour), NextAttempt: time.Now().Add(time.Minute), Posted: time.Now().Add(-time.Minute), Cause: "draft_deferred", Fragment: true, Raised: raised, RaisedEnd: raised}
+		Created: time.Now().Add(-25 * time.Hour), NextAttempt: time.Now().Add(time.Minute), Posted: time.Now().Add(-time.Minute), Cause: "draft_deferred", Fragment: true, Raised: raised, RaisedEnd: raised, RaisedTo: "front-desk",
+		QueuedAt: raised, QueuedFor: []string{"example-session"}, RepeatOf: "receipt-example"}
+	if err := json.Unmarshal([]byte(`{"unanswered_at":"2026-10-22T10:00:00Z"}`), c); err != nil {
+		t.Fatal(err)
+	}
 	f.mu.Lock()
 	f.l.Changes[id] = c
 	copy := *c
@@ -138,7 +205,11 @@ func TestReplayClearsRetryStateAndMailMarks(t *testing.T) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	got := f.l.Changes[id]
-	if got.Status != "intent" || got.Attempts != 0 || !got.NextAttempt.IsZero() || !got.Posted.IsZero() || got.Cause != "" || got.Fragment || !got.Raised.IsZero() || !got.RaisedEnd.IsZero() || time.Since(got.Created) > time.Minute {
+	if got.Status != "intent" || got.Attempts != 0 || !got.NextAttempt.IsZero() || !got.Posted.IsZero() || got.Cause != "" || got.Fragment || !got.Raised.IsZero() || !got.RaisedEnd.IsZero() || time.Since(got.Created) > time.Minute ||
+		!got.QueuedAt.IsZero() || got.QueuedFor != nil || got.RepeatOf != "" || got.RaisedTo != "" {
 		t.Fatalf("replay: %+v", got)
+	}
+	if b, _ := json.Marshal(got); bytes.Contains(b, []byte("unanswered_at")) {
+		t.Fatalf("the replay is marked as a repeat of the life before it: %s", b)
 	}
 }

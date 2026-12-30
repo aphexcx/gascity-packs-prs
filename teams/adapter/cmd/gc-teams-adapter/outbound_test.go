@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"maps"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -37,8 +38,11 @@ type box struct {
 	socket       string
 	stop         func()
 	registered   chan map[string]any
+	refused      chan []string
 	reject       atomic.Bool
 	logs         testLogs
+	mails        mails
+	env          map[string]string // more keys for the next start
 }
 
 type testLogs struct {
@@ -62,7 +66,7 @@ func (l *testLogs) contains(text string) bool {
 func startBox(t *testing.T, graph http.HandlerFunc) *box {
 	t.Helper()
 	kh := fakekeyholder.Start(t)
-	b := &box{t: t, kh: kh, socket: filepath.Join(filepath.Dir(kh.Socket), "teams.sock"), registered: make(chan map[string]any, 8)}
+	b := &box{t: t, kh: kh, socket: filepath.Join(filepath.Dir(kh.Socket), "teams.sock"), registered: make(chan map[string]any, 8), refused: make(chan []string, 8)}
 	b.graph = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if !strings.HasPrefix(r.Header.Get("Authorization"), "Bearer fake-access-") {
 			t.Error("missing key holder token")
@@ -78,7 +82,9 @@ func startBox(t *testing.T, graph http.HandlerFunc) *box {
 	mux := http.NewServeMux()
 	u, _ := url.Parse("http://teams")
 	p := httputil.NewSingleHostReverseProxy(u)
-	p.Transport = &http.Transport{DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
+	// A new connection for each request. A kept one can belong to the service
+	// that a test has just stopped, and the request then ends as HTTP 502.
+	p.Transport = &http.Transport{DisableKeepAlives: true, DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
 		return (&net.Dialer{}).DialContext(ctx, "unix", b.socket)
 	}}
 	mux.Handle(proxyPath+"/", http.StripPrefix(proxyPath, p))
@@ -86,6 +92,14 @@ func startBox(t *testing.T, graph http.HandlerFunc) *box {
 		var reg map[string]any
 		if json.NewDecoder(r.Body).Decode(&reg) != nil {
 			t.Error("invalid registration")
+		}
+		if faults := registrationFaults(t, reg); len(faults) > 0 {
+			select {
+			case b.refused <- faults:
+			default:
+			}
+			http.Error(w, "validation failed", http.StatusUnprocessableEntity)
+			return
 		}
 		select {
 		case b.registered <- reg:
@@ -110,15 +124,19 @@ func startBox(t *testing.T, graph http.HandlerFunc) *box {
 	return b
 }
 
-func (b *box) start() {
+func (b *box) start() { b.startIn("ready") }
+
+func (b *box) startIn(state string) {
 	t := b.t
-	cfg := mustConfig(t, map[string]string{"TEAMS_KEYHOLDER_SOCKET": b.kh.Socket, "GC_SERVICE_SOCKET": b.socket,
+	values := map[string]string{"TEAMS_KEYHOLDER_SOCKET": b.kh.Socket, "GC_SERVICE_SOCKET": b.socket,
 		"TEAMS_STATE_FILE": filepath.Join(filepath.Dir(b.socket), "state.json"), "TEAMS_GRAPH_API_BASE": b.graph.URL,
-		"GC_API_BASE_URL": b.proxy.URL, "GC_SERVICE_URL_PREFIX": proxyPath})
+		"GC_API_BASE_URL": b.proxy.URL, "GC_SERVICE_URL_PREFIX": proxyPath}
+	maps.Copy(values, b.env)
+	cfg := mustConfig(t, values)
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan error, 1)
 	go func() {
-		done <- serve(ctx, cfg, slog.New(slog.NewTextHandler(&b.logs, nil)), (&mails{}).send, 30*time.Millisecond)
+		done <- serve(ctx, cfg, slog.New(slog.NewTextHandler(&b.logs, nil)), b.mails.send, 30*time.Millisecond)
 	}()
 	b.stop = func() {
 		cancel()
@@ -129,7 +147,7 @@ func (b *box) start() {
 			t.Error("credential or body logged")
 		}
 	}
-	eventually(t, "ready", func() bool { _, s := get(t, b.socket, "/status"); return s["state"] == "ready" })
+	eventually(t, state, func() bool { _, s := get(t, b.socket, "/status"); return s["state"] == state })
 }
 
 func (b *box) request(route string, payload map[string]any) map[string]any {

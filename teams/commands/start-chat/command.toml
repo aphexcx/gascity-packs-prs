@@ -1,0 +1,2 @@
+description = "Start a Teams chat with one person or a group"
+run = "../start-chat.sh"

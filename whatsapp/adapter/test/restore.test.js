@@ -74,7 +74,8 @@ test('(11b) as (11a) with the paste in the surviving session log: acked with no 
 
 test('(11c) the store re-issued sequence N to another id: the watermark reads behind, the same outcome as (11a)', async (t) => {
   const r = await setup(t);
-  r.gc.policy = (pmid, m, i) => (pmid === 'wamid.R1c' && i === 0 ? { verdict: 'pending' } : {});
+  // The whole copy is in the session, the turn not seen: a later message goes on.
+  r.gc.policy = (pmid, m, i) => (pmid === 'wamid.R1c' && i === 0 ? { verdict: 'pending', concludedPending: true } : {});
   r.start();
   await deliver(r, A, 'wamid.R0c');
   const backup = r.gc.backup();

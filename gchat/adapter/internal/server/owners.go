@@ -127,6 +127,7 @@ func (s *Server) ownersHTTP(w http.ResponseWriter, r *http.Request) {
 	default:
 		result = s.ownersList()
 	}
+	result.Message = s.hint(result.Message)
 	// The log carries Chat ids and names of messages, never a code or a text.
 	target, message := input.Remove, input.Yes
 	if !owners.ChatUserID.MatchString(target) {

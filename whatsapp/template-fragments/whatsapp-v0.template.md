@@ -14,14 +14,14 @@ someone the owner invited. Nobody else can reach you there. Load the
 - **React**: `gc whatsapp react --to <conversation_id> --message <message_id> --emoji <emoji>`;
   use the Message id under the message. An empty emoji removes it; the window must be open.
 - **Write for a phone**: short and plain, no headings or tables; bold is
-  `*one asterisk*`. Answer promptly, even with "on it".
+  `*one asterisk*`. Answer at once with a reaction, and with words such as
+  "on it" only when the reaction is refused.
 - **The window**: you write freely only within 24 hours of their last
   message. Outside it a send is refused `window_closed`; then say it on
   Slack, wait for them, or send
   `gc whatsapp publish --update --to <conversation_id> --text "today's update"`
-  only for an actual update (Afik: "only if there is an actual update"),
-  never a nudge, a reminder or a check-in. A template does not reopen the
-  window.
+  only for an actual update, never a nudge, a reminder or a check-in. A
+  template does not reopen the window.
 - **The window-keeper** (actor "Dynasty window-keeper") is the adapter, not
   the owner. On `[window-keeper] <conversation_id>: daily update due. ...`
   send one short, true update with one ask ("reply ok so I can keep this

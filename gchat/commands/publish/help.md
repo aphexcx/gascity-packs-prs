@@ -1,4 +1,4 @@
-Usage: gc gchat publish [--to MESSAGE] [--top-level] [--session ID] [--conversation-id spaces/ID] [--thread spaces/ID/threads/ID] [--body TEXT | --body-file PATH] [--idempotency-key KEY]
+Usage: gc gchat publish [--account NAME] [--to MESSAGE] [--top-level] [--session ID] [--conversation-id spaces/ID] [--thread spaces/ID/threads/ID] [--body TEXT | --body-file PATH] [--idempotency-key KEY]
 Answer with the command printed by the turn: reply-current requires --to MESSAGE.
 Find MESSAGE on its Message id line or in the gchat: item of its first line.
 The adapter takes the space and thread from the message. Edit, deletion and reaction ids also work.
@@ -14,3 +14,5 @@ The last line on stderr and the exit code say the outcome:
 A send may take 5 minutes when gc is slow; let the command run that long.
 
 Keep the printed idempotency key and pass --idempotency-key KEY when retrying. --body-file preserves newlines. Upload requires an absolute file path within the configured upload root.
+
+In a city with two Google Chat accounts --account NAME picks one; see "A second account" in the pack's README.

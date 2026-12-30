@@ -2,6 +2,7 @@ package inbound
 
 import (
 	"context"
+	"encoding/json"
 	"strings"
 	"testing"
 	"time"
@@ -60,49 +61,82 @@ func turnTextPOSTs(f *windowFixture) int {
 }
 
 // A deletion or an edit that reaches the adapter before its first recovery
-// pass must not turn a merged turn's unanswered POST into a silent, re-keyed
-// or re-rendered end.
+// pass must not re-key or re-render a merged turn whose POST has no answer
+// before it was looked for: the agent's log knows it by its own id. Shown there,
+// it is delivered as it was. Else what is left of it is posted again, marked.
 func TestUnansweredMergedTurnIsClassifiedBeforeAWithdrawal(t *testing.T) {
 	for _, row := range []string{"member_deleted", "member_edited", "owner_deleted", "all_deleted"} {
-		t.Run(row, func(t *testing.T) {
-			f, a, b := unansweredMergedTurn(t)
-			posted := f.l.Changes[b.Name].Event
-			f.now = f.now.Add(time.Second)
-			if row == "member_edited" {
-				a.Text, a.LastUpdateTime = "current-text", f.now.Format(time.RFC3339Nano)
-				f.handle(t, event("edited-a", "message.updated", a))
-				if got := f.l.Changes[b.Name]; got == nil || got.Event != posted {
-					t.Errorf("the edit's own save re-rendered the attempted turn")
-				}
-			}
-			if row == "member_deleted" || row == "all_deleted" {
-				f.handle(t, event("deleted-a", "message.deleted", a))
-			}
-			if row == "owner_deleted" || row == "all_deleted" {
-				f.handle(t, event("deleted-b", "message.deleted", b))
-			}
-			_ = f.p.Poll(context.Background())
-			f.now = f.now.Add(time.Hour)
-			_ = f.p.Poll(context.Background())
-			owner := f.l.Changes[b.Name]
-			if owner == nil || owner.Status != "unresolved" || owner.Cause != causeUnknown || owner.Reason != "interrupted POST; delivery unknown" || owner.Attempts != 1 {
-				t.Errorf("owner ended %+v", owner)
-			}
-			if got := endNotices(f, b.Name); got != 1 {
-				t.Errorf("end notices for the attempted turn = %d, want 1 (all mails: %d)", got, len(f.mails))
-			}
-			if member := f.l.Changes[a.Name]; member == nil || member.Status == "intent" || member.Status == "pending" || f.l.Delivery(member) != owner {
-				t.Errorf("member left its attempted turn: %+v", member)
-			}
-			if got := turnTextPOSTs(f); got != 0 {
-				t.Errorf("the turn's text was posted %d more times", got)
-			}
-			for id, c := range f.l.Changes {
-				if c.Status == "unresolved" && c.Reason == reasonWithdrawn && c.Attempts > 0 {
-					t.Errorf("%s: an attempt with no answer ended withdrawn", id)
-				}
-			}
-		})
+		t.Run(row+"/shown", func(t *testing.T) { checkMergedWithdrawal(t, row, true) })
+		t.Run(row+"/not shown", func(t *testing.T) { checkMergedWithdrawal(t, row, false) })
+	}
+}
+
+func checkMergedWithdrawal(t *testing.T, row string, shown bool) {
+	f, a, b := unansweredMergedTurn(t)
+	if shown {
+		f.gc.Seats = map[string]string{space: seatName}
+		entry, _ := json.Marshal(map[string]any{"type": "user", "timestamp": f.now.Format(time.RFC3339Nano), "message": map[string]any{"role": "user", "content": reminder(b.Name)}})
+		f.gc.SessionLogs = map[string][]json.RawMessage{seatName: {entry}}
+	}
+	posted := f.l.Changes[b.Name].Event
+	f.now = f.now.Add(time.Second)
+	if row == "member_edited" {
+		a.Text, a.LastUpdateTime = "current-text", f.now.Format(time.RFC3339Nano)
+		f.handle(t, event("edited-a", "message.updated", a))
+		if got := f.l.Changes[b.Name]; got == nil || got.Event != posted {
+			t.Errorf("the edit's own save re-rendered the attempted turn")
+		}
+	}
+	if row == "member_deleted" || row == "all_deleted" {
+		f.handle(t, event("deleted-a", "message.deleted", a))
+	}
+	if row == "owner_deleted" || row == "all_deleted" {
+		f.handle(t, event("deleted-b", "message.deleted", b))
+	}
+	for range 4 {
+		_ = f.p.Poll(context.Background())
+		f.now = f.now.Add(5 * time.Second)
+	}
+	owner := f.l.Changes[b.Name]
+	first, second := f.l.Delivery(f.l.Changes[a.Name]), f.l.Delivery(owner)
+	if len(f.mails) != 0 {
+		t.Errorf("mails = %d", len(f.mails))
+	}
+	if shown {
+		if owner.Status != "committed" || owner.Reason != "delivered" || owner.Attempts != 1 || first != owner || turnTextPOSTs(f) != 0 {
+			t.Errorf("the turn the agent has: %s %q, %d more POSTs", owner.Status, owner.Reason, turnTextPOSTs(f))
+		}
+		return
+	}
+	// What each message came to, and the text of the one copy.
+	want := map[string][3]string{
+		"member_deleted": {causeWithdrawn, "delivered", "body-002"},
+		"member_edited":  {"delivered", "delivered", "current-text"},
+		"owner_deleted":  {"delivered", causeWithdrawn, "body-001"},
+		"all_deleted":    {causeWithdrawn, causeWithdrawn, ""},
+	}[row]
+	end := func(c *ledger.ChangeState) string {
+		if c.Status == "unresolved" {
+			return c.Cause
+		}
+		return c.Reason
+	}
+	if end(first) != want[0] || end(second) != want[1] {
+		t.Errorf("ends %q and %q, want %q", end(first), end(second), want[:2])
+	}
+	var copies []string
+	for _, w := range f.gc.Inbound() {
+		if strings.Contains(w.Text, "[possible repeat]") {
+			copies = append(copies, w.Text)
+		}
+	}
+	if want[2] == "" && len(copies) != 0 || want[2] != "" && (len(copies) != 1 || !strings.Contains(copies[0], want[2])) {
+		t.Fatalf("copies: %q", copies)
+	}
+	for _, text := range copies {
+		if gone := map[string]string{"member_deleted": "body-001", "member_edited": "body-001", "owner_deleted": "body-002"}[row]; strings.Contains(text, gone) {
+			t.Errorf("withdrawn text posted: %q", text)
+		}
 	}
 }
 
@@ -234,8 +268,8 @@ func TestRetiredMergedDeletionPutsTheDeletedMarkBack(t *testing.T) {
 	}
 }
 
-// One constructor serves both designs: the proof memory of an unanswered POST
-// and the recovery of held acts are both ready before the first pass.
+// One constructor serves both designs: the memory of the looks for unanswered
+// POSTs and the recovery of held acts are both ready before the first pass.
 func TestNewKeepsTheUnansweredMemoryAndRecoversHeldActs(t *testing.T) {
 	f := windowSetup(t, "8s")
 	f.disk()
@@ -244,8 +278,8 @@ func TestNewKeepsTheUnansweredMemoryAndRecoversHeldActs(t *testing.T) {
 		t.Fatal("no held act")
 	}
 	ownerReload(t, f)
-	if f.p.unanswered == nil {
-		t.Fatal("the unanswered-POST memory is nil: recording a proof would panic")
+	if f.p.doubts == nil {
+		t.Fatal("the memory of the looks for unanswered POSTs is nil")
 	}
 	if !f.p.recoverHeld[m.Name] || f.p.windowChanged == nil || f.p.windowWait == nil {
 		t.Fatal("a held act was not marked for recovery, or the window worker has no wait")

@@ -68,6 +68,7 @@ const (
 	wakeReasonUnknownBot           = "unknown_bot"            // unknown bot / webhook / integration
 	wakeReasonNoAmbientMembers     = "no_ambient_members"     // unmentioned human, room has no ambient wake set
 	wakeReasonMentionedNoEligible  = "mentioned_no_eligible"  // mentioned agents are not member+eligible
+	wakeReasonPeerTurnLimit        = "peer_turn_limit"        // seats woke each other peerTurnLimit times with no human turn between
 	// DM no-delivery reasons (Phase 4). A DM that wakes nobody carries one
 	// of these on the terminal receipt so the denial is machine-readable
 	// (policy denials must never be silent drops).
@@ -109,6 +110,9 @@ type CompanyMessage struct {
 	// anchor). Populated from the raw event by the delivery worker.
 	AppID           string
 	BotProfileAppID string
+	// BotProfileUser is the bot user that the event's bot_profile names. It only
+	// says whose post an unresolved one claims to be (parkUnresolvedAuthor).
+	BotProfileUser string
 	// ResolvedBotUserID is the authoritative bots.info -> user_id resolution
 	// for a bot author, populated by the delivery worker so ComputeWakeSet
 	// stays pure. Empty means "not (yet) resolved to a company agent".
@@ -129,7 +133,7 @@ type WakeTarget struct {
 	Agent CompanyAgent
 	Kind  string // wakeKindAmbient | wakeKindThreadAmbient | wakeKindTargeted | peer kinds
 	// Overlay marks a target admitted by the delivery worker's live-membership
-	// eligibility overlay (a stale-roster mention of a genuine live member). The
+	// eligibility overlay (a mention or verified thread participant). The
 	// pure router NEVER sets it — it is stamped only in company_delivery.go — and
 	// it drives the dm_bindings session fallback in ensureTargets (an overlay
 	// agent has no room binding by construction).
@@ -145,14 +149,11 @@ type RouteDecision struct {
 	Author AuthorClass
 	Wakes  []WakeTarget
 	Reason string
-	// OverlayCandidates lists the mentioned directory agents that were excluded
-	// from the wake set ONLY by roster membership/mention_wake, populated solely
-	// on the AuthorHuman mentioned_no_eligible path (empty on every other
-	// decision). It is the exact candidate set the delivery worker's
-	// live-membership eligibility overlay may admit as targeted wakes when a
-	// candidate's bot is a genuine live channel member — never persisted, never
-	// broadening ambient, never a non-directory identity.
-	OverlayCandidates []CompanyAgent
+	// OverlayCandidates require live channel membership before delivery.
+	// ComputeWakeSet proposes otherwise ineligible mentions only when no
+	// mention qualified. Untagged replies can instead propose authenticated
+	// prior participants in that exact thread. Neither changes room defaults.
+	OverlayCandidates []WakeTarget
 }
 
 // companyMentionTokenRE matches a canonical Slack user mention token in
@@ -315,7 +316,7 @@ func ComputeWakeSet(dir *CompanyDirectory, msg CompanyMessage, selfBotUserID str
 		// Exclusive mention routing: ambient is suppressed entirely, even
 		// when no mentioned agent turns out member+eligible.
 		seen := make(map[string]bool)
-		var driftCandidates []CompanyAgent
+		var driftCandidates []WakeTarget
 		candidateSeen := make(map[string]bool)
 		for _, a := range companyMentions {
 			if !dir.IsMember(room, a.Name) || !dir.IsMentionEligible(room, a.Name) {
@@ -325,7 +326,7 @@ func ComputeWakeSet(dir *CompanyDirectory, msg CompanyMessage, selfBotUserID str
 				// may admit when the roster has drifted from live channel state.
 				if !candidateSeen[a.BotUserID] {
 					candidateSeen[a.BotUserID] = true
-					driftCandidates = append(driftCandidates, *a)
+					driftCandidates = append(driftCandidates, WakeTarget{Agent: *a, Kind: wakeKindTargeted})
 				}
 				continue
 			}

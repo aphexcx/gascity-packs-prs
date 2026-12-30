@@ -233,6 +233,8 @@ rationale.
   Chat API. There is no public listener or webhook; gc supervises the Go
   adapter and proxies its private Unix socket. See its README for the
   Google-side setup checklist.
+- [gchat-2](./gchat-2) adds a second Google Chat account to a city that runs
+  `gchat`: one more service, run by the same adapter.
 
 ### Microsoft Teams pack
 
