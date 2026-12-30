@@ -636,6 +636,58 @@ func TestANewRoomTakesNoWatchedRoomsPlace(t *testing.T) {
 	}
 }
 
+// An extra room stays while a probe may still read it, while it is owed a line
+// or a thread, while a later start would read its lines again, and for good once
+// it is pinned. Whether it stays or goes, the fifty others do not change.
+func TestAnExtraRoomStaysWhileItIsNeeded(t *testing.T) {
+	now := time.Now()
+	for name, c := range map[string]struct {
+		pins   []string
+		owed   bool
+		held   []string
+		mark   time.Duration
+		during bool
+		stays  bool
+	}{
+		"nothing owed":              {mark: -30 * time.Minute},
+		"a thread owed":             {mark: -30 * time.Minute, owed: true, stays: true},
+		"a line owed":               {mark: -30 * time.Minute, held: []string{tsAt(now, -29*time.Minute)}, stays: true},
+		"newer than the last event": {mark: -5 * time.Minute, stays: true},
+		"a probe in flight":         {mark: -30 * time.Minute, during: true, stays: true},
+		"pinned since":              {mark: -30 * time.Minute, pins: []string{"CEXTRA"}},
+	} {
+		cfg := roomsConfig(t, now, 20*time.Minute)
+		cfg.livenessChannels = c.pins
+		rewriteState(t, cfg, func(st *livenessState) {
+			for i := range livenessMaxChannels - 1 {
+				st.Channels[fmt.Sprintf("C%d", i)] = &livenessChannel{TeamID: "T1", WatermarkTS: tsAt(now, -20*time.Minute), LastSeenAt: now}
+			}
+			mark := tsAt(now, c.mark)
+			st.Channels["CEXTRA"] = &livenessChannel{TeamID: "T1", WatermarkTS: mark, LastSeenAt: now, Extra: true, PendingTS: c.held,
+				Remembered: []livenessRememberedThread{{ParentTS: mark, Cursor: mark, ActiveAt: now, Owed: c.owed}}}
+		})
+		l := newInboundLiveness(cfg, newFakeHistory())
+		l.probing = c.during
+		l.evictChannelsLocked()
+		if c.pins != nil {
+			// A pinned room takes a place, as on any start; it is never the one
+			// that goes.
+			if l.channels["CEXTRA"] == nil || len(l.channels) != livenessMaxChannels {
+				t.Errorf("%s: %d rooms watched, the pinned one %v", name, len(l.channels), l.channels["CEXTRA"])
+			}
+			continue
+		}
+		others := len(l.channels)
+		stays := l.channels["CEXTRA"] != nil
+		if stays {
+			others--
+		}
+		if stays != c.stays || others != livenessMaxChannels {
+			t.Errorf("%s: the extra room stays = %v, want %v; %d others, want %d", name, stays, c.stays, others, livenessMaxChannels)
+		}
+	}
+}
+
 // The socket reconnects while the reader's own replay is under way. The rooms
 // with a mark are read right after it: they have an outage behind them.
 func TestAReconnectDuringTheReplayStillReadsTheKnownRooms(t *testing.T) {

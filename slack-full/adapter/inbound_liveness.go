@@ -494,7 +494,7 @@ func newInboundLiveness(cfg config, fetch historyFetcher) *inboundLiveness {
 			ch = &livenessChannel{TeamID: cfg.accountID, LastSeenAt: l.startedAt}
 			l.channels[c] = ch
 		}
-		ch.Pinned = true
+		ch.Pinned, ch.Extra = true, false
 		if ch.WatermarkTS == "" {
 			// No history: watch from now. Anything older predates the
 			// watchdog and is not "missed".
@@ -1485,15 +1485,18 @@ func (l *inboundLiveness) holdPendingLocked(m missedMessage, attempted, listing 
 
 // evictChannelsLocked drops the least recently active unpinned channels
 // once the watched set exceeds livenessMaxChannels. An extra room is not
-// counted; it goes when it owes nothing and the last event is past its mark, so
-// that no later gap reaches back to what was delivered in it.
+// counted; it goes when no probe is in flight, it owes nothing and the last
+// event is past its mark, so that no later gap reaches back to what was
+// delivered in it.
 func (l *inboundLiveness) evictChannelsLocked() {
 	extra := 0
 	for id, ch := range l.channels {
 		if !ch.Extra {
 			continue
 		}
-		if _, owes := ch.originFloorLocked(); !owes && compareSlackTS(ch.WatermarkTS, slackTSFromTime(l.lastInboundAt)) < 0 {
+		_, owes := ch.originFloorLocked()
+		owes = owes || slices.ContainsFunc(ch.Remembered, func(e livenessRememberedThread) bool { return e.Owed })
+		if !l.probing && !owes && compareSlackTS(ch.WatermarkTS, slackTSFromTime(l.lastInboundAt)) < 0 {
 			delete(l.channels, id)
 			continue
 		}

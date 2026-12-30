@@ -149,7 +149,6 @@ func (l *inboundLiveness) readUnmarkedRooms(ctx context.Context, gap roomGap) (a
 			}
 			l.mu.Lock()
 			reconnected := l.reconnectOwed
-			l.evictChannelsLocked()
 			l.mu.Unlock()
 			if reconnected { // during that probe, which read no room with a mark
 				l.probe(ctx, probeModeReconnect, "socket reconnect during a replay")
