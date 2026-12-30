@@ -153,8 +153,9 @@ export function stopList(db: D1Database, holder: (id: string) => string) {
   return {
     /**
      * What a message changes in the list, whatever the door does with it: statements to run after
-     * all others of that message. A stop word puts the person on it. Any other line that shows a
-     * number and a user id ties the two, and a change of number takes a stop to the new ones.
+     * all others of that message. A stop word puts the person on it. Any other line ties the user id
+     * to the number it shows, or to the one Meta last showed for them, and a change of number takes a
+     * stop to the new ones.
      */
     async heard(m: InboundMessage, at: number): Promise<D1PreparedStatement[]> {
       if (m.change) {
@@ -164,7 +165,7 @@ export function stopList(db: D1Database, holder: (id: string) => string) {
         return [...numbers, together(await named(waId, userId), null, { id: previousUserId, key: m.from && (await numberKey(m.from)), at })];
       }
       const stop = saysStop(m.raw);
-      if (!stop && (m.from === null || m.fromUserId === null)) return [];
+      if (!stop && m.fromUserId === null) return [];
       return [...(await keyed(m.from)), together(await named(m.from, m.fromUserId), stop ? { since: at, off: 0, by: "person" } : null)];
     },
 

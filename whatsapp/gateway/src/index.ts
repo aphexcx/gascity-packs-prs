@@ -14,6 +14,8 @@ export interface Env {
   CITY_WAKE?: DurableObjectNamespace<CityWake>;
   WAKE?: string;
   LINE_MODE?: string;
+  META_APP_ID?: string;
+  WRAP_KEY?: string;
   LINE_COMMIT?: string;
   META_ACCESS_TOKEN: string;
   META_APP_SECRET: string;
@@ -25,7 +27,7 @@ export interface Env {
   PUBLIC_URL: string;
 }
 
-function gateway(env: Env) {
+function gateway(env: Env, ctx?: ExecutionContext) {
   return createGateway({
     db: env.DB,
     wake: createWake(env.CITY_WAKE, env.WAKE),
@@ -38,20 +40,26 @@ function gateway(env: Env) {
       graphVersion: env.GRAPH_VERSION,
       displayName: env.DISPLAY_NAME,
       lineMode: env.LINE_MODE,
+      metaAppId: env.META_APP_ID,
+      wrapKey: env.WRAP_KEY,
+      publicUrl: env.PUBLIC_URL,
       lineCommit: env.LINE_COMMIT,
     },
     now: () => Math.floor(Date.now() / 1000),
     fetch: (input, init) => fetch(input, init),
     log: (event) => console.log(JSON.stringify(event)),
+    waitUntil: ctx && ((work) => ctx.waitUntil(work)),
   });
 }
 
 export default {
-  fetch(request: Request, env: Env): Promise<Response> {
-    return gateway(env).handle(request);
+  fetch(request: Request, env: Env, ctx?: ExecutionContext): Promise<Response> {
+    return gateway(env, ctx).handle(request);
   },
   async scheduled(controller: ScheduledController, env: Env): Promise<void> {
     const g = gateway(env);
+    // Every run goes on with a sign-up Meta has not let us finish; a fault there never costs the rest.
+    await g.line?.settle().catch((e: unknown) => console.log(JSON.stringify({ event: "signup_failed", error: e instanceof Error ? e.name : typeof e })));
     // A clients' line runs this every 15 minutes: its check each time, the cleaning once a day.
     const checked = await g.check();
     if (checked) {

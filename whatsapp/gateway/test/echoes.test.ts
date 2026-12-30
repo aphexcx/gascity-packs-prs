@@ -6,7 +6,7 @@
 import { applyD1Migrations, env } from "cloudflare:test";
 import { beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { SEND_CLAIM_STALE_SECONDS } from "../src/gateway.js";
-import { bsuid, changeAs, type City, DAY, HOUR, type Ids, phone, PNID, setup, T0, textAs, uniq } from "./harness.js";
+import { bsuid, changeAs, type City, DAY, emptyLine, HOUR, type Ids, joinLine, LINE_CONFIG, phone, PNID, setup, T0, textAs, uniq } from "./harness.js";
 import contactsFixture from "./fixtures/app-contacts.json";
 import historyFixture from "./fixtures/app-history.json";
 import historyMediaFixture from "./fixtures/app-history-media.json";
@@ -19,12 +19,10 @@ const db = env.CLIENTS_DB;
 const TABLES = ["credentials", "enroll_codes", "invite_codes", "phones", "deliveries", "media", "sends", "orphan_statuses",
   "unknown_senders", "stats", "links", "unbinds", "marks", "code_attempt_wamids", "uploads", "chats", "cities"];
 
-const emptied = () =>
-  db.batch([
-    db.prepare("DELETE FROM door"),
-    ...TABLES.map((t) => db.prepare(`DELETE FROM ${t}`)),
-    db.prepare("INSERT INTO door (one) VALUES (1)"),
-  ]);
+const emptied = async () => {
+  await emptyLine(db);
+  await joinLine(db);
+};
 beforeAll(async () => {
   await applyD1Migrations(db, env.TEST_MIGRATIONS);
 });
@@ -40,7 +38,7 @@ const setState = (state: string) => db.prepare("UPDATE door SET state = ? WHERE 
 
 /** A clients' gateway and its one box, the door still as it was born. */
 async function newLine(lineMode: string | undefined = "clients") {
-  const g = setup({ db, config: { lineMode } });
+  const g = setup({ db, config: { ...LINE_CONFIG, lineMode } });
   return { g, box: await g.enrollCity() };
 }
 /** The door open since T0, and one person who wrote a minute later; the clock a second after that. */
@@ -224,6 +222,18 @@ describe("a line the office types", () => {
     g.clock.now += 1;
     await g.sayAs(next, "me again");
     expect(await answered(g, box, next)).toBe("office_chat");
+  });
+
+  it("to a number alone is not for who had it before Meta replaced their id, but for its next holder", async () => {
+    const { g, box, who } = await talking();
+    const [next, heir] = [bsuid(), { wa: who.wa, user: bsuid() }];
+    await g.webhook(changeAs("user_changed_user_id", { previousUser: who.user, newUser: next }, { wamid: `wamid.IN${uniq()}`, ts: g.clock.now }));
+    g.clock.now += 1;
+    expect((await g.webhook(echo({ wa: who.wa }, { ts: g.clock.now }, numberFixture))).status).toBe(200);
+    g.clock.now += 1;
+    await g.sayAs({ user: next }, "me again");
+    await g.sayAs(heir, "hello, this number is mine now");
+    expect([await answered(g, box, { ...who, user: next }), await answered(g, box, heir)]).toEqual(["sent", "office_chat"]);
   });
 
   it("is written down although the box has 5,000 waiting", async () => {

@@ -44,8 +44,10 @@ import {
   verifySignature,
 } from "./meta.js";
 import { clientsMode, doorChange, isLine, isWithheld, type Refusal } from "./clients.js";
+import { forgetPeople, NOT_OF_THE_KEPT } from "./forget.js";
+import { createSignup, NotSignedUp } from "./signup.js";
 import { stopChange } from "./stops.js";
-import { day, healthCheck, NOT_SIGNED_UP, type SignedUp } from "./health.js";
+import { day, healthCheck, type SignedUp } from "./health.js";
 import { movesWindow, windowClosesAt, windowOpen } from "./window.js";
 import { isMediaKind, upload, validFilename } from "./uploads.js";
 
@@ -137,6 +139,10 @@ export interface GatewayConfig {
   displayName: string;
   /** "clients": a customer's own number (src/clients.ts). Not set, or empty: the Dynasty number's mode. */
   lineMode?: string;
+  /** A customer's own number alone (src/signup.ts): our app's id, the key that seals the customer's, this gateway's address. */
+  metaAppId?: string;
+  wrapKey?: string;
+  publicUrl?: string;
   /** The commit a clients' gateway runs, as its deployer names it: how one version is told from the next. */
   lineCommit?: string;
   graphBase?: string;
@@ -150,7 +156,9 @@ export interface Deps {
   fetch: typeof fetch;
   log(event: LogEvent): void;
   wake?: import("./wake-client.js").Wake;
-  /** The sign-up of a clients' line, for its check (health.ts). */
+  /** The Worker's own: work that goes on when the caller has gone. */
+  waitUntil?(work: Promise<unknown>): void;
+  /** For the tests of the check: a stand-in for the sign-up of a clients' line. */
   line?: SignedUp;
 }
 
@@ -484,14 +492,17 @@ export function createGateway(deps: Deps) {
   const { db, config: cfg } = deps;
   const log = (e: LogEvent) => deps.log(e);
   const clients = cfg.lineMode === "clients" ? clientsMode(db, { holder, newestId, stranger }) : null;
-  const health = clients && healthCheck(deps, deps.line ?? NOT_SIGNED_UP);
   /**
    * A LINE_MODE that is no mode answers 503: a slip of the pen must not run a customer's number as the
    * Dynasty number. A false or 0 without quotes in wrangler.toml is such a slip, and comes as it is.
    */
   const noSuchMode = !clients && cfg.lineMode !== undefined && cfg.lineMode !== "";
+  /** On a customer's own number the key and the number come from its sign-up, never from the settings. */
+  const signup = clients ? createSignup(deps) : null;
+  const health = signup && healthCheck(deps, deps.line ?? signup);
 
-  function graph(): GraphClient {
+  async function graph(): Promise<GraphClient> {
+    if (signup) return signup.graph();
     if (!cfg.metaAccessToken || !cfg.metaPhoneNumberId) throw new HttpError(503, "not_configured");
     return {
       base: cfg.graphBase ?? "https://graph.facebook.com",
@@ -551,7 +562,8 @@ export function createGateway(deps: Deps) {
   }
 
   async function webhook(request: Request): Promise<Response> {
-    if (!cfg.metaAppSecret || !cfg.metaPhoneNumberId) {
+    const phoneNumberId = signup ? await signup.numberId() : cfg.metaPhoneNumberId;
+    if (!cfg.metaAppSecret || !phoneNumberId) {
       log({ event: "webhook_refused", reason: "not_configured" });
       return fail(503, "not_configured");
     }
@@ -571,7 +583,7 @@ export function createGateway(deps: Deps) {
       log({ event: "webhook_refused", reason: "bad_json" });
       return fail(400, "bad_request");
     }
-    const batch = parseWebhook(payload, cfg.metaPhoneNumberId, clients?.appFields);
+    const batch = parseWebhook(payload, phoneNumberId, clients?.appFields);
     const now = deps.now();
     const app = clients?.fromTheApp(batch.app, now);
     const plan = await planWebhook(batch.messages, batch.statuses, now, app?.statements);
@@ -682,7 +694,7 @@ export function createGateway(deps: Deps) {
   /** One gateway-authored text (the welcome, the canned line, a code's answer) to a user id, in `recipient`. Never throws. */
   async function tell(id: string, text: string, kind: "welcome" | "canned" | "code_answer"): Promise<boolean> {
     try {
-      await graphSend({ ...graph(), timeoutMs: TELL_TIMEOUT_MS }, sendBody(id, { type: "text", text }));
+      await graphSend({ ...(await graph()), timeoutMs: TELL_TIMEOUT_MS }, sendBody(id, { type: "text", text }));
       return true;
     } catch (e) {
       log({
@@ -1271,7 +1283,7 @@ export function createGateway(deps: Deps) {
       if (!grant) throw new HttpError(404, "media_not_found");
       req = { ...req, mediaId: grant.meta_id };
     }
-    const client = graph();
+    const client = await graph();
     const claim = await db
       .prepare(
         `INSERT INTO sends (city_id, idempotency_key, wamid, state, type, created_at, conversation_id, activity_attempt_id)
@@ -1400,7 +1412,7 @@ export function createGateway(deps: Deps) {
       .first();
     if (!known) throw new HttpError(404, "not_found");
     try {
-      await graphMarkRead(graph(), messageId);
+      await graphMarkRead(await graph(), messageId);
     } catch (e) {
       if (!(e instanceof GraphError)) throw e;
       log({ event: "read_failed", meta_status: e.status, meta_code: e.code });
@@ -1438,7 +1450,7 @@ export function createGateway(deps: Deps) {
       .first();
     if (!known) throw new HttpError(404, "not_found");
     try {
-      return await graphMedia(graph(), mediaId);
+      return await graphMedia(await graph(), mediaId);
     } catch (e) {
       if (!(e instanceof GraphError)) throw e;
       log({ event: "media_failed", meta_status: e.status, meta_code: e.code });
@@ -1479,7 +1491,7 @@ export function createGateway(deps: Deps) {
       log({ event: "door_changed", state: change.state });
     }
     const stands: Record<string, unknown> = await line.door(deps.now());
-    return json({ ...stands, ...(await health?.forTheBox(stands.why)) });
+    return json({ ...stands, joined_at: (await signup?.facts())?.joined_at ?? null, ...(await health?.forTheBox(stands.why)) });
   }
 
   async function chats(request: Request, line: Line): Promise<Response> {
@@ -1651,10 +1663,26 @@ export function createGateway(deps: Deps) {
     "/v1/admin/enroll-codes": { POST: (r) => mintEnrollCode(r) },
     "/v1/admin/cities": { GET: (r) => listCities(r) },
     "/v1/admin/unbind": { POST: (r) => unbindOwner(r) },
+    ...(signup
+      ? {
+          "/v1/signup": {
+            OPTIONS: async () => signup.preflight(),
+            GET: (r: Request) => signup.ask(bearer(r)),
+            POST: (r: Request) => signup.take(bearer(r), () => readJson(r)),
+          },
+          "/v1/admin/signup-tickets": { POST: async (r: Request) => (await requireAdmin(r), signup.mint(await readJson(r))) },
+          "/v1/admin/leave": { POST: async (r: Request) => (await requireAdmin(r), signup.leave(await readJson(r))) },
+        }
+      : {}),
   };
   const MEDIA_PREFIX = "/v1/media/";
 
   async function handle(request: Request): Promise<Response> {
+    const res = await answer(request);
+    return signup && new URL(request.url).pathname === "/v1/signup" ? signup.forThePage(res) : res;
+  }
+
+  async function answer(request: Request): Promise<Response> {
     const url = new URL(request.url);
     const path = url.pathname;
     const isMedia = path.startsWith(MEDIA_PREFIX);
@@ -1673,6 +1701,7 @@ export function createGateway(deps: Deps) {
       return await handler(request, url);
     } catch (e) {
       if (e instanceof HttpError) return fail(e.status, e.code, e.extra);
+      if (e instanceof NotSignedUp) return fail(503, "not_configured");
       log({ event: "internal_error", route: Object.hasOwn(routes, route) || isMedia ? route : "unknown", error: errorName(e) });
       return fail(500, "internal");
     }
@@ -1731,7 +1760,7 @@ export function createGateway(deps: Deps) {
       db
         .prepare(
           `DELETE FROM marks WHERE stamp <= ?1
-             AND (user_id IS NULL OR NOT EXISTS (SELECT 1 FROM phones p WHERE p.user_id = marks.user_id))${clients?.andNotMarked ?? ""}`,
+             AND (user_id IS NULL OR NOT EXISTS (SELECT 1 FROM phones p WHERE p.user_id = marks.user_id))${clients ? clients.andNotMarked + NOT_OF_THE_KEPT : ""}`,
         )
         .bind(now - EVIDENCE_SECONDS),
       ...(clients?.clean(now) ?? []),
@@ -1752,11 +1781,12 @@ export function createGateway(deps: Deps) {
       links_deleted: linksGone ?? 0,
       unbinds_deleted: unbindsGone ?? 0,
       marks_deleted: marksGone ?? 0,
+      ...(clients ? await forgetPeople(db, now) : {}),
     };
   }
 
   /** A clients' line's own check, for the timed job (health.ts); null on the Dynasty number. */
   const check = async () => (health ? health.check() : null);
 
-  return { handle, maintain, check };
+  return { handle, maintain, check, line: signup };
 }

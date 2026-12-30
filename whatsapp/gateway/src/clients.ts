@@ -81,7 +81,7 @@ const taken = (stamp: string) => `EXISTS (SELECT 1 FROM door WHERE state = 'open
  * still names many of them without it, and an owner reads them with it. Only what follows with 6 to
  * 9 existed before the ninth digit did; a landline has no other spelling, nor has any other number.
  */
-const twin = (n: string) =>
+export const twin = (n: string) =>
   `(CASE WHEN substr(${n}, 1, 2) <> '55' THEN ${n}
          WHEN length(${n}) = 13 AND substr(${n}, 5, 1) = '9' AND substr(${n}, 6, 1) >= '6' THEN substr(${n}, 1, 4) || substr(${n}, 6)
          WHEN length(${n}) = 12 AND substr(${n}, 5, 1) >= '6' THEN substr(${n}, 1, 4) || '9' || substr(${n}, 5)
@@ -89,6 +89,9 @@ const twin = (n: string) =>
 /** The numbers Meta pairs with a user id now, in both spellings. */
 const numbersOf = (user: string) =>
   `(SELECT k.number FROM marks k WHERE k.user_id = ${user} UNION ALL SELECT ${twin("k.number")} FROM marks k WHERE k.user_id = ${user})`;
+/** The pair `k` names somebody by the id they have now. (A line from before a change of id can bring the old pair after it.) */
+const today = (k: string) =>
+  `(EXISTS (SELECT 1 FROM phones q WHERE q.user_id = ${k}.user_id) OR (${k}.user_id IS NOT NULL AND NOT EXISTS (SELECT 1 FROM links l WHERE l.old_id = ${k}.user_id)))`;
 /** A mark `c` is on the chat of the binding `row`, under any id it goes by now. */
 const markOf = (row: string) => `(c.id IN (${row}.conversation_id, ${row}.user_id) OR c.id IN ${numbersOf(`${row}.user_id`)})`;
 /** The mark that stands is the newest; at the same second the office's (or the owner's keep, which is one). */
@@ -134,11 +137,12 @@ export function clientsMode(db: D1Database, { holder, newestId, stranger }: Iden
   /**
    * What a mark on `id` is kept under: the conversation_id of the person that id names (a user id, a
    * number, or that id itself); for somebody not known yet, the newest of their user ids, or the
-   * number in its long spelling.
+   * number in its long spelling. A number is theirs whom Meta pairs with it today, and nobody's once
+   * Meta has replaced that id: the next to write from it can be somebody else.
    */
   const chatId = (id: string) =>
-    `COALESCE(${holder(id)}, (SELECT COALESCE(${holder("k.user_id")}, ${newestId("k.user_id")}) FROM marks k
-         WHERE k.number IN (${id}, ${twin(id)}) AND k.user_id IS NOT NULL ORDER BY k.number = ${id} DESC LIMIT 1),
+    `COALESCE(${holder(id)}, (SELECT COALESCE(${holder("k.user_id")}, k.user_id) FROM marks k
+         WHERE k.number IN (${id}, ${twin(id)}) AND ${today("k")} ORDER BY k.number = ${id} DESC LIMIT 1),
        ${newestId(`IIF(length(${id}) = 12, ${twin(id)}, ${id})`)}, ${id})`;
   /** The people behind `ids`, a SELECT of such ids as `id`: the conversation_id and the user id their marks go by. */
   const people = (ids: string) =>
@@ -228,11 +232,12 @@ export function clientsMode(db: D1Database, { holder, newestId, stranger }: Iden
      * naming them: what stands under the old ids goes to the new one, known or not, also where the
      * notice links nothing because a first line under the new id came before it. A notice may leave
      * out `was`: then it is the id Meta paired the old number with up to that second. The old number
-     * itself counts unless Meta pairs it with somebody else.
+     * itself counts unless Meta pairs it with somebody else. From then on no number names the old id,
+     * and the old number nobody, in either spelling: who writes from it next can be somebody else.
      */
     moveMarks(was: string | null, now: string, number: string | null, stamp: number) {
       const old = `COALESCE(?1, (SELECT f.user_id FROM marks f WHERE f.number IN (?3, ${twin("?3")}) AND f.stamp <= ?4 ORDER BY f.number = ?3 DESC LIMIT 1))`;
-      return gather(
+      const moved = gather(
         `SELECT ${old} UNION ALL SELECT ${holder(old)} UNION ALL SELECT * FROM ${numbersOf(old)}
          UNION ALL SELECT n.id FROM (SELECT ?3 AS id UNION ALL SELECT ${twin("?3")}) n
            WHERE NOT EXISTS (SELECT 1 FROM marks k WHERE k.number = ?3 AND k.user_id IS NOT NULL AND k.user_id IS NOT ${old})`,
@@ -242,6 +247,8 @@ export function clientsMode(db: D1Database, { holder, newestId, stranger }: Iden
         number,
         stamp,
       );
+      const left = `UPDATE marks SET user_id = NULL, stamp = ?4 WHERE (number = ${twin("?3")} OR (user_id = ${old} AND user_id <> ?2)) AND stamp <= ?4`;
+      return [...moved, db.prepare(left).bind(was, now, number, stamp)];
     },
 
     /** Every chat that is the office's now, the oldest mark first; `ends` is the number's last four digits, or Meta's id's when it shows no number. */

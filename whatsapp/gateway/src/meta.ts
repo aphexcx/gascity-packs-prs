@@ -342,7 +342,7 @@ export function readBody(messageId: string): Record<string, unknown> {
 
 async function graphCall(g: GraphClient, url: string, init: RequestInit): Promise<Response> {
   const headers = new Headers(init.headers);
-  headers.set("authorization", `Bearer ${g.accessToken}`);
+  if (g.accessToken) headers.set("authorization", `Bearer ${g.accessToken}`);
   try {
     return await g.fetch(url, { ...init, headers, signal: AbortSignal.timeout(g.timeoutMs ?? GRAPH_TIMEOUT_MS) });
   } catch {

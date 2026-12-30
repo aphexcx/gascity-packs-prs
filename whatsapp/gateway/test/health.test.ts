@@ -9,7 +9,7 @@ import { beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import type { SignedUp } from "../src/health.js";
 import worker, { type Env } from "../src/index.js";
 import { GraphError } from "../src/meta.js";
-import { bsuid, DAY, HOUR, PNID, SECRETS, setup, T0, uniq } from "./harness.js";
+import { bsuid, DAY, emptyLine, HOUR, joinLine, LINE_CONFIG, PNID, SECRETS, setup, T0, uniq } from "./harness.js";
 
 const db = env.CLIENTS_DB;
 const QUARTER = HOUR / 4;
@@ -123,7 +123,8 @@ type Meta = ReturnType<typeof standIn>;
 /** A signed-up line with its one box and the door open since T0. */
 async function openLine() {
   const meta = standIn();
-  const g = setup({ db, config: { lineMode: "clients" }, line: meta.line });
+  await joinLine(db);
+  const g = setup({ db, config: { ...LINE_CONFIG }, line: meta.line });
   const box = await g.enrollCity();
   const door = async (body?: unknown) => {
     const r = await g.call(body === undefined ? "GET" : "POST", "/v1/door", { token: box.token, body });
@@ -730,6 +731,7 @@ describe("a line that is not signed up", () => {
   });
 
   it("answers the admin's question before there is a sign-up at all", async () => {
+    await emptyLine(db);
     const g = setup({ db, config: { lineMode: "clients" } });
     await g.gateway.check();
     expect((await g.admin("GET", "/v1/admin/line")).body).toEqual({
@@ -794,6 +796,7 @@ describe("the timed job", () => {
   }
 
   it("on a clients' line: the check at every run, the cleaning at one run of the day", async () => {
+    await emptyLine(db);
     await old();
     const cleaned: string[] = [];
     for (let h = 0; h < 24; h++) {
