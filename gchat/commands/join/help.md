@@ -11,12 +11,16 @@ This command does not open a person's first direct chat with this identity.
 Measured on 2026-12-30 with two accounts of one Workspace: Google refused the
 read of the identity's own membership there (403), where this command stops,
 and also the join itself (400, "Can't create memberships in direct messages
-between human users or with an app."). What opens it is one press on Accept in
-Google Chat, signed in as this identity; the steps are in the skill, under
-"A person's first direct chat".
+between human users or with an app.").
 
-Should Google ever show this identity invited to such a chat, --space alone
-joins a direct chat with a person of this organization, with no
+What opens such a chat is one press on Accept in Google Chat, signed in as
+this identity. Before the press, check the person's address; for a person
+outside the organization, ask the owner and press only after a clear yes. The
+steps are in the google-chat skill, under "A person's first direct chat".
+
+The command keeps a rule for such a chat, should Google ever show this
+identity invited to it. By the answer above, Google would refuse that join too.
+--space alone then tries the join with a person of this organization, with no
 code and no owner's yes, when all of these hold: Google shows this identity
 invited; Google types the conversation a direct message; its one other member
 is a person; that person's Google Workspace domain id, as Google gives it, is

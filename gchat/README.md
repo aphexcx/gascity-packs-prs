@@ -174,10 +174,10 @@ To enable accepting room invitations, add one permission only when this
 feature is needed. This box cannot accept invitations yet. A Workspace super administrator must open Google Admin console > Security > Access and data control > API controls > Manage Domain Wide Delegation, edit this client's entry, add https://www.googleapis.com/auth/chat.memberships beside the existing permissions, and click Authorize; changes can take up to 24 hours.
 Google describes this permission as "View, add, update, and remove members
 from conversations in Chat." The adapter uses it only to join one invited
-conversation: a room after the owner's yes, or a teammate's direct chat as
-described below. The box's key holder must also hand out that
-permission. If it refuses the scope: "This box is not set up to hand out
-that permission yet. Whoever runs the box updates it or turns the permission
+conversation, a room after the owner's yes. Do not add it because a person's
+first direct chat stays closed: it does not open one, as described below. The
+box's key holder must also hand out that permission. If it refuses the scope:
+"This box is not set up to hand out that permission yet. Whoever runs the box updates it or turns the permission
 on; the admin's step alone will not help." Only `delegation_not_authorized`
 means the admin's step above. Other permanent refusals name their code in
 `permission_error` and say: "The permission could not be given for another
@@ -211,21 +211,25 @@ promise that an organization setting will fix it.
 Measured on 2026-12-30 with two accounts of one Workspace: Google refused the
 read of the identity's own membership there (403 PERMISSION_DENIED), where the
 command stops, and also the one write (400 INVALID_ARGUMENT, "Can't create
-memberships in direct messages between human users or with an app."). What
-opens it is one press on Accept in Google Chat, signed in as the identity; the
-skill's section "A person's first direct chat" has the steps.
+memberships in direct messages between human users or with an app.").
 
-The command keeps its rule for a teammate's direct chat, in case Google ever
-shows one as an invitation; there no code is needed. After Google shows the
-identity INVITED, and only then, `gc gchat join --space spaces/ID` with no
-other flag joins when all five of these hold: Google types the conversation
-DIRECT_MESSAGE; one read of its members gives exactly one member who is not
-the identity, and that member is a human; that member's domain id, as Google
+What opens such a chat is one press on Accept in Google Chat, signed in as the
+identity. Before the press, check the person's address; for a person outside
+the organization, ask the owner and press only after a clear yes. The steps are
+in the google-chat skill, under "A person's first direct chat".
+
+The command keeps a rule for a teammate's direct chat, should Google ever show
+one as an invitation. By the answer above, Google would refuse that join too.
+After Google shows the identity INVITED, and only then, `gc gchat join --space
+spaces/ID` with no other flag tries the join, with no owner's code, when all
+five of these hold: Google types the conversation DIRECT_MESSAGE; one read of its
+members gives exactly one member who is not the identity, and that member is a
+human; that member's domain id, as Google
 gives it, is not empty; the identity's own domain id, as the adapter learned
 it from Google on the identity's own messages, is not empty; the two are
 equal. The permission is asked for and the one write is made as for a room,
 with no request and no owner's message, and the identity is read again just
-before the write. A box with no owner joins such a chat too. With `--request`
+before the write. A box with no owner tries it too. With `--request`
 or `--yes` there, nothing is minted, used or sent, and the answer is
 `no_code_needed`. In every other case the join above is unchanged and the
 owner's code decides: a room, a group chat, a direct chat with a person
@@ -244,10 +248,10 @@ owner's code.
 
 UNPROVEN: Google's pages do not say that creating one's own membership
 accepts an invitation to a room. For a room, this command has only fake
-coverage and awaits a real proof call. Updating the pack alone preserves the permissions requested at
-start, all existing commands, inbound delivery, health, and existing ledger
-fields. The only new command is `join`; until both the admin and key holder
-allow the permission, it explains what is missing and joins nothing. Its
+coverage and awaits a real proof call. Updating the pack alone preserves the
+permissions requested at start, all existing commands, inbound delivery,
+health, and existing ledger fields. The only new command is `join`; until both
+the admin and key holder allow the permission, it explains what is missing and joins nothing. Its
 optional approval and attempt records are dropped by the released adapter
 on rollback, leaving its existing records intact. The pack version is unchanged.
 

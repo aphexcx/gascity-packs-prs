@@ -18,6 +18,9 @@ def test_the_help_and_the_readme_say_that_accept_opens_a_first_direct_chat():
             "does not open a person's first direct chat",
             "Can't create memberships in direct messages between human users or with an app.",
             "one press on Accept in Google Chat",
+            "Before the press, check the person's address; for a person outside the organization, ask the owner and press only after a clear yes.",
+            "google-chat skill, under \"A person's first direct chat\"",
+            "By the answer above, Google would refuse that join too.",
         ):
             assert words.count(phrase) == 1, (name, phrase)
         for gone in ("UNPROVEN: that Google shows a new direct chat", "UNPROVEN: that a teammate's new direct chat", "A teammate's direct chat needs no code."):
