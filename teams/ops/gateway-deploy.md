@@ -137,9 +137,10 @@ The database is never touched, forward or back. So a key of a box that was ended
 - In the memory of this program, once in a run, and in the header of its calls to
   `https://api.cloudflare.com`.
 - In the environment of one child, wrangler, for as long as the upload runs. A program of the
-  same user on this Mac could read it there in that time. It is on no command line. Nothing is
-  built there: the build runs before that, in a child without the key, and the one file that it
-  made goes up from a folder of its own, which nobody writes to.
+  same user on this Mac could read it there in that time. It is on no command line. The
+  gateway is not built there: the build runs before that, in a child without the key, and the one
+  file that it made goes up as it is, from a folder of its own, which nobody writes to. Wrangler
+  only looks through that file with a helper of its own, to see what form it has.
 - What wrangler prints is never shown as it is. The program takes out every part of the key,
   of six signs or more, before it shows or logs a word. Wrangler writes no log file.
 

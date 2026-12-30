@@ -379,8 +379,8 @@ class Tool:
         return (built / "index.js").read_bytes()
 
     def upload(self, key, bundle, top):
-        """These bytes go up as they are, and with --no-bundle nothing is built where the key is. The folder for it is made after the build has ended,
-        under a name that nobody knew, and nobody writes to it. --strict: when somebody changed the Worker by hand at Cloudflare, it stops and
+        """These bytes go up as they are: with --no-bundle the gateway is not built again where the key is, wrangler only looks what form the file has.
+        The folder for it is made after the build has ended, under a name that nobody knew, and nobody writes to it. --strict: when somebody changed the Worker by hand at Cloudflare, it stops and
         writes nothing over it."""
         folder, home = (Path(tempfile.mkdtemp(prefix=name, dir=top)) for name in ("up.", "home."))
         try:
@@ -563,7 +563,7 @@ class Log:
             if begins or not runs or runs[-1].act != one.act:
                 runs.append(one)
             else:
-                runs[-1] = one._replace(at=runs[-1].at, look=runs[-1].look)
+                runs[-1] = one._replace(at=runs[-1].at, look=runs[-1].look, after=runs[-1].after if one.after == "-" else one.after)
         return runs
 
 
@@ -583,15 +583,19 @@ def open_end(log, live):
     how = last and {"": "was cut off in the middle", "BAD_LOOK": "was cut off in the middle, on its way back after a bad look", "NOT_KNOWN": "had no clear end"}.get(last.end)
     if not how:
         return ""
-    there = live.version == last.after or (last.act == "live" and live.commit == last.commit)
+    there = live.commit == last.commit if last.act == "live" else live.version == last.after
     now = "the version from before it is live" if live.version == last.before else "what it was bringing is live" if there else "neither what it was bringing nor the version from before is live"
     return f"The run of {last.at} (`{last.act}`, commit {last.commit[:12]}, by {last.by}) {how}. Now {now}."
 
 
 def that_counts(log, live):
-    """The last deploy of this program, but for one of which nothing came: it had no clear end, and the version from before it is live."""
+    """The last deploy of this program whose version came. When a run had no clear end, two things prove that it came: its commit is live now, in
+    another version than the one before it, or a later `back` went from its commit to the version before it. Without them it is passed over."""
+    gone_back = set()
     for run in reversed(log.runs()):
-        if run.act == "live" and not (run.end in ("", "NOT_KNOWN") and run.before == live.version):
+        if run.act == "back":
+            gone_back.add((run.commit, run.after))
+        elif run.end not in ("", "NOT_KNOWN") or (live.commit == run.commit and live.version != run.before) or (run.commit, run.before) in gone_back:
             return run
     return None
 

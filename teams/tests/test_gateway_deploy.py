@@ -541,6 +541,41 @@ def test_every_later_look_is_held_against_how_it_was_before(world, brings, act):
     assert world.live == before and run.code == (act == "live") and world.ends()[-1] == ("WENT_BACK" if act == "live" else "DONE"), run.all
 
 
+def test_a_look_that_is_made_up_twice_still_knows_how_it_was(world):
+    before = world.live
+    world.next.update(BAD_AFTER["a route that went"])
+    world.faults = {BACK_CALL: (400, {"success": False, "errors": []})}
+    for _ in range(3):
+        assert world.deploy().code == 1 and world.live != before and world.ends()[-1] == "NOT_BACK"
+    world.faults = {}
+    assert world.deploy().code == 1 and world.live == before and world.ends()[-1] == "WENT_BACK" and len(world.uploads()) == 1
+
+
+def test_back_to_a_version_that_answers_otherwise_than_it_did(world):
+    before = world.live
+    world.deploy()
+    world.versions[before]["answers"] = ill(**{"GET /v1/admin/cities": 404})
+    run = world.run("teams", "back")
+    assert run.code == 1 and "the gateway answers otherwise than before: GET /v1/admin/cities" in run.err and world.ends()[-1] == "NOT_KNOWN"
+
+
+def test_one_good_look_after_a_way_back_is_not_enough(world):
+    before = world.live
+    world.deploy()
+    world.watch = 0.6
+    looks = iter([None])
+    world.faults = {"GET /healthz": lambda: next(looks, (500, {})) if world.live == before else None}
+    run = world.run("teams", "back")
+    assert run.code == 1 and "the way back did not end well" in run.err and world.live == before
+
+
+def test_back_after_a_log_line_that_has_no_look(world):
+    before = world.live
+    world.deploy()
+    world.write(world.log_file, re.sub(r" look=\S+", "", world.log_file.read_text()))
+    assert world.run("teams", "back").code == 0 and world.live == before
+
+
 @pytest.mark.parametrize("act", ["live", "back"])
 def test_a_way_back_that_cloudflare_brings_slowly(world, act):
     before = world.live
@@ -558,6 +593,7 @@ def test_somebody_else_deploys_at_the_same_time(world):
     world.tool_does(upload="another tag")
     run = world.deploy()
     assert run.code == 1 and "somebody else deployed" in run.err and world.changes() == [] and world.ends() == ["BEGIN", "NOT_KNOWN"]
+    assert "Now neither what it was bringing nor the version from before is live." in world.run("teams").out
 
 
 def test_somebody_else_deploys_while_it_looks(world):
@@ -637,6 +673,39 @@ def test_back_when_something_else_is_live(world):
     assert run.code == 1 and "something else is live" in run.err and world.changes() == []
     world.live = world.version(tag=world.head)   # the same commit, by another hand: a secret was changed since
     assert "something else is live" in world.run("teams", "back").err and world.changes() == []
+
+
+@pytest.mark.parametrize("how", ["killed", "silent, and slow to be well"])
+def test_back_twice_never_goes_one_step_too_far(world, how):
+    """An upload with no clear end did come. The first `back` proves it, and the second has nothing more to go back from."""
+    world.deploy()
+    second = world.live
+    world.merge("bad (#3)", {"src/index.ts": "3\n"})
+    if how == "killed":
+        world.tool_does(upload="signal 9")
+        assert world.deploy().code == -9
+    else:
+        world.faults = {"GET /deployments": lambda: (0, "") if len(world.versions) > 2 else None}
+        assert world.deploy().code == 1
+        world.faults = {"GET /healthz": (500, {})}
+    first = world.run("teams", "back")
+    assert world.live == second and first.code == (how != "killed"), first.all
+    world.faults = {}
+    if how != "killed":
+        assert "Now what it was bringing is live." in world.run("teams").out   # the `back` before it
+    again = world.run("teams", "back")
+    assert again.code == 1 and world.live == second and "is live already" in again.err, again.all
+
+
+def test_back_twice_after_an_upload_that_never_came(world):
+    before = world.live
+    world.deploy()
+    world.merge("bad (#3)", {"src/index.ts": "3\n"})
+    world.tool_does(upload="fails")
+    world.deploy()
+    assert world.run("teams", "back").code == 0 and world.live == before
+    again = world.run("teams", "back")
+    assert again.code == 1 and world.live == before and "is live already" in again.err
 
 
 def test_back_passes_over_runs_that_changed_nothing(world):
