@@ -1714,12 +1714,12 @@ const ingestionQueuedClosing = "\nHandle them after this turn.\n"
 // ingestionQueuedItems splits a reminder block in gc's queued form into its
 // items, each from its "- [source] " line to the next item's. A sender's text
 // can hold a line that starts "- [" too: a checklist, or a quoted item. gc's
-// preamble counts the items it wrote. When exactly that many lines start "- [",
-// they are the items' own. When more do, the ones that cannot be gc's are left
-// out (ingestionItemStarts), and the block is delimited only when the count is
-// right then. A block without gc's closing line (cut by a preview) cannot be
-// counted. Either way it yields no item: a line it holds stays unproven and
-// keeps its unseen alarm.
+// preamble counts the items it wrote. One item is the whole block. When exactly
+// that many lines start "- [", they are the items' own. When more do, the ones
+// that cannot be gc's are left out (ingestionItemStarts), and the block is
+// delimited only when the count is right then. A block without gc's closing line
+// (cut by a preview) cannot be counted. Either way it yields no item: a line it
+// holds stays unproven and keeps its unseen alarm.
 func ingestionQueuedItems(block string) []string {
 	n, rest, ok := ingestionQueuedPreamble(block)
 	if !ok {
@@ -1727,6 +1727,9 @@ func ingestionQueuedItems(block string) []string {
 	}
 	if rest, ok = strings.CutSuffix(rest, ingestionQueuedClosing); !ok || !strings.HasPrefix(rest, "- [") {
 		return nil
+	}
+	if n == 1 {
+		return []string{rest}
 	}
 	var starts []int
 	for at := 0; at < len(rest) && len(starts) <= n; {
@@ -1756,28 +1759,34 @@ func ingestionQueuedItems(block string) []string {
 	return items
 }
 
-// queuedChatText is a chat line in gc's queued block, from its item's start to
-// the first message line (extmsgEnvelope.footerLabel) in it. gc writes that line
-// behind the sender's text, so no other item starts before it.
-var queuedChatText = regexp.MustCompile(`(?s)^- \[[^\]\s]+\] \n(?:` +
-	`New message in shared conversation [^ \n]+:\n\n- .*?\n\nMessage id: |[A-Z]\S* [^ \n]+:\n\n- .*?\n\nts=)`)
+// queuedChatHead begins an item of gc's queued block that is a chat line, down to
+// the "- " before its sender. Its group is there in the long envelope alone.
+var queuedChatHead = regexp.MustCompile(`^- \[[^\]\s]+\] \n+(?:(?:` + regexp.QuoteMeta(lateLineMark) + `|` + regexp.QuoteMeta(triedAgainMark) + `)[^\n]*\n)?` +
+	`(?:(New message in shared conversation)|[A-Z]\S*) [^ \n]+:\n\n- `)
 
 // ingestionItemStarts finds the lines that can start an item: they have the form
 // that gc writes (queuedStarts), are no ticked checkbox and stand in no sender's
-// text. A quote of a whole item brings a message line of its own. The text counts
-// as ended there, so a start that is quoted behind it makes the count wrong. The
-// look ends at one more than n, because a text can hold any number of starts.
+// text. gc writes the message line (extmsgEnvelope.footerLabel) behind that text,
+// so what stands before the first one is the text's. But a text can quote a whole
+// item, and a quote that is cut before its message line goes on to the next real
+// one, over the starts of real items. So where the start of a chat line would be
+// left out, nobody can say whose it is, and there are no starts.
 func ingestionItemStarts(rest string, n int) (starts []int) {
 	textEnd := 0
 	for _, s := range queuedStarts(rest) {
-		if len(starts) > n {
-			break
-		}
-		if s[0] < textEnd || strings.EqualFold(rest[s[0]:s[1]], "- [x] ") {
+		item := rest[s[0]:]
+		head := queuedChatHead.FindStringSubmatchIndex(item)
+		switch {
+		case s[0] < textEnd && head != nil, len(starts) > n:
+			return nil
+		case s[0] < textEnd, strings.EqualFold(rest[s[0]:s[1]], "- [x] "):
 			continue
 		}
 		starts = append(starts, s[0])
-		textEnd = s[0] + len(queuedChatText.FindString(rest[s[0]:]))
+		if head != nil {
+			label := extmsgEnvelope{short: head[2] < 0}.footerLabel()
+			textEnd = s[0] + head[1] + max(0, strings.Index(item[head[1]:], label))
+		}
 	}
 	return starts
 }
