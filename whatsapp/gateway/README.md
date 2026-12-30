@@ -37,6 +37,7 @@ A city box never holds a Meta secret. It holds one gateway credential, minted at
 | `migrations/0009_signup.sql` | The sign-up of a customer's own number (gp-2drmu): `signup`, one row with the ticket's SHA-256, the sealed key and how far it has got. Additive; the Dynasty number's gateway never reads it. |
 | `migrations/0010_health.sql` | The check of a clients' line (gp-tbnkv): `health`, one row with what the last check found. Additive; the Dynasty number's gateway never reads it. |
 | `migrations/0011_office.sql` | The office's own lines (gp-wotjw): `door.quiet_days`, and `chats` with one row for each id and kind (0007's rows are copied over). The Dynasty number's gateway never reads either. |
+| `migrations/0012_own_lines.sql` | The gateway's own lines (gp-8ks0n): `own_lines`, one row for each that Meta took or refused. Additive; a clients' gateway never writes it. |
 | `src/index.ts` | The Worker entry: env to gateway, the cron to `maintain()` and, on a clients' line, to an unfinished sign-up and to `check()`. |
 | `src/gateway.ts` | The routes, the webhook plan and its one D1 transaction, enrollment, the inbox and ack, send, read, window, media, the operator routes, the cron. |
 | `src/clients.ts` | The clients' mode ("The clients' mode"): the door, whose chat it is, and the one expression that holds back a send. |
@@ -206,6 +207,37 @@ An alarm based on these numbers can fire **only after arrival**. A quiet line
 and an upstream stall look alike until a message reaches the Worker. An offline
 phone can also trigger the alarm. The interval precedes box delivery and
 cannot identify where the delay occurred or measure acknowledgment time.
+
+## When Meta refuses one of the gateway's own lines (gp-8ks0n)
+
+The gateway writes three lines of its own: the welcome, the canned line to a stranger, and the answer
+to a code that did not join. Meta can refuse one, at once or by a report a moment after it took the
+line. One example is code 130497: Meta does not let the account write to people in that country.
+
+**The person.** A stranger hears the canned line at most once in 7 days, and the gateway notes this
+before it sends. When Meta refuses the line, the note is given back: the person's next text is
+answered, from an hour after the refused try. So a refusal that lasts costs at most one call an hour
+for one person, however much they write. The gateway never writes to them unasked: somebody who does not
+write again hears nothing. When Meta gives no answer, a 5xx, or a yes without the message's id, the line
+may have gone out, and the note stays: never two lines. The welcome and a code's answer are not sent
+again.
+
+**Us.** Public `GET /healthz` says how often it happened:
+
+| Field | Meaning |
+| --- | --- |
+| `own_lines_refused` | How many of these lines Meta refused in the last 24 hours, or reported failed |
+| `last_refused_code` | Meta's error code of the last one, or null when Meta gave none |
+| `last_refused_at` | When the last one was refused or reported failed, in Unix seconds |
+
+Without a refusal in the last 8 days it is 0, null and null. A line that may have gone out is no
+refusal and is not counted here; the counters of `GET /v1/admin/cities` have it. A city's own sends
+are not counted either: their refusal is the answer the box gets. The page shows no number, no user id,
+no country and none of Meta's words. What a code means stands on Meta's page of error codes.
+
+Apply `0012_own_lines.sql` before deploying the Worker. Without its table `/healthz` answers 500, and so
+does a payload with a failed status, and the daily job stops. Older code ignores the table, so the way
+back is the older Worker, and the table stays.
 
 ## Quoted replies
 
@@ -557,6 +589,8 @@ What the gateway does:
    binds a second owner row, and the notice then links nothing.
 6. **Strangers** are keyed by their user_id. This covers the canned line once per 7 days, the 5
    code attempts a day and the answer to a code that did not join. One text gets one answer at most.
+   A canned line that Meta refused does not count as heard ("When Meta refuses one of the gateway's own
+   lines").
    A message naming no user id hears nothing and counts no attempt.
 7. **Sends go to a user id** (gp-lv49; the design note's point 3). `POST /v1/send`'s `to` names one
    of the city's owners by its `conversation_id`, its current `user_id`, or a number it shows (rule
@@ -1184,7 +1218,8 @@ then the migrations (step 3), then the deploy (step 4).
    ```
 
    A new empty gateway reports `ok: true`, `pending_total: 0`,
-   `last_webhook_at: null` and zero for all four late-arrival fields.
+   `last_webhook_at: null`, zero for all four late-arrival fields, `own_lines_refused: 0` and
+   null for `last_refused_code` and `last_refused_at`.
 7. **Re-invite the owners PR 73 bound by number alone** (the design note's question 1, answer
    (a); gp-lv49). Such an owner holds no user id, so from this deploy on nothing reaches it and
    nothing can be sent to it. Its own messages, which carry its user id, are a stranger's: they
@@ -1274,7 +1309,7 @@ Admin calls carry `Authorization: Bearer $ADMIN_TOKEN`.
   shows ("Business-scoped user ids", rule 3; `id` for an owner that shows none), its held
   deliveries and its live credentials. The gateway's counters follow: dropped_wrong_number,
   orphaned_statuses, stale_messages, welcome_failed, canned_failed, code_answer_failed (the
-  gateway's own lines that Meta did not take), unrouted_messages (a message
+  gateway's own lines that Meta did not take, refused or without an answer), unrouted_messages (a message
   that reached no city and is no stranger's: one naming no user id, a known id's message no span
   held, a notice no binding answers to) and notices_without_previous_id (a number change Meta sent
   without the old id: that owner needs a new invite). The webhook log line counts unrouted
@@ -1375,6 +1410,9 @@ Admin calls carry `Authorization: Bearer $ADMIN_TOKEN`.
   that the owner can name that person by the number.
 - **Orphan statuses** (a status no send has recorded) are pruned after one day. The gateway's own
   lines leave theirs there.
+- **The gateway's own lines** (`own_lines`: Meta's id of the line, when it was tried, when and with which
+  code Meta refused it, and for a canned line the stranger's user id) are pruned 8 days after the try.
+  No text and no number.
 - **Codes and keys.** Spent and expired invite codes are pruned 7 days after expiry, enrollment
   codes 30 days after, and send idempotency keys after 30 days.
 - **Owners** (the phones table: the `conversation_id`, which is the owner's user id at the bind or,
