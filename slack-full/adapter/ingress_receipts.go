@@ -411,6 +411,10 @@ type IngressReceipt struct {
 	// ones that were delivered or set aside, with the reason (seat_rows.go).
 	SeatRows     []SeatRow `json:"seat_rows,omitempty"`
 	SeatRowsDone []SeatRow `json:"seat_rows_done,omitempty"`
+	// SeatEdited is Slack's stamp of the last edit of the line when its text was read, ""
+	// for a line that nobody edited. The next start reads the text again and tells by it
+	// whether it is still the same one.
+	SeatEdited string `json:"seat_edited,omitempty"`
 }
 
 // MentionOnlyLaneIntent keeps the delivering identity selection reads and

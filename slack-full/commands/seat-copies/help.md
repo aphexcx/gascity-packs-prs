@@ -14,7 +14,7 @@ copy is set aside with a reason.
 ```bash
 gc slack seat-copies
 gc slack seat-copies --set-aside
-gc slack seat-copies --end <receipt> (--session <id> | --name <name>)
+gc slack seat-copies --end <receipt> (--session <id> | --name <name> | --question <question>)
 ```
 
 ## Output
@@ -22,7 +22,7 @@ gc slack seat-copies --end <receipt> (--session <id> | --name <name>)
 A JSON document with the `folder` it read, a `count`, and `copies`, the oldest
 line first. Each has its `receipt`, `channel`, `ts`, `names`, `age_minutes`,
 the `session` once there is one, the `detail` that gc or the adapter said last,
-and a `state`:
+and a `state`. One that is `asked` has a `question` too, which names it alone:
 
 | State | What it says |
 |---|---|
@@ -36,8 +36,9 @@ and a `state`:
 The reasons are `ended` (the session ended, and gc's record of it names no
 successor), `handed_over` (`to` has the session that the copy is owed to now),
 `not_meant`, `a_day` (a day without an answer), `refused_for_good`,
-`by_a_person` (this command, or the line was deleted in Slack) and `no_id` (a
-name from before a restart that is on record no more).
+`by_a_person` (this command, or the line was edited or deleted in Slack before
+the copy went out) and `no_id` (a name from before a restart that is on record no
+more, or for somebody else).
 
 It reads the records on disk, so it also answers while the adapter is stopped.
 `folder` must be the adapter's own `SLACK_COMPANY_INGRESS_DIR`. A record that
@@ -48,8 +49,11 @@ is owed, and for seven days after the last one ended.
 
 - `--set-aside` lists the copies that were set aside, and not the owed ones.
 - `--end <receipt>` sets one owed copy aside. Give the session it is owed to
-  with `--session`, or the name with `--name` while it is `asked`. The adapter
-  does not post it any more, and nobody is told that it did not arrive. A text
-  that gc has already stays where it is. This needs the running adapter.
+  with `--session`. While it is `asked`, give the name with `--name`, or the
+  `question` from the listing with `--question`. Several seats can have one name,
+  and a line can say it twice: when `--name` fits more than one question, nothing
+  is ended, and the answer lists them. The adapter does not post the copy any
+  more, and nobody is told that it did not arrive. A text that gc has already
+  stays where it is. This needs the running adapter.
 
 Routes to: scripts/slack_company_admin.py seat-copies

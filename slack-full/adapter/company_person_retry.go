@@ -125,7 +125,7 @@ func (g *companyGateway) heldBack(r *IngressReceipt, key string, td *TargetDeliv
 		now = g.now()
 		td.RetryAt = now
 	}
-	if !isPeerKind(td.Kind) && g.olderLineHeld(r, *td) {
+	if !isPeerKind(td.Kind) && (g.olderLineHeld(r, *td) || g.olderSeatCopyFirst(r, *td)) {
 		td.Detail, td.RetryAt = companyDetailBehindOlderLine, now.Add(companyPersonRetryPace[len(companyPersonRetryPace)-1])
 		if !onRecord {
 			g.recordHeld(r, key, *td)
@@ -243,19 +243,68 @@ func olderLine(a, b ReceiptOrigin) bool {
 	return receiptID(a) < receiptID(b)
 }
 
-// olderLineHeld reports whether an older line still holds this one back. The
-// receipt on disk decides; the index in memory only says where to look, and
-// loses an entry that no longer holds.
+// olderSeatCopyFirst reports an older line of any room whose own copy is owed to the
+// target's session, as a seat that the line names (seat_keeper.go). While nobody can post it,
+// such a copy holds a newer line for five minutes at most. gc is asked only when one is
+// open, because the room's row and that copy can spell one session by two names.
+func (g *companyGateway) olderSeatCopyFirst(r *IngressReceipt, td TargetDelivery) bool {
+	open := g.cfg.mentionOnlyOrder.seatsBefore(r.Origin.TS)
+	if len(open) == 0 || g.farCity(td.City) != "" {
+		return false
+	}
+	names := []string{td.Session}
+	if !slices.Contains(open, td.Session) {
+		if a := askGCSessionIdentity(g.cfg, td.Session, seatSessionLookupTimeout); a.found && a.rec.live() {
+			names = a.rec.names()
+		}
+	}
+	return slices.ContainsFunc(names, func(name string) bool {
+		return slices.Contains(open, name) && olderMentionOnlyFirst(g.cfg, name, r.Origin.TS, true)
+	})
+}
+
+// olderRoomLineFirst is the same the other way round: an older line of the company road is
+// on its way to a session that gc calls by one of names.
+func (g *companyGateway) olderRoomLineFirst(names []string, origin ReceiptOrigin) bool {
+	return slices.ContainsFunc(names, func(name string) bool {
+		return g.heldBefore(heldLineSession(TargetDelivery{Session: name}), origin) ||
+			(g.cfg.cityName != "" && g.heldBefore(heldLineSession(TargetDelivery{Session: name, City: g.cfg.cityName}), origin))
+	})
+}
+
+// letRoomLinesGo has the company road try the next line for a session whose older named copy
+// is through.
+func (g *companyGateway) letRoomLinesGo(names []string) {
+	if !g.barrier.Load() || (g.cfg.draining != nil && g.cfg.draining.Load()) {
+		return
+	}
+	for _, name := range names {
+		for _, city := range []string{"", g.cfg.cityName} {
+			if next, ok := g.nextHeldLine(heldLineSession(TargetDelivery{Session: name, City: city})); ok {
+				g.triggerDelivery(next)
+				return
+			}
+		}
+	}
+}
+
+// olderLineHeld reports whether an older line still holds this one back.
 func (g *companyGateway) olderLineHeld(r *IngressReceipt, td TargetDelivery) bool {
+	return g.heldBefore(heldLineSession(td), r.Origin)
+}
+
+// heldBefore reports whether a line older than this one still holds newer ones of the
+// session back. The receipt on disk decides; the index in memory only says where to
+// look, and loses an entry that no longer holds.
+func (g *companyGateway) heldBefore(session string, line ReceiptOrigin) bool {
 	store := g.store()
 	if store == nil {
 		return false
 	}
-	session := heldLineSession(td)
 	g.heldMu.Lock()
 	var older []ReceiptOrigin
 	for _, l := range g.held[session] {
-		if olderLine(l.origin, r.Origin) {
+		if olderLine(l.origin, line) {
 			older = append(older, l.origin)
 		}
 	}

@@ -600,6 +600,24 @@ def test_mention_only_deliveries_merge_identity_candidates(monkeypatch: pytest.M
     assert [(d["channel_id"], d["ts"]) for d in got] == [("C2", "2.000"), ("C1", "1.000"), ("C1", "0.500")]
 
 
+def test_a_named_copy_answers_to_its_own_session_alone(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The alias "planner" was jg-mayor-1's when that session was named in C1, and is this
+    session's now. Its reply must not go to C1. A listener's record keeps the name's rule."""
+    (common,) = _import()
+    monkeypatch.setattr(common, "session_identity_candidates", lambda sid: {sid, "planner"})
+    monkeypatch.setattr(common, "_scan_gc_inbound_events", lambda sid: None)
+
+    def fake_request(method: str, url: str, body=None, *, csrf: bool = True, timeout: float = 30.0):
+        return {"items": [_delivery("C1", "2.000", reason="named"), _delivery("C2", "1.000", reason="own_thread")]}
+
+    monkeypatch.setattr(common, "_request", fake_request)
+    assert [d["channel_id"] for d in common.mention_only_deliveries_via_adapter("jg-mayor-1")] == ["C1", "C2"]
+    assert [d["channel_id"] for d in common.mention_only_deliveries_via_adapter("jg-other-2")] == ["C2"]
+    assert common.find_latest_inbound_for_session("jg-other-2")["payload"]["conversation_id"] == "C2"
+    assert common.mention_only_delivery_by_ts("jg-other-2", "C1", "2.000") is None
+    assert common.mention_only_delivery_by_ts("jg-mayor-1", "C1", "2.000") is not None
+
+
 def test_ambient_bind_conflict_uses_live_registry_even_without_local_record(
         monkeypatch: pytest.MonkeyPatch) -> None:
     """codex r3 P2: a binding made straight via POST /mention-only has no

@@ -768,6 +768,28 @@ def test_seat_copies_ends_one_by_command(monkeypatch, capsys) -> None:
             mod.main(["seat-copies", *wrong])
 
 
+def test_seat_copies_says_how_to_name_each_question(monkeypatch, capsys) -> None:
+    """One name can stand for several questions of a line: the listing has a word for each,
+    which the command that ends one takes. The adapter spells it the same (SeatAsk.question)."""
+    mod = _mod()
+    ask = {"record": "rig/planner", "name": "Quill"}
+    _receipt(mod, "q", minutes=5, status="no_delivery", kind="seats", seat_rows=[
+        {"names": [{**ask, "word": 2}]}, {"names": [{**ask, "word": 7}]},
+        {"names": [{**ask, "word": -1, "agent": "quinn"}]}, {"session": "ci-1", "names": [{**ask, "word": 3}], "held": "typed"}])
+    assert mod.main(["seat-copies"]) == 0
+    questions = [o.get("question") for o in json.loads(capsys.readouterr().out)["copies"]]
+    assert questions == ["2:rig/planner", "7:rig/planner", "-1:rig/planner:quinn", None]
+    refused = "nothing was ended: 2 questions of the line fit \"Quill\". Give one of them with --question: 2:rig/planner, 7:rig/planner"
+    calls = _mock_conn(mod, monkeypatch, [(409, {"error": refused}), (200, {"receipt": "in-q", "set_aside": 1})])
+    assert mod.main(["seat-copies", "--end", "in-q", "--name", "Quill"]) == 1
+    assert refused in capsys.readouterr().err
+    assert mod.main(["seat-copies", "--end", "in-q", "--question", questions[1]]) == 0
+    assert [c["body"] for c in calls] == [{"receipt": "in-q", "name": "Quill"}, {"receipt": "in-q", "question": "7:rig/planner"}]
+    for wrong in (["--question", "2:x"], ["--end", "in-q", "--question", "2:x", "--name", "Quill"]):
+        with pytest.raises(SystemExit):
+            mod.main(["seat-copies", *wrong])
+
+
 def test_company_status_open_has_the_copies_of_named_seats(monkeypatch, capsys) -> None:
     mod = _mod()
     _seat_receipts(mod)

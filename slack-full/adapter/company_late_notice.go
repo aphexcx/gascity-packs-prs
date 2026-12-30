@@ -248,6 +248,7 @@ type lateLineFacts struct {
 	untilRestart        bool            // its next start tries once more
 	unknown, inPane     bool
 	typed, atSession    bool   // see TargetDelivery.TypedAt and AtSession
+	lookOnly            bool   // see mentionOnlyTarget.lookOnly
 	behindCut           bool   // see TargetDelivery.BehindCut
 	bot                 bool   // a company bot wrote it
 	again               string // the command that posts it again
@@ -343,6 +344,8 @@ func (f lateLineFacts) body(now time.Time) string {
 	}
 	fmt.Fprintf(&b, "Last answer: %s\n\n", f.detail)
 	switch {
+	case f.lookOnly && !f.stopped:
+		b.WriteString("It went out before the adapter's last start. The adapter looks for it in the session for a day, and does not post it again. It holds no newer line back.")
 	case f.typed && f.detail == companyDetailToolCall:
 		b.WriteString("The session is at work. It gets the line when the tool call that runs now ends.")
 	case f.typed && f.detail == companyDetailQueued:

@@ -48,7 +48,7 @@ const (
 	seatWhyNotMeant   = "not_meant"
 	seatWhyADay       = "a_day" // a day without an answer
 	seatWhyRefused    = "refused_for_good"
-	seatWhyPerson     = "by_a_person" // a command, or the line was deleted in Slack
+	seatWhyPerson     = "by_a_person" // a command, or the line was edited or deleted in Slack
 	seatWhyNoID       = "no_id"       // an older row without an id, whose name is none of the line's any more
 )
 
@@ -65,6 +65,10 @@ type SeatRow struct {
 	Elsewhere bool `json:"elsewhere,omitempty"`
 	Again     bool `json:"again,omitempty"`
 	Own       bool `json:"own,omitempty"`
+	// Edited: the row is of an earlier text of the line, which its sender changed since. An
+	// open one is looked for and hands its debt to nobody. One that is set aside does not
+	// stand for the text of today.
+	Edited bool `json:"edited,omitempty"`
 	// NoRepost: gc said "pending". Such a post is never made again. InPane: the text may
 	// stand in the input line, and goes out again only to the next conversation.
 	NoRepost bool `json:"no_repost,omitempty"`
@@ -152,11 +156,11 @@ func (r *IngressReceipt) holdSeat(name SeatAsk, session string) {
 
 // owe puts row on record for session. A row that the session has already, open or ended,
 // takes the names instead. One that ended with its session does not count: gc can open that
-// session again.
+// session again. Nor does one that was set aside with an earlier text of the line.
 func (r *IngressReceipt) owe(session string, row SeatRow) {
 	for _, list := range [][]SeatRow{r.SeatRows, r.SeatRowsDone} {
 		for i := range list {
-			if list[i].Session != session || list[i].Why == seatWhyHandedOver || list[i].Why == seatWhyEnded {
+			if list[i].Session != session || list[i].Why == seatWhyHandedOver || list[i].Why == seatWhyEnded || (list[i].Edited && list[i].End == seatSetAside) {
 				continue
 			}
 			list[i].Told = list[i].Told || row.Told
@@ -189,16 +193,91 @@ func (r *IngressReceipt) endSeatRow(session string, name SeatAsk, end, why, deta
 }
 
 // handSeatOver sets the row of an ended session aside and puts its debt on record for the
-// next one, in the same update.
-func (r *IngressReceipt) handSeatOver(ended, next string, now time.Time) {
+// next one, in the same update. unsure says that nobody could tell whether the ended one
+// had read the line: the next one is told so then.
+func (r *IngressReceipt) handSeatOver(ended, next, detail string, unsure bool, now time.Time) {
 	row := r.seatRow(ended, SeatAsk{})
 	if row == nil {
 		return
 	}
-	debt := SeatRow{Names: row.Names, Held: seatNotPosted, Told: row.Told, Elsewhere: row.Elsewhere, Again: row.Again || row.Held == seatPosted || row.Held == seatTyped}
-	r.endSeatRow(ended, SeatAsk{}, seatSetAside, seatWhyHandedOver, "", now)
+	debt := SeatRow{Names: row.Names, Held: seatNotPosted, Told: row.Told, Elsewhere: row.Elsewhere, Again: row.Again || unsure}
+	r.endSeatRow(ended, SeatAsk{}, seatSetAside, seatWhyHandedOver, detail, now)
 	r.SeatRowsDone[len(r.SeatRowsDone)-1].To = next
 	r.owe(next, debt)
+}
+
+// ---- the names at a start ----
+
+const seatLineEdited = "the line was edited in Slack before the copy went out"
+
+// lineEdited takes note that the text of the line is another one now: Slack's stamp of the
+// edit is at. A copy that was not posted is set aside with the text it was owed for. One
+// that was posted, or typed by gc, stays open and is looked for. It gives the sessions whose
+// copies are set aside.
+func (r *IngressReceipt) lineEdited(at string, now time.Time) (aside []string) {
+	r.SeatEdited = at
+	for _, row := range slices.Clone(r.SeatRows) {
+		switch {
+		case row.asked(): // askAnew
+		case row.Held == seatPosted || row.Held == seatTyped:
+			r.SeatRows = slices.Clone(r.SeatRows)
+			r.seatRow(row.Session, SeatAsk{}).Edited = true
+		default:
+			r.endSeatRow(row.Session, SeatAsk{}, seatSetAside, seatWhyPerson, seatLineEdited, now)
+			r.SeatRowsDone[len(r.SeatRowsDone)-1].Edited = true
+			aside = append(aside, row.Session)
+		}
+	}
+	return aside
+}
+
+// askAnew puts the questions of the line on record as today's names have them. today is
+// every name that the line holds by the adapter's records of this start. A name that nobody
+// was found for keeps the records that have it still, loses the others, and gets those that
+// have it since. A name that gc has placed already stays as it was, unless the text is
+// another one (edited): then every name of it is asked. gone are the questions that are set
+// aside, asked the new ones, and members the agents of the room that such a name is now.
+func (r *IngressReceipt) askAnew(today []SeatAsk, edited bool, now time.Time) (gone, asked []SeatAsk, members []string) {
+	var open, known []SeatAsk
+	told := false
+	for _, row := range slices.Concat(r.SeatRows, r.SeatRowsDone) {
+		if row.asked() && row.End == "" {
+			open, told = append(open, row.Names[0]), told || row.Told
+		}
+		// A question that went with an old text or an old registration does not stand for today's.
+		if (!edited && row.Why != seatWhyNoID && !(row.Edited && row.End == seatSetAside)) || (row.asked() && row.End == "") {
+			known = append(known, row.Names...)
+		}
+	}
+	for _, n := range open {
+		if slices.ContainsFunc(today, func(t SeatAsk) bool { return !t.member && t.same(n) }) {
+			continue
+		}
+		why, detail := seatWhyNoID, "the name is on record no more"
+		if edited {
+			why, detail = seatWhyPerson, seatLineEdited
+		} else if slices.ContainsFunc(today, n.sameWords) {
+			detail = "the name is on record for somebody else now"
+		}
+		r.endSeatRow("", n, seatSetAside, why, detail, now)
+		if gone = append(gone, n); edited {
+			r.SeatRowsDone[len(r.SeatRowsDone)-1].Edited = true
+		}
+	}
+	for _, n := range today {
+		switch {
+		case !edited && !slices.ContainsFunc(open, n.sameWords):
+		case n.member:
+			members = append(members, n.Agent)
+		case !slices.ContainsFunc(known, n.same):
+			asked = append(asked, n)
+		}
+	}
+	for _, row := range askedRows(asked) {
+		row.Told = told && !edited
+		r.SeatRows = append(slices.Clone(r.SeatRows), row)
+	}
+	return gone, asked, members
 }
 
 // take puts on record what the lane knows about a held copy now.
@@ -210,6 +289,7 @@ func (row *SeatRow) take(t mentionOnlyTarget) {
 	switch {
 	case o.typed():
 		row.Held = seatTyped
+	case o.replayed && !t.lookOnly: // looked for, because another road may have brought the line
 	case !o.postedAt.IsZero():
 		row.Held = seatPosted
 	case o.retried && t.detail != companyDetailBehindOlderLine:

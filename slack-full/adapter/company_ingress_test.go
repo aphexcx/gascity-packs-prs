@@ -289,7 +289,7 @@ func (h *companyHarness) reopen(t *testing.T, gcURL string, semCap int) {
 	}
 }
 
-func (h *companyHarness) openBarrier() { h.gw.barrier.Store(true) }
+func (h *companyHarness) openBarrier() { h.gw.seatPlaces.Store(true); h.gw.barrier.Store(true) }
 
 func (h *companyHarness) wait() { h.gw.deliverWG.Wait() }
 

@@ -1931,6 +1931,20 @@ type slackMessageEvent struct {
 	AppID      string          `json:"app_id,omitempty"`
 	BotProfile json.RawMessage `json:"bot_profile,omitempty"`
 	Metadata   json.RawMessage `json:"metadata,omitempty"`
+	// Edited is on a message whose sender changed it, as Slack's history has it.
+	Edited *slackEditStamp `json:"edited,omitempty"`
+}
+
+type slackEditStamp struct {
+	TS string `json:"ts"`
+}
+
+// editedAt is the time of the message's last edit, "" without one.
+func (m slackMessageEvent) editedAt() string {
+	if m.Edited == nil {
+		return ""
+	}
+	return m.Edited.TS
 }
 
 func main() {
@@ -5365,12 +5379,15 @@ func processSlackEvent(cfg config, aliasReg *handleAliasRegistry, threadReg *thr
 	// finds the mark to clear (codex r2 P2).
 	runMentionOnly := func() {
 		targets := mentionOnlyTargets
+		// The listeners' roads. The handle's own one ends by its own dispatch below.
+		var listeners []*seatRoad
 		if seats != nil {
 			for _, t := range targets {
-				seats.roads = append(seats.roads, &seatRoad{session: t.binding.SessionID, tells: true})
+				listeners = append(listeners, &seatRoad{session: t.binding.SessionID, tells: true})
 			}
+			seats.roads = append(seats.roads, listeners...)
 		}
-		roads := seats.begin()
+		seats.begin()
 		if len(targets) == 0 {
 			return
 		}
@@ -5406,7 +5423,7 @@ func processSlackEvent(cfg config, aliasReg *handleAliasRegistry, threadReg *thr
 			o := runMentionOnlyLane(cfg, lane, targets, inbound, func(first mentionOnlyOutcomes) {
 				firstAttemptFailed <- len(first.failed) > 0
 			})
-			endRoads(roads, o)
+			endRoads(listeners, o)
 			if len(o.failed) > 0 {
 				log.Printf("mention-only: UNDELIVERED chan=%s ts=%s %d injection(s) after %d in-place retries — message marked ⚠️; only an app_mention twin can still deliver them",
 					inbound.Conversation.ConversationID, inbound.ProviderMessageID, len(o.failed), len(companyMentionOnlyRetryBackoff))

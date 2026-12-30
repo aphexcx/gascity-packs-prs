@@ -690,11 +690,14 @@ type mentionOnlyTarget struct {
 	// match, when set, knows the line in every form that a road gave it (a named seat's
 	// copy, seat_look.go). again: an ended session of the seat may have read it.
 	// once: it is never posted again, whatever a look finds. inPane: the text may stand in
-	// the input line since an earlier run.
-	match  *lineMatch
-	again  bool
-	once   bool
-	inPane bool
+	// the input line since an earlier run. lookOnly: an earlier run posted it, so this one
+	// looks for it and posts nothing. called: what gc calls the session, for a mail alone.
+	match    *lineMatch
+	again    bool
+	once     bool
+	inPane   bool
+	lookOnly bool
+	called   []string
 }
 
 func (t mentionOnlyTarget) claimKey(channel, ts string) string {
@@ -1061,6 +1064,17 @@ type mentionOnlyLane struct {
 	ownCopy func(session string) (own, known bool)
 	// stillOwed, when set, is asked before a post: somebody can end the copy meanwhile.
 	stillOwed func() bool
+	// waitsFor, when set, reports an older line of another road that goes first.
+	waitsFor func() bool
+}
+
+// mayPostAgain puts on a named seat's record that its copy counts as not posted, and why,
+// before it is posted once more.
+func (l mentionOnlyLane) mayPostAgain(t *mentionOnlyTarget, why string) {
+	if l.seat {
+		t.detail = why
+		l.keep(*t)
+	}
 }
 
 // looksForReading reports a lane whose line is delivered when the session's
@@ -1350,7 +1364,8 @@ func deliverMentionOnlyEach(cfg config, targets []mentionOnlyTarget, inbound ext
 		p := stepMentionOnly(cfg, lane, &t, inbound)
 		body = t.open.copied // a repost, and a recovery copy after a hold, repeat it with its marks
 		verdict := p.receipt.verdict(cfg.deliveryReceiptGate)
-		for attempt := 0; p.accepted && verdict == receiptUnconfirmed && attempt < deliveryReceiptRepostAttempts && receiptRepostAllowed(cfg); attempt++ {
+		// A named seat's copy is looked for first.
+		for attempt := 0; !lane.seat && p.accepted && verdict == receiptUnconfirmed && attempt < deliveryReceiptRepostAttempts && receiptRepostAllowed(cfg); attempt++ {
 			log.Printf("mention-only: session=%s chan=%s ts=%s gc did not vouch for the injection (%s) — re-dispatching in place (attempt %d/%d)",
 				t.binding.SessionID, channel, ts, p.receipt.logField(verdict), attempt+1, deliveryReceiptRepostAttempts)
 			p = postMentionOnlyInjection(cfg, t.binding.SessionID, body, lane.confirm, inbound)

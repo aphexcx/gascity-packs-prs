@@ -663,6 +663,23 @@ type mpimMemberEntry struct {
 	at     time.Time
 }
 
+// mpimApp is a registered agent app that could be in a group DM.
+type mpimApp struct{ id, token string }
+
+// mpimSeatApps lists the apps that could take a group's lines: the registered
+// ones that join a directory agent and hold their bot token.
+func (g *companyGateway) mpimSeatApps(apps *AgentApps) (could []mpimApp) {
+	dir := g.dirStore.Snapshot()
+	for _, id := range apps.AppIDs() {
+		if agent, ok := dir.AgentByAppID(id); ok {
+			if token, err := g.ownerTokenFor(agent.Name); err == nil && token != "" {
+				could = append(could, mpimApp{id, token})
+			}
+		}
+	}
+	return could
+}
+
 // mpimSwitchboardVerdict decides the switchboard's copy of a group DM in
 // channel. The agent apps that could take this group's lines are the
 // registered ones that join a directory agent (an unjoined app admits
@@ -674,24 +691,14 @@ func (g *companyGateway) mpimSwitchboardVerdict(channel string, apps *AgentApps)
 	if channel == "" {
 		return mpimGroupNoAgent
 	}
-	dir := g.dirStore.Snapshot()
-	type unread struct{ appID, token string }
-	var reads []unread
-	for _, id := range apps.AppIDs() {
-		agent, ok := dir.AgentByAppID(id)
-		if !ok {
-			continue
-		}
-		token, err := g.ownerTokenFor(agent.Name)
-		if err != nil || token == "" {
-			continue
-		}
-		member, known := g.mpimMemberKnown(channel, id)
+	var reads []mpimApp
+	for _, app := range g.mpimSeatApps(apps) {
+		member, known := g.mpimMemberKnown(channel, app.id)
 		switch {
 		case known && member:
 			return mpimGroupAgent
 		case !known:
-			reads = append(reads, unread{appID: id, token: token})
+			reads = append(reads, app)
 		}
 	}
 	if len(reads) == 0 {
@@ -711,7 +718,7 @@ func (g *companyGateway) mpimSwitchboardVerdict(channel string, apps *AgentApps)
 	var wg sync.WaitGroup
 	for i, rd := range reads {
 		wg.Add(1)
-		go func(i int, rd unread) {
+		go func(i int, rd mpimApp) {
 			defer wg.Done()
 			member, err := readMpimMembership(ctx, client, rd.token, channel)
 			answers[i] = answer{member: member, err: err}
@@ -721,13 +728,13 @@ func (g *companyGateway) mpimSwitchboardVerdict(channel string, apps *AgentApps)
 	verdict := mpimGroupNoAgent
 	for i, a := range answers {
 		if a.err != nil {
-			log.Printf("company mpim: membership of api_app_id=%q in %s unread: %v; refusing the switchboard's copy so Slack redelivers", reads[i].appID, channel, a.err)
+			log.Printf("company mpim: membership of api_app_id=%q in %s unread: %v; refusing the switchboard's copy so Slack redelivers", reads[i].id, channel, a.err)
 			if verdict == mpimGroupNoAgent {
 				verdict = mpimGroupUndecided
 			}
 			continue
 		}
-		g.noteMpimMember(channel, reads[i].appID, a.member)
+		g.noteMpimMember(channel, reads[i].id, a.member)
 		if a.member {
 			verdict = mpimGroupAgent
 		}

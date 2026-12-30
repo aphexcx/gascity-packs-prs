@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"log"
 	"net/http"
+	"slices"
 	"strings"
 	"time"
 )
@@ -239,6 +240,10 @@ func (g *companyGateway) handleCompanyRedrive(w http.ResponseWriter, req *http.R
 		writeAdminError(w, http.StatusBadRequest, "nothing was reset, a target needs its city: "+strings.Join(res.ambiguous, "; "))
 		return
 	}
+	if len(res.occupied) > 0 {
+		writeAdminError(w, http.StatusBadRequest, "nothing was reset, a target would take another one's place: "+strings.Join(res.occupied, "; ")+". Leave it out with --target, or change the binding")
+		return
+	}
 	if res.empty {
 		// Empty effective selection with recoverable-but-unbound targets: an
 		// explicit machine-readable 422, never a success-shaped empty reset that
@@ -394,6 +399,7 @@ type redriveOutcome struct {
 	resetSessions []string
 	unresolvable  []string
 	ambiguous     []string // names that fit targets in two cities
+	occupied      []string // destinations that another target has
 	leg           string
 	trigger       bool
 	empty         bool
@@ -462,54 +468,44 @@ func (g *companyGateway) applyRedrive(r *IngressReceipt, body companyRedriveRequ
 		return "", ""
 	}
 
-	if ambiguous := g.ambiguousTargets(r, targetFilter); len(ambiguous) > 0 {
+	// The whole set first: every failed target with the destination that it has now. A
+	// bound one without a binding row (or an unrecorded agent) keeps its recorded session,
+	// never worse than the pre-P0 behavior. An unbound one that no row names has none.
+	var choices []redriveChoice
+	for key, td := range r.Targets {
+		if td.Status != companyTargetFailed || (td.Session == "" && td.Agent == "") {
+			continue
+		}
+		c := redriveChoice{key: key, td: td, dest: TargetDelivery{Session: td.Session, City: td.City}}
+		if td.Agent != "" {
+			if s, city := resolveBinding(td.Agent); s != "" {
+				c.dest = TargetDelivery{Session: s, City: city}
+			}
+		}
+		choices = append(choices, c)
+	}
+	slices.SortFunc(choices, func(a, b redriveChoice) int { return strings.Compare(a.key, b.key) })
+	// One rule for all of them: a name that fits two destinations is refused, and so is
+	// a reset that would put one target in the place of another. Nothing is changed then.
+	if ambiguous := g.ambiguousTargets(choices, targetFilter); len(ambiguous) > 0 {
 		return redriveOutcome{ambiguous: ambiguous}, nil
 	}
 	resetSessions := []string{}
 	unresolvable := []string{}
-	// plan maps a current target key to the session it will be reset under; a
-	// key present here is committed to pending.
-	// redrivePlanEntry carries the target session plus, for a re-resolved
-	// unbound target, the binding's city qualifier.
-	type redrivePlanEntry struct{ Session, City string }
-	plan := map[string]redrivePlanEntry{}
-	for key, td := range r.Targets {
-		if td.Status != companyTargetFailed {
+	var chosen []redriveChoice // these are committed to pending
+	for _, c := range choices {
+		if !g.selectsTarget(targetFilter, c) || (c.td.Session != "" && !redriveSelectsTarget(c.td, body.IncludeFailed)) {
 			continue
 		}
-		if td.Session != "" {
-			if !g.selectsTarget(targetFilter, td) || !redriveSelectsTarget(td, body.IncludeFailed) {
-				continue
-			}
-			// Re-resolve a bound failed target from the CURRENT bindings. A missing
-			// binding row (or an unrecorded agent) leaves the recorded session in
-			// place — never worse than the pre-P0 behavior.
-			planSession, planCity := td.Session, td.City
-			if td.Agent != "" {
-				if s, c := resolveBinding(td.Agent); s != "" {
-					planSession, planCity = s, c
-				}
-			}
-			plan[key] = redrivePlanEntry{Session: planSession, City: planCity}
-			resetSessions = append(resetSessions, planSession)
+		if c.dest.Session == "" {
+			unresolvable = append(unresolvable, c.td.Agent)
 			continue
 		}
-		// Failed-unbound target: re-resolve from the recorded Agent name.
-		if td.Agent == "" {
-			continue // no agent recorded — cannot re-resolve (defensive)
-		}
-		session, city := resolveBinding(td.Agent)
-		// Scope: default (no --target) selects every failed-unbound target; a
-		// --target filter matches the recorded agent name or the resolved session.
-		if len(targetFilter) > 0 && !targetFilter[td.Agent] && (session == "" || !targetFilter[session]) {
-			continue
-		}
-		if session == "" {
-			unresolvable = append(unresolvable, td.Agent)
-			continue
-		}
-		plan[key] = redrivePlanEntry{Session: session, City: city}
-		resetSessions = append(resetSessions, session)
+		chosen, resetSessions = append(chosen, c), append(resetSessions, c.dest.Session)
+	}
+	occupied := g.occupied(r, chosen)
+	if len(occupied) > 0 {
+		return redriveOutcome{occupied: occupied}, nil
 	}
 
 	if len(resetSessions) == 0 {
@@ -525,9 +521,22 @@ func (g *companyGateway) applyRedrive(r *IngressReceipt, body companyRedriveRequ
 	}
 
 	if cerr := g.commitReceipt(r, func(cur *IngressReceipt) {
+		// The record can have a new target since: a named line wakes a member by one.
+		if occupied = g.occupied(cur, chosen); len(occupied) > 0 {
+			return
+		}
 		now := g.now().UTC()
-		for key, pt := range plan {
-			td, ok := cur.Targets[key]
+		// All of them leave their places first, so that two can change theirs.
+		leaving := map[string]TargetDelivery{}
+		for _, c := range chosen {
+			if td, ok := cur.Targets[c.key]; ok {
+				leaving[c.key] = td
+				delete(cur.Targets, c.key)
+			}
+		}
+		for _, c := range chosen {
+			key, pt := c.key, c.dest
+			td, ok := leaving[key]
 			if !ok {
 				continue
 			}
@@ -545,7 +554,6 @@ func (g *companyGateway) applyRedrive(r *IngressReceipt, body companyRedriveRequ
 				// A view frozen for the old session never describes the new one;
 				// the next POST freezes a view of its own.
 				td.View = nil
-				delete(cur.Targets, key)
 				key = newKey
 			} else if td.City != pt.City {
 				// Same session, city qualifier moved. Within this city's names for
@@ -560,7 +568,6 @@ func (g *companyGateway) applyRedrive(r *IngressReceipt, body companyRedriveRequ
 				}
 				td = g.dropCompanyView(td)
 				if g.farCity(td.City) != g.farCity(pt.City) {
-					delete(cur.Targets, key)
 					key, td.IdempotencyKey = companyTargetIdentity(cur.ID, g.farCity(pt.City), pt.Session)
 				}
 				td.City = pt.City
@@ -588,6 +595,9 @@ func (g *companyGateway) applyRedrive(r *IngressReceipt, body companyRedriveRequ
 		cur.RecoveryReason = ""
 	}); cerr != nil {
 		return redriveOutcome{leg: leg}, cerr
+	}
+	if len(occupied) > 0 {
+		return redriveOutcome{occupied: occupied}, nil
 	}
 	return redriveOutcome{resetSessions: resetSessions, unresolvable: unresolvable, leg: leg, trigger: true}, nil
 }

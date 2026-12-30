@@ -312,6 +312,12 @@ def _seat_names(row: dict[str, Any]) -> list[str]:
     return names
 
 
+def _seat_question(ask: dict[str, Any]) -> str:
+    """What --question takes, as the adapter spells it (SeatAsk.question)."""
+    parts = [str(ask.get("word", 0)), ask.get("record") or ""]
+    return ":".join(parts + ([ask["agent"]] if ask.get("agent") else []))
+
+
 _SEAT_STATES = {
     "not_posted": "not posted yet",
     "refused": "refused, tried again",
@@ -428,13 +434,15 @@ def cmd_seat_copies(argv: list[str]) -> int:
                         help="List the copies that were set aside, with the reason, and not the owed ones")
     parser.add_argument("--end", default="", metavar="RECEIPT", help="Set one owed copy of this receipt aside")
     parser.add_argument("--session", default="", help="With --end: the session that the copy is owed to")
-    parser.add_argument("--name", default="", help="With --end: the name that gc has not placed yet")
+    parser.add_argument("--name", default="", help="With --end: the name that gc has not placed yet, when one question alone has it")
+    parser.add_argument("--question", default="", help="With --end: the question, as the listing has it")
     args = parser.parse_args(argv)
     if args.end:
-        if bool(args.session) == bool(args.name) or args.set_aside:
-            parser.error("--end takes one of --session and --name")
-        body = {"receipt": args.end}
-        body.update({"session": args.session} if args.session else {"name": args.name.removeprefix("@")})
+        which = {"session": args.session, "name": args.name.removeprefix("@"), "question": args.question}
+        which = {field: value for field, value in which.items() if value}
+        if len(which) != 1 or args.set_aside:
+            parser.error("--end takes one of --session, --name and --question")
+        body = {"receipt": args.end, **which}
         status, data = _internal_request("POST", "/internal/company/seat-copy", body)
         if status != 200:
             reason = _redrive_reason(data, "")
@@ -442,8 +450,8 @@ def cmd_seat_copies(argv: list[str]) -> int:
             return 1
         print(json.dumps(data, indent=2, sort_keys=True))
         return 0
-    if args.session or args.name:
-        parser.error("--session and --name go with --end")
+    if args.session or args.name or args.question:
+        parser.error("--session, --name and --question go with --end")
 
     folder, _, records = _records("seat-copies")
     copies = []
@@ -459,6 +467,8 @@ def cmd_seat_copies(argv: list[str]) -> int:
             for field in ("session", "why", "to", "detail"):
                 if row.get(field):
                     copy[field] = row[field]
+            if copy["state"] == "asked" and row.get("names"):
+                copy["question"] = _seat_question(row["names"][0])
             copies.append(copy)
     print(json.dumps({"folder": str(folder), "count": len(copies),
                       "copies": sorted(copies, key=lambda c: -c["age_minutes"])}, indent=2))

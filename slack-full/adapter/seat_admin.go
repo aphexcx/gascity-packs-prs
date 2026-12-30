@@ -17,20 +17,42 @@ import (
 type seatCopyEndRequest struct {
 	Receipt string `json:"receipt"`
 	Session string `json:"session"` // gc's id, for a copy that is owed
-	Name    string `json:"name"`    // the name, while nobody said yet whose it is
+	// While nobody said yet whose a name is: the name, or the question as the listing has it
+	// (SeatAsk.question). One name can stand for several questions.
+	Name     string `json:"name"`
+	Question string `json:"question"`
+}
+
+// picks lists the open rows that the request can mean.
+func (body seatCopyEndRequest) picks(r *IngressReceipt) (rows []SeatRow) {
+	for _, row := range r.SeatRows {
+		switch {
+		case body.Session != "":
+			if row.Session != body.Session {
+				continue
+			}
+		case !row.asked() || (body.Question != "" && row.Names[0].question() != body.Question) ||
+			(body.Name != "" && !strings.EqualFold(row.Names[0].Name, body.Name)):
+			continue
+		}
+		rows = append(rows, row)
+	}
+	return rows
 }
 
 // handleSeatCopyEnd serves POST /internal/company/seat-copy: it sets one copy aside, by a
-// person's command. The adapter does not post it any more. A text that gc has already
-// stays where it is.
+// person's command, and never more than one. The adapter does not post it any more. A text
+// that gc has already stays where it is.
 func (g *companyGateway) handleSeatCopyEnd(w http.ResponseWriter, req *http.Request) {
 	var body seatCopyEndRequest
 	if req.Method != http.MethodPost {
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 		return
 	}
-	if err := json.NewDecoder(http.MaxBytesReader(w, req.Body, 1<<16)).Decode(&body); err != nil || body.Receipt == "" || (body.Session == "") == (body.Name == "") {
-		writeAdminError(w, http.StatusBadRequest, "give receipt, and one of session and name")
+	err := json.NewDecoder(http.MaxBytesReader(w, req.Body, 1<<16)).Decode(&body)
+	given := slices.DeleteFunc([]string{body.Session, body.Name, body.Question}, func(s string) bool { return s == "" })
+	if err != nil || body.Receipt == "" || len(given) != 1 {
+		writeAdminError(w, http.StatusBadRequest, "give receipt, and one of session, name and question")
 		return
 	}
 	store := g.storeOrNil()
@@ -43,30 +65,34 @@ func (g *companyGateway) handleSeatCopyEnd(w http.ResponseWriter, req *http.Requ
 		writeAdminError(w, http.StatusNotFound, "receipt "+body.Receipt+" not found")
 		return
 	}
-	is := func(row SeatRow) bool {
-		if body.Session != "" {
-			return row.Session == body.Session
-		}
-		return row.asked() && strings.EqualFold(row.Names[0].Name, body.Name)
-	}
-	ended, now := 0, mentionOnlyNow()
-	if err := g.commitReceipt(r, func(cur *IngressReceipt) {
-		ended = 0
-		for _, row := range slices.Clone(cur.SeatRows) {
-			if is(row) && cur.endSeatRow(row.Session, row.Names[0], seatSetAside, seatWhyPerson, "by a command", now) {
-				ended++
+	// The rows can change under the command. It counts them on the record that it writes.
+	var fit []SeatRow
+	now := mentionOnlyNow()
+	if fit = body.picks(r); len(fit) == 1 {
+		if err := g.commitReceipt(r, func(cur *IngressReceipt) {
+			if fit = body.picks(cur); len(fit) == 1 {
+				cur.endSeatRow(fit[0].Session, fit[0].Names[0], seatSetAside, seatWhyPerson, "by a command", now)
 			}
+		}); err != nil {
+			writeAdminError(w, http.StatusInternalServerError, "write the record: "+err.Error())
+			return
 		}
-	}); err != nil {
-		writeAdminError(w, http.StatusInternalServerError, "write the record: "+err.Error())
-		return
 	}
-	if ended == 0 {
+	switch len(fit) {
+	case 0:
 		writeAdminError(w, http.StatusNotFound, "the line owes no such copy")
 		return
+	case 1:
+	default:
+		var questions []string
+		for _, row := range fit {
+			questions = append(questions, row.Names[0].question())
+		}
+		writeAdminError(w, http.StatusConflict, fmt.Sprintf("nothing was ended: %d questions of the line fit %q. Give one of them with --question: %s", len(fit), given[0], strings.Join(questions, ", ")))
+		return
 	}
-	log.Printf("named seat: record %s: %d copy for %s set aside by a command", r.ID, ended, cmp.Or(body.Session, body.Name))
-	writeAdminJSON(w, http.StatusOK, map[string]any{"receipt": r.ID, "set_aside": ended})
+	log.Printf("named seat: record %s: the copy for %s set aside by a command", r.ID, given[0])
+	writeAdminJSON(w, http.StatusOK, map[string]any{"receipt": r.ID, "set_aside": 1})
 }
 
 // ---- two targets of one session name ----
@@ -95,24 +121,84 @@ func (g *companyGateway) inCity(td TargetDelivery) string {
 	return cmp.Or(td.City, g.cfg.cityName) + "/" + td.Session
 }
 
-// selectsTarget reports whether a command's names pick the target. ambiguousTargets has
-// the names that fit two.
-func (g *companyGateway) selectsTarget(names map[string]bool, td TargetDelivery) bool {
-	return len(names) == 0 || names[td.Session] || names[g.inCity(td)]
+// redriveChoice is a failed target that a redrive can reset, with the destination it has by
+// the bindings of today.
+type redriveChoice struct {
+	key  string
+	td   TargetDelivery
+	dest TargetDelivery // its session and city alone; empty for one that no binding names
 }
 
-func (g *companyGateway) ambiguousTargets(r *IngressReceipt, names map[string]bool) (out []string) {
+func (g *companyGateway) destination(r *IngressReceipt, c redriveChoice) string {
+	key, _ := companyTargetIdentity(r.ID, g.farCity(c.dest.City), c.dest.Session)
+	return key
+}
+
+// answersTo reports whether a command's name picks the target: by the session it was recorded
+// for, or by the one it goes to now, each alone or with its city, and by its agent when it
+// has no session on record. The same goes for every target.
+func (g *companyGateway) answersTo(c redriveChoice, name string) bool {
+	if c.td.Session == "" && name == c.td.Agent {
+		return true
+	}
+	return slices.ContainsFunc([]TargetDelivery{c.td, c.dest}, func(td TargetDelivery) bool {
+		return td.Session != "" && (name == td.Session || name == g.inCity(td))
+	})
+}
+
+func (g *companyGateway) selectsTarget(names map[string]bool, c redriveChoice) bool {
+	if len(names) == 0 {
+		return true
+	}
+	for name := range names {
+		if g.answersTo(c, name) {
+			return true
+		}
+	}
+	return false
+}
+
+// ambiguousTargets says which of a command's names fit targets of two destinations.
+func (g *companyGateway) ambiguousTargets(choices []redriveChoice, names map[string]bool) (out []string) {
 	for name := range names {
 		var fit []string
-		for _, td := range r.Targets {
-			if td.Session == name && td.Status == companyTargetFailed && !slices.Contains(fit, g.inCity(td)) {
-				fit = append(fit, g.inCity(td))
+		for _, c := range choices {
+			at := c.dest
+			if at.Session == "" {
+				at = c.td
+			}
+			if !g.answersTo(c, name) {
+				continue
+			}
+			if to := g.inCity(at); at.Session != "" && !slices.Contains(fit, to) {
+				fit = append(fit, to)
 			}
 		}
 		if len(fit) > 1 {
 			slices.Sort(fit)
 			out = append(out, fmt.Sprintf("%s can mean %s", name, strings.Join(fit, " or ")))
 		}
+	}
+	slices.Sort(out)
+	return out
+}
+
+// occupied says which of the chosen targets would take the place of another one: of a target
+// that stands at its destination and does not leave it by the same command, or of a second
+// chosen one.
+func (g *companyGateway) occupied(r *IngressReceipt, chosen []redriveChoice) (out []string) {
+	taken := map[string]bool{}
+	for _, c := range chosen {
+		key := g.destination(r, c)
+		other, there := r.Targets[key]
+		leaves := slices.ContainsFunc(chosen, func(o redriveChoice) bool { return o.key == key })
+		switch {
+		case taken[key]:
+			out = append(out, fmt.Sprintf("two targets would go to %s", g.inCity(c.dest)))
+		case there && !leaves:
+			out = append(out, fmt.Sprintf("%s has a target of its own there, which is %s", g.inCity(c.dest), other.Status))
+		}
+		taken[key] = true
 	}
 	slices.Sort(out)
 	return out

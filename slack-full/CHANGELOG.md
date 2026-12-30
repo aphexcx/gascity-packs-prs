@@ -51,18 +51,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   The debt stands in a receipt, by gc's id of the session, over restarts. It ends when
   the session has the line, or is set aside with a reason. New command
   `gc slack seat-copies`: it lists the open copies and the ones set aside, and ends one.
+  A seat's lines keep one order over ordinary channels and company rooms.
   Each line that names a seat now has a receipt in every room; outside company rooms
   without the line's text. An older adapter ignores the new fields (`seat_rows`,
-  `seat_rows_done` and `mention_only_set_aside` of a receipt, `alias` and `session_name`
+  `seat_rows_done`, `seat_edited` and `mention_only_set_aside` of a receipt, `alias` and `session_name`
   in `identities.json`, `channel_type` in the recovery state) and posts no open copy: run
   `gc slack seat-copies` before you go back to one.
 - **An owed mention-only copy no longer vanishes at a start** (gp-e4bit). The start
-  dropped an entry whose registration in the room was gone. It now sets the entry aside
-  on the receipt, with a log line and a mail.
+  dropped an entry whose registration in the room was gone, or whose session had become
+  a member of the room. It now sets the entry aside on the receipt, with a log line and a
+  mail. There is no mail when the room's own road has the line for that session.
 - **Two cities can have a session of the same name in one company room** (gp-e4bit).
   The line went to the first of the two alone. A target of another city now stands on
   the receipt under that city, its `Idempotency-Key` names it, and
-  `company-redrive --target` takes `CITY/SESSION`.
+  `company-redrive --target` takes `CITY/SESSION`. It refuses a reset that would put one
+  target in the place of another.
 
 ### Changed
 

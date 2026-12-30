@@ -169,6 +169,9 @@ type companyGateway struct {
 	// the record's id (seat_keeper.go).
 	seatMu    sync.Mutex
 	seatLines map[string]*seatLine
+	// seatPlaces: the start has put the places of the last run's named lines on record
+	// (waitForSeatPlaces).
+	seatPlaces atomic.Bool
 	// seatEvents counts the events of a line that are being worked on (eventAtWork).
 	seatEvents map[string]int
 

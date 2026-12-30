@@ -5,6 +5,7 @@ import (
 	"log"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"unicode"
 	"unicode/utf8"
@@ -34,14 +35,34 @@ type SeatAsk struct {
 	Agent  string `json:"agent,omitempty"`  // the directory agent, for a mention or the agent's own name
 	Handle bool   `json:"handle,omitempty"` // it counts only with "@"
 	Bare   bool   `json:"bare,omitempty"`   // typed without "@"
-	Word   int    `json:"word"`             // where it stands. The refs of one written name share it
+	Word   int    `json:"word"`             // where it stands, below 0 for a mention. The refs of one written name share it
 	member bool   // the agent is a member of the line's directory room, whose own row says its session
+}
+
+// sameWords reports two names of one line that stand on the same words, or that come from
+// the mention of one agent's app.
+func (n SeatAsk) sameWords(o SeatAsk) bool {
+	if n.Word < 0 || o.Word < 0 {
+		return n.Word < 0 && o.Word < 0 && n.Agent == o.Agent
+	}
+	return n.Word < o.Word+max(1, len(lineWords(o.Name, ""))) && o.Word < n.Word+max(1, len(lineWords(n.Name, "")))
+}
+
+// question names one open question of a line, for the command that ends one copy. gc slack
+// seat-copies prints the same.
+func (n SeatAsk) question() string {
+	q := strconv.Itoa(n.Word) + ":" + n.Record
+	if n.Agent != "" {
+		q += ":" + n.Agent
+	}
+	return q
 }
 
 // seatName is one name a seat answers to.
 type seatName struct {
 	words      []lineWord
-	head, tail string // signs before its first word and after its last one, as in "C++"
+	head, tail string // what stands before its first word and after its last one, as in "C++" and "Desk!"
+	title      int    // the word before which its first comma stands, 0 without one
 	ref        SeatAsk
 }
 
@@ -58,21 +79,35 @@ var slackUnescape = strings.NewReplacer("&lt;", "<", "&gt;", ">", "&amp;", "&")
 type lineWord struct {
 	text       string
 	at         bool   // "@" stands before it
-	gap        string // the signs between the word before and this one (signsOf)
+	gap        string // the signs between the word before and this one, without the spaces
 	start, end int
 }
 
 func inWord(r rune) bool { return unicode.IsLetter(r) || unicode.IsDigit(r) || unicode.IsMark(r) }
 
-// signsOf is what stands between two words without the spaces and Slack's marks for
-// bold and the like. The end of a line counts as a sign.
+// signsOf is what stands between two words without the spaces. The end of a line counts
+// as a sign.
 func signsOf(s string) string {
 	return strings.Map(func(r rune) rune {
-		if r != '\n' && (unicode.IsSpace(r) || strings.ContainsRune("*_~`", r)) {
+		if r != '\n' && unicode.IsSpace(r) {
 			return -1
 		}
 		return r
 	}, s)
+}
+
+// unmarked takes Slack's marks for bold and the like off the signs of a line.
+var unmarked = strings.NewReplacer("*", "", "_", "", "~", "", "`", "")
+
+// gapFits compares the signs between two words of a line with those of a name. The name's
+// are taken as they are registered. A line can have Slack's marks around a word there, and
+// can leave out the comma before a title. exact reports that it has done neither.
+func gapFits(line, name string, title bool) (fits, exact bool) {
+	if line == name {
+		return true, true
+	}
+	line = unmarked.Replace(line)
+	return line == name || (title && line == strings.Replace(name, ",", "", 1)), false
 }
 
 // lineWords cuts text into words. One of the signs in "ops-lead", "ops_lead",
@@ -127,15 +162,17 @@ func cutAddressSign(s, prefix string) (cut string, found bool) {
 func newSeatName(name string, ref SeatAsk) seatName {
 	n := seatName{words: lineWords(name, ""), ref: ref}
 	if len(n.words) > 0 {
-		n.head = strings.TrimSpace(strings.TrimSuffix(name[:n.words[0].start], "@"))
-		n.tail = strings.TrimSpace(strings.TrimRight(name[n.words[len(n.words)-1].end:], " .,!?"))
+		n.head = strings.TrimLeftFunc(strings.TrimSuffix(name[:n.words[0].start], "@"), unicode.IsSpace)
+		n.tail = strings.TrimRightFunc(name[n.words[len(n.words)-1].end:], unicode.IsSpace)
+		n.title = max(0, slices.IndexFunc(n.words[1:], func(w lineWord) bool { return strings.Contains(w.gap, ",") })+1)
 	}
 	return n
 }
 
 // nameSigns are the signs that make another name of the word they touch: "+Ops" and "C++"
-// are not "Ops" and "C". Every other sign may stand around a name, like a bracket or a
-// quote.
+// are not "Ops" and "C". Every other sign may stand around a name, like a bracket, a quote
+// or the end of a sentence. When it is registered as part of a name, the longest name
+// decides (seatsNamed): "Desk!" is the seat of that name, and else "Desk" with a sign.
 const nameSigns = "+#&$%="
 
 // writtenName is where a name stands in a line.
@@ -149,8 +186,8 @@ func (w writtenName) length() int { return w.end - w.start }
 
 // in finds the name in text at words[i:]. After an "@" the case of the letters does not
 // matter; without one it does: "robin" is a bird. The comma of "Name, Title" may be left
-// out. Every other sign tells two names apart, at either end too, and an address that
-// begins inside the name is another seat's.
+// out. Every other sign that is registered has to stand there, at either end too, and an
+// address that begins inside the name is another seat's.
 func (n seatName) in(text string, words []lineWord, i int, prefix string) (w writtenName, ok bool) {
 	if len(n.words) == 0 || len(words)-i < len(n.words) {
 		return w, false
@@ -178,10 +215,11 @@ func (n seatName) in(text string, words []lineWord, i int, prefix string) (w wri
 		if j == 0 {
 			continue
 		}
-		if got.at || strings.ReplaceAll(got.gap, ",", "") != strings.ReplaceAll(want.gap, ",", "") {
+		fits, exact := gapFits(got.gap, want.gap, j == n.title)
+		if got.at || !fits {
 			return w, false
 		}
-		w.exact = w.exact && got.gap == want.gap
+		w.exact = w.exact && exact
 	}
 	rest, found := strings.CutPrefix(text[words[i+len(n.words)-1].end:], n.tail)
 	if w.end = len(text) - len(rest); !found {
@@ -205,7 +243,7 @@ func namesOfSeats(cfg config, g *companyGateway, room *CompanyRoom) (names []sea
 			continue
 		}
 		add(rec.Username, SeatAsk{Record: id})
-		if name, _, titled := strings.Cut(rec.Username, ","); titled {
+		if name, title, _ := strings.Cut(rec.Username, ","); len(lineWords(title, "")) > 0 {
 			add(name, SeatAsk{Record: id})
 		}
 	}

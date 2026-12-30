@@ -145,7 +145,8 @@ city on the same host — the switchboard remains the single admission
 owner and delivers wakes to that city's supervisor API (configured via
 `SLACK_COMPANY_CITY_APIS`), matching the live org's one-team-per-city
 topology. A woken agent with no binding is a recorded delivery failure
-for that target, never a legacy fallback. The directory cannot launch
+for that target, never a legacy fallback, and never a turn for the session
+of its direct messages. The directory cannot launch
 arbitrary sessions.
 
 A **posts-only** row (`--posts-only`, the file's `posts_only` list) lets a

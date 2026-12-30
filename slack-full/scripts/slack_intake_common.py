@@ -1014,6 +1014,11 @@ def mention_only_deliveries_via_adapter(session_id: str) -> list[dict[str, Any]]
     session asks by id (codex r3 P2). Results are merged, de-duplicated
     by (channel, ts), newest first.
 
+    The copy of a line that names a seat (reason "named") is owed to one
+    session, by gc's id of it, and only that session answers it. Its record
+    counts for the id alone: a name can be another session's by now, and the
+    answer would go to a room that this one was never written to in.
+
     Best-effort: any transport/shape problem yields [] — the caller's
     gc-side lookup is unaffected. Records missing the fields the reply
     tooling anchors on (channel_id, ts) are dropped.
@@ -1039,6 +1044,8 @@ def mention_only_deliveries_via_adapter(session_id: str) -> list[dict[str, Any]]
             if not isinstance(item.get("channel_id"), str) or not isinstance(item.get("ts"), str):
                 continue
             if not item["channel_id"] or not item["ts"]:
+                continue
+            if item.get("reason") == "named" and item.get("session_id") != session_id:
                 continue
             merged.setdefault((item["channel_id"], item["ts"]), item)
     out = list(merged.values())

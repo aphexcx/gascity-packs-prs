@@ -53,6 +53,7 @@ type seatCity struct {
 	onRooms       func()            // runs before an answer about who has a room, without the lock
 	noRecords     bool              // the stored records cannot be read, and the session endpoint answers
 	pending       bool              // a post is answered with "pending"
+	answers       string            // gc's answer to every post, which lands nowhere
 	wakes         []string          // the paths and bodies of the starts
 	next          int               // counts the sessions that a start made
 	asked         []string          // whom the adapter asked about, in order
@@ -207,6 +208,10 @@ func (c *seatCity) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 			r.URL.Path = strings.Replace(r.URL.Path, "/session/"+name+"/", "/session/"+id+"/", 1)
+			if c.answers != "" {
+				answer(http.StatusOK, "%s", c.answers)
+				return
+			}
 			if c.pending {
 				answer(http.StatusOK, `{"delivery":{"receipt_id":"rcpt-1","status":"pending","members":[{"session_id":%q,"status":"pending"}]}}`, id)
 				return
@@ -470,6 +475,7 @@ func (s *seatLane) start(t *testing.T) {
 		g.dirStore, g.bindStore, g.dmBindStore, g.agentApps = s.of.dirStore, s.of.bindStore, s.of.dmBindStore, s.of.agentApps
 	}
 	g.sendLateNotice, g.now = s.mails.send, s.clock.now
+	g.seatPlaces.Store(true) // no test starts it before there is something to read
 	s.cfg.companyGateway = g
 }
 
@@ -664,6 +670,7 @@ func (s *seatLane) again(t *testing.T) {
 	s.cfg.draining = &atomic.Bool{}
 	s.cfg.channelClaims, s.cfg.mentionOnlyOrder, s.cfg.deliveredIDs = newEventDedupCache(time.Minute), &mentionOnlyOrder{}, newDeliveredIDs()
 	s.start(t)
+	s.cfg.companyGateway.seatPlaces.Store(false) // startRecovery reads what the last run left
 	if s.onStart != nil {
 		s.onStart()
 	}
