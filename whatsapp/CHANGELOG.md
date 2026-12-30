@@ -19,6 +19,18 @@ The Dynasty number's gateway does nothing differently: its timed job, its routes
 and its answers are as they were. Its store gets one table that it never reads
 (`0010_health.sql`). No box changes.
 
+## Unreleased (gp-gmlvx)
+
+- On a customer's own WhatsApp number (the gateway's clients' mode, below), a
+  person who writes only a stop word ("stop", "pare", "no me escribas") is not
+  answered again until the owner allows them. The gateway hears it, also while
+  the door is shut, and refuses every send to them. It uses the words of the
+  box's own stop list and its key for a number, so that the two can be kept as
+  one (`GET` and `POST /v1/stops`; the gateway README, "Who said stop").
+
+The Dynasty number's gateway does nothing differently. Its store gets one table
+and one column that it never uses (`0008_stops.sql`). No box changes.
+
 ## Unreleased (gp-qet27)
 
 - The gateway has a second mode, for a customer's own WhatsApp number: people
@@ -32,6 +44,25 @@ and its answers are as they were. Its store gets one table that it never reads
 
 The Dynasty number's gateway does nothing differently. Its store gets two tables
 that it never reads and two indexes (`0007_clients.sql`). No box changes.
+
+## Unreleased (gp-yk8ny)
+
+- `ops/wa-token.py`, a program for the operator's Mac: it gives the Dynasty
+  number's own gateway a new Meta token, checked before it is set, with the way
+  back named, and ends one old token by Meta's own call once a person has seen an
+  answer. Nothing changes on a box or in the gateway's program.
+
+## Unreleased (fewer questions back)
+
+- The WhatsApp skill sends the assistant to nobody for leave. When it is not
+  sure that a file went out, it asks the person whether it came. A file whose
+  path the adapter cannot verify is copied into the city directory and sent from
+  there. A file that helps the owner is sent to the owner without asking.
+  Anybody else gets only a file about their own part of the work that shows
+  nothing the owner would keep inside the business, such as costs, margins, pay
+  or another person's matters; or one the owner wants them to have.
+- The rule for the update template stays: only for an actual update. The skill
+  and the prompt fragment no longer name a founder for it.
 
 ## Unreleased (gp-s2kf)
 
