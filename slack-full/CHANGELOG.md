@@ -90,6 +90,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **The first line ever written in a channel is no longer lost when it is written
+  while the adapter is down.** After a start and after a socket reconnect the
+  adapter now asks Slack for the rooms the bot is in and reads the ones that have
+  no watermark yet, back to the last event it took in. New direct chats are
+  covered only where the app has the scope `im:read`, which the pack's manifest
+  does not ask for. No scope and no setting changed. See "Rooms without a
+  watermark" in the README for what is not caught up.
+- **A mention missed during a restart wakes its mention-only session.** The replay
+  after a start ran before the adapter knew its own bot user, so the mention came
+  in as an ordinary line, woke nobody and counted as delivered. The adapter now
+  asks Slack for its bot user first.
 - **The hourglass goes from every message that was answered** (gp-i9lia). An answer
   in a thread took it off that thread only: four messages at the top of a channel
   and one answer to the last of them left three hourglasses. It now also goes from
@@ -213,6 +224,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   marked only from three minutes on, and only as late. Now it says
   `You may have this already: look before you act on it.` at any age, from the handoff
   carry and, with `SLACK_ACKED_DELIVERY=on`, from the ledger.
+- **A line the session has is no longer called unseen for its bytes.** The
+  ingestion observer compares the text the adapter sent with the text the
+  session recorded. A terminal paste does not keep every byte, so some thread
+  replies with a link in the thread's first line, and texts with a tab, were
+  reported as `delivered_unseen` although the session had them. Both sides are
+  now compared by the characters a paste keeps, a tab as four spaces. What is
+  sent does not change. Records of an older adapter still count; a line in
+  flight across the upgrade can be reported once, or handed over once more.
+- **The mark in front of a tag in someone's text can be seen.** In a reminder,
+  a `<` in a Slack member's text that could begin a tag is now followed by a
+  space (`</b>` reads `< /b>`), so what a session reads is what was sent.
+  Comparisons, arrows, mentions and links stay as they were written. The
+  ingestion observer cuts reminder tags by the same rule as gc. A company-room
+  or direct-message line that holds such a tag and is tried again across the
+  upgrade can be called failed although it arrived.
 - **A line with a control character is known again** (gp-wdnbu). gc since gascity
   8d729799f2 takes control characters out of the text that a session sees, all
   but tab and line breaks. The adapter counted them when it looked for a line by
