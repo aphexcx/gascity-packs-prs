@@ -7,7 +7,16 @@ Use --help or -h to display this help.
 
 Name exactly one room by its id from the invitation, never its display name.
 
---space alone joins a direct chat with a person of this organization, with no
+This command does not open a person's first direct chat with this identity.
+Measured on 2026-12-30 with two accounts of one Workspace: Google refused the
+read of the identity's own membership there (403), where this command stops,
+and also the join itself (400, "Can't create memberships in direct messages
+between human users or with an app."). What opens it is one press on Accept in
+Google Chat, signed in as this identity; the steps are in the skill, under
+"A person's first direct chat".
+
+Should Google ever show this identity invited to such a chat, --space alone
+joins a direct chat with a person of this organization, with no
 code and no owner's yes, when all of these hold: Google shows this identity
 invited; Google types the conversation a direct message; its one other member
 is a person; that person's Google Workspace domain id, as Google gives it, is
@@ -17,9 +26,8 @@ identity invited but any other of these does not hold, or the adapter has not
 learned this identity's domain id yet, the chat needs the owner's code like
 any room, and --space alone says so. On such a
 direct chat, --request and --yes change nothing and answer no_code_needed.
-UNPROVEN: that Google shows a new direct chat as an invitation, that it lists
-an invited identity's chat members with their domain ids, and that a box has
-learned its own domain id.
+UNPROVEN: that Google lists an invited identity's chat members with their
+domain ids, and that a box has learned its own domain id.
 
 --request checks the invitation and permission, then returns a one-time code
 valid for 24 hours. A new request for this room replaces its previous code.
@@ -37,7 +45,7 @@ this command; updating the pack alone does not change standing permissions.
 A retry reads membership first. An already joined room needs no approval or
 write token. After a failed write, request a new code and approval if the room
 is still invited. Do not ask again after a no or silence unless the owner
-raises the room. The actual Google self-join behavior remains UNPROVEN;
-the implementation has been exercised only against fakes.
+raises the room. For a room, the actual Google self-join behavior remains
+UNPROVEN; the implementation has been exercised only against fakes.
 
 In a city with two Google Chat accounts --account NAME picks one; see "A second account" in the pack's README.

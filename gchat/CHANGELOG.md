@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- `gc gchat join --help` and the README say that this command does not open a
+  person's first direct chat. Google's answer to the join there, measured on
+  2026-12-30, is a refusal by the kind of chat, so no permission helps; Accept in
+  Google Chat does. Texts and a test only, the command does what it did.
 - The skill has a section of its own on a person's first direct chat, before the
   one on rooms: the sign that it waits for Accept, and the three steps that open it.
   It no longer sends an agent to `gc gchat join` for such a chat: Google refused

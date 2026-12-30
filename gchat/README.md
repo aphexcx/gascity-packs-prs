@@ -207,9 +207,18 @@ A create answered HTTP 403 PERMISSION_DENIED or HTTP 400 FAILED_PRECONDITION
 reports Google's answer and says the cause is not known yet; it does not
 promise that an organization setting will fix it.
 
-A teammate's direct chat needs no code. After Google shows the identity
-INVITED, and only then, `gc gchat join --space spaces/ID` with no other flag
-joins when all five of these hold: Google types the conversation
+`gc gchat join` does not open a person's first direct chat with the identity.
+Measured on 2026-12-30 with two accounts of one Workspace: Google refused the
+read of the identity's own membership there (403 PERMISSION_DENIED), where the
+command stops, and also the one write (400 INVALID_ARGUMENT, "Can't create
+memberships in direct messages between human users or with an app."). What
+opens it is one press on Accept in Google Chat, signed in as the identity; the
+skill's section "A person's first direct chat" has the steps.
+
+The command keeps its rule for a teammate's direct chat, in case Google ever
+shows one as an invitation; there no code is needed. After Google shows the
+identity INVITED, and only then, `gc gchat join --space spaces/ID` with no
+other flag joins when all five of these hold: Google types the conversation
 DIRECT_MESSAGE; one read of its members gives exactly one member who is not
 the identity, and that member is a human; that member's domain id, as Google
 gives it, is not empty; the identity's own domain id, as the adapter learned
@@ -226,17 +235,16 @@ alone decides; `GCHAT_ORGANIZATION_DOMAIN` and addresses play no part. The
 join's attempt record and its `gchat join` log line carry `basis`:
 `owner_yes` once an owner's yes was used, `teammate_direct` once the bare
 form met the five conditions. Other attempts carry none, a `no_code_needed`
-answer included, and the command's answer never carries it. UNPROVEN: that a
-teammate's new direct chat shows the identity INVITED, that one read of its
-members answers an invited identity and carries the other member's domain
-id, and that a box has learned its own domain id. If Google does not show
+answer included, and the command's answer never carries it. UNPROVEN: that one
+read of its members answers an invited identity and carries the other member's
+domain id, and that a box has learned its own domain id. If Google does not show
 such a chat INVITED, this rule never fires. If the read of its members fails
 or gives no domain id, or the box has not learned its own, the chat needs the
 owner's code.
 
 UNPROVEN: Google's pages do not say that creating one's own membership
-accepts an invitation. This command has only fake coverage and awaits a real
-proof call. Updating the pack alone preserves the permissions requested at
+accepts an invitation to a room. For a room, this command has only fake
+coverage and awaits a real proof call. Updating the pack alone preserves the permissions requested at
 start, all existing commands, inbound delivery, health, and existing ledger
 fields. The only new command is `join`; until both the admin and key holder
 allow the permission, it explains what is missing and joins nothing. Its
