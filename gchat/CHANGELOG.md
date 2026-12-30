@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- The skill has a section of its own on a person's first direct chat, before the
+  one on rooms: the sign that it waits for Accept, and the three steps that open it.
+  It no longer sends an agent to `gc gchat join` for such a chat: Google refused
+  that command's first read there in every try we know of.
 - A Markdown link in a message reads `label: address`, or the bare address
   when the label is empty or is the address. It was sent as Chat's
   `<url|label>`, which Chat was seen to show as plain text in a message
