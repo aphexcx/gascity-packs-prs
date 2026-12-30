@@ -503,7 +503,7 @@ def _maybe_company_reply(args: argparse.Namespace) -> int | None:
             else:  # ambient / thread_ambient / targeted / peer_input → root reply
                 result = outbound.post_company_root_reply(
                     body=body, origin_ts=origin_ts, session_name=session_name,
-                    turn_ref=turn_ref)
+                    turn_ref=turn_ref, idempotency_key=args.idempotency_key.strip())
     except (outbound.OutboundError, outbound.TransientPostError,
             outbound.DefinitivePostError) as exc:
         raise SystemExit(f"company reply failed: {exc}") from exc

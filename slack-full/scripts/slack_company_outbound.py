@@ -86,6 +86,11 @@ class TransientPostError(RuntimeError):
     """A timeout/5xx/rate-limit that must reconcile before any repost."""
 
 
+class PostNotTakenError(TransientPostError):
+    """A transient failure in which Slack surely did not take the post: it was
+    rate-limited to the last try, or never had the whole request."""
+
+
 # --- path resolution ------------------------------------------------------
 #
 # Precedence mirrors Phase 1 exactly: explicit env override >
@@ -614,12 +619,13 @@ _INTENT_TERMINAL = frozenset({"published", "failed", "expired"})
 # An intent's ``op`` labels which outbound post it durably backs. The receipt
 # scan gates on the op's Slack metadata ``event_type`` so a delegation echo can
 # never be mistaken for a result echo carrying the same (delegation) nonce.
-_INTENT_OPS = frozenset({"delegation", "result", "synthesis", "dm"})
+_INTENT_OPS = frozenset({"delegation", "result", "synthesis", "dm", "room"})
 _OP_EVENT_TYPES = {
     "delegation": "gc_delegation",
     "result": "gc_delegation_result",
     "synthesis": "gc_delegation_synthesis",
     "dm": "gc_dm_reply",
+    "room": "gc_room_reply",
 }
 _DELEGATION_STATUSES = frozenset({"pending", "result_claimed", "expired"})
 _DELEGATION_TERMINAL = frozenset({"result_claimed", "expired"})
@@ -672,11 +678,14 @@ def parse_intent(data: dict[str, Any]) -> dict[str, Any]:
     # A DM reply intent (op=dm) legitimately has no room — the pointer's room is
     # empty for kind dm — so `room` is permitted-empty there. Every other op
     # keeps room required non-empty. Intents are Python-owned (the outbound
-    # side of the ownership split), so this relaxation is Python-local.
+    # side of the ownership split), so this relaxation is Python-local. A room
+    # reply (op=room) names its session in ``session`` and leaves
+    # ``requester_session`` empty (see _durable_company_post).
     op_for_room = data.get("op", "delegation")
     for key in _INTENT_STR_FIELDS:
         allow_empty = key in ("created_at", "updated_at", "retry_deadline") or (
-            key == "room" and op_for_room == "dm")
+            key == "room" and op_for_room == "dm") or (
+            key == "requester_session" and op_for_room == "room")
         _require_str(data, key, ctx, allow_empty=allow_empty)
     if data["status"] not in _INTENT_STATUSES:
         raise OutboundError(f"intent status invalid: {data['status']!r}")
@@ -687,6 +696,8 @@ def parse_intent(data: dict[str, Any]) -> dict[str, Any]:
     op = data.setdefault("op", "delegation")
     if op not in _INTENT_OPS:
         raise OutboundError(f"intent op invalid: {op!r}")
+    if op == "room":
+        _require_str(data, "session", ctx)
     mnonce = data.setdefault("metadata_nonce", data["nonce"])
     if not isinstance(mnonce, str) or not mnonce:
         raise OutboundError("intent metadata_nonce must be a non-empty string")
@@ -821,8 +832,14 @@ def find_nonterminal_intent_for_tuple(tuple8: tuple[str, ...]) -> dict[str, Any]
     return None
 
 
-def reusable_intent_for_tuple(tuple8: tuple[str, ...]) -> dict[str, Any] | None:
+def reusable_intent_for_tuple(
+    tuple8: tuple[str, ...], metadata_nonce: str = "",
+) -> dict[str, Any] | None:
     """The intent a re-run should reuse for this tuple, or None.
+
+    ``metadata_nonce`` names the delegation a result answers. The same words in
+    answer to another delegation are another post, so only an intent that
+    carries this nonce is reused.
 
     Prefers a ``published`` intent (the post already landed → idempotent
     success, never repost) over a non-terminal one (``posting`` reconciles;
@@ -833,6 +850,8 @@ def reusable_intent_for_tuple(tuple8: tuple[str, ...]) -> dict[str, Any] | None:
     nonterminal: dict[str, Any] | None = None
     for intent in list_intents():
         if _tuple8(intent) != tuple8:
+            continue
+        if metadata_nonce and intent["metadata_nonce"] != metadata_nonce:
             continue
         status = intent["status"]
         if status == "published":
@@ -1156,6 +1175,19 @@ def dm_metadata(nonce: str) -> dict[str, Any]:
     }
 
 
+def room_metadata(nonce: str) -> dict[str, Any]:
+    """Metadata for an ordinary room reply: carries only the reconcile nonce.
+
+    The router does not read this event_type: the reply wakes whom its text
+    tags, as it did without metadata. It lets a reply whose answer was lost be
+    found by its own switchboard echo instead of being posted again.
+    """
+    return {
+        "event_type": "gc_room_reply",
+        "event_payload": {"v": 1, "nonce": nonce},
+    }
+
+
 # --- provider POST (bounded retries, honor Retry-After) --------------------
 
 def _slack_api_base() -> str:
@@ -1197,7 +1229,11 @@ def _slack_web_post(
         status = exc.code
         headers = {k: v for k, v in (exc.headers or {}).items()}
     except (TimeoutError, urllib.error.URLError, OSError) as exc:
-        raise TransientPostError(f"{method} transport failure: {exc}") from exc
+        # urllib raises URLError when it cannot connect or send, so Slack never
+        # had the whole request. An error after that comes as it is.
+        unsent = isinstance(exc, urllib.error.URLError)
+        raise (PostNotTakenError if unsent else TransientPostError)(
+            f"{method} transport failure: {exc}") from exc
     try:
         body = json.loads(raw.decode("utf-8")) if raw else {}
     except (UnicodeDecodeError, json.JSONDecodeError):
@@ -1260,7 +1296,7 @@ def post_message(
             if attempt < max_attempts:
                 _sleep(_retry_after_seconds(headers, body))
                 continue
-            raise TransientPostError("chat.postMessage rate-limited: attempts exhausted")
+            raise PostNotTakenError("chat.postMessage rate-limited: attempts exhausted")
         if 500 <= status <= 599:
             raise TransientPostError(f"chat.postMessage http {status}")
         if status != 200:
@@ -1270,7 +1306,8 @@ def post_message(
             if err in ("ratelimited", "rate_limited") and attempt < max_attempts:
                 _sleep(_retry_after_seconds(headers, body))
                 continue
-            raise TransientPostError(f"chat.postMessage transient error: {err}")
+            raise (PostNotTakenError if err == "ratelimited" else TransientPostError)(
+                f"chat.postMessage transient error: {err}")
         raise DefinitivePostError(f"chat.postMessage error: {err}")
     raise TransientPostError("chat.postMessage exhausted attempts")
 
@@ -1507,16 +1544,24 @@ def prune(retention_seconds: int = PRUNE_RETENTION_SECONDS) -> dict[str, int]:
             watermark_nonce[key] = intent["nonce"]
 
     for intent in all_intents:
-        if intent["status"] not in _INTENT_TERMINAL:
+        # A room reply's key names the turn it answers. The adapter sweeps that
+        # turn after the same retention, once an hour, so a day later nobody can
+        # ask for the reply again: it needs no watermark, and one that was never
+        # confirmed goes too.
+        room_reply = intent["op"] == "room"
+        if intent["status"] not in _INTENT_TERMINAL and not room_reply:
             continue
-        if watermark_nonce.get(_tuple8(intent)) == intent["nonce"]:
+        if watermark_nonce.get(_tuple8(intent)) == intent["nonce"] and not room_reply:
             continue  # retain the per-tuple watermark
         updated = _parse_rfc3339(intent.get("updated_at", "")) or _parse_rfc3339(intent.get("created_at", ""))
-        if updated is None or (now - updated).total_seconds() <= retention:
+        keep = retention + (86400 if room_reply else 0)
+        if updated is None or (now - updated).total_seconds() <= keep:
             continue
         try:
             os.unlink(_intent_path(intent["nonce"]))
             removed["intents"] += 1
+            if room_reply:
+                os.unlink(locks_dir() / intent_lock_name(intent["nonce"]))
         except OSError:
             pass
 
@@ -2133,7 +2178,8 @@ def _durable_company_post(
     make_metadata,
 ) -> tuple[dict[str, Any], str]:
     """Post ``text`` through a durable intent, keyed by the (source, target,
-    body) tuple. Returns ``(intent, outcome)`` where outcome is one of
+    body) tuple and, for a result, by the delegation it answers
+    (``metadata_nonce``). Returns ``(intent, outcome)`` where outcome is one of
     ``posted`` (fresh POST), ``reused`` (already posted / reconciled — no
     repost), or ``parked`` (transient failure; recovery on the next verb).
 
@@ -2147,7 +2193,7 @@ def _durable_company_post(
         team, channel, human_root_ts, body_hex,
     )
 
-    existing = reusable_intent_for_tuple(tuple8)
+    existing = reusable_intent_for_tuple(tuple8, metadata_nonce)
     if existing is not None and existing["status"] == "published":
         return existing, "reused"
     if existing is not None and existing["status"] == "posting":
@@ -2174,6 +2220,11 @@ def _durable_company_post(
             human_root_ts=human_root_ts, requester_session=requester_session,
             body_hex=body_hex, op=op, metadata_nonce=metadata_nonce or nonce,
         )
+        if op == "room":
+            # The adapter takes a published intent with a requester_session for
+            # activity of that session, without a thread. A room reply records
+            # its own, with the thread, so its session has a field of its own.
+            intent.update(requester_session="", session=requester_session)
         intent, _created = create_intent_once(intent)
         if intent["status"] == "published":
             return intent, "reused"
@@ -2192,7 +2243,10 @@ def _durable_company_post(
     except DefinitivePostError as exc:
         intent_mark_failed(nonce, str(exc))
         raise OutboundError(f"{op} post failed (definitive): {exc}") from exc
-    except TransientPostError:
+    except TransientPostError as exc:
+        if op == "room" and isinstance(exc, PostNotTakenError):
+            intent_mark_failed(nonce, str(exc))
+            raise  # there is no echo to wait for: a retry sends the reply
         resolved = reconcile_intent(intent)
         if resolved is not None:
             return resolved, "reused"
@@ -2395,6 +2449,11 @@ def post_peer_synthesis(
 def _record_never_silent_intent(intent: dict[str, Any]) -> None:
     if intent.get("status") != "published" or not intent.get("posted_ts"):
         return
+    if intent.get("op") == "room":
+        _record_never_silent_reply(
+            {"channel_id": intent["channel_id"], "session": intent["session"]},
+            intent["posted_ts"], intent["human_root_ts"])
+        return
     for session in session_name_aliases(intent.get("requester_session", "")):
         _record_never_silent_reply({"channel_id": intent["channel_id"], "session": session}, intent["posted_ts"], "")
 
@@ -2418,14 +2477,21 @@ def _record_never_silent_reply(turn: dict[str, Any], posted_ts: str, thread: str
 
 def post_company_root_reply(
     *, body: str, origin_ts: str, session_name: str, turn_ref: str = "",
+    idempotency_key: str = "",
 ) -> dict[str, Any]:
     """Post an ordinary reply into the company room's thread root.
 
     For ambient/thread_ambient/targeted/peer_input turns (a human message or an
     uncorrelated peer wake): the acting agent answers into ``thread_root_ts``
-    with its own token; the service adds no mention and no gc metadata. No
-    delegation record is involved. This replaces the legacy resolution, which
-    the company delivery path never feeds.
+    with its own token; the service adds no mention, and its metadata carries
+    only the nonce the reply's echo is found by. No delegation record is
+    involved. This replaces the legacy resolution, which the company delivery
+    path never feeds.
+
+    Routed through a durable intent (op=room), so a reply whose answer was lost
+    is looked up in the receipts instead of being posted again. One reply is
+    the turn it answers, its words, and the caller's ``idempotency_key`` when
+    one is given; a new key sends the same words again.
     """
     if not body.strip():
         raise OutboundError("--body/--body-file must be non-empty")
@@ -2440,16 +2506,31 @@ def post_company_root_reply(
     _verify_binding(rooms, bindings, turn, session_name)
 
     acting = turn["agent"]
-    if acting not in agents:
+    src = agents.get(acting)
+    if src is None:
         raise OutboundError(f"acting agent {acting!r} is not in the directory")
     token = load_bot_token(acting)
     text = seat_text(body)
-    posted_ts = post_message(
-        token, channel=turn["channel_id"], text=text,
-        thread_ts=turn["thread_root_ts"])
-    _record_never_silent_reply(turn, posted_ts, turn["thread_root_ts"])
-    return {"status": "posted", "kind": turn["kind"], "posted_ts": posted_ts,
-            "channel_id": turn["channel_id"], "thread_ts": turn["thread_root_ts"]}
+    intent, outcome = _durable_company_post(
+        op="room",
+        source_agent=acting, source_app_id=src["app_id"],
+        source_bot_user_id=src["bot_user_id"],
+        # No mention: key the tuple on the acting identity itself (like synthesis).
+        target_agent=acting, target_bot_user_id=src["bot_user_id"],
+        team=turn["team_id"], channel=turn["channel_id"], room=turn["room"],
+        human_root_ts=turn["thread_root_ts"], requester_session=turn["session"],
+        # ``body`` makes the key and nothing else; Slack gets ``text``.
+        body="\x00".join((turn["turn_ref"] or turn["ts"], idempotency_key, body)),
+        text=text, thread_ts=turn["thread_root_ts"], token=token,
+        metadata_nonce="",
+        make_metadata=room_metadata,
+    )
+    report = _company_post_report(
+        intent, outcome, kind=turn["kind"],
+        channel_id=turn["channel_id"], thread_ts=turn["thread_root_ts"])
+    if outcome == "parked":
+        report["note"] += "; to send it again anyway, pass a new --idempotency-key"
+    return report
 
 
 def _post_dm_family_reply(
