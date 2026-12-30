@@ -704,6 +704,9 @@ func (r *socketModeRunner) handleClientEvent(ctx context.Context, acker socketAc
 			// down is fetched from conversations.history and replayed
 			// through the same pipeline. The first connection after a
 			// restart backfills from the persisted watermark, if any.
+			// The rooms without a mark go by what is known right now,
+			// before this connection's first event.
+			r.liveness.noteTransportUp(reconnect)
 			go r.liveness.onTransportConnected(ctx, reconnect)
 		}
 	case socketmode.EventTypeHello:

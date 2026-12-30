@@ -416,7 +416,8 @@ type inboundLiveness struct {
 	statePath  string
 	stateDirty bool
 	// botUserID and apiAppID are the switchboard's own bot user and app,
-	// learned from its envelopes only (noteSwitchboardEnvelope): the backfill
+	// learned from its envelopes only (noteSwitchboardEnvelope; the bot user
+	// also from auth.test with its token, learnBotUser): the backfill
 	// stamps every replay with them. socketAppID is the app the Socket Mode
 	// connection belongs to (its hello, else its envelopes).
 	botUserID   string
@@ -438,6 +439,11 @@ type inboundLiveness struct {
 	// owedGen counts markRememberedOwedLocked calls: a probe settles its
 	// remembered reads only when no gap mark landed while it ran (gp-34qs).
 	owedGen uint64
+	// The rooms without a mark (inbound_liveness_rooms.go): the gap to read
+	// next (one waits at most), and what Slack's refusal was logged for (the
+	// reader's goroutine only).
+	roomGaps    chan roomGap
+	roomRefused map[string]bool
 
 	probesTotal     atomic.Uint64
 	missedTotal     atomic.Uint64
@@ -468,9 +474,13 @@ func newInboundLiveness(cfg config, fetch historyFetcher) *inboundLiveness {
 		inFlight:  make(map[string]bool),
 		statePath: cfg.livenessStatePath,
 		teamID:    cfg.accountID,
+
+		roomGaps:    make(chan roomGap, 1),
+		roomRefused: make(map[string]bool),
 	}
 	l.startedAt = l.now()
 	l.loadState()
+	l.roomGaps <- l.openRoomGap() // before a pin or a live line gives a room its mark
 	for _, c := range cfg.livenessChannels {
 		ch := l.channels[c]
 		if ch == nil {
@@ -1572,6 +1582,7 @@ func (l *inboundLiveness) runWatchdog(ctx context.Context) {
 	if hadState {
 		l.probe(ctx, probeModeReconnect, "startup (persisted watermarks)")
 	}
+	go l.watchUnmarkedRooms(ctx)
 	ticker := time.NewTicker(livenessTick)
 	defer ticker.Stop()
 	persist := time.NewTicker(livenessPersistInterval)
@@ -1630,8 +1641,9 @@ func (l *inboundLiveness) tick(ctx context.Context) {
 
 // probe reads every watched channel above its watermark, alarms on
 // missed human messages, and (when deliverMissed) replays them. Serialized:
-// a probe already in flight makes this call a no-op.
-func (l *inboundLiveness) probe(ctx context.Context, mode probeMode, reason string) {
+// a probe already in flight makes this call a no-op. With only set it reads
+// just those channels, and no remembered thread.
+func (l *inboundLiveness) probe(ctx context.Context, mode probeMode, reason string, only ...string) {
 	if l == nil || l.fetch == nil {
 		return
 	}
@@ -1664,7 +1676,7 @@ func (l *inboundLiveness) probe(ctx context.Context, mode probeMode, reason stri
 	gen := l.owedGen
 	rps := map[string]*rememberedProbe{}
 	var picks map[string]map[string]bool
-	if deliverMissed {
+	if deliverMissed && len(only) == 0 {
 		picks = l.pickRememberedReadsLocked()
 	}
 	lastLive := ""
@@ -1675,6 +1687,9 @@ func (l *inboundLiveness) probe(ctx context.Context, mode probeMode, reason stri
 		rps[id] = &rememberedProbe{picks: picks[id], lastLive: lastLive, readTo: l.readTo[id]}
 	}
 	channels := l.snapshotChannelsLocked()
+	if len(only) > 0 {
+		channels = slices.DeleteFunc(channels, func(c watchedChannel) bool { return !slices.Contains(only, c.id) })
+	}
 	// This probe reads the stretches as they stand: what was added into
 	// them before now is part of the read, not of what this probe's
 	// settle must keep.
@@ -2917,6 +2932,10 @@ type slackHistoryResp struct {
 	Error    string            `json:"error,omitempty"`
 	Messages []json.RawMessage `json:"messages,omitempty"`
 	HasMore  bool              `json:"has_more,omitempty"`
+	Channels []slackRoom       `json:"channels,omitempty"` // users.conversations
+	Meta     struct {
+		NextCursor string `json:"next_cursor"`
+	} `json:"response_metadata"`
 }
 
 func (c *slackHistoryClient) history(ctx context.Context, channel, oldest, latest string, limit int) ([]slackHistoryMessage, bool, error) {
@@ -2952,36 +2971,44 @@ func (c *slackHistoryClient) replies(ctx context.Context, channel, threadTS, old
 	return c.get(ctx, "/conversations.replies", q, threadTS)
 }
 
-// get performs one read and returns messages oldest-first with Raw set.
-// conversations.history returns newest-first; replies oldest-first —
-// both are normalized here by ts.
-func (c *slackHistoryClient) get(ctx context.Context, method string, q url.Values, dropTS string) ([]slackHistoryMessage, bool, error) {
+// ask makes one read with the bot token.
+func (c *slackHistoryClient) ask(ctx context.Context, method string, q url.Values) (hr slackHistoryResp, err error) {
 	if c.token == "" {
-		return nil, false, errors.New("slack token empty")
+		return hr, errors.New("slack token empty")
 	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, slackAPIBase+method+"?"+q.Encode(), nil)
 	if err != nil {
-		return nil, false, fmt.Errorf("build %s: %w", method, err)
+		return hr, fmt.Errorf("build %s: %w", method, err)
 	}
 	req.Header.Set("Authorization", "Bearer "+c.token)
 	resp, err := c.client.Do(req)
 	if err != nil {
-		return nil, false, fmt.Errorf("%s: %w", method, err)
+		return hr, fmt.Errorf("%s: %w", method, err)
 	}
 	defer resp.Body.Close()
 	body, err := io.ReadAll(io.LimitReader(resp.Body, 4<<20))
 	if err != nil {
-		return nil, false, fmt.Errorf("read %s: %w", method, err)
+		return hr, fmt.Errorf("read %s: %w", method, err)
 	}
 	if resp.StatusCode >= 300 {
-		return nil, false, fmt.Errorf("%s HTTP %d: %s", method, resp.StatusCode, clipBodyForLog(body))
+		return hr, fmt.Errorf("%s HTTP %d: %s", method, resp.StatusCode, clipBodyForLog(body))
 	}
-	var hr slackHistoryResp
 	if err := json.Unmarshal(body, &hr); err != nil {
-		return nil, false, fmt.Errorf("decode %s: %w", method, err)
+		return hr, fmt.Errorf("decode %s: %w", method, err)
 	}
 	if !hr.OK {
-		return nil, false, fmt.Errorf("%s not ok: %s", method, hr.Error)
+		return hr, fmt.Errorf("%s not ok: %s", method, hr.Error)
+	}
+	return hr, nil
+}
+
+// get performs one read and returns messages oldest-first with Raw set.
+// conversations.history returns newest-first; replies oldest-first —
+// both are normalized here by ts.
+func (c *slackHistoryClient) get(ctx context.Context, method string, q url.Values, dropTS string) ([]slackHistoryMessage, bool, error) {
+	hr, err := c.ask(ctx, method, q)
+	if err != nil {
+		return nil, false, err
 	}
 	out := make([]slackHistoryMessage, 0, len(hr.Messages))
 	for _, raw := range hr.Messages {

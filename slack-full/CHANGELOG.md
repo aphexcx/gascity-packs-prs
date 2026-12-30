@@ -90,6 +90,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **The first line ever written in a channel is no longer lost when it is written
+  while the adapter is down.** After a start and after a socket reconnect the
+  adapter now asks Slack for the rooms the bot is in and reads the ones it has
+  never heard from, back to the last event it took in. New direct chats are
+  covered only where the app has the scope `im:read`, which the pack's manifest
+  does not ask for. No scope and no setting changed. See "Rooms the adapter has
+  not heard from yet" in the README for what is not caught up.
 - **The hourglass goes from every message that was answered** (gp-i9lia). An answer
   in a thread took it off that thread only: four messages at the top of a channel
   and one answer to the last of them left three hourglasses. It now also goes from
