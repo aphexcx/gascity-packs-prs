@@ -799,6 +799,10 @@ def test_documented_sums_command_records_nested_files(fixture, artifact):
                 in ' '.join(text.replace('`', '').split()))
         assert ('rejects any unlisted regular file or link in the folder tree except the manifest itself.'
                 in ' '.join(text.split()))
+        assert ('A sealed folder holds the sealed files and nothing else: STATE and READY notes lie '
+                'beside the folder, not in it, and a lane that meets the refusal on an older folder '
+                'moves the unlisted file beside the folder and records again. '
+                'Run this command inside the folder.' in ' '.join(text.split()))
     folder = artifact[0].parent / 'stage'
     (folder / 'sub').mkdir(parents=True)
     (folder / 'first').write_bytes(b'first')

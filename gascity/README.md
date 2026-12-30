@@ -652,7 +652,10 @@ When recording `SHA256SUMS`, the recorder verifies each listed digest and
 rejects any unlisted regular file or link in the folder tree except the
 manifest itself. The summary reads only the stored records.
 `SHA256SUMS` must not list itself and must name files relative to its own
-folder. Run this command inside the folder.
+folder. A sealed folder holds the sealed files and nothing else: STATE and
+READY notes lie beside the folder, not in it, and a lane that meets the
+refusal on an older folder moves the unlisted file beside the folder and
+records again. Run this command inside the folder.
 
 ```sh
 find . ! -path ./SHA256SUMS \( -type f -o -type l \) -exec shasum -a 256 {} + > SHA256SUMS

@@ -29,7 +29,10 @@ tree except the manifest itself. The summary reads only the stored records.
 The recorder resolves links before matching SHA256SUMS without regard to
 case and checks only the file itself for any other name.
 SHA256SUMS must not list itself and must name files relative
-to its own folder. Run this command inside the folder.
+to its own folder. A sealed folder holds the sealed files and nothing else:
+STATE and READY notes lie beside the folder, not in it, and a lane that meets
+the refusal on an older folder moves the unlisted file beside the folder and
+records again. Run this command inside the folder.
   find . ! -path ./SHA256SUMS \( -type f -o -type l \) -exec shasum -a 256 {} + > SHA256SUMS
 List at least one file, one per line, with 64 lowercase hex
 digits, two spaces or a space and a star, and a unique relative path without
