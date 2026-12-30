@@ -1,5 +1,17 @@
 # Changelog
 
+## Unreleased (gp-f54op)
+
+- The clients' line has its session: the pack `whatsapp-clients` brings the agent and the
+  named session `clients`, its rules and its skill. It answers from the owner's own
+  words in `whatsapp-answers` and from the talk, and hands over the rest. A second skill
+  tells the owner's assistant what the owner's words about that number mean and how the
+  answers are kept. The doctor's row `session` is red when that session would run on
+  another account than the owner's assistant, and yellow when gc or the line does not say
+  who that assistant is.
+- `gc whatsapp read` shows where the owner allowed somebody again or gave a chat back, so
+  that an old wish for no more messages is not taken for a new one.
+
 ## Unreleased (gp-vy8jq)
 
 - A chat of the clients' line can be given to the office: `gc whatsapp handover p-1234

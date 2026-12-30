@@ -74,6 +74,12 @@ const QUICK_NAMES = { like: 0, thumbsup: 0, '+1': 0, love: 1, heart: 1, laugh: 2
 
 const HOLDS = { image: 'picture', audio: 'voice note', video: 'video', document: 'document', sticker: 'sticker', contacts: 'contact card', order: 'order' };
 const PLAIN = new Set(['text', 'button', 'interactive']);
+// The owner's word on a chat, printed behind the last line that it speaks of (people.js
+// given). Each settles its own matter alone.
+const GIVEN = {
+  allow: 'they may be written to again. That settles a wish for no more messages above this line, and nothing else',
+  back: 'this chat is yours again. That settles a hand-over above this line, and nothing else',
+};
 const ABOUT = { reaction: 'reaction', edit: 'a new wording of a line', revoke: 'they deleted a line' };
 
 // --- words -------------------------------------------------------------------------
@@ -181,6 +187,17 @@ function rowOf(l) {
   }
   row.id = l.id;
   return row;
+}
+
+// The rows of a talk, and between them what the owner said of it since. The newest
+// goes in first, so that it moves no place; none where every line is newer.
+function rowsOf(lines, given = {}) {
+  const rows = lines.map(rowOf);
+  for (const [word, n] of Object.entries(given).sort(([, a], [, b]) => b - a)) {
+    const next = lines.findIndex((l) => l.n > n);
+    if (next !== 0) rows.splice(next < 0 ? lines.length : next, 0, { who: 'your owner\'s word', text: GIVEN[word] });
+  }
+  return rows;
 }
 
 // --- what became of a send -----------------------------------------------------------
@@ -515,7 +532,7 @@ export function createDoor(line, { routes, files }) {
       people.heard([{ conversation_id: id, refused: no?.error ?? null }], new Map([[id, said]]));
       return open();
     })).json;
-    const { id } = people.find(talk.chat); // now, for the name can pass on while the gateway is asked
+    const { id, given } = people.find(talk.chat); // now, for the name can pass on while the gateway is asked
     if (talk.refused === 'window_closed') {
       try { talk.refused = (await refusal(id))?.error ?? null; } catch (err) {
         throw stop(3, `ERR ${err.auth ? whyOf(err) : 'the gateway did not answer, so nobody can say whose chat it is: run it again in a minute'} (nothing read)`);
@@ -530,7 +547,7 @@ export function createDoor(line, { routes, files }) {
       throw stop(3, `ERR ${talk.chat}: ${why}, ${ASLEEP} (nothing read)`);
     }
     // Two signs that JSON leaves as they are end a line for many a reader.
-    const out = talk.lines.map((l) => JSON.stringify(rowOf(l)).replace(/[\u2028\u2029]/g, (sign) => `\\u${sign.charCodeAt(0).toString(16)}`));
+    const out = rowsOf(talk.lines, given).map((row) => JSON.stringify(row).replace(/[\u2028\u2029]/g, (sign) => `\\u${sign.charCodeAt(0).toString(16)}`));
     if (talk.earlier) out.push(`${talk.earlier} earlier line(s) of this chat are not printed`);
     if (talk.later) out.push(`${talk.later} later line(s) are not printed, and this person waits on: gc whatsapp read --chat ${talk.chat} goes on there`);
     const { office } = talk;

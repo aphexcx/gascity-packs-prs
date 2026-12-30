@@ -4,12 +4,15 @@
 // adapter's own client; the line's other routes are stand-ins too.
 
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
 import http from 'node:http';
+import path from 'node:path';
 import { test } from 'node:test';
 
 import { statusRoutes } from '../src/clients-status.js';
 import { createGatewayClient } from '../src/gateway.js';
 import { ANA, BEN, DAY, HOUR, MINUTE, NIL, clientsLine } from './clients-rig.js';
+import { CITY } from './fakes.js';
 
 const DOOR = {
   state: 'held', opened_at: 100, changed_at: 200, why: 'mark_low', words: 'a sentence', dropped: 2, answers_last_day: 7,
@@ -108,6 +111,30 @@ test('a line without a key asks nobody', async (t) => {
   assert.deepEqual(asked, []);
 });
 
+test('whom gc gives the owner\'s own chat to: the agent of its binding, none, or that gc does not say', async (t) => {
+  const r = await clientsLine(t);
+  const owner = async () => (await r.ask('GET /status')).json.owner;
+  const at = (chat) => { fs.writeFileSync(path.join(r.dir, 'door.json'), JSON.stringify({ owner: chat })); r.restart(); };
+  assert.equal(await owner(), null, 'nobody has said where that chat is');
+  at({ road: 'linked', tool: '/x/wa.py' });
+  assert.deepEqual(await owner(), { road: 'linked' });
+  assert.deepEqual(r.gc.requests, [], 'that chat is not in gc');
+  at({ road: 'dynasty', conversation_id: 'US.1000000000000001' });
+  assert.deepEqual(await owner(), { road: 'dynasty' }, 'a gc that does not answer it, or an older one');
+  let items = [];
+  r.gc.more = (route) => (route === 'GET /extmsg/bindings' ? [200, { items, total: items.length }] : null);
+  assert.deepEqual(await owner(), { road: 'dynasty', agent: null }, 'then the city\'s routes decide');
+  assert.deepEqual(r.gc.requests.at(-1).query, { scope_id: CITY, provider: 'whatsapp', account_id: 'dynasty', conversation_id: 'US.1000000000000001', kind: 'dm' });
+  items = [{ AgentName: 'gastown.front', SessionID: '', Status: 'active' }];
+  assert.deepEqual(await owner(), { road: 'dynasty', agent: 'gastown.front' });
+  // A binding can be on one session: then its template is the agent.
+  items = [{ AgentName: '', SessionID: 's-mayor', Status: 'active' }];
+  assert.deepEqual(await owner(), { road: 'dynasty', agent: 'mayor' });
+  items = [{ AgentName: '', SessionID: 's-gone', Status: 'active' }];
+  assert.deepEqual(await owner(), { road: 'dynasty' });
+  assert.ok(!JSON.stringify(await r.ask('GET /status')).includes('US.1000000000000001'), 'and never who the owner is');
+});
+
 test('on the whole line: who waits is counted and never named, and the office\'s chat is not counted', async (t) => {
   const r = await clientsLine(t);
   r.says(ANA);
@@ -159,6 +186,33 @@ test('what a question taught is written down later, beside what another process 
     r.restart();
     assert.deepEqual(r.line.people.all().map(({ id, word }) => [id, word]), [[ANA.id, 'office_chat'], [BEN.id, undefined]]);
   }
+});
+
+test('what another process has written of the owner\'s word meanwhile stays, and what only this one learned goes in beside it', async (t) => {
+  const r = await clientsLine(t);
+  for (const who of [ANA, BEN]) { r.says(who); r.refused.set(who.id, 'stopped'); }
+  await r.ask('GET /people');
+  await r.line.pass();
+  const other = r.open();
+  // This one learns that both are allowed; the other one has it from the command, for Ana
+  // alone, by the second of the owner's line, and gives both chats back too.
+  for (const who of [ANA, BEN]) r.says(who, 'more');
+  await r.line.take();
+  const { people } = r.open();
+  for (const who of [ANA, BEN]) r.refused.delete(who.id);
+  await r.ask('GET /people');
+  people.owed(ANA.id, 'allow', Math.floor(r.clock.now() / 1000));
+  for (const who of [ANA, BEN]) people.owed(who.id, 'back', Math.floor(r.clock.now() / 1000));
+  r.line.people.keep();
+  const { people: kept } = JSON.parse(r.file('people.json'));
+  assert.deepEqual([kept[ANA.id].given, kept[ANA.id].stopped], [{ allow: 2, back: 2 }, undefined]);
+  assert.deepEqual([kept[BEN.id].given, kept[BEN.id].stopped], [{ allow: 1, back: 2 }, undefined]);
+  // And a stop that the other one lifted does not come back.
+  r.refused.set(ANA.id, 'stopped');
+  await other.routes['GET /people']();
+  people.owed(ANA.id, 'allow', Math.floor(r.clock.now() / 1000));
+  other.people.keep();
+  assert.equal(JSON.parse(r.file('people.json')).people[ANA.id].stopped, undefined);
 });
 
 test('who waited until the 24 hours were over is told of as missed, and a chat that the office took is not', async (t) => {
