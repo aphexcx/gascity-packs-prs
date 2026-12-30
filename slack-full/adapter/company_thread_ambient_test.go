@@ -4,6 +4,7 @@ import (
 	"net/http"
 	"strings"
 	"testing"
+	"time"
 )
 
 func authenticateRileyBot(h *companyHarness) {
@@ -14,6 +15,108 @@ func authenticateRileyBot(h *companyHarness) {
 
 func rileyThreadPost(ts, root, text string) slackMessageEvent {
 	return botEvent("B0RILEY", botRiley, "A0AAAAAA2", ts, root, text, nil)
+}
+
+// The tag can reach a live member before the next directory import. Its
+// authenticated reply must then count just as it would on the saved roster.
+func TestCompanyThreadParticipantLiveMembership(t *testing.T) {
+	for _, tc := range []struct {
+		name                                    string
+		text, file, onRoster, wantTurn          bool
+		withAmbient                             bool
+		absentAtPost, absentAtReply, probeFails bool
+	}{
+		{name: "listed text", text: true, onRoster: true, wantTurn: true},
+		{name: "listed file", file: true, onRoster: true, wantTurn: true},
+		{name: "live text", text: true, wantTurn: true},
+		{name: "live file", file: true, wantTurn: true},
+		{name: "live text and file", text: true, file: true, wantTurn: true},
+		{name: "live alongside ambient reader", text: true, withAmbient: true, wantTurn: true},
+		{name: "tag alone"},
+		{name: "left before post", text: true, absentAtPost: true},
+		{name: "left before reply", text: true, absentAtReply: true},
+		{name: "membership unavailable", text: true, probeFails: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			gc := newFakeGC(t)
+			df, bf := baseDirectoryFile(), baseBindingsFile()
+			room := &df.Rooms[0]
+			if !tc.withAmbient {
+				room.AmbientWake = nil
+			}
+			agent, session := df.Agents[1], bf.Bindings[1].Session
+			if !tc.onRoster {
+				room.Members, room.MentionWake = room.Members[:1], room.MentionWake[:1]
+				bf.Bindings = bf.Bindings[:1]
+			}
+			h := newCompanyHarness(t, gc.server.URL, &df, &bf, 4)
+			authenticateRileyBot(h)
+			h.gw.dmBindStore = loadDMBindingsStore(t, h, dmBindingsFile{
+				SchemaVersion: 1,
+				DMBindings:    []DMBinding{{Agent: agent.Name, Session: session}},
+			})
+			clk := &selfHealClock{t: time.Now()}
+			h.gw.now = clk.now
+			member, available := true, true
+			h.gw.channelMembersProbe = func(channel string) (map[string]bool, bool) {
+				if tc.onRoster || channel != room.ChannelID {
+					t.Errorf("unexpected membership lookup for %q", channel)
+				}
+				return map[string]bool{agent.BotUserID: member}, available
+			}
+			h.openBarrier()
+			send := func(ev slackMessageEvent) {
+				t.Helper()
+				admitCompanyRoomMessage(t, h, ev)
+				h.wait()
+			}
+			const root = "1700000000.040000"
+			send(humanMessage(root, driftMention(agent.BotUserID)))
+			if calls := gc.sessionCalls(); len(calls) != 1 || !callTargets(calls)[agent.Name] {
+				t.Fatal("tagged parent did not reach the agent exactly once")
+			}
+			clk.advance(companyChannelMembersTTL + time.Second)
+			member = !tc.absentAtPost
+			if tc.text {
+				post := rileyThreadPost("1700000001.040000", root, "checking")
+				post.User = ""
+				send(post)
+			}
+			if tc.file {
+				post := rileyThreadPost("1700000002.040000", root, "attachment")
+				post.Subtype = "file_share"
+				post.Files = []slackFile{{Name: "example.txt"}}
+				send(post)
+			}
+			clk.advance(companyChannelMembersTTL + time.Second)
+			member, available = !tc.absentAtReply, !tc.probeFails
+			reply := humanMessage("1700000003.040000", "any update?")
+			reply.ThreadTS = root
+			send(reply)
+			r, err := h.receipts.Get(roomOrigin(reply.TS))
+			if err != nil || r == nil {
+				t.Fatalf("missing follow-up receipt: %v", err)
+			}
+			calls := gc.sessionCalls()
+			if !tc.wantTurn {
+				if len(r.Targets) != 0 || len(calls) != 1 {
+					t.Fatalf("unexpected follow-up: targets=%v calls=%d", r.Targets, len(calls)-1)
+				}
+				return
+			}
+			target := r.Targets[companyBoundTargetKeyPrefix+session]
+			want := 1
+			if tc.withAmbient {
+				want++
+				if r.Targets[companyBoundTargetKeyPrefix+bf.Bindings[0].Session].Kind != wakeKindAmbient {
+					t.Fatal("configured ambient reader lost its turn")
+				}
+			}
+			if len(r.Targets) != want || target.Kind != wakeKindThreadAmbient || target.Agent != agent.Name || len(calls) != 1+want {
+				t.Fatalf("want one thread_ambient follow-up, got targets=%v calls=%d", r.Targets, len(calls)-1)
+			}
+		})
+	}
 }
 
 func callTargets(calls []gcDelivery) map[string]bool {

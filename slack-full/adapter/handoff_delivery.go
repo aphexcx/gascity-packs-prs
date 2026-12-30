@@ -624,10 +624,10 @@ func (r *inboundRecovery) forgetHandoffCarry(rec inboundJournalRecord) {
 	}
 }
 
-// carryProof looks for a carried line that its record does not find. An adapter
-// before gp-wdnbu counted the control characters in the record's digest, and this
-// one replays the line without them. The carry has the line's text, so its digest
-// by today's rule is known. The record stays as it is: its digest is part of the
+// carryProof looks for a carried line that its record does not find. An older
+// adapter counted characters in the record's digest that a session does not get:
+// the control characters (gp-wdnbu), and what a paste loses (see ingestionText).
+// The carry has the line's text, so its digest by today's rule is known. The record stays as it is: its digest is part of the
 // key by which the journal and the carry know the line.
 func (r *inboundRecovery) carryProof(messages []json.RawMessage, rec inboundJournalRecord) *ingestionEvidence {
 	if r == nil || len(rec.TargetSessions) == 0 {
@@ -641,7 +641,7 @@ func (r *inboundRecovery) carryProof(messages []json.RawMessage, rec inboundJour
 		text = redactInboundMessage(carry.Inbound).Text
 		payload = ingestionSanitize(text)
 	}
-	if withoutControls(text) == text {
+	if ingestionText(withoutControls(text)) == text {
 		return nil // both rules agree on it, or its sender deleted it since
 	}
 	rec.PayloadSHA256 = lineDigest(payload)
