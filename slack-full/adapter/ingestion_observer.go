@@ -17,6 +17,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"sort"
 	"strconv"
@@ -1712,12 +1713,13 @@ const ingestionQueuedClosing = "\nHandle them after this turn.\n"
 
 // ingestionQueuedItems splits a reminder block in gc's queued form into its
 // items, each from its "- [source] " line to the next item's. A sender's text
-// can hold a line that starts "- [" too: a quoted item, or the line after
-// one, reads as one more item start, and there the boundaries are ambiguous.
-// gc's preamble counts the items it wrote, so the block is delimited only
-// when its item starts number exactly that. A block without gc's closing line
-// (cut by a preview) cannot be counted. Either way it yields no item: a line
-// it holds stays unproven and keeps its unseen alarm.
+// can hold a line that starts "- [" too: a checklist, or a quoted item. gc's
+// preamble counts the items it wrote. When exactly that many lines start "- [",
+// they are the items' own. When more do, the ones that cannot be gc's are left
+// out (ingestionItemStarts), and the block is delimited only when the count is
+// right then. A block without gc's closing line (cut by a preview) cannot be
+// counted. Either way it yields no item: a line it holds stays unproven and
+// keeps its unseen alarm.
 func ingestionQueuedItems(block string) []string {
 	n, rest, ok := ingestionQueuedPreamble(block)
 	if !ok {
@@ -1727,11 +1729,8 @@ func ingestionQueuedItems(block string) []string {
 		return nil
 	}
 	var starts []int
-	for at := 0; at < len(rest); {
+	for at := 0; at < len(rest) && len(starts) <= n; {
 		if strings.HasPrefix(rest[at:], "- [") {
-			if len(starts) == n {
-				return nil
-			}
 			starts = append(starts, at)
 		}
 		nl := strings.IndexByte(rest[at:], '\n')
@@ -1740,7 +1739,10 @@ func ingestionQueuedItems(block string) []string {
 		}
 		at += nl + 1
 	}
-	if len(starts) != n {
+	if len(starts) > n {
+		starts = ingestionItemStarts(rest, n)
+	}
+	if len(starts) != n || starts[0] != 0 {
 		return nil
 	}
 	items := make([]string, n)
@@ -1752,6 +1754,32 @@ func ingestionQueuedItems(block string) []string {
 		items[k] = rest[start:end]
 	}
 	return items
+}
+
+// queuedChatText is a chat line in gc's queued block, from its item's start to
+// the first message line (extmsgEnvelope.footerLabel) in it. gc writes that line
+// behind the sender's text, so no other item starts before it.
+var queuedChatText = regexp.MustCompile(`(?s)^- \[[^\]\s]+\] \n(?:` +
+	`New message in shared conversation [^ \n]+:\n\n- .*?\n\nMessage id: |[A-Z]\S* [^ \n]+:\n\n- .*?\n\nts=)`)
+
+// ingestionItemStarts finds the lines that can start an item: they have the form
+// that gc writes (queuedStarts), are no ticked checkbox and stand in no sender's
+// text. A quote of a whole item brings a message line of its own. The text counts
+// as ended there, so a start that is quoted behind it makes the count wrong. The
+// look ends at one more than n, because a text can hold any number of starts.
+func ingestionItemStarts(rest string, n int) (starts []int) {
+	textEnd := 0
+	for _, s := range queuedStarts(rest) {
+		if len(starts) > n {
+			break
+		}
+		if s[0] < textEnd || strings.EqualFold(rest[s[0]:s[1]], "- [x] ") {
+			continue
+		}
+		starts = append(starts, s[0])
+		textEnd = s[0] + len(queuedChatText.FindString(rest[s[0]:]))
+	}
+	return starts
 }
 
 // ingestionQueuedPreamble reads the opening of gc's queue drain, for one item

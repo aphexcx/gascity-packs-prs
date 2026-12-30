@@ -28,6 +28,13 @@ quoted message timestamps do not count. Alias and mention-only reminders are
 matched as complete reminder blocks. A coalesced receipt retains all its
 original quoted-context windows.
 
+What gc had queued for a session arrives as one block of items, and a line
+counts by its own item. gc begins each item with a source in brackets
+(`- [session] `). A checklist or another line that begins with `- [` in
+somebody's text does not begin an item. When a text quotes a whole item and goes
+on with one more such beginning, nobody can say where the items end: nothing in
+that block counts, and its lines are reported as unseen.
+
 ## What counts as seen
 
 A complete rendered input, a successful explicit `/react` add on the inbound
