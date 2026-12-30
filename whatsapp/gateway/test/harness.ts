@@ -398,7 +398,7 @@ export async function legacyBind(db: D1Database, cityId: string, wa: string, at 
     .run();
 }
 
-export function setup(opts: { config?: Partial<GatewayConfig>; db?: D1Database } = {}) {
+export function setup(opts: { config?: Partial<GatewayConfig>; db?: D1Database; line?: Deps["line"] } = {}) {
   const clock = { now: T0 };
   const graph = fakeGraph();
   const logs: LogEvent[] = [];
@@ -419,6 +419,7 @@ export function setup(opts: { config?: Partial<GatewayConfig>; db?: D1Database }
     now: () => clock.now,
     fetch: graph.fetch,
     log: (e) => logs.push(e),
+    line: opts.line,
   };
   const gateway = createGateway(deps);
 
