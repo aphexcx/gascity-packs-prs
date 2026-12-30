@@ -339,8 +339,8 @@ type IngressReceipt struct {
 	// reply). It is written only after bots.info-backed corroboration, and lets
 	// later untagged human replies derive ambient readers from the durable
 	// receipt ledger across restarts. Empty for humans, unknown bots,
-	// switchboard self-events, DMs, and company agents that are not declared
-	// members of the room.
+	// switchboard self-events, DMs, and company agents without roster or live
+	// room membership.
 	ThreadParticipantAgent string                    `json:"thread_participant_agent,omitempty"`
 	Targets                map[string]TargetDelivery `json:"targets,omitempty"`
 	Reason                 string                    `json:"reason,omitempty"` // parked/no_delivery/failed detail
