@@ -40,6 +40,7 @@ import path from 'node:path';
 import { countDay, dayText, monthOf, slotOf } from './day.js';
 import { stop, withoutLinks } from './door.js';
 import { verdictOf } from './inbound.js';
+import { linkedTool } from './linked.js';
 import { run } from './owner.js';
 import { changes, loadJSON, saveJSON } from './people.js';
 import { wakeSession } from './wake.js';
@@ -167,7 +168,7 @@ export function createHandover(line, { routes, client, gc, city }) {
   async function handOver({ id, chat: name }, { lang, matter, question, urgent }) {
     if (!Object.hasOwn(WORDS, String(lang))) throw stop(2, 'ERR --lang is the language in which the client reads the fixed line: en, pt or es (nothing handed over)');
     const about = oneLine(matter);
-    if (!about) throw stop(2, 'ERR say in one line what the client wants: --matter FILE (nothing handed over)');
+    if (!about) throw stop(2, 'ERR say in one line what the client wants (nothing handed over)');
     if ([...about].length > MATTER_MOST) throw stop(2, `ERR the line on the matter has ${[...about].length} characters, and it takes ${MATTER_MOST} at most (nothing handed over)`);
     const before = state.chats.find((x) => x.id === id && !x.over);
     if (before?.since) {
@@ -246,9 +247,11 @@ export function createHandover(line, { routes, client, gc, city }) {
       }
       return true;
     }
+    let file;
+    try { file = linkedTool(to.tool, line.noTools); } catch (err) { throw new Error(`the linked road's tool is not run: ${err.message}`); }
     const paper = path.join(line.dir, 'notice.txt');
     fs.writeFileSync(paper, text, { mode: 0o600 });
-    try { await run('python3', ['-I', to.tool, ...(to.line ? ['--line', to.line] : []), 'send', paper, ...to.more], '', TOOL_MS); } catch (err) {
+    try { await run('python3', ['-I', file, ...(to.line ? ['--line', to.line] : []), 'send', paper, ...to.more], '', TOOL_MS); } catch (err) {
       if (err.exit === 6) return true; // written, and WhatsApp sends it by itself
       if (err.exit === 5 || err.exit === null) return false; // null: it was killed
       throw Object.assign(err, { gone: /same text went to this chat/.test(err.message) });
@@ -475,6 +478,21 @@ export function createHandover(line, { routes, client, gc, city }) {
 
   // --- the commands --------------------------------------------------------------------------------
 
+  // Who hears of a hand-over, by whereTo. The assistant looks here before it names a
+  // group: naming it again without its line drops the line.
+  function hearing() {
+    const to = whereTo();
+    if (to?.tool) {
+      try { linkedTool(to.tool, line.noTools); } catch (err) {
+        return `NOBODY hears of a hand-over: the linked tool of ${to.team ? 'the team\'s group' : 'your owner\'s chat'} is refused (${err.message})`;
+      }
+    }
+    // A box with two linked lines sends nothing without the name, and this process does not know how many there are.
+    if (to?.team) return `The team hears of a hand-over in the group ${to.group}${to.line ? `, over the linked line ${to.line}` : '; no linked line is named with it'}`;
+    if (!to) return 'No group of the team is named, and your owner\'s chat is not either (gc whatsapp door owner): NOBODY hears of a hand-over';
+    return `No group of the team is named: your owner hears of a hand-over in their own chat with you${to.gc ? ', by the last four signs of a number or name alone. Nobody hears that people wait for an answer' : ''}`;
+  }
+
   async function printDay() {
     const counted = await today(now() + 1, null).catch((err) => { throw stop(3, `ERR the gateway did not answer, so nobody can count the day: run it again in a minute (${err.message})`); });
     const { hour } = line.door;
@@ -490,6 +508,7 @@ export function createHandover(line, { routes, client, gc, city }) {
       ...(counted.questions.length || asked.length ? [FENCE] : []),
       hour === null ? 'It goes to nobody: your owner has not picked an hour (gc whatsapp door set hour H)'
         : `It goes to your owner by itself at ${hour}:00 (${zone()})${day.went ? `, last at ${iso(day.went)}` : ''}${day.why ? `. THE LAST ONE DID NOT GO OUT${yet}: ${day.why}` : ''}`,
+      hearing(),
       'done; nothing was sent',
     ] };
   }
@@ -497,7 +516,7 @@ export function createHandover(line, { routes, client, gc, city }) {
   const SETTINGS = {
     team({ tool, line: name, group }) {
       if (tool === undefined) { state.team = null; return 'the team has no group here any more: your owner hears of a hand-over in their own chat'; }
-      if (!(path.isAbsolute(String(tool)) && fs.existsSync(tool))) throw stop(2, 'ERR --linked takes the whole path of the linked road\'s wa.py, and there is no such file (nothing changed)');
+      try { linkedTool(tool, line.noTools); } catch (err) { throw stop(2, `ERR --linked takes the whole path of the linked road's wa.py, and ${err.message} (nothing changed)`); }
       if (!/^[a-z0-9][a-z0-9-]{0,39}$/.test(String(group))) throw stop(2, 'ERR --group takes the name of a group that your owner allowed, as wa.py allow-group registered it (nothing changed)');
       if (name && !/^[^\s-]\S*$/.test(String(name))) throw stop(2, 'ERR --line is the name of one of the linked road\'s lines (nothing changed)');
       state.team = { tool, group, ...(name ? { line: String(name) } : {}) };

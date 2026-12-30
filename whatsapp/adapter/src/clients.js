@@ -33,6 +33,7 @@
 
 import fs from 'node:fs';
 import http from 'node:http';
+import os from 'node:os';
 import path from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { pathToFileURL } from 'node:url';
@@ -76,6 +77,9 @@ export function loadConfig(env = process.env) {
     pollMs: Number(env.WHATSAPP_POLL_MS) || 15000,
     // The linked road's list of those who said stop, for all numbers of the box.
     stopFolder: env.HOME ? path.join(env.HOME, '.whatsapp-stopped') : '',
+    // Where sessions write: no program is run from there (linked.js).
+    noTools: [path.join(env.GC_CITY_PATH, '.gc', 'worktrees'), path.join(env.GC_CITY_PATH, '.gc', 'services', 'whatsapp-clients', 'data'),
+      path.join(env.GC_CITY_PATH, '.wa-media'), os.tmpdir(), '/tmp', '/var/tmp', '/dev/shm'],
   };
 }
 
@@ -220,6 +224,7 @@ export function createLine({ cfg, clock, log: say = log }) {
     clock,
     log: say,
     dir: cfg.dir,
+    noTools: cfg.noTools,
     take,
     async standing(id) {
       const w = (await windows()).get(id);

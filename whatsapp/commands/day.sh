@@ -22,6 +22,7 @@ case "${1:-}" in
     [ "$#" -eq 0 ] || usage
     wa_verb GET /verb/day ;;
   tz|empty)
+    wa_not_for_clients
     [ "$#" -eq 2 ] || usage
     wa_verb POST /verb/handover-set "$(jq -n --arg name "$1" --arg value "$2" '{name: $name, value: $value}')" ;;
   *) usage ;;

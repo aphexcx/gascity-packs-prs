@@ -531,10 +531,10 @@ Operator mail contains only city, adapter, cause, times, aggregate counts and ag
 | `gc whatsapp status --line clients` | the clients' line in eight lines: enrolled or not, and what its seven doctor rows say |
 | `gc whatsapp people` | the clients' line: who wrote and waits for an answer |
 | `gc whatsapp read [N] --chat p-1234` | the clients' line: the talk with one person, and what no read has shown yet |
-| `gc whatsapp send FILE --chat p-1234 [--reply-to ID] [--again]` | the clients' line: one text to a person who wrote |
+| `gc whatsapp send - --chat p-1234 [--reply-to ID] [--again]`, the words on standard input | the clients' line: one text to a person who wrote |
 | `gc whatsapp send-file PATH --chat p-1234 [--caption-file FILE] [--again]` | the clients' line: one file out of `.wa-media` |
 | `gc whatsapp react ID EMOJI --chat p-1234` | the clients' line: a reaction on a line of theirs, or `off` |
-| `gc whatsapp handover p-1234 --lang pt --matter FILE [--no-answer] [--urgent]` | the clients' line: the chat goes to the office; they read one fixed line, and the team is told |
+| `gc whatsapp handover p-1234 --lang pt --matter - [--no-answer] [--urgent]`, the matter on standard input | the clients' line: the chat goes to the office; they read one fixed line, and the team is told |
 | `gc whatsapp handover team ...` \| `hours ...` | where the team is told, and in which hours it hears that people wait |
 | `gc whatsapp day` \| `tz <zone>` \| `empty on\|off` | the clients' line: the owner's one line a day, as it would read now |
 | `gc whatsapp forget p-1234` \| `--all [--yes]` | the clients' line, on the owner's word: what is kept of one person, or of everybody, goes at once |
@@ -726,6 +726,16 @@ city, started by the wake and never a pool.
   `AGENTS.md` of a city that is a git repository, on Codex, and whatever a city gives to
   every agent with `[agent_defaults] append_fragments`. gc has no way out of the second for
   one agent, so do not set it in a city with a clients' line.
+- **It names no file and no program.** `send` and `handover` take its words on standard
+  input alone, so a text cannot be any file of the box (`send-file` takes files, from
+  `.wa-media` alone), and none of its answers
+  stays in its folder. What is the owner's or the set-up's (every `door` verb but `stop`,
+  `handover team` and `hours`, `day tz` and `empty`, `forget`, `enroll --line clients`) refuses it by
+  its name in `GC_TEMPLATE`, and the linked road's tool is never run from a session's
+  folder, the line's own data, `.wa-media` or a temporary folder. **This is no fence.** All sessions of a box are one unix user, and
+  a caller can change its own environment: with a shell of its own the session could go
+  round it. It makes the list of what the session needs short, so that a gate in front of
+  its tools can let whole commands through and nothing else.
 - **Each wake is a new conversation.** After two quiet minutes gc ends the session
   (`idle_timeout`), and the next wake starts it. With `sleep_after_idle` in its place, on
   the agent or as the city's `[session_sleep]`, gc would take the next wake and not start
@@ -734,7 +744,7 @@ city, started by the wake and never a pool.
   not reach it.
 
 How a person is read and answered (`adapter/src/door.js`): `gc whatsapp people`,
-`read [N] --chat p-1234`, `send FILE --chat p-1234`, `send-file PATH --chat p-1234`,
+`read [N] --chat p-1234`, `send - --chat p-1234`, `send-file PATH --chat p-1234`,
 `react ID EMOJI --chat p-1234`. Each has a `help.md` with its lines and exit codes.
 
 - **Who may be answered is the gateway's to say.** A refusal is printed in its own
@@ -835,7 +845,7 @@ Set-up:
    `session` stays yellow until the next step: before it nobody can say whose account to
    compare with.
 6. `gc whatsapp door owner ...`, `gc whatsapp day tz <the owner's zone>`, and where the
-   team has a group `gc whatsapp handover team ...`.
+   team has a group `gc whatsapp handover team ...`; `gc whatsapp day` says which one stands.
 7. The owner's assistant fills `whatsapp-answers` with the owner (its skill `whatsapp-door`).
 
 ## Tests

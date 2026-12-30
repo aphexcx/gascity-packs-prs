@@ -32,9 +32,9 @@ def doctor(name, **env):
                           env=clean_env(**env), text=True, capture_output=True, timeout=20)
 
 
-def verb(script, *args, **env):
+def verb(script, *args, stdin=None, **env):
     return subprocess.run([str(PACK / 'commands' / script), *args],
-                          env=clean_env(**env), text=True, capture_output=True, timeout=20)
+                          env=clean_env(**env), input=stdin, text=True, capture_output=True, timeout=20)
 
 
 # --- discovery -----------------------------------------------------------------

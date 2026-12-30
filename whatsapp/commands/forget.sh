@@ -10,6 +10,7 @@ WA_VERB=forget
 wa_require curl
 wa_require jq
 wa_line clients
+case "${1:-}" in -h|--help) ;; *) wa_not_for_clients ;; esac
 
 all=false
 yes=false

@@ -1,7 +1,9 @@
 # gc whatsapp handover
 
 ```
-gc whatsapp handover p-1234 --lang pt --matter FILE [--no-answer] [--urgent]
+gc whatsapp handover p-1234 --lang pt --matter - [--no-answer] [--urgent] <<'END_OF_WORDS'
+quer remarcar a consulta de quinta
+END_OF_WORDS
 gc whatsapp handover team --linked /path/to/wa.py [--line NAME] --group KEY
 gc whatsapp handover team off
 gc whatsapp handover hours "Mon-Fri 08:00-18:00" | all-day
@@ -15,7 +17,8 @@ your owner's own list, and when WhatsApp refuses your answer to them.
 - `--lang` is the language in which they write: `en`, `pt` or `es`. They read one fixed
   line in it: somebody of the team answers them here. It promises no time. Write
   nothing of your own beside it, before or after.
-- FILE holds one line for the team on what they want, 160 characters at most, in your
+- `--matter -`: on standard input one line for the team on what they want, and never a
+  file. 160 characters at most, in your
   owner's language and in your own words: `quer remarcar a consulta de quinta`. No name
   and no number. A link, and a number of seven digits or more, is taken out;
   a day and an hour stay. Put a comma between two numbers: `31/12, 12 people`.
@@ -49,11 +52,13 @@ minutes for an urgent one. The hand-over stands without it.
 | 4 | the chat stays as it was, and the line says why: they wrote something you have not read, they said stop, the office has it already, the door is closed |
 | 5 | `UNSURE`: no answer came. Run the same command again in a minute: it says how the chat stands, and nothing goes twice |
 
-At the set-up, once:
+At the set-up, once, and never by the session `clients`, which is refused here:
 
-- **`team`** names the group: the whole path of the linked road's `wa.py`, and the name
+- **`team`** names the group: the whole path of the linked road's `wa.py` (never in a
+  folder into which a session writes, or a temporary one), and the name
   under which your owner allowed the group there (`wa.py allow-group`). `--line` names
-  one of two linked numbers, where the box has two.
+  one of two linked numbers, where the box has two. The command sets all of it anew:
+  without `--line` the line that stood there is gone. `gc whatsapp day` says what stands.
 - **`hours`** are the owner's hours for one more line into the same place: "3 people have
   waited more than 15 minutes for an answer". It goes out without you, for the case that
   nobody answers, at most once an hour, and only over your own number. All day until your
