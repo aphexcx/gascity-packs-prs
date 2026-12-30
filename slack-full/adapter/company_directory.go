@@ -420,6 +420,18 @@ func readCompanyRegistryBytes(path string) (data []byte, exists bool, err error)
 type companyDirectoryStore struct {
 	mu   sync.RWMutex
 	snap *CompanyDirectory
+	// unread: the file is there and could not be read. No snapshot is not an empty one then.
+	unread bool
+}
+
+// isUnread reports a store whose file could not be read, and that has nothing of before.
+func (s *companyDirectoryStore) isUnread() bool {
+	if s == nil {
+		return false
+	}
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return s.unread
 }
 
 // Snapshot returns the current directory snapshot, or nil when company
@@ -432,7 +444,7 @@ func (s *companyDirectoryStore) Snapshot() *CompanyDirectory {
 
 func (s *companyDirectoryStore) set(d *CompanyDirectory) {
 	s.mu.Lock()
-	s.snap = d
+	s.snap, s.unread = d, false
 	s.mu.Unlock()
 }
 
@@ -458,7 +470,9 @@ func (s *companyDirectoryStore) Load(path string) error {
 	d, err := s.parse(path)
 	if err != nil {
 		log.Printf("WARN: company directory: load from %q failed: %v; installing nil snapshot (company routing disabled)", path, err)
-		s.set(nil)
+		s.mu.Lock()
+		s.snap, s.unread = nil, true
+		s.mu.Unlock()
 		return err
 	}
 	s.set(d)

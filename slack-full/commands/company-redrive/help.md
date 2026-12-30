@@ -28,8 +28,11 @@ gc slack company-redrive (--receipt <id> | --origin <team>:<channel>:<ts>) \
 - `--receipt <id>` — the receipt to redrive. Mutually exclusive with
   `--origin`.
 - `--origin <team>:<channel>:<ts>` — select the receipt by message origin.
-- `--target <session>` — restrict to this target session; repeatable.
-  Default is every `failed` target.
+- `--target [<city>/]<session>` — restrict to this target session; repeatable.
+  It takes the session that is on record, and the one that today's bindings
+  give the target. A target that had no session yet also goes by its agent's
+  name. Where the name fits targets in two cities, it is refused and nothing is
+  reset: put the city before it. Default is every `failed` target.
 - `--include-failed` — **required** to touch a target whose detail begins
   `attempts_exhausted` or `unknown`.
 
@@ -43,6 +46,10 @@ the target session's transcript before `--include-failed`.
 
 ## Errors
 
+- `400` with `a target would take another one's place` — by today's bindings the
+  target would go to a session that has a target of its own on this receipt, or
+  two targets would go to one session. Nothing is reset. Leave the target out
+  with `--target`, or change the binding.
 - `404` — the receipt is terminal and already swept past the 7-day
   retention horizon; there is nothing left to redrive.
 - `409` — the receipt's single-flight is held elsewhere (a concurrent

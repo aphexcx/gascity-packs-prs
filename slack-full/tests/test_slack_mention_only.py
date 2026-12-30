@@ -492,7 +492,7 @@ def test_latest_inbound_prefers_newer_mention_only_delivery(
     (common,) = _import()
     gc_event = {"type": "extmsg.inbound", "ts": "2026-09-10T07:00:00+00:00",
                 "payload": {"provider": "slack", "conversation_id": "D1", "target_session": "jg-mayor-1"}}
-    monkeypatch.setattr(common, "_scan_gc_inbound_events", lambda sid: gc_event)
+    monkeypatch.setattr(common, "_scan_gc_inbound_events", lambda *_: gc_event)
     monkeypatch.setattr(common, "mention_only_deliveries_via_adapter",
                         lambda sid: [_delivery("C1", "2.000", "1.000", "2026-09-10T08:00:00Z")])
 
@@ -521,7 +521,7 @@ def test_latest_inbound_skips_provisional_mention_only_delivery(
     (common,) = _import()
     gc_event = {"type": "extmsg.inbound", "ts": "2026-09-10T07:00:00+00:00",
                 "payload": {"provider": "slack", "conversation_id": "D1", "target_session": "jg-mayor-1"}}
-    monkeypatch.setattr(common, "_scan_gc_inbound_events", lambda sid: gc_event)
+    monkeypatch.setattr(common, "_scan_gc_inbound_events", lambda *_: gc_event)
     newer = dict(_delivery("C1", "2.000", "1.000", "2026-09-10T08:00:00Z"), provisional=True)
     monkeypatch.setattr(common, "mention_only_deliveries_via_adapter", lambda sid: [newer])
     assert common.find_latest_inbound_for_session("jg-mayor-1") is gc_event
@@ -532,7 +532,7 @@ def test_latest_inbound_keeps_gc_event_when_newer(monkeypatch: pytest.MonkeyPatc
     (common,) = _import()
     gc_event = {"type": "extmsg.inbound", "ts": "2026-09-10T09:00:00+08:00",  # 01:00Z
                 "payload": {"provider": "slack", "conversation_id": "D1", "target_session": "jg-mayor-1"}}
-    monkeypatch.setattr(common, "_scan_gc_inbound_events", lambda sid: gc_event)
+    monkeypatch.setattr(common, "_scan_gc_inbound_events", lambda *_: gc_event)
     monkeypatch.setattr(common, "mention_only_deliveries_via_adapter",
                         lambda sid: [_delivery("C1", "2.000", received_at="2026-09-10T00:30:00.123456789Z")])
     assert common.find_latest_inbound_for_session("jg-mayor-1") is gc_event
@@ -541,7 +541,7 @@ def test_latest_inbound_keeps_gc_event_when_newer(monkeypatch: pytest.MonkeyPatc
 def test_latest_inbound_falls_back_to_mention_only_when_gc_has_nothing(
         monkeypatch: pytest.MonkeyPatch) -> None:
     (common,) = _import()
-    monkeypatch.setattr(common, "_scan_gc_inbound_events", lambda sid: None)
+    monkeypatch.setattr(common, "_scan_gc_inbound_events", lambda *_: None)
     monkeypatch.setattr(common, "mention_only_deliveries_via_adapter",
                         lambda sid: [_delivery("C1", "3.000")])
     event = common.find_latest_inbound_for_session("jg-mayor-1")
@@ -598,6 +598,33 @@ def test_mention_only_deliveries_merge_identity_candidates(monkeypatch: pytest.M
     got = common.mention_only_deliveries_via_adapter("jg-mayor-1")
     assert sorted(asked) == ["jg-mayor-1", "mayor"]
     assert [(d["channel_id"], d["ts"]) for d in got] == [("C2", "2.000"), ("C1", "1.000"), ("C1", "0.500")]
+
+
+def test_a_named_copy_answers_to_its_own_session_alone(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The alias "planner" was jg-mayor-1's when that session was named in C1, and is this
+    session's now. Its reply must not go to C1. A listener's record under the name is the
+    session's when gc's record says that the name is its seat's for good, and else nobody can
+    tell whose it is."""
+    (common,) = _import()
+    monkeypatch.setattr(common, "session_identity_candidates", lambda sid: {sid, "planner"})
+    monkeypatch.setattr(common, "_scan_gc_inbound_events", lambda *_: None)
+
+    def fake_request(method: str, url: str, body=None, *, csrf: bool = True, timeout: float = 30.0):
+        if "/bead/" in url:
+            return {"id": "jg-other-2", "issue_type": "session", "metadata": {"configured_named_identity": lasting}}
+        return {"items": [_delivery("C1", "2.000", reason="named"),
+                          dict(_delivery("C2", "1.000", reason="own_thread"), session_id="planner")]}
+
+    monkeypatch.setattr(common, "_request", fake_request)
+    assert [d["channel_id"] for d in common.mention_only_deliveries_via_adapter("jg-mayor-1")] == ["C1", "C2"]
+    assert [d["channel_id"] for d in common.mention_only_deliveries_via_adapter("jg-other-2")] == ["C2"]
+    lasting = "planner"
+    assert common.find_latest_inbound_for_session("jg-other-2")["payload"]["conversation_id"] == "C2"
+    lasting = "desk"
+    with pytest.raises(common.InboundOwnerUnknown):
+        common.find_latest_inbound_for_session("jg-other-2")
+    assert common.mention_only_delivery_by_ts("jg-other-2", "C1", "2.000") is None
+    assert common.mention_only_delivery_by_ts("jg-mayor-1", "C1", "2.000") is not None
 
 
 def test_ambient_bind_conflict_uses_live_registry_even_without_local_record(
@@ -659,7 +686,7 @@ def test_reply_current_thread_current_on_mention_only_delivery_goes_via_adapter(
         return {}
 
     monkeypatch.setattr(common, "_request", fake_request)
-    monkeypatch.setattr(common, "_scan_gc_inbound_events", lambda sid: None)
+    monkeypatch.setattr(common, "_scan_gc_inbound_events", lambda *_: None)
     monkeypatch.setattr(common, "mention_only_deliveries_via_adapter",
                         lambda sid: [_delivery("C0EXAMPLE2", "2.000", "1.000")])
     monkeypatch.setattr(common, "look_up_binding",
@@ -852,11 +879,13 @@ def _upload_capture(monkeypatch: pytest.MonkeyPatch, common) -> dict[str, Any]:
 
     def fake_request(method: str, url: str, body: dict[str, Any] | None = None,
                      *, csrf: bool = True, timeout: float = 30.0) -> dict[str, Any]:
+        if method == "GET":
+            return {}
         captured.update(method=method, url=url, body=body)
         return {"delivered": True, "file_id": "F1"}
 
     monkeypatch.setattr(common, "_request", fake_request)
-    monkeypatch.setattr(common, "_scan_gc_inbound_events", lambda _sid: None)
+    monkeypatch.setattr(common, "_scan_gc_inbound_events", lambda *_: None)
     return captured
 
 

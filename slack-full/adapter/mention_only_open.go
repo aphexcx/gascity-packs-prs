@@ -57,16 +57,18 @@ type mentionOnlyOpen struct {
 	unsure           bool // a post before the last one had no known end
 	behindCut        bool // see TargetDelivery.BehindCut
 	told             bool
-	waited           bool   // see mentionOnlyTarget.waited
-	onRecord         bool   // the receipt says where the line was typed to
-	copied           string // the last post with its marks: what a repost repeats
+	waited           bool       // see mentionOnlyTarget.waited
+	onRecord         bool       // the receipt says where the line was typed to
+	ended            bool       // the session is over (lineLook.ended)
+	copied           string     // the last post with its marks: what a repost repeats
+	match            *lineMatch // see mentionOnlyTarget.match
 }
 
 // openMentionOnly starts a target whose claim the lane just took. An earlier
 // run can have posted a replayed one at the latest before this start.
 func openMentionOnly(t *mentionOnlyTarget, ts, reminder string) {
 	now := mentionOnlyNow()
-	o := &mentionOnlyOpen{since: now, reminder: reminder, copied: reminder, retried: t.retried, behindCut: t.cutBefore}
+	o := &mentionOnlyOpen{since: now, reminder: reminder, copied: reminder, retried: t.retried, behindCut: t.cutBefore, earlierSession: t.again, inPane: t.once || t.inPane, match: t.match}
 	if !t.cameIn.IsZero() && t.cameIn.Before(now) {
 		o.since = t.cameIn
 	}
@@ -113,9 +115,13 @@ func (o *mentionOnlyOpen) notPosted() {
 func (o *mentionOnlyOpen) look(cfg config, session string, inbound externalInboundMessage, now time.Time) (lineWhere, conversation, error) {
 	idle, busy := o.settleTimes()
 	var talk conversation
+	match := mentionOnlyMatch(inbound)
+	if o.match != nil {
+		match = *o.match
+	}
 	where, err := findInSession(cfg, lineLook{apiBase: cfg.gcAPIBase, city: cfg.cityName, session: session,
 		now: now, matchFrom: o.oldest, coverFrom: o.lookFrom, idle: idle, busy: busy,
-		match: mentionOnlyMatch(inbound), maybe: mentionOnlyMaybe(inbound, o.replayed), talk: &talk, typedAt: o.typedAtOrZero(), typedInto: o.typedInto, pastQueue: o.pastQueue})
+		match: match, maybe: mentionOnlyMaybe(inbound, o.replayed), talk: &talk, typedAt: o.typedAtOrZero(), typedInto: o.typedInto, pastQueue: o.pastQueue, ended: o.ended})
 	if o.typed() || talk.leaving { // see TargetDelivery.saw
 		if talk.leaving || (o.typedInto == "" && talk.wasThere(o.typedAt)) {
 			o.typedInto = talk.id
@@ -185,10 +191,11 @@ func stepMentionOnly(cfg config, lane mentionOnlyLane, t *mentionOnlyTarget, inb
 			still.detail = talk.detailTyped()
 		}
 		// Another conversation has begun since the post: the line goes to that
-		// one, once for each (toNextConversation).
+		// one, once for each (toNextConversation). One that is only looked for goes
+		// to none, and stays open however the look ends.
 		missed := o.typed() && talk.missed && talk.id != "" // gc left it in its own queue
-		next := (missed || (where == lineOtherSession && talk.id != o.typedInto)) && lane.person && began.Sub(o.since) < lane.triesFor()
-		if !next && (where == lineUnproven || where == lineOtherSession || o.inPane || (where == lineHidden && !lane.person)) {
+		next := (missed || (where == lineOtherSession && talk.id != o.typedInto)) && lane.person && !t.once && !t.lookOnly && began.Sub(o.since) < lane.triesFor()
+		if !next && (t.lookOnly || where == lineUnproven || where == lineOtherSession || o.inPane || (where == lineHidden && !lane.person)) {
 			log.Printf("mention-only: session=%s ts=%s still not known whether the line landed: behind_a_cut=%t %v", session, ts, where == lineHidden, err)
 			o.looked = began
 			if now := mentionOnlyNow(); now.Sub(o.since) >= companyLateLineAge {
@@ -205,6 +212,7 @@ func stepMentionOnly(cfg config, lane mentionOnlyLane, t *mentionOnlyTarget, inb
 			if talk.queued {
 				o.pastQueue = talk.id
 			}
+			lane.mayPostAgain(t, "the conversation that had it is over")
 			return postMentionOnlyWhenDue(cfg, lane, t, inbound)
 		}
 		if began.Sub(o.since) >= lane.triesFor() && o.triedEnough(lane, began) {
@@ -226,6 +234,7 @@ func stepMentionOnly(cfg config, lane mentionOnlyLane, t *mentionOnlyTarget, inb
 		o.unsure, o.earlierSession = o.unsure || o.refusedAt.IsZero(), o.earlierSession || o.typed() || o.mayHave
 		t.request = nil
 		o.notPosted()
+		lane.mayPostAgain(t, "a look found it nowhere in the session")
 	} else if o.earlierSession { // arrivedMeanwhile
 		now := mentionOnlyNow()
 		where, talk, _ := o.look(cfg, session, inbound, now)
@@ -245,7 +254,7 @@ func stepMentionOnly(cfg config, lane mentionOnlyLane, t *mentionOnlyTarget, inb
 // postMentionOnlyWhenDue posts the line, unless an older one has to go first.
 func postMentionOnlyWhenDue(cfg config, lane mentionOnlyLane, t *mentionOnlyTarget, inbound externalInboundMessage) mentionOnlyPost {
 	session, ts, o := t.binding.SessionID, inbound.ProviderMessageID, t.open
-	if lane.person && olderMentionOnlyFirst(cfg, session, ts) {
+	if lane.olderFirst(cfg, session, inbound) {
 		return mentionOnlyPost{refused: true, detail: companyDetailBehindOlderLine}
 	}
 	now := mentionOnlyNow() // the look can take a minute
@@ -254,10 +263,30 @@ func postMentionOnlyWhenDue(cfg config, lane mentionOnlyLane, t *mentionOnlyTarg
 		o.firstPostAt = now
 	}
 	o.copied = markLateCopy(ts, o.reminder, o.retried, o.behindCut || o.earlierSession, now)
-	if o.onRecord {
+	if lane.mayPost != nil {
+		if !lane.mayPost(*t) {
+			o.notPosted()
+			return mentionOnlyPost{over: true, detail: "the copy is not owed any more"}
+		}
+	} else if o.onRecord {
 		lane.keep(*t) // the record of the post before says nothing about this one
 	}
 	return postMentionOnlyInjection(cfg, session, o.copied, lane.confirm, inbound)
+}
+
+// olderFirst reports an older line that has to reach the session before this one: a named
+// seat's copy asks by the session's id (seat_order.go), and a person's line of this road
+// waits for the older ones here, and for a seat's copy that is owed to the same session.
+func (l mentionOnlyLane) olderFirst(cfg config, session string, inbound externalInboundMessage) bool {
+	switch {
+	case l.waitsFor != nil:
+		return l.waitsFor()
+	case !l.person:
+		return false
+	}
+	ts := inbound.ProviderMessageID
+	return olderMentionOnlyFirst(cfg, session, ts) ||
+		l.gateway.olderSeatCopyFirst(cfg, ReceiptOrigin{TeamID: cfg.accountID, ChannelID: inbound.Conversation.ConversationID, TS: ts}, session, nil, mentionOnlyNow())
 }
 
 // triesFor is how long the lane goes on posting a line that does not land: a
@@ -319,11 +348,16 @@ func keepMentionOnlyOpen(cfg config, lane mentionOnlyLane, t *mentionOnlyTarget,
 	if p.refused || !o.refusedAt.IsZero() || o.typed() || o.mayHave || o.atToolCall || o.leaving || o.notSeen || (o.queued && o.pastQueue != "") {
 		limit = lane.triesFor()
 	}
+	if lane.seat {
+		limit = lane.triesFor() // the row is held until its session shows the line
+	}
 	giveUp := age >= limit && !o.looked.Before(busy)
 	if p.refused {
 		giveUp = age >= limit && o.triedEnough(lane, now)
 	}
-	if lane.person && o.typed() && !giveUp {
+	if lane.seat {
+		// its place is its record (seat_order.go)
+	} else if lane.person && o.typed() && !giveUp {
 		cfg.mentionOnlyOrder.setTyped(session, ts, openLine{typedAt: o.typedAt, typedInto: o.typedInto, atToolCall: o.atToolCall})
 	} else if lane.person {
 		cfg.mentionOnlyOrder.set(session, ts, !giveUp && !o.inPane && (p.refused || age < companyLateLineAge))
@@ -339,14 +373,23 @@ func keepMentionOnlyOpen(cfg config, lane mentionOnlyLane, t *mentionOnlyTarget,
 	if !o.typed() || !o.atSession {
 		markMentionOnlyMiss(cfg, inbound.Conversation.ConversationID, ts, session)
 	}
+	f := lateLineFacts{detail: p.detail, unknown: !p.refused, inPane: o.inPane, typed: o.typed(), atSession: o.atSession, lookOnly: t.lookOnly}
+	if lane.tell != nil {
+		if p.detail != companyDetailBehindOlderLine || age >= companyLateLineAge+lateFollowerGrace {
+			was := o.told
+			if o.told = lane.tell(lane.facts(*t, inbound, f), was); o.told != was {
+				lane.keep(*t)
+			}
+		}
+		return true
+	}
 	if o.told {
 		return true
 	}
 	if p.detail == companyDetailBehindOlderLine && (cfg.mentionOnlyOrder.spokenFor(session, ts) || age < companyLateLineAge+lateFollowerGrace) {
 		return true // the mail about the older line speaks for it
 	}
-	f := lateLineFacts{detail: p.detail, unknown: !p.refused, inPane: o.inPane, behind: cfg.mentionOnlyOrder.behind(session, ts),
-		typed: o.typed(), atSession: o.atSession}
+	f.behind = cfg.mentionOnlyOrder.behind(session, ts)
 	if o.told = lane.mail(*t, inbound, f); o.told {
 		cfg.mentionOnlyOrder.speakFor(session, f.behind)
 		lane.keep(*t)
@@ -356,10 +399,15 @@ func keepMentionOnlyOpen(cfg config, lane mentionOnlyLane, t *mentionOnlyTarget,
 
 // mail tells about a line on the mention-only road.
 func (l mentionOnlyLane) mail(t mentionOnlyTarget, inbound externalInboundMessage, f lateLineFacts) bool {
+	return l.gateway.mailLateLine(l.facts(t, inbound, f), mentionOnlyNow())
+}
+
+// facts puts beside f whose line it is.
+func (l mentionOnlyLane) facts(t mentionOnlyTarget, inbound externalInboundMessage, f lateLineFacts) lateLineFacts {
 	f.behindCut, f.bot = t.behindCut(), !l.person
 	f.channel, f.ts, f.thread = inbound.Conversation.ConversationID, inbound.ProviderMessageID, inbound.ReplyToMessageID
-	f.id, f.sessions = f.channel+":"+f.ts, t.binding.identifiers()
-	return l.gateway.mailLateLine(f, mentionOnlyNow())
+	f.id, f.sessions = f.channel+":"+f.ts, append(t.binding.identifiers(), t.called...)
+	return f
 }
 
 // waited reports a copy that waited for another one's claim until the adapter
@@ -514,8 +562,14 @@ func (m *mentionOnlyOrder) older(session, ts string) (holds bool, typed map[stri
 // typed to is over (inItsQueue).
 func olderMentionOnlyFirst(cfg config, session, ts string) bool {
 	holds, typed := cfg.mentionOnlyOrder.older(session, ts)
-	if holds || len(typed) == 0 {
-		return holds
+	return holds || typedGoesFirst(cfg, session, typed)
+}
+
+// typedGoesFirst reports whether one of these typed lines of session, by their time, has to be
+// posted again before a newer one goes out: the conversation it was typed to is over.
+func typedGoesFirst(cfg config, session string, typed map[string]openLine) bool {
+	if len(typed) == 0 {
+		return false
 	}
 	talk, err := conversationNow(cfg.gcAPIBase, cfg.cityName, session, mentionOnlyNow())
 	for other, line := range typed {

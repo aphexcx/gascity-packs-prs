@@ -275,8 +275,8 @@ def _open_target_state(target: dict[str, Any]) -> str:
     return "not posted yet"
 
 
-def _open_lines() -> dict[str, Any]:
-    """The lines on record that the adapter is not done with, oldest first.
+def _records(verb: str) -> tuple[Any, list[str], list[tuple[str, dict[str, Any], int]]]:
+    """The folder of the receipts, all names in it, and each receipt with its id and age.
 
     Read from the receipts themselves, so that it also answers while the
     adapter is stopped. A receipt that cannot be read is an error: an empty list
@@ -288,20 +288,59 @@ def _open_lines() -> dict[str, Any]:
         entries = os.listdir(folder)
         names = sorted(name for name in entries if name.endswith(".json"))
     except OSError as exc:
-        raise AdminError(f"company-status: cannot read the receipts in {folder}: {exc.strerror}") from exc
+        raise AdminError(f"{verb}: cannot read the receipts in {folder}: {exc.strerror}") from exc
     now = outbound._now()
-    found: list[dict[str, Any]] = []
+    found = []
     for name in names:
         receipt = outbound._read_json(folder / name)
         if receipt is None and not os.path.lexists(folder / name):
             continue  # the adapter removed it meanwhile
         received = outbound._parse_rfc3339((receipt or {}).get("received_at", ""))
         if receipt is None or received is None:
-            raise AdminError(f"company-status: cannot read the receipt {folder / name}")
-        age = int((now - received).total_seconds() // 60)
+            raise AdminError(f"{verb}: cannot read the receipt {folder / name}")
+        found.append((receipt.get("id", name[:-5]), receipt, int((now - received).total_seconds() // 60)))
+    return folder, entries, found
 
+
+def _seat_names(row: dict[str, Any]) -> list[str]:
+    """The names of the line that a copy is owed for, a handle with its sign."""
+    names = []
+    for ask in row.get("names") or []:
+        name = ("@" if ask.get("handle") else "") + (ask.get("name") or ask.get("record") or "")
+        if name not in names:
+            names.append(name)
+    return names
+
+
+def _seat_selector(word: dict[str, Any]) -> str:
+    """What --question takes for a word of the line, as the adapter spells it (SeatWord.selector)."""
+    at = int(word.get("at") or 0)
+    return f"m{-at}" if at < 0 else f"w{at}"
+
+
+def _seat_words(receipt: dict[str, Any]) -> list[str]:
+    """The words that gc has not placed yet. "" stands for every word of a line that an older
+    adapter wrote on record: it has no places before the adapter has read the line again."""
+    if any(not row.get("session") for row in receipt.get("seat_rows") or []):
+        return [""]
+    return [_seat_selector(word) for word in receipt.get("seat_asked") or []]
+
+
+_SEAT_STATES = {
+    "not_posted": "not posted yet",
+    "refused": "refused, tried again",
+    "posted": "nobody knows whether it landed",
+    "typed": "typed, not read yet",
+}
+
+
+def _open_lines() -> dict[str, Any]:
+    """The lines on record that the adapter is not done with, oldest first."""
+    folder, entries, records = _records("company-status")
+    found: list[dict[str, Any]] = []
+    for receipt_id, receipt, age in records:
         def add(road: str, session: str, state: str) -> None:
-            found.append({"receipt": receipt.get("id", name[:-5]), "road": road,
+            found.append({"receipt": receipt_id, "road": road,
                           "session": session, "state": state, "age_minutes": age})
 
         if receipt.get("status") in ("received", "routing"):
@@ -310,6 +349,11 @@ def _open_lines() -> dict[str, Any]:
                 add("company", target.get("session") or "", _open_target_state(target))
             if not receipt.get("targets"):
                 add("company", "", "no session chosen yet")
+        for row in receipt.get("seat_rows") or []:
+            if row.get("session"):
+                add("named seat", row["session"], _SEAT_STATES.get(row.get("held") or "", "not posted yet"))
+        for word in _seat_words(receipt):
+            add("named seat", "", f"word {word or '(all)'}: {receipt.get('seat_open') or 'nobody has said yet whose the name is'}")
         if age > _MENTION_ONLY_MAX_AGE_MINUTES:
             continue
         for entry in receipt.get("mention_only_pending") or []:
@@ -391,6 +435,61 @@ def cmd_company_status(argv: list[str]) -> int:
     return 0
 
 
+# --- seat-copies -----------------------------------------------------------
+
+def cmd_seat_copies(argv: list[str]) -> int:
+    parser = argparse.ArgumentParser(prog="slack seat-copies")
+    parser.add_argument("--set-aside", action="store_true",
+                        help="List the copies that were set aside, with the reason, and not the owed ones")
+    parser.add_argument("--end", default="", metavar="RECEIPT", help="Set one owed copy of this receipt aside")
+    parser.add_argument("--session", default="", help="With --end: the session that the copy is owed to")
+    parser.add_argument("--question", default="", metavar="WORD[:SESSION]",
+                        help="With --end: a word that is asked, as the listing has it. With a session behind it, "
+                             "that registration alone is taken away from the word")
+    args = parser.parse_args(argv)
+    if args.end:
+        which = {"session": args.session, "question": args.question}
+        which = {field: value for field, value in which.items() if value}
+        if len(which) != 1 or args.set_aside:
+            parser.error("--end takes one of --session and --question")
+        body = {"receipt": args.end, **which}
+        status, data = _internal_request("POST", "/internal/company/seat-copy", body)
+        if status != 200:
+            reason = _redrive_reason(data, "")
+            print(f"seat-copies: HTTP {status}{f': {reason}' if reason else ''}", file=sys.stderr)
+            return 1
+        print(json.dumps(data, indent=2, sort_keys=True))
+        return 0
+    if args.session or args.question:
+        parser.error("--session and --question go with --end")
+
+    folder, _, records = _records("seat-copies")
+    copies = []
+    for receipt_id, receipt, age in records:
+        origin = receipt.get("origin") or {}
+        line = {"receipt": receipt_id, "channel": origin.get("channel_id", ""), "ts": origin.get("ts", ""), "age_minutes": age}
+        for row in receipt.get("seat_rows_done" if args.set_aside else "seat_rows") or []:
+            if args.set_aside and row.get("end") != "set_aside" or not args.set_aside and not row.get("session"):
+                continue
+            copy = {**line, "names": _seat_names(row), "state": row.get("end") or row.get("held") or ""}
+            for field in ("session", "why", "to", "detail"):
+                if row.get(field):
+                    copy[field] = row[field]
+            if row.get("word"):
+                copy["question"] = _seat_selector(row["word"])
+            copies.append(copy)
+        for word in [] if args.set_aside else _seat_words(receipt):
+            copy = {**line, "state": "asked"}
+            if word:
+                copy["question"] = word
+            if receipt.get("seat_open"):
+                copy["detail"] = receipt["seat_open"]
+            copies.append(copy)
+    print(json.dumps({"folder": str(folder), "count": len(copies),
+                      "copies": sorted(copies, key=lambda c: -c["age_minutes"])}, indent=2))
+    return 0
+
+
 # --- company-redrive -------------------------------------------------------
 
 def _redrive_reason(data: Any, default: str) -> str:
@@ -438,7 +537,7 @@ def cmd_company_redrive(argv: list[str]) -> int:
     selector = parser.add_mutually_exclusive_group(required=True)
     selector.add_argument("--receipt", default="", help="Receipt id to redrive")
     selector.add_argument("--origin", default="", help="<team>:<channel>:<ts>")
-    parser.add_argument("--target", action="append", default=[],
+    parser.add_argument("--target", action="append", default=[], metavar="[CITY/]SESSION",
                         help="Restrict to this target session (repeatable)")
     parser.add_argument("--include-failed", action="store_true",
                         help="Also redrive targets whose detail begins attempts_exhausted")
@@ -574,7 +673,7 @@ def cmd_inbound_redrive(argv: list[str]) -> int:
 def main(argv: list[str]) -> int:
     if not argv:
         print("error: expected a subcommand "
-              "(company-status | company-redrive | company-redact | inbound-redrive)",
+              "(company-status | seat-copies | company-redrive | company-redact | inbound-redrive)",
               file=sys.stderr)
         return 2
     sub, rest = argv[0], argv[1:]
@@ -583,6 +682,8 @@ def main(argv: list[str]) -> int:
             return cmd_inbound_redrive(rest)
         if sub == "company-status":
             return cmd_company_status(rest)
+        if sub == "seat-copies":
+            return cmd_seat_copies(rest)
         if sub == "company-redrive":
             return cmd_company_redrive(rest)
         if sub == "company-redact":

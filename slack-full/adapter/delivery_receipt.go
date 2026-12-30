@@ -171,7 +171,8 @@ type deliveryComposerHold struct {
 // response. present=false means no receipt block at all (a gc that
 // predates gp-2rq).
 type deliveryReceipt struct {
-	postStatus      int // transport refusal, retained for alias recovery classification
+	postStatus      int  // transport refusal, retained for alias recovery classification
+	unknownEnd      bool // the post was not accepted, and may have reached the session all the same
 	present         bool
 	id              string
 	status          string

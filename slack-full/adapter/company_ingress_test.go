@@ -119,6 +119,9 @@ func newFakeGC(t *testing.T) *fakeGC {
 			f.serveContext(w, r)
 			return
 		}
+		if knowsEverybody(w, r) {
+			return
+		}
 		raw, _ := io.ReadAll(r.Body)
 		var m gcSessionMessageRequest
 		_ = json.Unmarshal(raw, &m) // errors (e.g. inbound object body) leave Message empty
@@ -195,6 +198,7 @@ func (f fakeAuthorResolver) Resolve(botID string) (companyBotInfo, botResolveOut
 // ---- harness ---------------------------------------------------------------
 
 type companyHarness struct {
+	unread     bool // the next start cannot read the directory and the bindings
 	looks      bool // the gateway looks for a typed line, as the service does
 	gw         *companyGateway
 	dirStore   *companyDirectoryStore
@@ -252,11 +256,11 @@ func (h *companyHarness) reopen(t *testing.T, gcURL string, semCap int) {
 		t.Fatalf("NewIngressReceiptStore: %v", err)
 	}
 	dirStore := &companyDirectoryStore{}
-	if err := dirStore.Load(h.dirPath); err != nil {
+	if err := dirStore.Load(h.dirPath); err != nil && !h.unread {
 		t.Fatalf("directory load: %v", err)
 	}
 	bindStore := &companyBindingsStore{}
-	if err := bindStore.Load(h.bindPath, dirStore.Snapshot()); err != nil {
+	if err := bindStore.Load(h.bindPath, dirStore.Snapshot()); err != nil && !h.unread {
 		t.Fatalf("bindings load: %v", err)
 	}
 	cfg := config{
@@ -286,7 +290,7 @@ func (h *companyHarness) reopen(t *testing.T, gcURL string, semCap int) {
 	}
 }
 
-func (h *companyHarness) openBarrier() { h.gw.barrier.Store(true) }
+func (h *companyHarness) openBarrier() { h.gw.seatPlaces.Store(true); h.gw.barrier.Store(true) }
 
 func (h *companyHarness) wait() { h.gw.deliverWG.Wait() }
 

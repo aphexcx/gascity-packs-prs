@@ -164,6 +164,18 @@ func (b *CompanyBindings) BindingFor(room, agent string) (*CompanyBinding, bool)
 type companyBindingsStore struct {
 	mu   sync.RWMutex
 	snap *CompanyBindings
+	// unread: the file is there and could not be read. No snapshot is not an empty one then.
+	unread bool
+}
+
+// isUnread reports a store whose file could not be read, and that has nothing of before.
+func (s *companyBindingsStore) isUnread() bool {
+	if s == nil {
+		return false
+	}
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return s.unread
 }
 
 // Snapshot returns the current bindings snapshot, or nil when none is
@@ -176,7 +188,7 @@ func (s *companyBindingsStore) Snapshot() *CompanyBindings {
 
 func (s *companyBindingsStore) set(b *CompanyBindings) {
 	s.mu.Lock()
-	s.snap = b
+	s.snap, s.unread = b, false
 	s.mu.Unlock()
 }
 
@@ -199,7 +211,9 @@ func (s *companyBindingsStore) Load(path string, dir *CompanyDirectory) error {
 	b, warnings, err := s.parse(path, dir)
 	if err != nil {
 		log.Printf("WARN: company bindings: load from %q failed: %v; installing nil snapshot", path, err)
-		s.set(nil)
+		s.mu.Lock()
+		s.snap, s.unread = nil, true
+		s.mu.Unlock()
 		return err
 	}
 	for _, w := range warnings {

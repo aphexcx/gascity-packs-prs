@@ -117,6 +117,9 @@ type CompanyMessage struct {
 	// for a bot author, populated by the delivery worker so ComputeWakeSet
 	// stays pure. Empty means "not (yet) resolved to a company agent".
 	ResolvedBotUserID string
+	// NamedAgents are the room's members that a person's line names without a
+	// mention, resolved by the caller so ComputeWakeSet stays pure (namedMembers).
+	NamedAgents []string
 	// Metadata is the raw Slack message metadata object (event_type +
 	// event_payload) carried on delegation / result posts; the correlation
 	// layer (company_peer.go) reads it for claim admission.
@@ -154,6 +157,10 @@ type RouteDecision struct {
 	// mention qualified. Untagged replies can instead propose authenticated
 	// prior participants in that exact thread. Neither changes room defaults.
 	OverlayCandidates []WakeTarget
+	// Named are the wakes of the members that a line names beside mentions of which none
+	// qualified. They are due whoever of OverlayCandidates the overlay admits, and stand here so
+	// that an empty Wakes goes on saying that no mention found a listed member.
+	Named []WakeTarget
 }
 
 // companyMentionTokenRE matches a canonical Slack user mention token in
@@ -240,7 +247,8 @@ func mentionIDsFromBlocks(blocks json.RawMessage) []string {
 //   - non-company channel                -> Room == nil (fall through to legacy)
 //   - non-allowlisted subtype            -> no wakes (defense in depth)
 //   - switchboard self / any bot author  -> no wakes in Phase 1, reason recorded
-//   - human, no native company mention   -> the room's ambient_wake members
+//   - human, no native company mention   -> the room's ambient_wake members, and
+//     as targeted each member+eligible agent that the line names (NamedAgents)
 //   - human, one+ native company mention -> only the mentioned member+eligible
 //     agents (ambient suppressed; mentions are exclusive)
 //
@@ -311,11 +319,21 @@ func ComputeWakeSet(dir *CompanyDirectory, msg CompanyMessage, selfBotUserID str
 
 	// AuthorHuman.
 	companyMentions := companyMentionAgents(dir, msg)
+	// A member that the line names by its display name or handle is woken as
+	// targeted. The others keep the wakes they have: a name in passing takes the
+	// line from nobody.
+	seen := make(map[string]bool)
+	for _, name := range msg.NamedAgents {
+		if a, ok := dir.AgentByName(name); ok && !seen[a.BotUserID] && dir.IsMember(room, name) && dir.IsMentionEligible(room, name) {
+			seen[a.BotUserID] = true
+			dec.Wakes = append(dec.Wakes, WakeTarget{Agent: *a, Kind: wakeKindTargeted})
+		}
+	}
 
 	if len(companyMentions) > 0 {
 		// Exclusive mention routing: ambient is suppressed entirely, even
 		// when no mentioned agent turns out member+eligible.
-		seen := make(map[string]bool)
+		listed := false
 		var driftCandidates []WakeTarget
 		candidateSeen := make(map[string]bool)
 		for _, a := range companyMentions {
@@ -330,13 +348,15 @@ func ComputeWakeSet(dir *CompanyDirectory, msg CompanyMessage, selfBotUserID str
 				}
 				continue
 			}
+			listed = true
 			if seen[a.BotUserID] {
 				continue
 			}
 			seen[a.BotUserID] = true
 			dec.Wakes = append(dec.Wakes, WakeTarget{Agent: *a, Kind: wakeKindTargeted})
 		}
-		if len(dec.Wakes) == 0 {
+		if !listed {
+			dec.Named, dec.Wakes = dec.Wakes, nil
 			// Terminal mentioned_no_eligible — surface the drift candidates so the
 			// delivery worker can verify live membership before terminalizing.
 			dec.Reason = wakeReasonMentionedNoEligible
@@ -347,7 +367,6 @@ func ComputeWakeSet(dir *CompanyDirectory, msg CompanyMessage, selfBotUserID str
 
 	// Ambient routing: an unmentioned human message wakes the room's
 	// ambient set (validated ⊆ members at parse time).
-	seen := make(map[string]bool)
 	for _, name := range room.AmbientWake {
 		a, ok := dir.AgentByName(name)
 		if !ok {

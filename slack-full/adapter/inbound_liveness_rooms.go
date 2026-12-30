@@ -54,7 +54,11 @@ var livenessRoomKinds = []string{"im", "public_channel", "private_channel"}
 type slackRoom struct {
 	ID      string `json:"id"`
 	Created int64  `json:"created"`
+	kind    string // of livenessRoomKinds, by the list that has it
 }
+
+// channelTypeOfRoom is the channel_type that a live message of a listed room carries.
+var channelTypeOfRoom = map[string]string{"im": "im", "public_channel": "channel", "private_channel": "group"}
 
 // roomGap is a time without live delivery.
 type roomGap struct {
@@ -135,13 +139,16 @@ func (l *inboundLiveness) readUnmarkedRooms(ctx context.Context, gap roomGap) (a
 		if err != nil {
 			refused("the list of "+kind+" rooms", err)
 		}
-		rooms = append(rooms, list...)
+		for _, r := range list {
+			r.kind = kind
+			rooms = append(rooms, r)
+		}
 	}
 	rooms = slices.DeleteFunc(rooms, func(r slackRoom) bool { return gap.done[r.ID] })
 	slices.SortStableFunc(rooms, func(a, b slackRoom) int { return cmp.Compare(b.Created, a.Created) })
 	var found []string
 	for i, room := range rooms {
-		missed, err := l.markRoom(ctx, gap.from, bot, room.ID)
+		missed, err := l.markRoom(ctx, gap.from, bot, room.ID, channelTypeOfRoom[room.kind])
 		if err != nil {
 			refused("room "+room.ID, err)
 		}
@@ -172,7 +179,9 @@ func (l *inboundLiveness) readUnmarkedRooms(ctx context.Context, gap roomGap) (a
 // in it. If so the room has a mark afterwards, and the missed lines are owed to
 // the probe as an unread stretch. A room that got its mark from a live line in
 // the meantime keeps it. With the watched set full the room comes on top of it.
-func (l *inboundLiveness) markRoom(ctx context.Context, from, bot, room string) (bool, error) {
+// The mark has the room's kind by Slack's list: a line that names a seat waits
+// until somebody knows it (groupOf).
+func (l *inboundLiveness) markRoom(ctx context.Context, from, bot, room, kind string) (bool, error) {
 	now := l.now()
 	if floor := slackTSFromTime(now.Add(-l.cfg.backfillMaxWindow)); compareSlackTS(from, floor) < 0 {
 		from = floor
@@ -214,6 +223,9 @@ func (l *inboundLiveness) markRoom(ctx context.Context, from, bot, room string) 
 	defer l.mu.Unlock()
 	if l.channels[room] == nil {
 		l.channels[room] = &livenessChannel{TeamID: l.teamID, WatermarkTS: last, LastSeenAt: now, Extra: len(l.channels) >= livenessMaxChannels}
+	}
+	if ch := l.channels[room]; ch.Kind == "" {
+		ch.Kind = kind
 	}
 	// From the first missed line, not from the gap's start: the window's floor
 	// may stand there, and a floor inside a stretch is an alarm.

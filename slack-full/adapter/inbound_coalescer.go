@@ -3017,6 +3017,24 @@ func (c *inboundCoalescer) pendingContains(channel, ts string) bool {
 	return c.pendingContainsLocked(channel, ts)
 }
 
+// dueIn says how long the line ts still stands in the channel's buffer, by the timer that
+// flushes it: the channel's digest interval at the most. stands is false when it does not.
+func (c *inboundCoalescer) dueIn(channel, ts string) (left time.Duration, stands bool) {
+	if c == nil {
+		return 0, false
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if !c.pendingContainsLocked(channel, ts) {
+		return 0, false
+	}
+	due, armed := c.due[channel]
+	if !armed {
+		return c.windowFor(channel), true
+	}
+	return max(0, time.Until(due)), true
+}
+
 // pendingContainsLocked is pendingContains with c.mu already held.
 func (c *inboundCoalescer) pendingContainsLocked(channel, ts string) bool {
 	for _, p := range c.pending[channel] {
@@ -3545,6 +3563,9 @@ func deliverCoalescedBatch(cfg config, channel string, batch []pendingChannelInb
 		tss = append(tss, p.inbound.ProviderMessageID)
 	}
 	cfg.deliveredIDs.record("", channel, tss...)
+	if len(batch) > 1 {
+		cfg.companyGateway.noteBatch(channel, env.ProviderMessageID, tss)
+	}
 	cfg.channelReplyGuard.observe(receipt)
 	// The context record: each entry under the view it rendered against;
 	// a multi-entry delivery prints no anchors, so only a quoted parent

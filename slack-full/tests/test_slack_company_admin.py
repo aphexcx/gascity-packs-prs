@@ -708,3 +708,95 @@ def test_company_status_shows_each_seats_reply_command_check(monkeypatch, capsys
     out = json.loads(capsys.readouterr().out)
     assert out["reply_command"] == {"seat-a": {"has_command": True}, "seat-b": {"has_command": False}}
     assert calls[1]["url"] == "/reply-check"
+
+
+# Copies owed to named seats.
+# --------------------------------------------------------------------------
+
+def _seat_receipts(mod) -> None:
+    ops = {"record": "ci-1", "name": "ops", "handle": True, "word": 2}
+    _receipt(mod, "a", minutes=30, status="no_delivery", kind="seats", seat_rows=[
+        {"session": "ci-1", "names": [ops], "held": "typed", "detail": "typed_not_read_yet"}],
+        seat_asked=[{"at": 4, "words": 1}], seat_open="gc did not say whose the name is",
+        seat_rows_done=[{"session": "ci-2", "names": [ops], "held": "typed", "end": "delivered"}])
+    _receipt(mod, "b", minutes=20, status="delivered", seat_rows_done=[
+        {"session": "ci-3", "names": [ops], "end": "set_aside", "why": "handed_over", "to": "ci-4"},
+        {"names": None, "word": {"at": -2, "words": 1}, "end": "set_aside", "why": "a_day", "detail": "gc did not say"}])
+    _receipt(mod, "c", minutes=10, status="delivered")
+
+
+def test_seat_copies_lists_what_is_owed(monkeypatch, capsys) -> None:
+    mod = _mod()
+    monkeypatch.setattr(mod, "_internal_request", lambda *a, **k: pytest.fail("the adapter was asked"))
+    _seat_receipts(mod)
+    assert mod.main(["seat-copies"]) == 0
+    out = json.loads(capsys.readouterr().out)
+    assert out["count"] == 2
+    assert [(o["receipt"], o.get("names"), o.get("session"), o.get("question"), o["state"], o["age_minutes"]) for o in out["copies"]] == [
+        ("in-a", ["@ops"], "ci-1", None, "typed", 30), ("in-a", None, None, "w4", "asked", 30)]
+
+
+def test_seat_copies_lists_what_was_set_aside_and_why(monkeypatch, capsys) -> None:
+    mod = _mod()
+    _seat_receipts(mod)
+    assert mod.main(["seat-copies", "--set-aside"]) == 0
+    out = json.loads(capsys.readouterr().out)
+    assert [(o["receipt"], o.get("session"), o.get("question"), o["state"], o["why"], o.get("to")) for o in out["copies"]] == [
+        ("in-b", "ci-3", None, "set_aside", "handed_over", "ci-4"), ("in-b", None, "m2", "set_aside", "a_day", None)]
+
+
+def test_seat_copies_never_says_nothing_when_it_cannot_tell(monkeypatch, capsys) -> None:
+    mod = _mod()
+    assert mod.main(["seat-copies"]) == 1
+    mod.outbound.ingress_dir().mkdir(parents=True)
+    (mod.outbound.ingress_dir() / "in-x.json").write_text("{")
+    assert mod.main(["seat-copies"]) == 1
+    assert "in-x.json" in capsys.readouterr().err
+
+
+def test_seat_copies_ends_one_by_command(monkeypatch, capsys) -> None:
+    mod = _mod()
+    calls = _mock_conn(mod, monkeypatch, [(200, {"receipt": "in-a", "set_aside": 1}), (404, {"error": "the line owes no such copy"})])
+    assert mod.main(["seat-copies", "--end", "in-a", "--session", "ci-1"]) == 0
+    assert calls[0]["method"] == "POST" and calls[0]["url"] == "/internal/company/seat-copy"
+    assert calls[0]["body"] == {"receipt": "in-a", "session": "ci-1"}
+    assert mod.main(["seat-copies", "--end", "in-a", "--question", "w4"]) == 1
+    assert calls[1]["body"] == {"receipt": "in-a", "question": "w4"}
+    assert "no such copy" in capsys.readouterr().err
+    for wrong in (["--end", "in-a"], ["--session", "ci-1"], ["--end", "in-a", "--session", "a", "--question", "w4"], ["--end", "in-a", "--name", "ops"]):
+        with pytest.raises(SystemExit):
+            mod.main(["seat-copies", *wrong])
+
+
+def test_seat_copies_says_how_to_name_each_word(monkeypatch, capsys) -> None:
+    """The listing has a selector for each word that is asked, and the command takes it as it
+    stands there: none of them can be read as an option. A session behind it takes one
+    registration away. The adapter spells it the same (SeatWord.selector)."""
+    mod = _mod()
+    _receipt(mod, "q", minutes=5, status="no_delivery", kind="seats", seat_rows=[{"session": "ci-1", "names": [], "held": "typed"}],
+             seat_asked=[{"at": 0, "words": 1}, {"at": 7, "words": 2}, {"at": -1, "words": 1}])
+    assert mod.main(["seat-copies"]) == 0
+    questions = [o["question"] for o in json.loads(capsys.readouterr().out)["copies"] if o["state"] == "asked"]
+    assert questions == ["w0", "w7", "m1"]
+    calls = _mock_conn(mod, monkeypatch, [(200, {"receipt": "in-q", "set_aside": 1})] * 3 + [(200, {"receipt": "in-q", "noted": 1})])
+    for question in [*questions, "m1:rig/planner"]:
+        assert mod.main(["seat-copies", "--end", "in-q", "--question", question]) == 0
+    assert [c["body"]["question"] for c in calls] == [*questions, "m1:rig/planner"]
+
+
+def test_seat_copies_of_an_older_adapter(capsys) -> None:
+    """An adapter before this one wrote its questions by name. The name is not read: every word
+    of the line counts as asked, and has no place before the adapter has read the line again."""
+    mod = _mod()
+    _receipt(mod, "o", minutes=5, status="no_delivery", kind="seats", seat_rows=[{"names": [{"record": "rig/planner", "name": "Quill", "word": 2}]}])
+    assert mod.main(["seat-copies"]) == 0
+    raw = capsys.readouterr().out
+    copies = json.loads(raw)["copies"]
+    assert [(c["state"], c.get("question")) for c in copies] == [("asked", None)] and "Quill" not in raw and "planner" not in raw
+
+def test_company_status_open_has_the_copies_of_named_seats(monkeypatch, capsys) -> None:
+    mod = _mod()
+    _seat_receipts(mod)
+    assert mod.main(["company-status", "--open"]) == 0
+    assert [(o["receipt"], o["road"], o["session"], o["state"]) for o in json.loads(capsys.readouterr().out)["open"]] == [
+        ("in-a", "named seat", "ci-1", "typed, not read yet"), ("in-a", "named seat", "", "word w4: gc did not say whose the name is")]

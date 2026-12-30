@@ -213,7 +213,10 @@ def main(argv: list[str]) -> int:
     thread_current_match: tuple[str, dict[str, str]] | None = None
     mention_only_conv: dict[str, str] | None = None
     if args.thread_current:
-        latest = common.find_latest_inbound_thread_for_session(session_id)
+        try:
+            latest = common.find_latest_inbound_thread_for_session(session_id)
+        except common.InboundOwnerUnknown as exc:
+            raise SystemExit(str(exc)) from exc
         if latest:
             mid, thread_root, latest_conv = latest
             thread_current_match = (mid, latest_conv)

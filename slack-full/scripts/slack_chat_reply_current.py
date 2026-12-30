@@ -148,7 +148,10 @@ def _resolve_conversation(
             "conversation_id": explicit,
             "kind": kind,
         }
-    event = common.find_latest_inbound_for_session(session_id)
+    try:
+        event = common.find_latest_inbound_for_session(session_id)
+    except common.InboundOwnerUnknown as exc:
+        raise SystemExit(str(exc)) from exc
     if event is not None:
         payload = event.get("payload") or {}
         cid = (payload.get("conversation_id") or "").strip()
@@ -297,6 +300,9 @@ def _mention_only_delivery_superseding_company(
     newest = common.select_mention_only_delivery(list(deliveries.values()))
     if not common.mention_only_delivery_supersedes(newest, (turn or {}).get("delivered_at") or ""):
         return None
+    # Whether it went to this session at all, the ordinary route asks when no conversation is
+    # named (common.find_latest_inbound_for_session). When nobody can tell it sends nothing,
+    # and the older company turn is not answered in its place either (gp-h9smd).
     return newest
 
 
@@ -660,7 +666,10 @@ def main(argv: list[str]) -> int:
             thread_root = _resolve_turn_anchor(conv, turn_ts, session_id)
             reply_to = thread_root or turn_ts
         else:
-            match = common.find_latest_inbound_thread_for_session(session_id)
+            try:
+                match = common.find_latest_inbound_thread_for_session(session_id)
+            except common.InboundOwnerUnknown as exc:
+                raise SystemExit(str(exc) + ", and the thread with --reply-to") from exc
             if match is None:
                 raise SystemExit(
                     "no recent inbound transcript entry for this session; "
@@ -692,7 +701,12 @@ def main(argv: list[str]) -> int:
         # miss / gc outage (--via adapter still works then) all keep the
         # channel-level behavior.
         try:
-            match = common.find_latest_inbound_thread_for_session(session_id)
+            try:
+                match = common.find_latest_inbound_thread_for_session(session_id)
+            except common.InboundOwnerUnknown as exc:
+                # The caller named the conversation. Whom its newest line went to
+                # decides nothing then: the anchor is the conversation's (gp-h9smd).
+                match = common.inbound_thread_of_event(exc.event)
         except common.GCAPIError as exc:
             print(f"warning: thread-inheritance lookup failed, posting at "
                   f"channel level: {exc}", file=sys.stderr)

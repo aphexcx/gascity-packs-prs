@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -207,7 +208,11 @@ type livenessChannel struct {
 	TeamID      string    `json:"team_id,omitempty"`
 	WatermarkTS string    `json:"watermark_ts"`
 	LastSeenAt  time.Time `json:"last_seen_at"`
-	Pinned      bool      `json:"pinned,omitempty"`
+	// Kind is the channel_type of the channel's last live message. Slack's history
+	// does not say it, and the id does not tell a group direct message from a
+	// private channel.
+	Kind   string `json:"channel_type,omitempty"`
+	Pinned bool   `json:"pinned,omitempty"`
 	// Extra marks a room the reader of unmarked rooms found while the watched
 	// set was full (inbound_liveness_rooms.go): it takes no other room's place,
 	// and evictChannelsLocked drops it once it is done with.
@@ -665,6 +670,7 @@ func (l *inboundLiveness) noteInboundEnvelope(env slackEventEnvelope, transport 
 		BotID    string `json:"bot_id"`
 		TS       string `json:"ts"`
 		ThreadTS string `json:"thread_ts"`
+		Kind     string `json:"channel_type"`
 	}
 	_ = json.Unmarshal(env.Event, &ev)
 	now := l.now()
@@ -728,6 +734,9 @@ func (l *inboundLiveness) noteInboundEnvelope(env slackEventEnvelope, transport 
 		l.origins[key] = e
 	}
 	l.touchChannelLocked(ev.Channel, env.TeamID, ev.TS, now)
+	if ch := l.channels[ev.Channel]; ch != nil && ev.Kind != "" {
+		ch.Kind = ev.Kind
+	}
 	// A human reply in a thread makes the thread one a session took part in
 	// (gp-y1sa): live delivery reached this reply, so a thread owed nothing
 	// moves its cursor up to it.
@@ -2613,7 +2622,10 @@ func (l *inboundLiveness) synthesizeEnvelope(m missedMessage) (slackEventEnvelop
 	obj["type"] = "message"
 	obj["channel"] = m.channel
 	if _, ok := obj["channel_type"]; !ok {
+		// The type by the id decides the road, as it always did. Beside it stands what
+		// the channel is known to be, for whoever must not take a group for a channel.
 		obj["channel_type"] = channelTypeFromID(m.channel)
+		obj["gc_channel_kind"] = cmp.Or(l.channelKind(m.channel), kindUnknown)
 	}
 	if _, ok := obj["event_ts"]; !ok {
 		obj["event_ts"] = m.msg.TS
@@ -2649,6 +2661,20 @@ func (l *inboundLiveness) synthesizeEnvelope(m missedMessage) (slackEventEnvelop
 		env.Authorizations = []slackEventAuthorization{{UserID: bot, IsBot: true}}
 	}
 	return env, nil
+}
+
+// channelKind is the channel_type that Slack gave the channel's last live message, and
+// "" for a channel that this adapter never saw live.
+func (l *inboundLiveness) channelKind(channel string) string {
+	if l == nil {
+		return ""
+	}
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if ch := l.channels[channel]; ch != nil {
+		return ch.Kind
+	}
+	return ""
 }
 
 // channelTypeFromID maps a Slack conversation id prefix to the

@@ -328,7 +328,14 @@ type lineLook struct {
 	// pastQueue names the conversation that got a post of its own although gc
 	// still had a copy in its queue. "" when none did.
 	pastQueue string
+	// ended: the session is over. Nothing waits there to be read any more, with gc
+	// or in the input line, so that its transcript alone says what it was given.
+	ended bool
 }
+
+// errTranscriptUnread says that gc did not serve the session's transcript: another
+// look can tell more.
+var errTranscriptUnread = errors.New("the transcript cannot be read")
 
 // talkedSeats holds the sessions that showed a conversation of Claude Code or
 // Codex since the adapter started: an empty transcript of theirs is one between
@@ -357,9 +364,13 @@ func findInSession(cfg config, l lineLook) (lineWhere, error) {
 	// A line that no tool hook took moves to gc's queue, from there into the input
 	// line and from there into the transcript, never back. Read in that order, it
 	// cannot slip by.
-	beforeCall, unread := l.beforeToolCall(cfg)
-	inGC, pane := l.notWaiting(ctx, cfg)
-	inGC = cmp.Or(inGC, unread)
+	var beforeCall []string
+	var inGC, pane error
+	if !l.ended {
+		calls, unread := l.beforeToolCall(cfg)
+		inGC, pane = l.notWaiting(ctx, cfg)
+		beforeCall, inGC = calls, cmp.Or(inGC, unread)
+	}
 	matchFrom, coverFrom := l.matchFrom.Add(-companyLookSlack), l.coverFrom.Add(-companyLookSlack)
 	pages, from, err := readTranscriptPages(ctx, l.apiBase, l.city, l.session, func(page []json.RawMessage) bool {
 		return transcriptReachesBack(page, matchFrom)
@@ -445,14 +456,14 @@ func findInSession(cfg config, l lineLook) (lineWhere, error) {
 	case hidden != nil:
 		return lineUnproven, hidden
 	case err != nil:
-		return lineUnproven, err
+		return lineUnproven, fmt.Errorf("%w: %w", errTranscriptUnread, err)
 	case next && l.talk != nil:
 		return lineOtherSession, nil
-	case !covered && (l.talk == nil || talk.id == ""):
+	case !covered && (l.ended || l.talk == nil || talk.id == ""): // of a session that is over no later look can say more
 		return lineUnproven, errors.New("the transcript begins after the post")
-	case !sessionReadItsInput(messages, l.busy, l.now):
+	case !l.ended && !sessionReadItsInput(messages, l.busy, l.now):
 		return lineUnproven, errors.New("the session may still have the line in its input queue")
-	case typed && !transcriptGoesOn(messages, l.typedAt):
+	case !l.ended && typed && !transcriptGoesOn(messages, l.typedAt):
 		talk.silent = true
 		return lineUnproven, errors.New("the transcript has no entry since the line was typed")
 	case behindCut:

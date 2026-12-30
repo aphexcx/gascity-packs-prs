@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"log"
 	"net/http"
+	"slices"
 	"strings"
 	"time"
 )
@@ -19,6 +20,7 @@ import (
 //   - GET  /internal/company/receipts?origin=…|root=…|status=…  bounded listing
 //   - POST /internal/company/redrive                            two-leg redrive
 //   - POST /internal/company/redact                             body redaction hook
+//   - POST /internal/company/seat-copy                          ends one named seat's copy (seat_admin.go)
 //
 // Both operate under the receipt's in-process single-flight and the store's
 // generation-checked commit, exactly like the delivery worker.
@@ -27,6 +29,7 @@ import (
 // verbs (session, kind, status, attempts, detail, delegation_key).
 type adminTargetView struct {
 	Session       string `json:"session,omitempty"`
+	City          string `json:"city,omitempty"`
 	Agent         string `json:"agent,omitempty"`
 	Kind          string `json:"kind"`
 	Status        string `json:"status"`
@@ -98,6 +101,7 @@ func newAdminReceiptView(r *IngressReceipt, bodyState string) adminReceiptView {
 	for _, td := range r.Targets {
 		v.Targets = append(v.Targets, adminTargetView{
 			Session:       td.Session,
+			City:          td.City,
 			Agent:         td.Agent,
 			Kind:          td.Kind,
 			Status:        td.Status,
@@ -220,10 +224,24 @@ func (g *companyGateway) handleCompanyRedrive(w http.ResponseWriter, req *http.R
 		return
 	}
 
+	if r.Kind == receiptKindSeats {
+		g.releaseSingleFlight(id)
+		writeAdminError(w, http.StatusBadRequest, "receipt "+r.ID+" is of a line outside the company rooms, with nothing to redrive: gc slack seat-copies lists its copies")
+		return
+	}
+
 	res, cerr := g.applyRedrive(r, body)
 	g.releaseSingleFlight(id)
 	if cerr != nil {
 		writeAdminError(w, http.StatusInternalServerError, "redrive commit: "+cerr.Error())
+		return
+	}
+	if len(res.ambiguous) > 0 {
+		writeAdminError(w, http.StatusBadRequest, "nothing was reset, a target needs its city: "+strings.Join(res.ambiguous, "; "))
+		return
+	}
+	if len(res.occupied) > 0 {
+		writeAdminError(w, http.StatusBadRequest, "nothing was reset, a target would take another one's place: "+strings.Join(res.occupied, "; ")+". Leave it out with --target, or change the binding")
 		return
 	}
 	if res.empty {
@@ -380,6 +398,8 @@ func redactReceiptID(body companyRedactRequest) (id, selector string, err error)
 type redriveOutcome struct {
 	resetSessions []string
 	unresolvable  []string
+	ambiguous     []string // names that fit targets in two cities
+	occupied      []string // destinations that another target has
 	leg           string
 	trigger       bool
 	empty         bool
@@ -448,51 +468,44 @@ func (g *companyGateway) applyRedrive(r *IngressReceipt, body companyRedriveRequ
 		return "", ""
 	}
 
+	// The whole set first: every failed target with the destination that it has now. A
+	// bound one without a binding row (or an unrecorded agent) keeps its recorded session,
+	// never worse than the pre-P0 behavior. An unbound one that no row names has none.
+	var choices []redriveChoice
+	for key, td := range r.Targets {
+		if td.Status != companyTargetFailed || (td.Session == "" && td.Agent == "") {
+			continue
+		}
+		c := redriveChoice{key: key, td: td, dest: TargetDelivery{Session: td.Session, City: td.City}}
+		if td.Agent != "" {
+			if s, city := resolveBinding(td.Agent); s != "" {
+				c.dest = TargetDelivery{Session: s, City: city}
+			}
+		}
+		choices = append(choices, c)
+	}
+	slices.SortFunc(choices, func(a, b redriveChoice) int { return strings.Compare(a.key, b.key) })
+	// One rule for all of them: a name that fits two destinations is refused, and so is
+	// a reset that would put one target in the place of another. Nothing is changed then.
+	if ambiguous := g.ambiguousTargets(choices, targetFilter); len(ambiguous) > 0 {
+		return redriveOutcome{ambiguous: ambiguous}, nil
+	}
 	resetSessions := []string{}
 	unresolvable := []string{}
-	// plan maps a current target key to the session it will be reset under; a
-	// key present here is committed to pending.
-	// redrivePlanEntry carries the target session plus, for a re-resolved
-	// unbound target, the binding's city qualifier.
-	type redrivePlanEntry struct{ Session, City string }
-	plan := map[string]redrivePlanEntry{}
-	for key, td := range r.Targets {
-		if td.Status != companyTargetFailed {
+	var chosen []redriveChoice // these are committed to pending
+	for _, c := range choices {
+		if !g.selectsTarget(targetFilter, c) || (c.td.Session != "" && !redriveSelectsTarget(c.td, body.IncludeFailed)) {
 			continue
 		}
-		if td.Session != "" {
-			if !redriveSelectsTarget(td, targetFilter, body.IncludeFailed) {
-				continue
-			}
-			// Re-resolve a bound failed target from the CURRENT bindings. A missing
-			// binding row (or an unrecorded agent) leaves the recorded session in
-			// place — never worse than the pre-P0 behavior.
-			planSession, planCity := td.Session, td.City
-			if td.Agent != "" {
-				if s, c := resolveBinding(td.Agent); s != "" {
-					planSession, planCity = s, c
-				}
-			}
-			plan[key] = redrivePlanEntry{Session: planSession, City: planCity}
-			resetSessions = append(resetSessions, planSession)
+		if c.dest.Session == "" {
+			unresolvable = append(unresolvable, c.td.Agent)
 			continue
 		}
-		// Failed-unbound target: re-resolve from the recorded Agent name.
-		if td.Agent == "" {
-			continue // no agent recorded — cannot re-resolve (defensive)
-		}
-		session, city := resolveBinding(td.Agent)
-		// Scope: default (no --target) selects every failed-unbound target; a
-		// --target filter matches the recorded agent name or the resolved session.
-		if len(targetFilter) > 0 && !targetFilter[td.Agent] && (session == "" || !targetFilter[session]) {
-			continue
-		}
-		if session == "" {
-			unresolvable = append(unresolvable, td.Agent)
-			continue
-		}
-		plan[key] = redrivePlanEntry{Session: session, City: city}
-		resetSessions = append(resetSessions, session)
+		chosen, resetSessions = append(chosen, c), append(resetSessions, c.dest.Session)
+	}
+	occupied := g.occupied(r, chosen)
+	if len(occupied) > 0 {
+		return redriveOutcome{occupied: occupied}, nil
 	}
 
 	if len(resetSessions) == 0 {
@@ -508,9 +521,23 @@ func (g *companyGateway) applyRedrive(r *IngressReceipt, body companyRedriveRequ
 	}
 
 	if cerr := g.commitReceipt(r, func(cur *IngressReceipt) {
+		// The record can have a new target since: a named line wakes a member by one.
+		if occupied = g.occupied(cur, chosen); len(occupied) > 0 {
+			return
+		}
 		now := g.now().UTC()
-		for key, pt := range plan {
-			td, ok := cur.Targets[key]
+		// All of them leave their places first, so that two can change theirs.
+		leaving := map[string]TargetDelivery{}
+		for _, c := range chosen {
+			if td, ok := cur.Targets[c.key]; ok {
+				leaving[c.key] = td
+				delete(cur.Targets, c.key)
+			}
+		}
+		placeTargets(cur, g.farCity) // also the ones that nobody selected
+		for _, c := range chosen {
+			pt := c.dest
+			td, ok := leaving[c.key]
 			if !ok {
 				continue
 			}
@@ -523,15 +550,14 @@ func (g *companyGateway) applyRedrive(r *IngressReceipt, body companyRedriveRequ
 				td.Session = pt.Session
 				td.City = pt.City
 				td.forgetSession() // the other session had the copies
-				td.IdempotencyKey = companyIdempotencyKey(cur.ID, pt.Session)
+				_, td.IdempotencyKey = companyTargetIdentity(cur.ID, g.farCity(pt.City), pt.Session)
 				// A view frozen for the old session never describes the new one;
 				// the next POST freezes a view of its own.
 				td.View = nil
-				delete(cur.Targets, key)
-				key = companyBoundTargetKeyPrefix + pt.Session
 			} else if td.City != pt.City {
-				// Same session, city qualifier moved: update the city but keep the
-				// key and IdempotencyKey (gc dedups a re-post to the same session).
+				// Same session, city qualifier moved. Within this city's names for
+				// itself the key and IdempotencyKey stay (gc dedups a re-post to the
+				// same session); another city's session is another destination.
 				// The view was frozen for the old city (its whole-command decision
 				// and its turn-rules claim): drop it, re-arming that claim, so the
 				// next POST freezes one for the new city. The receipt keeps it:
@@ -540,6 +566,9 @@ func (g *companyGateway) applyRedrive(r *IngressReceipt, body companyRedriveRequ
 					td.PastViews = append(td.PastViews, companyPastView{City: td.City, View: td.View})
 				}
 				td = g.dropCompanyView(td)
+				if g.farCity(td.City) != g.farCity(pt.City) {
+					_, td.IdempotencyKey = companyTargetIdentity(cur.ID, g.farCity(pt.City), pt.Session)
+				}
 				td.City = pt.City
 			}
 			// A same-session re-resolution leaves the IdempotencyKey untouched.
@@ -556,7 +585,7 @@ func (g *companyGateway) applyRedrive(r *IngressReceipt, body companyRedriveRequ
 			td.forgetPost()
 			td.FirstPostAt, td.MayBeInPane, td.Unsure, td.Waited = time.Time{}, false, false, false
 			td.UpdatedAt = now
-			cur.Targets[key] = td
+			cur.Targets[targetKey(cur.ID, td, g.farCity)] = td
 		}
 		cur.Status = ingressStatusRouting
 		cur.Reason = ""
@@ -565,6 +594,9 @@ func (g *companyGateway) applyRedrive(r *IngressReceipt, body companyRedriveRequ
 		cur.RecoveryReason = ""
 	}); cerr != nil {
 		return redriveOutcome{leg: leg}, cerr
+	}
+	if len(occupied) > 0 {
+		return redriveOutcome{occupied: occupied}, nil
 	}
 	return redriveOutcome{resetSessions: resetSessions, unresolvable: unresolvable, leg: leg, trigger: true}, nil
 }
@@ -575,11 +607,8 @@ func (g *companyGateway) applyRedrive(r *IngressReceipt, body companyRedriveRequ
 // (attempts_exhausted, or an unknown end) requires include_failed. Failed-
 // unbound targets (Session=="") are handled separately in applyRedrive, which
 // re-resolves them against the current bindings.
-func redriveSelectsTarget(td TargetDelivery, targetFilter map[string]bool, includeFailed bool) bool {
+func redriveSelectsTarget(td TargetDelivery, includeFailed bool) bool {
 	if td.Status != companyTargetFailed || td.Session == "" {
-		return false
-	}
-	if len(targetFilter) > 0 && !targetFilter[td.Session] {
 		return false
 	}
 	mayHaveLanded := strings.HasPrefix(td.Detail, companyReasonAttemptsExhausted) || strings.HasPrefix(td.Detail, companyDetailUnknownPrefix)

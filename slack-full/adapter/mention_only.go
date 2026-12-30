@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"cmp"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -545,6 +546,12 @@ type mentionOnlyDelivery struct {
 	// pick it as the session's latest inbound — the session may still be
 	// answering something else (codex r7 P1).
 	Provisional bool `json:"provisional,omitempty"`
+	// ID is gc's id of the session that it gave the copy to, by its own answer about this
+	// post. SessionID is how the registration spells the session, and a name there can be
+	// another session's by now: an answer goes by the id (slack_intake_common.py).
+	ID string `json:"id,omitempty"`
+	// SentAt is when the room's own copy went to gc, on a note about one of its readers.
+	SentAt time.Time `json:"sent_at,omitzero"`
 }
 
 const mentionOnlyDeliveryLogPerSession = 50
@@ -552,6 +559,43 @@ const mentionOnlyDeliveryLogPerSession = 50
 type mentionOnlyDeliveryLog struct {
 	mu        sync.Mutex
 	bySession map[string][]mentionOnlyDelivery // newest first
+	// byReader are the rooms' own copies, by gc's id of each session that got one: gc's own
+	// record of such a line has the reader by the name that the room is bound to.
+	byReader map[string][]mentionOnlyDelivery
+}
+
+// mentionOnlyReasonRoom is on a note about a reader of the room's own copy.
+const mentionOnlyReasonRoom = "room"
+
+// noteReaders notes who got a room's own copy, by the ids that gc's receipt names. A reader
+// that gc could not reach stands there under a name, and is left out.
+func (l *mentionOnlyDeliveryLog) noteReaders(msg externalInboundMessage, receipt deliveryReceipt, sent time.Time) {
+	if l == nil {
+		return
+	}
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	for _, m := range receipt.members {
+		if m.SessionID == "" || !(receiptStatusPositive(m.Status) || receiptStatusPending(m.Status)) {
+			continue
+		}
+		if l.byReader == nil {
+			l.byReader = map[string][]mentionOnlyDelivery{}
+		}
+		list := append([]mentionOnlyDelivery{{SessionID: m.SessionID, ID: m.SessionID, ChannelID: msg.Conversation.ConversationID, TS: msg.ProviderMessageID,
+			ThreadTS: msg.ReplyToMessageID, Reason: mentionOnlyReasonRoom, SentAt: sent.UTC(), ReceivedAt: time.Now().UTC()}}, l.byReader[m.SessionID]...)
+		l.byReader[m.SessionID] = list[:min(len(list), mentionOnlyDeliveryLogPerSession)]
+	}
+}
+
+// ofReader returns the rooms' own copies that the session got, newest first.
+func (l *mentionOnlyDeliveryLog) ofReader(id string) []mentionOnlyDelivery {
+	if l == nil {
+		return nil
+	}
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return slices.Clone(l.byReader[id])
 }
 
 func newMentionOnlyDeliveryLog() *mentionOnlyDeliveryLog {
@@ -576,8 +620,9 @@ func (l *mentionOnlyDeliveryLog) record(b mentionOnlyBinding, d mentionOnlyDeliv
 }
 
 // confirm clears the provisional mark of the (channel, ts) record once gc
-// concluded the injection delivered.
-func (l *mentionOnlyDeliveryLog) confirm(b mentionOnlyBinding, channel, ts string) {
+// concluded the injection delivered. gave is gc's id of the session that got
+// it, when its answer has one.
+func (l *mentionOnlyDeliveryLog) confirm(b mentionOnlyBinding, channel, ts string, gave ...string) {
 	if l == nil {
 		return
 	}
@@ -588,6 +633,7 @@ func (l *mentionOnlyDeliveryLog) confirm(b mentionOnlyBinding, channel, ts strin
 		for i := range l.bySession[k] {
 			if d := &l.bySession[k][i]; d.ChannelID == channel && d.TS == ts {
 				d.Provisional = false
+				d.ID = cmp.Or(append(gave, d.ID)...)
 			}
 		}
 	}
@@ -634,6 +680,7 @@ const (
 	mentionOnlyReasonBotMention = "bot_mention"
 	mentionOnlyReasonHandle     = "handle"
 	mentionOnlyReasonOwnThread  = "own_thread"
+	mentionOnlyReasonNamed      = "named" // seat_keeper.go
 )
 
 // mentionOnlyInput is everything selectMentionOnlyTargets needs, gathered
@@ -686,6 +733,17 @@ type mentionOnlyTarget struct {
 	detail    string // what gc said last
 	// earlier is what the receipt keeps of the line's last run (openMentionOnly).
 	earlier MentionOnlyPendingTarget
+	// match, when set, knows the line in every form that a road gave it (a named seat's
+	// copy, seat_look.go). again: an ended session of the seat may have read it.
+	// once: it is never posted again, whatever a look finds. inPane: the text may stand in
+	// the input line since an earlier run. lookOnly: an earlier run posted it, so this one
+	// looks for it and posts nothing. called: what gc calls the session, for a mail alone.
+	match    *lineMatch
+	again    bool
+	once     bool
+	inPane   bool
+	lookOnly bool
+	called   []string
 }
 
 func (t mentionOnlyTarget) claimKey(channel, ts string) string {
@@ -866,6 +924,8 @@ const (
 
 // mentionOnlyAsyncConfirm awaits the terminal result of a 202-accepted
 // session.message request.
+// For a delivered one detail is gc's id of the session that got it, when the
+// result names it.
 type mentionOnlyAsyncConfirm func(requestID, eventCursor string, wait time.Duration) (detail string, outcome mentionOnlyConfirmOutcome)
 
 // mentionOnlyAcceptance names an accepted session.message request, so its
@@ -884,6 +944,8 @@ type mentionOnlyPost struct {
 	// asyncConfirmed distinguishes a delivered event from a synchronous
 	// acceptance with an absent or unreadable receipt.
 	asyncConfirmed bool
+	// gave is gc's id of the session that it gave the text to, "" when its answer has none.
+	gave string
 	// landed: a look found the line in the session's transcript.
 	landed bool
 	// uncertain: gc accepted the injection (202) and nobody learned whether
@@ -983,7 +1045,12 @@ func postMentionOnlyInjection(cfg config, sessionID, body string, confirm mentio
 		log.Printf("mention-only dispatch: session=%s accepted; receipt unreadable: %v", sessionID, readErr)
 		return mentionOnlyPost{accepted: true}
 	}
-	return mentionOnlyPost{receipt: parseDeliveryReceipt(respBody), accepted: true}
+	receipt := parseDeliveryReceipt(respBody)
+	gave := ""
+	if ids := receiptHandoffSessions(receipt); len(ids) == 1 {
+		gave = ids[0]
+	}
+	return mentionOnlyPost{receipt: receipt, accepted: true, gave: gave}
 }
 
 // awaitMentionOnlyRequest asks gc for the result of an accepted request.
@@ -995,7 +1062,7 @@ func awaitMentionOnlyRequest(sessionID string, confirm mentionOnlyAsyncConfirm, 
 		if confirmed != nil {
 			*confirmed = true
 		}
-		return mentionOnlyPost{accepted: true, asyncConfirmed: true}
+		return mentionOnlyPost{accepted: true, asyncConfirmed: true, gave: detail}
 	case mentionOnlyConfirmUncertain:
 		log.Printf("mention-only dispatch: session=%s async request %s: result unknown (%s) — gc accepted it; asking again later, never posting a second copy", sessionID, request.id, detail)
 		return mentionOnlyPost{uncertain: true, request: &request, detail: detail}
@@ -1044,6 +1111,29 @@ type mentionOnlyLane struct {
 	// onOpen, when set, records what the next start has to know about a line
 	// that is typed, or that was told about.
 	onOpen func(t mentionOnlyTarget)
+	// seat: the copy is a named seat's. onOpen hears every step of it, the lane goes on for
+	// the whole day, and what it cannot post is the keeper's to end (seat_keeper.go).
+	seat bool
+	// ownCopy, when set, says whether the session has a copy of its own of the line
+	// (seat_keeper.go). Such a target gets none here.
+	ownCopy func(session string) (own, known bool)
+	// mayPost, when set, is asked at the last moment before a post, and puts on record that
+	// the copy goes out. Somebody can end the copy meanwhile, or edit the line.
+	mayPost func(t mentionOnlyTarget) bool
+	// tell, when set, hears of a late line at every step, in place of the lane's own mail. told
+	// says that somebody knows already.
+	tell func(f lateLineFacts, told bool) (knows bool)
+	// waitsFor, when set, reports an older line that goes first, of whichever road.
+	waitsFor func() bool
+}
+
+// mayPostAgain puts on a named seat's record that its copy counts as not posted, and why,
+// before it is posted once more.
+func (l mentionOnlyLane) mayPostAgain(t *mentionOnlyTarget, why string) {
+	if l.seat {
+		t.detail = why
+		l.keep(*t)
+	}
 }
 
 // looksForReading reports a lane whose line is delivered when the session's
@@ -1091,6 +1181,9 @@ type mentionOnlyOutcomes struct {
 	// settled: skipped on a COMMITTED claim — another copy of the origin
 	// in this process saw gc deliver it.
 	settled []mentionOnlyTarget
+	// own: not posted here, because the session has a copy of its own of the
+	// line (mentionOnlyLane.ownCopy).
+	own []mentionOnlyTarget
 	// held: gc answered "pending". The claim is committed (a twin must not
 	// post a second copy), the record stays provisional, and the receipt
 	// follow-up settles it (gp-00be item 1).
@@ -1109,6 +1202,7 @@ func (o *mentionOnlyOutcomes) add(r mentionOnlyOutcomes) {
 	o.delivered = append(o.delivered, r.delivered...)
 	o.failed = append(o.failed, r.failed...)
 	o.settled = append(o.settled, r.settled...)
+	o.own = append(o.own, r.own...)
 	o.held = append(o.held, r.held...)
 	o.ended = append(o.ended, r.ended...)
 	o.uncertain = append(o.uncertain, r.uncertain...)
@@ -1270,6 +1364,17 @@ func deliverMentionOnlyEach(cfg config, targets []mentionOnlyTarget, inbound ext
 	for _, t := range targets {
 		key := t.claimKey(channel, ts)
 		body := formatMentionOnlyReminder(cfg, inbound, t.reason, t.binding.Handle)
+		if t.open == nil && lane.ownCopy != nil {
+			if own, known := lane.ownCopy(t.binding.SessionID); own || !known {
+				if own {
+					log.Printf("mention-only: session=%s chan=%s ts=%s has its own copy, as a seat that the line names", t.binding.SessionID, channel, ts)
+					out.own = append(out.own, t)
+				} else { // the adapter stops
+					out.failed = append(out.failed, t)
+				}
+				continue
+			}
+		}
 		if t.open == nil {
 			proceed, wait := cfg.channelClaims.begin(key)
 			skipped, waited := false, false
@@ -1313,11 +1418,13 @@ func deliverMentionOnlyEach(cfg config, targets []mentionOnlyTarget, inbound ext
 			})
 			t.cutBefore = t.cutBefore || mentionOnlyFailures.behindCut(channel, ts, t.binding.SessionID)
 			openMentionOnly(&t, ts, body)
+			t.open.onRecord = t.open.onRecord || lane.seat // it says so before each post
 		}
 		p := stepMentionOnly(cfg, lane, &t, inbound)
 		body = t.open.copied // a repost, and a recovery copy after a hold, repeat it with its marks
 		verdict := p.receipt.verdict(cfg.deliveryReceiptGate)
-		for attempt := 0; p.accepted && verdict == receiptUnconfirmed && attempt < deliveryReceiptRepostAttempts && receiptRepostAllowed(cfg); attempt++ {
+		// A named seat's copy is looked for first.
+		for attempt := 0; !lane.seat && p.accepted && verdict == receiptUnconfirmed && attempt < deliveryReceiptRepostAttempts && receiptRepostAllowed(cfg); attempt++ {
 			log.Printf("mention-only: session=%s chan=%s ts=%s gc did not vouch for the injection (%s) — re-dispatching in place (attempt %d/%d)",
 				t.binding.SessionID, channel, ts, p.receipt.logField(verdict), attempt+1, deliveryReceiptRepostAttempts)
 			p = postMentionOnlyInjection(cfg, t.binding.SessionID, body, lane.confirm, inbound)
@@ -1326,12 +1433,28 @@ func deliverMentionOnlyEach(cfg config, targets []mentionOnlyTarget, inbound ext
 		if p.accepted && !p.landed && (verdict == receiptVouched || verdict == receiptUnsupported) && lane.looksForReading() {
 			// The session may read the line at any moment, and its reply must
 			// find it: for that, gc's word is enough.
-			cfg.mentionOnlyDeliveries.confirm(t.binding, channel, ts)
+			cfg.mentionOnlyDeliveries.confirm(t.binding, channel, ts, p.gave)
 			p = typedMentionOnly(cfg, lane, &t, inbound)
+		}
+		if lane.seat {
+			p = p.forSeat(verdict)
+			t.once = t.once || (p.uncertain && verdict == receiptHeld)
 		}
 		if p.uncertain || p.refused || p.over {
 			if !p.over && keepMentionOnlyOpen(cfg, lane, &t, inbound, &p) {
+				if lane.seat {
+					lane.keep(t)
+				}
 				out.uncertain = append(out.uncertain, t)
+				continue
+			}
+			if lane.seat {
+				cfg.channelClaims.forget(key) // the keeper alone goes on with it
+				if (p.refused || p.over) && !t.behindCut() {
+					cfg.mentionOnlyDeliveries.remove(t.binding, channel, ts)
+				}
+				t.detail = p.detail
+				out.ended = append(out.ended, t)
 				continue
 			}
 			giveUpMentionOnly(cfg, lane, t, inbound, p)
@@ -1340,7 +1463,9 @@ func deliverMentionOnlyEach(cfg config, targets []mentionOnlyTarget, inbound ext
 		}
 		t.cutBefore = t.behindCut() // the next try and the end mind it
 		t.open, t.request, t.detail = nil, nil, p.detail
-		cfg.mentionOnlyOrder.set(t.binding.SessionID, ts, false)
+		if !lane.seat {
+			cfg.mentionOnlyOrder.set(t.binding.SessionID, ts, false)
+		}
 		ok, receipt := p.accepted, p.receipt
 		if ok && verdict == receiptUnconfirmed {
 			log.Printf("mention-only: UNDELIVERED session=%s chan=%s ts=%s gc accepted the injection but did not vouch that it reached the session — %s",
@@ -1389,7 +1514,7 @@ func deliverMentionOnlyEach(cfg config, targets []mentionOnlyTarget, inbound ext
 			continue
 		}
 		cfg.channelClaims.commit(key)
-		cfg.mentionOnlyDeliveries.confirm(t.binding, channel, ts)
+		cfg.mentionOnlyDeliveries.confirm(t.binding, channel, ts, p.gave)
 		if mentionOnlyFailures.recovered(channel, ts, t.binding.SessionID) {
 			clearMentionOnlyDispatchFailure(cfg.slackBotToken, channel, ts)
 		}
@@ -1398,6 +1523,25 @@ func deliverMentionOnlyEach(cfg config, targets []mentionOnlyTarget, inbound ext
 		out.delivered = append(out.delivered, t)
 	}
 	return out
+}
+
+// forSeat reads the end of a post of a named seat's copy. Only the look into its session
+// says that it landed: gc's "pending" is held and never posted again, and an answer that
+// vouches for nothing is looked for. A plain no is one for good.
+func (p mentionOnlyPost) forSeat(verdict receiptVerdict) mentionOnlyPost {
+	switch {
+	case p.landed || p.uncertain || p.refused || p.over:
+		return p
+	case !p.accepted:
+		return mentionOnlyPost{over: true, detail: p.detail}
+	case verdict == receiptNoRoute:
+		return mentionOnlyPost{over: true, detail: "gc had no route to the session"}
+	case verdict == receiptHeld:
+		return mentionOnlyPost{uncertain: true, inPane: true, detail: "gc says that it is pending"}
+	case verdict == receiptUnconfirmed:
+		return mentionOnlyPost{uncertain: true, detail: "gc did not vouch for the post"}
+	}
+	return p
 }
 
 // markMentionOnlyMiss records a session's miss on the message and posts
@@ -1421,6 +1565,7 @@ func giveUpMentionOnly(cfg config, lane mentionOnlyLane, t mentionOnlyTarget, in
 	notThere := (p.refused || p.over) && !t.behindCut()
 	if notThere {
 		cfg.mentionOnlyDeliveries.remove(t.binding, channel, ts)
+		t.open.postedAt = time.Time{} // mayHaveLanded
 	}
 	markMentionOnlyMiss(cfg, channel, ts, t.binding.SessionID)
 	log.Printf("mention-only: GAVE UP session=%s chan=%s ts=%s known_not_landed=%t — not re-posting, the message carries ⚠️ — %s",
@@ -1557,6 +1702,25 @@ func (f *mentionOnlyFailureMarks) failed(channel, ts, sessionID string) (first b
 		set[sessionID] = false
 	}
 	return !ok
+}
+
+// rename gives a miss that was noted under a name to the session that gc has for it.
+func (f *mentionOnlyFailureMarks) rename(channel, ts, name, session string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	set := f.m[channel+"|"+ts]
+	if doubt, missed := set[name]; missed && name != session {
+		delete(set, name)
+		set[session] = set[session] || doubt
+	}
+}
+
+// has reports a miss that is on record for the session.
+func (f *mentionOnlyFailureMarks) has(channel, ts, sessionID string) bool {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	_, missed := f.m[channel+"|"+ts][sessionID]
+	return missed
 }
 
 // leaveDoubt notes on a session's miss that a copy may stand behind a cut
@@ -1729,6 +1893,6 @@ func handleMentionOnlyDeliveries(logStore *mentionOnlyDeliveryLog) http.HandlerF
 			items = []mentionOnlyDelivery{}
 		}
 		w.Header().Set("Content-Type", "application/json")
-		_ = json.NewEncoder(w).Encode(map[string]any{"items": items})
+		_ = json.NewEncoder(w).Encode(map[string]any{"items": items, "room_copies": append([]mentionOnlyDelivery{}, logStore.ofReader(session)...)})
 	}
 }

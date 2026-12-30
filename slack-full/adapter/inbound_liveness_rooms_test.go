@@ -259,6 +259,14 @@ func TestFirstLinesOfNewRoomsAreDeliveredAfterAStart(t *testing.T) {
 		t.Errorf("Slack's late copy = %v, want it known as delivered", got)
 	}
 	stop()
+	// A line that names a seat waits until somebody knows what kind of conversation it is in.
+	if im, channel := l.channelKind("DNEW"), l.channelKind("CNEW"); im != "im" || channel != "channel" {
+		t.Errorf("the rooms are of the kinds %q and %q, and Slack listed them as im and public_channel", im, channel)
+	}
+	var said slackMessageEvent
+	if err := json.Unmarshal(envs[1].Event, &said); err != nil || groupOf(config{inboundLiveness: l}, said) != noGroup {
+		t.Errorf("the line of the new channel is in a conversation of kind %q for a seat it names (%v)", said.Kind, err)
+	}
 	if ch := l.channels["DNEW"]; ch == nil || ch.Extra {
 		t.Errorf("the new room = %+v, want it watched like any other while there is place", ch)
 	}

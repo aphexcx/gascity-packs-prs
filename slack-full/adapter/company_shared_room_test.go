@@ -74,6 +74,7 @@ func newSharedRoom(t *testing.T) *sharedRoom {
 // for a shared channel: the authorization is this workspace's installation.
 func (s *sharedRoom) post(t *testing.T, team string, ev slackMessageEvent) {
 	t.Helper()
+	ev.ChannelType = "channel"
 	body, err := json.Marshal(map[string]any{
 		"type":                  "event_callback",
 		"team_id":               team,

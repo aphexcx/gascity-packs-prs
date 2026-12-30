@@ -97,6 +97,10 @@ class GcMock:
         # sessions listed by GET /sessions — the shape
         # session_identity_candidates resolves names/aliases from.
         self._sessions: list[dict[str, Any]] = []
+        # records[session_id] = the metadata of GET /bead/<session_id>, gc's own
+        # record of a session. records_down makes that read fail.
+        self.records: dict[str, dict[str, str]] = {}
+        self.records_down = False
         self._adapter_callback_url: str | None = None
         self._msg_counter = 0
         self._server = self._build_server()
@@ -203,16 +207,25 @@ class GcMock:
         session_id: str,
         alias: str = "",
         session_name: str = "",
+        lasting: str = "",
+        listed: bool = True,
     ) -> None:
         """Seed a GET /sessions entry so identity-candidate resolution
-        can map the session's id to its alias / session_name."""
+        can map the session's id to its alias / session_name.
+
+        ``lasting`` is the name of the seat that the session holds, as gc's
+        record of the session has it (configured_named_identity). ``listed=False``
+        leaves the session out of the listing, and its record in place."""
         entry: dict[str, Any] = {"id": session_id}
         if alias:
             entry["alias"] = alias
         if session_name:
             entry["session_name"] = session_name
         with self._lock:
-            self._sessions.append(entry)
+            if listed:
+                self._sessions.append(entry)
+            self.records[session_id] = {
+                "alias": alias, "session_name": session_name, "configured_named_identity": lasting}
 
     def register_transcript_entry(
         self,
@@ -348,6 +361,10 @@ class GcMock:
             req.wfile.write(resp)
             return
 
+        if method == "GET" and suffix.startswith("/bead/"):
+            self._handle_session_record(req, suffix[len("/bead/"):])
+            return
+
         if method == "GET" and suffix == "/extmsg/transcript":
             self._handle_transcript_query(req, query)
             return
@@ -366,6 +383,21 @@ class GcMock:
             entries = list(self._bindings.get(session_id, []))
         resp = json.dumps({"items": entries}).encode()
         req.send_response(200)
+        req.send_header("Content-Type", "application/json")
+        req.send_header("Content-Length", str(len(resp)))
+        req.end_headers()
+        req.wfile.write(resp)
+
+    def _handle_session_record(
+        self, req: http.server.BaseHTTPRequestHandler, session_id: str
+    ) -> None:
+        """GET /bead/<id> of a session: 404 for one that gc does not have."""
+        with self._lock:
+            record = self.records.get(session_id)
+        code = 503 if self.records_down else 404 if record is None else 200
+        resp = json.dumps(
+            {"id": session_id, "issue_type": "session", "metadata": record} if code == 200 else {}).encode()
+        req.send_response(code)
         req.send_header("Content-Type", "application/json")
         req.send_header("Content-Length", str(len(resp)))
         req.end_headers()

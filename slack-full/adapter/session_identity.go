@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -46,6 +47,17 @@ type gcSessionIdentityRecord struct {
 	ID    string `json:"id"`
 	Alias string `json:"alias"`
 	Name  string `json:"session_name"`
+	// State is "closed" for a session that has ended and "archived" for a seat's that gc
+	// retired: its record stays open, but the seat has another session or none.
+	State string `json:"state"`
+	// Lasting is the configured seat's name, which its next session has too. A worker has
+	// none: its alias goes to the next worker. gc keeps it in the stored record alone.
+	Lasting string `json:"-"`
+}
+
+// live reports a session of gc's that has not ended.
+func (r gcSessionIdentityRecord) live() bool {
+	return r.ID != "" && r.State != "closed" && r.State != "archived"
 }
 
 // sessionIdentityAnswer is gc's answer about one session. Failed means gc gave
@@ -54,6 +66,7 @@ type gcSessionIdentityRecord struct {
 type sessionIdentityAnswer struct {
 	rec           gcSessionIdentityRecord
 	found, failed bool
+	stored        bool // from the stored record, which alone has the lasting name
 }
 
 type sessionIdentityQuestion struct {
@@ -157,16 +170,23 @@ func askGCSessionIdentity(cfg config, session string, timeout time.Duration) ses
 	var bead struct {
 		ID       string            `json:"id"`
 		Type     string            `json:"issue_type"`
+		Status   string            `json:"status"`
 		Labels   []string          `json:"labels"`
 		Metadata map[string]string `json:"metadata"`
 	}
 	// gc takes a record without a type for a session's when it has the label.
 	if status, err := getGCIdentity(ctx, cfg, "bead", session, &bead); err == nil && status == http.StatusOK && bead.ID == session &&
 		(bead.Type == "session" || bead.Type == "" && slices.Contains(bead.Labels, "gc:session")) {
-		return sessionIdentityAnswer{found: true, rec: gcSessionIdentityRecord{
-			ID:    bead.ID,
-			Alias: strings.TrimSpace(bead.Metadata["alias"]),
-			Name:  strings.TrimSpace(bead.Metadata["session_name"]),
+		state := bead.Status
+		if state != "closed" {
+			state = bead.Metadata["state"]
+		}
+		return sessionIdentityAnswer{found: true, stored: true, rec: gcSessionIdentityRecord{
+			ID:      bead.ID,
+			Alias:   strings.TrimSpace(bead.Metadata["alias"]),
+			Name:    strings.TrimSpace(bead.Metadata["session_name"]),
+			State:   state,
+			Lasting: strings.TrimSpace(bead.Metadata["configured_named_identity"]),
 		}}
 	}
 
@@ -207,6 +227,9 @@ func getGCIdentity(ctx context.Context, cfg config, kind, id string, out any) (i
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		if body, _ := io.ReadAll(io.LimitReader(resp.Body, 64<<10)); gcCityIsDown.Match(body) {
+			return resp.StatusCode, errors.New("the city is not up") // that is no word about the record
+		}
 		return resp.StatusCode, nil
 	}
 	body, err := io.ReadAll(io.LimitReader(resp.Body, 256<<10))

@@ -125,7 +125,7 @@ func (g *companyGateway) heldBack(r *IngressReceipt, key string, td *TargetDeliv
 		now = g.now()
 		td.RetryAt = now
 	}
-	if !isPeerKind(td.Kind) && g.olderLineHeld(r, *td) {
+	if !isPeerKind(td.Kind) && (g.olderLineHeld(r, *td) || g.olderSeatOfTarget(r, *td)) {
 		td.Detail, td.RetryAt = companyDetailBehindOlderLine, now.Add(companyPersonRetryPace[len(companyPersonRetryPace)-1])
 		if !onRecord {
 			g.recordHeld(r, key, *td)
@@ -243,19 +243,31 @@ func olderLine(a, b ReceiptOrigin) bool {
 	return receiptID(a) < receiptID(b)
 }
 
-// olderLineHeld reports whether an older line still holds this one back. The
-// receipt on disk decides; the index in memory only says where to look, and
-// loses an entry that no longer holds.
+// olderSeatOfTarget reports an older line of any room that names the target's session as a
+// seat, and whose copy did not go out yet (seat_order.go). It holds this one for five minutes
+// at most. The next pass comes at the pace of the lines that wait, or at once when a copy is
+// through.
+func (g *companyGateway) olderSeatOfTarget(r *IngressReceipt, td TargetDelivery) bool {
+	return g.farCity(td.City) == "" && g.olderSeatCopyFirst(g.cfg, r.Origin, td.Session, &r.Origin, g.now())
+}
+
+// olderLineHeld reports whether an older line still holds this one back.
 func (g *companyGateway) olderLineHeld(r *IngressReceipt, td TargetDelivery) bool {
+	return g.heldBefore(heldLineSession(td), r.Origin)
+}
+
+// heldBefore reports whether a line older than this one still holds newer ones of the
+// session back. The receipt on disk decides; the index in memory only says where to
+// look, and loses an entry that no longer holds.
+func (g *companyGateway) heldBefore(session string, line ReceiptOrigin) bool {
 	store := g.store()
 	if store == nil {
 		return false
 	}
-	session := heldLineSession(td)
 	g.heldMu.Lock()
 	var older []ReceiptOrigin
 	for _, l := range g.held[session] {
-		if olderLine(l.origin, r.Origin) {
+		if olderLine(l.origin, line) {
 			older = append(older, l.origin)
 		}
 	}

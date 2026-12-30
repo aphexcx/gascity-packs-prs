@@ -33,6 +33,7 @@ type companyPostResult struct {
 	requestID   string
 	eventCursor string
 	noticeKind  string
+	gave        string // gc's id of the session that got the message, when its result names it
 }
 
 type companyAsyncAccepted struct {
@@ -288,11 +289,12 @@ func decodeCompanyMessageEvent(data, requestID string) (companyPostResult, bool)
 	case companyAsyncSuccessEvent:
 		var payload struct {
 			RequestID string `json:"request_id"`
+			SessionID string `json:"session_id"`
 		}
 		if json.Unmarshal(env.Payload, &payload) != nil || payload.RequestID != requestID {
 			return companyPostResult{}, false
 		}
-		return companyPostResult{disposition: postDelivered, noticeKind: "delivered"}, true
+		return companyPostResult{disposition: postDelivered, noticeKind: "delivered", gave: payload.SessionID}, true
 	case companyAsyncFailureEvent:
 		var payload companyAsyncFailure
 		if json.Unmarshal(env.Payload, &payload) != nil || payload.RequestID != requestID || payload.Operation != companyAsyncMessageOperation {
