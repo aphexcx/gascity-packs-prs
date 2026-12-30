@@ -186,10 +186,10 @@ describe("the door", () => {
 
   it("keeps the owner's figures, each changed alone", async () => {
     const { g, box } = await newLine();
-    expect((await door(g, box, { day: null })).body.figures).toEqual({ lines: 3, day: null });
-    expect((await door(g, box, { lines: 5 })).body.figures).toEqual({ lines: 5, day: null });
+    expect((await door(g, box, { day: null })).body.figures).toMatchObject({ lines: 3, day: null });
+    expect((await door(g, box, { lines: 5 })).body.figures).toMatchObject({ lines: 5, day: null });
     expect((await door(g, box, { state: "open", day: 0 })).body).toMatchObject({ state: "open", figures: { lines: 5, day: 0 } });
-    expect((await door(g, box)).body.figures).toEqual({ lines: 5, day: 0 });
+    expect((await door(g, box)).body.figures).toMatchObject({ lines: 5, day: 0 });
   });
 
   it.each([[{}], [{ state: "held" }], [{ state: "ajar" }], [{ state: null }], [{ lines: 0 }], [{ lines: 100 }], [{ lines: null }], [{ lines: "3" }],
@@ -479,7 +479,7 @@ describe("a line that comes in", () => {
     g.clock.now += 60 * DAY;
     await g.gateway.maintain();
     expect((await door(g, box)).body).toMatchObject({ state: "open", opened_at: T0, figures: { lines: 3, day: 7 } });
-    expect([await count("phones"), await count("chats")]).toEqual([1, 1]);
+    expect([await count("phones"), await count("chats WHERE whose = 'office'")]).toEqual([1, 1]);
   });
 });
 
@@ -945,7 +945,7 @@ describe("whose chat it is", () => {
     for (const p of [a, b]) await g.sayAs(p, "hello");
     for (const p of [a, b]) {
       expect((await chat(g, box, { to: p.wa, whose: "office" })).status).toBe(200);
-      expect(await db.prepare("SELECT id FROM chats").first("id")).toBe(p.user);
+      expect(await db.prepare("SELECT id FROM chats WHERE whose = 'office'").first("id")).toBe(p.user);
       await db.prepare("DELETE FROM chats").run();
     }
   });

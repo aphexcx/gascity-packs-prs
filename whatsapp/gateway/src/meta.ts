@@ -68,6 +68,11 @@ export interface InboundStatus {
   raw: Record<string, unknown>;
 }
 
+export interface AppNotice {
+  field: string;
+  value: Record<string, unknown>;
+}
+
 export interface WebhookBatch {
   messages: InboundMessage[];
   statuses: InboundStatus[];
@@ -75,6 +80,8 @@ export interface WebhookBatch {
   wrongNumber: number;
   /** Changes that are not the messages field (template status, account updates, ...). */
   ignored: number;
+  /** This number's changes of the other fields the caller asked for (a clients' line: src/echoes.ts). */
+  app: AppNotice[];
 }
 
 export type SendRequest =
@@ -169,11 +176,11 @@ export async function verifySignature(raw: Uint8Array, header: string | null, se
 type Obj = Record<string, unknown>;
 export const isObj = (v: unknown): v is Obj => typeof v === "object" && v !== null && !Array.isArray(v);
 export const arr = (v: unknown): unknown[] => (Array.isArray(v) ? v : []);
-const str = (v: unknown): string | null => (typeof v === "string" && v.length > 0 ? v : null);
+export const str = (v: unknown): string | null => (typeof v === "string" && v.length > 0 ? v : null);
 
 const MEDIA_TYPES = ["image", "audio", "video", "document", "sticker"] as const;
 
-function epochSeconds(v: unknown): number | null {
+export function epochSeconds(v: unknown): number | null {
   const s = typeof v === "number" ? String(v) : typeof v === "string" ? v : "";
   if (!/^\d{1,12}$/.test(s)) return null;
   return Number(s);
@@ -212,14 +219,15 @@ function idChange(m: Obj): IdChange | null {
  * counts one naming none (gp-lv49). A status's username comes from the contacts entry matched by
  * its recipient ids.
  */
-export function parseWebhook(payload: unknown, phoneNumberId: string): WebhookBatch {
-  const batch: WebhookBatch = { messages: [], statuses: [], wrongNumber: 0, ignored: 0 };
+export function parseWebhook(payload: unknown, phoneNumberId: string, appFields?: readonly string[]): WebhookBatch {
+  const batch: WebhookBatch = { messages: [], statuses: [], wrongNumber: 0, ignored: 0, app: [] };
   if (!isObj(payload) || payload.object !== "whatsapp_business_account") return batch;
   for (const entry of arr(payload.entry)) {
     if (!isObj(entry)) continue;
     for (const change of arr(entry.changes)) {
       if (!isObj(change)) continue;
-      if (change.field !== "messages" || !isObj(change.value)) {
+      const ofApp = appFields?.find((f) => f === change.field);
+      if ((change.field !== "messages" && !ofApp) || !isObj(change.value)) {
         batch.ignored += 1;
         continue;
       }
@@ -227,6 +235,10 @@ export function parseWebhook(payload: unknown, phoneNumberId: string): WebhookBa
       const metadata = isObj(value.metadata) ? value.metadata : {};
       if (metadata.phone_number_id !== phoneNumberId) {
         batch.wrongNumber += 1;
+        continue;
+      }
+      if (ofApp) {
+        batch.app.push({ field: ofApp, value });
         continue;
       }
       const people: Person[] = [];
