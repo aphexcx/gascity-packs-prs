@@ -294,6 +294,17 @@ func TestOutsideAppAndSeatComeToAnEndOverNewThreads(t *testing.T) {
 
 	r.clock = r.clock.Add(unlistedBotTagWindow)
 	r.want(outsidePost(limitTS(40), "", "<@"+botRiley+"> next"), "riley")
+
+	// The bot has places again: an operator's redrive gives the seat the line
+	// that the cap withheld.
+	w := httptest.NewRecorder()
+	r.gw.handleCompanyRedrive(w, httptest.NewRequest(http.MethodPost, "/internal/company/redrive",
+		strings.NewReader(`{"receipt":"`+r.receipt(over).ID+`"}`)))
+	r.wait()
+	if w.Code != http.StatusOK {
+		t.Fatalf("redrive = %d %s", w.Code, w.Body)
+	}
+	r.wantPeerInput(over, "riley")
 }
 
 // TestOutsideAppCapCountsALineOnce: a line that is handled again uses no second

@@ -376,9 +376,10 @@ ends as `no_delivery` with the reason `unknown_bot` (or `company_bot_not_member`
 
 Such an author gets no more than that. Metadata on its post starts no delegation
 and settles none, an app outside the directory never becomes a thread reader, and
-a post never wakes the seat it names as its author. The reminder shows an app outside the directory as
-`unlisted bot <name>`, or by its label when `peer_bots.json` lists it. A bot
-chooses its own name; the mark comes from the adapter.
+a post never wakes the seat it names as its author. The reminder shows an app
+outside the directory as `unlisted bot <name>`, or by its label when
+`peer_bots.json` lists it. A bot chooses its own name; the mark comes from the
+adapter.
 
 Two limits bring two bots that tag each other to an end:
 
@@ -543,8 +544,8 @@ outside bot's.
 
 After three posts in a row that woke seats as `peer_input` in one thread, a
 seat's or an outside bot's, the next such tag wakes nobody until a human writes in
-that thread: the post stands
-in Slack as written, its receipt ends as `no_delivery` with the reason
+that thread: the post stands in Slack as written, its receipt ends as
+`no_delivery` with the reason
 `peer_turn_limit`, and the adapter logs one line with the thread, the author and
 the seats it did not wake. Delegations and results always arrive and do not
 count.
