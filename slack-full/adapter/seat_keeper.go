@@ -241,13 +241,20 @@ func newRoomSeatLine(cfg config, env slackEventEnvelope, ev slackMessageEvent, n
 				return false
 			}
 		}
-		if r := l.read(); r != nil && r.SeatEdited != ev.editedAt() {
-			return l.askAnew(r)
+		at, r := ev.editedAt(), l.read()
+		if r == nil || r.SeatEdited == at {
+			return true
 		}
-		return true
+		// Slack can bring an older text once more, after the start has read today's. That is no
+		// line to work on: what the record owes is of the newer text, and the sweep reads it.
+		return newerEdit(at, r.SeatEdited) && l.askAnew(r)
 	}
 	return l
 }
+
+// newerEdit reports that a text with the stamp a is newer than one with b. Without a stamp it
+// is the first one.
+func newerEdit(a, b string) bool { return a != "" && (b == "" || compareSlackTS(a, b) > 0) }
 
 // begin gives the line to its keeper, with the roads that the event has so far.
 func (l *seatLine) begin() {

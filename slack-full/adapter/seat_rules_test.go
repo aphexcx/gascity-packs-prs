@@ -1,7 +1,6 @@
 package main
 
 import (
-	"context"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -313,6 +312,27 @@ func TestSeatRow_AnEditedLineThatComesBackIsReadAnew(t *testing.T) {
 	s.quietAfter(t, ts)
 	if to, rows := s.posts("lemons"), s.record(t, ts).ends(t); !slices.Equal(to, []string{"ci-2"}) || !slices.Equal(rows, []string{"ci-1 by_a_person", "ci-2 delivered"}) {
 		t.Errorf("the new text went to %v, the record says %q", to, rows)
+	}
+}
+
+// The start has read the edited line, and then Slack brings the first text once more: it never
+// got its answer for that. The text that the sender took back goes to nobody.
+func TestSeatRow_TheOlderTextThatComesLateGoesToNobody(t *testing.T) {
+	s := newSeatLane(t, planners(finch), map[string]string{"ops": "ci-1", "finch": "ci-2"})
+	s.sawLive()
+	s.roomsUnread = true
+	ts := s.tell(t, orangesLine)
+	s.soon(t, "the copy is held", s.heldAs(t, ts, "ci-1", "not_posted"))
+	s.stop()
+	s.edit(ts, "please ask @finch about the lemons")
+	s.set(func(c *seatCity) { c.roomsUnread = false })
+	s.again(t)
+	s.soon(t, "the new text's seat has it", func() bool { return len(s.posts("lemons")) == 1 && len(s.record(t, ts).Rows) == 0 })
+	s.quiet(t)
+	s.bring(inChannel(plainRoomEnvelope(t, "Ev-late-"+ts, seatRoom, ts, "", orangesLine), "channel"))
+	s.quiet(t)
+	if to, rows := s.posts(oranges), s.record(t, ts).ends(t); len(to) != 0 || !slices.Equal(rows, []string{"ci-1 by_a_person", "ci-2 delivered"}) {
+		t.Errorf("the first text went to %v, the record says %q", to, rows)
 	}
 }
 
@@ -697,11 +717,12 @@ func TestSeatRow_AStartNeverPostsATypedOrPostedCopyAgain(t *testing.T) {
 					s.pass(3 * time.Minute)
 					s.gc.endTurn(s.clock.now())
 				}
+				s.soon(t, "somebody is told", func() bool { return s.told() == 1 })
 				if to := s.posts(oranges); len(to) != 1 {
 					t.Errorf("the start posted it again: %v", to)
 				}
-				if v := s.record(t, ts); len(v.Rows) != 1 || s.told() != 1 {
-					t.Errorf("after 24 minutes the record has %+v and %d mails went out; want the row held and one mail", v, s.told())
+				if v := s.record(t, ts); len(v.Rows) != 1 {
+					t.Errorf("after 24 minutes the record has %+v; want the row held", v)
 				}
 				if body := s.mails.all()[0].Body; !strings.Contains(body, "does not post it again") {
 					t.Errorf("the mail says %q", body)
@@ -926,19 +947,30 @@ func TestSeatRow_ANewLineWaitsForTheLastRunsPlaces(t *testing.T) {
 }
 
 // The start reads the named lines first and the lines of the company rooms after them. A new
-// named line waits until it has both.
+// named line waits until it has both: when the gate opens, the room's older line has its place.
 func TestSeatRow_TheGateOpensAfterEveryRoadsPlaces(t *testing.T) {
-	s := newSeatLane(t, planner(), nil)
-	g := s.cfg.companyGateway
-	g.seatPlaces.Store(false)
-	if _, err := g.seatRowsAtStart(); err != nil || g.seatPlaces.Load() {
-		t.Errorf("the gate is open (%v) before the company rooms' lines have their places", err)
+	s := newSeatRoomRun(t, nil, nil, nil, noAmbient)
+	store := s.h.gw.store()
+	for i := range 80 { // so that reading them takes a moment
+		if _, _, err := store.Admit(&IngressReceipt{Origin: ReceiptOrigin{TeamID: testTeamID, ChannelID: seatRoom, TS: fmt.Sprintf("1700000000.%06d", i)}, Kind: receiptKindSeats, Status: ingressStatusNoDelivery, ReceivedAt: time.Now().UTC()}); err != nil {
+			t.Fatal(err)
+		}
 	}
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-	g.startRecovery(ctx)
-	if !inTime(g.seatPlaces.Load) {
-		t.Error("the start never opened the gate")
+	r := &IngressReceipt{Origin: ReceiptOrigin{TeamID: testTeamID, ChannelID: testChannelID, TS: "1700000000.009840"}, Status: ingressStatusRouting, ReceivedAt: time.Now().UTC()}
+	key, idem := companyTargetIdentity(receiptID(r.Origin), "", "riley-main")
+	r.Targets = map[string]TargetDelivery{key: {Session: "riley-main", Agent: "riley", Kind: wakeKindTargeted, Status: companyTargetPending, IdempotencyKey: idem, Waited: true, Refusals: 1, RetryAt: time.Now().Add(time.Hour)}}
+	if _, _, err := store.Admit(r); err != nil {
+		t.Fatal(err)
+	}
+	s.again(t, nil)
+	g := s.h.gw
+	for deadline := time.Now().Add(20 * time.Second); !g.seatPlaces.Load(); {
+		if time.Now().After(deadline) {
+			t.Fatal("the start never opened the gate")
+		}
+	}
+	if !g.inIndex(heldLineSession(TargetDelivery{Session: "riley-main"}), receiptID(r.Origin)) {
+		t.Error("the gate is open before the room's older line has its place")
 	}
 }
 
