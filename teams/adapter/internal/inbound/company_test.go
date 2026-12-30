@@ -97,7 +97,7 @@ func TestCapitalLettersOfAnIDDoNotMatter(t *testing.T) {
 // it hears, and no notice is lost. Both end by themselves.
 func TestACompanyThatIsNotFound(t *testing.T) {
 	const nobody = `Microsoft knows no company by the domain "company.example" that the key holder is set to, so no message from Teams is read; ` +
-		`set the key holder to the company's id or to one of its domains`
+		`set the key holder to the company's id or to one of its domains, and restart the service`
 	const silent = `Microsoft did not say which company the domain "company.example" belongs to, so no message from Teams is read yet; ` +
 		`the adapter asks again by itself every half minute, and nobody has to act unless this lasts`
 	for _, tc := range []struct {
@@ -128,11 +128,14 @@ func TestACompanyThatIsNotFound(t *testing.T) {
 			if f.count(create) != 0 || f.count("GET /v1/inbox") != 0 || f.count(ack) != 0 {
 				t.Errorf("went on without a company: %v", f.events)
 			}
-			if log := f.log.String(); strings.Count(log, "Teams company not known") != 1 || strings.Contains(log, domain) || strings.Contains(log, "private body") {
+			if log := f.log.String(); strings.Count(log, "Teams messages not read") != 1 || strings.Contains(log, domain) || strings.Contains(log, "private body") {
 				t.Errorf("the log says\n%s", log)
 			}
 			f.companies, f.fail, f.failCode, f.drop = map[string]string{domain: ours}, "", 0, ""
 			f.poll()
+			if st := f.r.Status(); st.NotHearing != "" {
+				t.Errorf("one cycle after Microsoft's answer: %q", st.NotHearing)
+			}
 			f.notice(1, f.message("42"), "created")
 			f.poll()
 			if st := f.r.Status(); st.NotHearing != "" || len(f.sent) != 1 {
@@ -151,11 +154,11 @@ func TestASettingThatNamesNoCompany(t *testing.T) {
 			t.Errorf("%q was taken for a company", setting)
 		}
 		want := "The key holder is set to " + strconv.Quote(setting) + ", which is neither a company's id nor a domain, so no message from Teams is read; " +
-			"set the key holder to the company's id or to one of its domains"
+			"set the key holder to the company's id or to one of its domains, and restart the service"
 		if got := f.r.Status().NotHearing; got != want {
 			t.Errorf("the status says %q\nwant %q", got, want)
 		}
-		if slices.ContainsFunc(f.events, func(e string) bool { return strings.Contains(e, "openid") || strings.HasPrefix(e, "GET /v1.0/me") }) {
+		if slices.ContainsFunc(f.events, func(e string) bool { return strings.Contains(e, "openid") || e == create }) {
 			t.Errorf("%q: %v", setting, f.events)
 		}
 	}
@@ -168,8 +171,7 @@ func TestTheStateFileOfAnOlderVersionStays(t *testing.T) {
 	for _, setting := range []string{domain, "Company.Example", strings.ToUpper(ours), ours} {
 		f := named(t, setting)
 		f.poll()
-		f.r.s.Account, f.r.s.Domain, f.r.s.Company = digest([]byte("our-app\x00"+setting+"\x00self")), "", ""
-		must(t, f.r.save())
+		f.older(setting)
 		for _, next := range []string{setting, ours, domain, strings.ToUpper(ours)} {
 			f.events = nil
 			f.set(next)
@@ -180,14 +182,108 @@ func TestTheStateFileOfAnOlderVersionStays(t *testing.T) {
 				t.Errorf("from %q to %q: a second subscription", setting, next)
 			}
 		}
-		f.kh.MintAs("another", 0)
-		f.r.s.Account = digest([]byte("our-app\x00" + ours + "\x00another"))
-		must(t, f.r.save())
-		f.restart()
-		if f.r.cycle(t.Context()) == nil {
-			t.Error("took over another account's state")
+	}
+}
+
+// older gives the state file the form of an older version that ran with the
+// setting.
+func (f *fixture) older(setting string) {
+	f.t.Helper()
+	s := &f.r.s
+	s.Account, s.Person, s.Domain, s.Company, s.Foreign = digest([]byte("our-app\x00"+setting+"\x00self")), "", "", "", foreign{}
+	must(f.t, f.r.save())
+	f.restart()
+}
+
+// Whoever does what a sentence says gets a box that hears, and the lines that
+// were thrown away before.
+func TestTheAdviceWorks(t *testing.T) {
+	hears := func(t *testing.T, f *fixture, want ...string) {
+		t.Helper()
+		f.now = f.now.Add(time.Minute)
+		m := f.message("9")
+		f.messages = append(f.messages, m)
+		f.notice(9, m, "created")
+		f.poll()
+		if st := f.r.Status(); st.NotHearing != "" || !slices.Equal(f.texts(), append(want, "9")) {
+			t.Errorf("%q, gc got %v", st.NotHearing, f.texts())
+		}
+		if f.count(create) != 1 {
+			t.Errorf("%d subscriptions", f.count(create))
 		}
 	}
+	other := func(t *testing.T, f *fixture) {
+		t.Helper()
+		for range 2 {
+			if f.r.cycle(t.Context()) == nil {
+				t.Fatal("went on with another account's state")
+			}
+		}
+		if st := f.r.Status(); st.NotHearing != otherAccount.sentence {
+			t.Errorf("the status says %q", st.NotHearing)
+		}
+	}
+	for _, name := range []string{"common", "mistyped.example"} {
+		t.Run("a name that does not work, "+name, func(t *testing.T) {
+			f := named(t, ours)
+			f.poll()
+			f.lost()
+			f.older(name)
+			f.set(name)
+			if f.r.cycle(t.Context()) == nil || f.r.Status().NotHearing == "" {
+				t.Fatal("a wrong name was taken")
+			}
+			f.set(ours)
+			hears(t, f, "1", "2")
+		})
+	}
+	t.Run("another company", func(t *testing.T) {
+		f := named(t, theirs)
+		f.poll()
+		f.now = f.now.Add(time.Second)
+		m := f.message("1")
+		f.messages = append(f.messages, m)
+		f.notice(1, m, "created")
+		f.poll()
+		f.red(1, "company not ours")
+		f.set(domain)
+		hears(t, f, "1")
+	})
+	t.Run("the id was changed to the domain before the first start", func(t *testing.T) {
+		f := named(t, ours)
+		f.poll()
+		f.older(ours)
+		f.set(domain)
+		hears(t, f)
+	})
+	t.Run("the name was changed too early", func(t *testing.T) {
+		f := named(t, domain)
+		f.poll()
+		f.lost()
+		f.older(domain)
+		f.set(ours)
+		other(t, f)
+		f.set(domain)
+		f.poll()
+		f.set(ours)
+		hears(t, f, "1", "2")
+	})
+	t.Run("another account", func(t *testing.T) {
+		for _, old := range []bool{false, true} {
+			f := setup(t)
+			f.r.s.Person, f.r.s.Account = digest([]byte("our-app\x00another")), digest([]byte("our-app\x00"+ours+"\x00another"))
+			if old {
+				f.r.s.Person = ""
+			}
+			must(t, f.r.save())
+			f.restart()
+			other(t, f)
+			must(t, os.Rename(f.r.path, f.r.path+".away"))
+			f.events = nil
+			f.restart()
+			hears(t, f)
+		}
+	})
 }
 
 // foreign puts a notice of another company into the inbox.
@@ -199,8 +295,11 @@ func (f *fixture) red(count int, reason string) {
 	f.t.Helper()
 	want := ""
 	if count > 0 {
-		want = "Teams notices are thrown away (" + strconv.Itoa(count) + " so far, \"" + reason + "\"): they are not for the company that this box is set to, so messages may not arrive; " +
-			"check that company at the key holder, and if it is right, tell whoever runs the box. The next message that gets through clears this"
+		why, cure := "they are not for the company that this box is set to", "check that company at the key holder (after a change restart the service), and if it is right, tell whoever runs the box"
+		if reason == "token issuer or version" {
+			why, cure = "the issuer or the version of their token is not one that this pack knows", "tell whoever runs the box"
+		}
+		want = "Teams notices are thrown away (" + strconv.Itoa(count) + " so far, \"" + reason + "\"): " + why + ", so messages may not arrive; " + cure + ". The next message that gets through clears this"
 	}
 	if got := f.r.Status().NotHearing; got != want {
 		f.t.Errorf("the status says %q\nwant %q", got, want)
@@ -356,9 +455,7 @@ func TestLinesThatAnOlderVersionThrewAwayComeBack(t *testing.T) {
 	f := named(t, domain)
 	f.poll()
 	f.lost()
-	f.r.s.Account, f.r.s.Domain, f.r.s.Company, f.r.s.Foreign = digest([]byte("our-app\x00"+domain+"\x00self")), "", "", foreign{}
-	must(t, f.r.save())
-	f.restart()
+	f.older(domain)
 	f.poll()
 	if got := f.texts(); !slices.Equal(got, numbers(2)) {
 		t.Errorf("gc got %v", got)
@@ -451,25 +548,20 @@ func TestAnotherDomainIsAskedForAnew(t *testing.T) {
 	f.poll()
 	f.companies[second] = theirs
 	f.set(second)
-	if f.r.cycle(t.Context()) == nil || f.count("GET /"+second+"/v2.0/.well-known/openid-configuration") != 1 {
-		t.Fatal("the state of one company went on under another one")
-	}
-	f.companies[second] = ours
-	f.set(second)
 	f.poll()
 	f.notice(1, f.message("1"), "created")
 	f.poll()
-	if len(f.sent) != 1 {
-		t.Error("two domains of one company are one company")
+	f.red(1, "company not ours")
+	if n := f.count("GET /" + second + "/v2.0/.well-known/openid-configuration"); n != 1 || len(f.sent) != 0 {
+		t.Errorf("Microsoft was asked %d times for the second domain, and gc got %d messages", n, len(f.sent))
 	}
 }
 
 // Somebody mends the setting at the key holder while the service runs. The
-// next token brings it.
+// next token brings it, and the state file stays.
 func TestAMendedSettingComesWithTheNextToken(t *testing.T) {
 	inQuiet(t, time.Hour, time.Hour, func(q *quiet) {
 		q.stop()
-		must(t, os.Remove(q.r.path))
 		q.holder.company = "common"
 		q.src = token.New(q.holder, token.Options{Scopes: keyholder.GraphScopes})
 		q.start()
@@ -480,8 +572,10 @@ func TestAMendedSettingComesWithTheNextToken(t *testing.T) {
 		q.holder.company = ours
 		q.holder.mu.Unlock()
 		q.pass(time.Hour)
-		if st := q.r.Status(); st.NotHearing != "" {
-			t.Errorf("after the next token the status says %q", st.NotHearing)
+		q.line()
+		q.pass(10 * time.Minute)
+		if st := q.r.Status(); st.NotHearing != "" || !slices.Equal(q.arrived(), numbers(1)) {
+			t.Errorf("after the next token the status says %q, and gc got %v", st.NotHearing, q.arrived())
 		}
 	})
 }

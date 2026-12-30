@@ -449,9 +449,9 @@ class DoctorTest(ProxyFixture):
             "The subscription with Microsoft has ended and there is no new one yet; messages may not arrive",
             "The box's clock was set back, so the age of Microsoft's last confirmation is not known; messages may not arrive",
             'Microsoft knows no company by the domain "company.example" that the key holder is set to, so no message from Teams is read; '
-            "set the key holder to the company's id or to one of its domains",
+            "set the key holder to the company's id or to one of its domains, and restart the service",
             'Teams notices are thrown away (2 so far, "company not ours"): they are not for the company that this box is set to, so messages may not arrive; '
-            "check that company at the key holder, and if it is right, tell whoever runs the box. The next message that gets through clears this",
+            "check that company at the key holder (after a change restart the service), and if it is right, tell whoever runs the box. The next message that gets through clears this",
         ):
             with self.subTest(reason=reason):
                 self.respond("/status", {"state": "not-hearing", "reason": reason})

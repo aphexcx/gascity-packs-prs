@@ -40,7 +40,7 @@ type Status struct {
 	Unconfirmed int       `json:"unconfirmed"` // gc cannot say whether they were read
 	Rejected    int       `json:"rejected"`    // not delivered, or a notice that failed a check
 	Stalled     bool      `json:"retrying"`
-	lost        string    // why the box's company is not known, in plain words
+	lost        string    // why no message is read, in plain words
 	foreign     foreign
 }
 
@@ -59,7 +59,7 @@ type Reader struct {
 	path, me, bearer string
 	account          token.Account // as the key holder reports it
 	domain, company  string        // the domain it names, if it is one, and the company's id
-	lost             string        // why the company is not known, in plain words
+	lost             string        // why no message is read, in plain words
 	registered       bool
 	wait             time.Duration // what Microsoft's last refusal asked for
 	now              func() time.Time
@@ -145,7 +145,7 @@ func (r *Reader) cycle(ctx context.Context) (err error) {
 	if err != nil {
 		_, _ = r.source.Token(ctx) // the key holder's account comes with it
 		if setting := r.source.Status().Tenant; setting != "" {
-			_ = r.findCompany(ctx, setting)
+			_ = r.tell(r.findCompany(ctx, setting))
 		}
 		return err
 	}
@@ -162,7 +162,7 @@ func (r *Reader) cycle(ctx context.Context) (err error) {
 	if !validBase(r.cfg.GCBase) || r.cfg.City == "" {
 		return errRemote
 	}
-	if err = r.identify(ctx); err != nil {
+	if err = r.tell(r.identify(ctx)); err != nil {
 		return err
 	}
 	if err = r.maintain(ctx); err != nil {
@@ -205,17 +205,6 @@ func (r *Reader) enrollment(ctx context.Context) string {
 	}
 }
 
-// await waits for the enrolment. While the company is not known it ends after
-// half a minute, and the next cycle asks for it again.
-func (r *Reader) await(ctx context.Context) {
-	if r.company == "" || r.lost != "" {
-		var cancel context.CancelFunc
-		ctx, cancel = context.WithTimeout(ctx, retryAfter)
-		defer cancel()
-	}
-	r.enrollment(ctx)
-}
-
 func (r *Reader) Run(ctx context.Context) {
 	if !r.Status().Enabled {
 		return
@@ -230,7 +219,10 @@ func (r *Reader) Run(ctx context.Context) {
 				r.log.Info("Teams inbound waits for gc teams enroll")
 			}
 			waits = true
-			r.await(ctx)
+			// The next cycle looks again for a company that is not known yet.
+			wait, cancel := context.WithTimeout(ctx, retryAfter)
+			r.enrollment(wait)
+			cancel()
 			continue
 		}
 		waits = false

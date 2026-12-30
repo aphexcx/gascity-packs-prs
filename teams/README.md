@@ -230,7 +230,7 @@ imports the pack.
 ## Inbound
 
 Set both gateway keys in the secrets file and restart the service, then
-enroll once. The running service finds the new credential within two
+enroll once. The running service finds the new credential within
 seconds, so enrolling needs no second restart. `gc teams status` then says
 `enrolled`, and shows the subscription's expiry once Microsoft has accepted
 it. With either key missing, inbound stays off and token handling
@@ -245,13 +245,19 @@ a chat. For a domain the reader asks Microsoft's public sign-in service once
 which id it has (`GET https://login.microsoftonline.com/<domain>/v2.0/.well-known/openid-configuration`,
 without a sign-in: the `issuer` in the answer carries the id). It keeps the id
 in `inbound.json` and compares with it from then on, so a later start does not
-depend on that answer. Capital letters in an id say nothing. While the id is
-not known the state is `not-hearing`, before the enrolment too, and the reader
-asks again every half minute. No notice is lost meanwhile: they wait at the
-ingress. The reason names one of three causes: Microsoft knows no company by
-that domain, Microsoft did not answer, or the tenant is neither an id nor a
-domain (`common`, for example). The adapter learns the tenant together with a
-new token, so restart the service after a change of it.
+depend on that answer. Capital letters do not matter in the tenant, on a
+notice or on a token. While the id is not known the state is `not-hearing`,
+before the enrolment too, and the reader asks again every half minute. What
+people write meanwhile comes in afterwards, from the ingress or from the
+chats' history. The reason names one of three causes: Microsoft knows no
+company by that domain, Microsoft did not answer, or the tenant is neither an
+id nor a domain (`common`, for example). The adapter learns the tenant together
+with a new token, so restart the service after a change of it.
+
+`inbound.json` belongs to one app and one user. A change of the tenant alone
+does not matter to it, once this version has started with the old one. For
+another account or another app the reader stops, and the reason says so: move
+the file away and restart the service.
 
 Configure a Teams route in gc before enabling inbound. The pack supplies
 no default route. For an offline box, put a prebuilt `gc-teams-adapter`
@@ -311,7 +317,8 @@ The box may not hear when
   new one failed;
 - the last good call lies ahead of the box's clock, because the clock was set
   back. The reader sees that at its next look and renews;
-- the company's id is not known (above);
+- the company's id is not known, or `inbound.json` belongs to another account
+  or app (above);
 - a notice was thrown away because it is not for the box's company: `company
   not ours`, `token company` or `token issuer or version` (below). Microsoft
   then sends and the box refuses, so the times in the status look well. The

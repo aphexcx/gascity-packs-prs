@@ -8,10 +8,12 @@
   `gc doctor` said that all was well. The reader now asks Microsoft once for
   the domain's id and keeps it. At the first start of this version on such a
   box, the lines that were thrown away come in from the chats' history. The
-  setting can then be changed from the domain to the id and back.
+  setting can be changed from the domain to the id and back after that start,
+  not before it.
 - `gc teams status` says `not-hearing`, and `gc doctor` fails with the reason,
-  while the company's id is not known and after a notice was thrown away
-  because it is not for the box's company.
+  while the company's id is not known, after a notice was thrown away because
+  it is not for the box's company, and when `inbound.json` belongs to another
+  account or app. That last one stopped the reader before too, without a word.
 - `gc teams status --json` names the gateway that the running service speaks
   to: `inbound.gateway`, its scheme and host alone. `ops/teams-code.py` gives
   a box no code when that is another gateway, or when the adapter is older

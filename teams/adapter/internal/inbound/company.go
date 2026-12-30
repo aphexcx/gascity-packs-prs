@@ -2,6 +2,7 @@ package inbound
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"regexp"
 	"slices"
@@ -21,6 +22,27 @@ var (
 	companyIssuer = regexp.MustCompile(`^https://login\.microsoftonline\.com/([^/]+)/v2\.0$`)
 )
 
+// lack is why no message is read, in words for a person. The log has the
+// cause alone.
+type lack struct{ cause, sentence string }
+
+func (l *lack) Error() string { return l.cause }
+
+// tell keeps the words of a lack for the status, until the reader goes on.
+func (r *Reader) tell(err error) error {
+	var l *lack
+	switch {
+	case err == nil:
+		r.lost = ""
+	case errors.As(err, &l):
+		if r.lost != l.sentence {
+			r.log.Warn("Teams messages not read", "reason", l.cause)
+		}
+		r.lost = l.sentence
+	}
+	return err
+}
+
 // findCompany settles which company this box takes notices of. Microsoft names
 // a company by its id alone, and the key holder can be set to the id or to one
 // of the company's domains. An id that was found once stays in the state file,
@@ -29,44 +51,39 @@ func (r *Reader) findCompany(ctx context.Context, setting string) error {
 	name := strings.ToLower(setting)
 	switch {
 	case companyID.MatchString(name):
-		r.domain, r.company, r.lost = "", name, ""
+		r.domain, r.company = "", name
 		return nil
 	case r.company != "" && r.domain == name:
-		r.lost = ""
 		return nil
 	case r.s.Domain == name && companyID.MatchString(r.s.Company):
-		r.domain, r.company, r.lost = name, r.s.Company, ""
+		r.domain, r.company = name, r.s.Company
 		return nil
 	}
-	const cure = "so no message from Teams is read; set the key holder to the company's id or to one of its domains"
+	const cure = "so no message from Teams is read; set the key holder to the company's id or to one of its domains, and restart the service"
 	if len(name) > 253 || !companyDomain.MatchString(name) {
-		return r.lose("neither an id nor a domain", fmt.Sprintf("The key holder is set to %q, which is neither a company's id nor a domain, %s", setting, cure))
+		return &lack{"the company is neither an id nor a domain", fmt.Sprintf("The key holder is set to %q, which is neither a company's id nor a domain, %s", setting, cure)}
 	}
 	ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
 	defer cancel()
 	var about struct{ Issuer string }
 	err := request(ctx, "GET", r.signIn+name+"/v2.0/.well-known/openid-configuration", "", nil, &about)
 	if err == responseCode(400) || err == responseCode(404) {
-		return r.lose("unknown to Microsoft", fmt.Sprintf("Microsoft knows no company by the domain %q that the key holder is set to, %s", setting, cure))
+		return &lack{"the company's domain is unknown to Microsoft", fmt.Sprintf("Microsoft knows no company by the domain %q that the key holder is set to, %s", setting, cure)}
 	}
 	found := companyIssuer.FindStringSubmatch(strings.ToLower(about.Issuer))
 	if err != nil || found == nil || !companyID.MatchString(found[1]) {
-		return r.lose("no answer from Microsoft", fmt.Sprintf("Microsoft did not say which company the domain %q belongs to, so no message from Teams is read yet; "+
-			"the adapter asks again by itself every half minute, and nobody has to act unless this lasts", setting))
+		return &lack{"Microsoft did not name the company", fmt.Sprintf("Microsoft did not say which company the domain %q belongs to, so no message from Teams is read yet; "+
+			"the adapter asks again by itself every half minute, and nobody has to act unless this lasts", setting)}
 	}
-	r.domain, r.company, r.lost = name, found[1], ""
+	r.domain, r.company = name, found[1]
 	r.log.Info("Teams company found by its domain")
 	return nil
 }
 
-// lose keeps the sentence for a person. The log has the cause alone, once.
-func (r *Reader) lose(cause, sentence string) error {
-	if r.lost != sentence {
-		r.log.Warn("Teams company not known", "reason", cause)
-	}
-	r.lost = sentence
-	return errRemote
-}
+// otherAccount is for a state file that cannot be shown to be this account's.
+var otherAccount = &lack{"the state file is another account's", "The state file inbound.json belongs to another account or app, or to another name of the company, so no message from Teams is read. " +
+	"If only the company's name was changed, set the key holder back to the old one and restart the service once; after that it can be changed. " +
+	"If the account or the app is another one now, move that file away and restart the service"}
 
 // ours says that an id is the box's company. Capital letters say nothing.
 func (r *Reader) ours(id string) bool { return r.company != "" && strings.EqualFold(id, r.company) }
@@ -118,6 +135,10 @@ func (f *foreign) before(v row) bool {
 }
 
 func (f foreign) String() string {
-	return fmt.Sprintf("Teams notices are thrown away (%d so far, %q): they are not for the company that this box is set to, so messages may not arrive; "+
-		"check that company at the key holder, and if it is right, tell whoever runs the box. The next message that gets through clears this", f.Count, f.Reason)
+	why, cure := "they are not for the company that this box is set to", "check that company at the key holder (after a change restart the service), and if it is right, tell whoever runs the box"
+	if f.Reason == tokenIssuer {
+		why, cure = "the issuer or the version of their token is not one that this pack knows", "tell whoever runs the box"
+	}
+	return fmt.Sprintf("Teams notices are thrown away (%d so far, %q): %s, so messages may not arrive; %s. The next message that gets through clears this",
+		f.Count, f.Reason, why, cure)
 }
