@@ -649,6 +649,8 @@ test('a chat of another service is closed, not read', async t => {
   add(id, 'withheld body');
   await a.poll();
   assert.deepEqual(a.list(), []);
+  // The program gives no members of such a chat, and that is what the record says.
+  assert.deepEqual(Object.values(f.read('state').chats).map(c => c.closed.why), ['members']);
   assert.doesNotMatch(JSON.stringify(f.posts), /withheld body/);
 });
 
