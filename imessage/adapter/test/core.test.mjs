@@ -489,7 +489,7 @@ for (const [why, patch] of Object.entries({
     const { state, chat, event, why: cause } = journal[c.closed.by];
     assert.deepEqual([c.open, c.closed.at, c.closed.why], [false, f.now(), why]);
     assert.deepEqual([state, chat, event, cause], ['done', 'direct', patch.event ?? 'message', why]);
-    // An entry with a guid can be answered.
+    // A reply needs the guid.
     assert.equal('guid' in journal[c.closed.by], false);
     assert.doesNotMatch(JSON.stringify([chats, journal]), /private words| Stop /);
     // A later stop finds the chat closed. It is not the cause, but its own entry says what it was.
