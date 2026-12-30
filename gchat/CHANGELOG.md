@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- The skill has a section of its own on a person's first direct chat, before the
+  one on rooms: the sign that it waits for Accept, and the three steps that open it.
+  It no longer sends an agent to `gc gchat join` for such a chat: Google refused
+  that command's first read there in every try we know of.
 - A message that gc hands to a busy agent between two tool calls is found in the
   session's log. Before, the adapter did not read that entry and would have
   posted the message once more. While such a message waits for the agent's tool call

@@ -1189,6 +1189,33 @@ check (see "Install check" below): `install_check=observe|enforce|not-armed
 install_check_refused_total=N install_check_would_refuse_total=N
 install_check_own_by_envelope_total=N`.
 
+**Rooms without a watermark.** A room gets its watermark with its first
+live line, as long as fewer than 50 rooms have one. After a start and after
+a socket reconnect the adapter also asks Slack which rooms the bot is in,
+and reads those without a watermark from the last event it took in, at most
+`SLACK_BACKFILL_MAX_WINDOW` back. So the first line ever written in a room
+is delivered late when it was written while the adapter was down. A room
+found beyond the 50 is watched until its lines are delivered and a live
+line comes in from a room that is not watched. Which rooms Slack lists
+depends on the app's scopes: public channels need `channels:read` and
+private channels `groups:read`, which the pack's manifest asks for; direct
+chats need `im:read`, which it does not. Without `im:read` the first line
+of a new direct chat is not caught up, and the log says so once per start.
+To get it, add the scope to the app and install the app again. Never caught
+up: group direct chats without a watermark, a reply in a thread whose first
+message is older than the gap, all but the newest 200 messages of one room,
+rooms still to be read when the adapter starts again and an event came in
+meanwhile, and anything on a first start or after the state file was lost.
+Lines from before the bot was added to a channel are left out by its "has
+joined the channel" line; where a workspace hides those lines, lines
+written between the last event and the invitation are delivered too. The
+adapter reads one room every two seconds, the newest first, so 200 rooms
+take about seven minutes, longer where a room needs more than one page; it
+does so beside the other work, and asks four times in all, a minute apart,
+for what Slack refuses (once for a missing scope). When the bot token
+belongs to another workspace than `SLACK_WORKSPACE_ID`, no room is listed,
+and the log says so once per start.
+
 **Threads a session took part in** (gp-y1sa): the probe's thread
 listing finds a thread by its parent's `latest_reply` on the history it
 reads: one page, the newest 200 top-level messages of the last 24 hours,
@@ -1265,7 +1292,8 @@ it; a session's own post or file post never moves it), or the thread is
 forgotten while it owes nothing (seven days after its last message, by any
 probe, a quiet one in that same outage included; or by the cap). A
 conversation does not leave the 50 watched channels: a 51st is refused, so
-a thread in it is never remembered.
+a thread in it is never remembered (one found by the read above is, until
+the room goes again).
 
 What cannot be recovered is said: one alert per probe names the channels
 and the stretches of time it left unread — a remembered thread's replies
