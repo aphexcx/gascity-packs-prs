@@ -312,6 +312,7 @@ func (l *seatLine) keep(session string) {
 			// The session can have a new row since: gc opened it again, or a later name of
 			// the line is its too.
 			if l.cfg.draining != nil && l.cfg.draining.Load() || l.row(session, SeatAsk{}) == nil {
+				l.cfg.mentionOnlyOrder.leave(session, l.origin.TS)
 				delete(l.kept, session)
 				l.mu.Unlock()
 				return
@@ -586,12 +587,21 @@ const (
 // deliver works on a held row until it leaves the record's open list or the adapter stops.
 func (l *seatLine) deliver(session string) {
 	var t *mentionOnlyTarget
+	defer func() {
+		if t != nil { // the next worker for this session takes the claim anew
+			l.cfg.channelClaims.forget(t.claimKey(l.origin.ChannelID, l.origin.TS))
+		}
+	}()
 	for step := 0; ; step++ {
-		row := l.row(session, SeatAsk{})
-		if row == nil {
+		r := l.read()
+		if r == nil || r.seatRow(session, SeatAsk{}) == nil {
 			l.cfg.mentionOnlyOrder.leave(session, l.origin.TS)
+			if r != nil && r.seatHasIt(session) {
+				l.dropSign(session) // a later name of the line brought one along
+			}
 			return
 		}
+		row := r.seatRow(session, SeatAsk{})
 		rec, open := l.stillThere(session, t)
 		if rec == nil && open == "" {
 			return // it has ended, and the row with it
@@ -616,9 +626,6 @@ func (l *seatLine) deliver(session string) {
 			return
 		}
 		if !l.pause(step) {
-			if t != nil {
-				l.cfg.channelClaims.forget(t.claimKey(l.origin.ChannelID, l.origin.TS))
-			}
 			return
 		}
 	}
@@ -630,7 +637,11 @@ func (l *seatLine) startRow(session string, rec gcSessionIdentityRecord, row *Se
 	if row.Held == seatPosted || row.Held == seatTyped {
 		return l.target(*row, rec, coverNone), "" // an earlier run did: look for it
 	}
+	inMemory, onRecord := l.roadsNow()
 	cover, open := l.cover(session)
+	if noted := l.row(session, SeatAsk{}); noted != nil { // elsewhere
+		row = noted
+	}
 	switch cover {
 	case coverSilent:
 		l.noteWaiting(session, rec, row, open, companyUnreadAge, false)
@@ -651,7 +662,63 @@ func (l *seatLine) startRow(session string, rec gcSessionIdentityRecord, row *Se
 			cover = coverNone
 		}
 	}
+	if !l.claimRow(session, inMemory, onRecord) {
+		return nil, "another road came up, or the record cannot be written"
+	}
 	return l.target(*row, rec, cover), ""
+}
+
+// roadsNow counts the roads that the line has besides its rows.
+func (l *seatLine) roadsNow() (inMemory, onRecord int) {
+	l.mu.Lock()
+	inMemory = len(l.roads)
+	l.mu.Unlock()
+	if r := l.read(); r != nil {
+		onRecord = r.roads()
+	}
+	return inMemory, onRecord
+}
+
+// claimRow puts on record that the row's own copy goes out, unless a road came up since
+// roadsNow counted them. A road does it the other way round: it is counted first and looks
+// at the record then (withoutOwnCopies). So one of the two always sees the other. It is one
+// try at the record, because every road of the line waits for l.mu.
+func (l *seatLine) claimRow(session string, inMemory, onRecord int) (mine bool) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	r, err := l.load()
+	if err != nil || r == nil || len(l.roads) != inMemory {
+		return false
+	}
+	err = l.g.commitReceipt(r, func(cur *IngressReceipt) {
+		row := cur.seatRow(session, SeatAsk{})
+		if mine = row != nil && cur.roads() == onRecord; mine {
+			row.Own = true
+		}
+	})
+	return mine && err == nil
+}
+
+// withoutOwnCopies takes the listeners off a road's list whose sessions have copies of their
+// own of the line, as seats that it names. The road is on the line's list, or on its record,
+// by then.
+func (g *companyGateway) withoutOwnCopies(origin ReceiptOrigin, targets []mentionOnlyTarget) (rest, own []mentionOnlyTarget) {
+	if g == nil || g.store() == nil {
+		return targets, nil
+	}
+	r, err := g.store().Get(origin)
+	if err != nil || r == nil {
+		return targets, nil
+	}
+	for _, t := range targets {
+		if g.seatHasTheLine(r, t.binding.SessionID) {
+			log.Printf("named seat: chan=%s ts=%s listener %s has its own copy, as a seat that the line names", origin.ChannelID, origin.TS, t.binding.SessionID)
+			own = append(own, t)
+		} else {
+			rest = append(rest, t)
+		}
+	}
+	return rest, own
 }
 
 // target is the row for the mention-only road. The road goes by the session's id alone. Its
@@ -732,7 +799,9 @@ func (l *seatLine) dropSign(place string) {
 
 func (l *seatLine) setAside(session, why, detail string, t *mentionOnlyTarget) {
 	now, ended := mentionOnlyNow(), false
-	if !l.write(func(cur *IngressReceipt) { ended = cur.endSeatRow(session, SeatAsk{}, seatSetAside, why, detail, now) }) {
+	if !l.write(func(cur *IngressReceipt) {
+		ended = cur.endSeatRow(session, SeatAsk{}, seatSetAside, why, detail, now) || ended
+	}) {
 		return
 	}
 	l.cfg.mentionOnlyOrder.leave(session, l.origin.TS)
@@ -808,7 +877,7 @@ func (l *seatLine) cover(session string) (seatCover, string) {
 	case slices.Contains(ids, session) && (l.resumed || late):
 		return coverMaybe, ""
 	case slices.Contains(ids, session):
-		l.elsewhere(session)
+		l.elsewhere(session, false)
 		return coverComes, "the seat reads the room, whose own copy is not through"
 	case !whole:
 		return coverSilent, "gc did not say who reads the room"
@@ -832,8 +901,9 @@ func (l *seatLine) coverByRoads(session string) (seatCover, string) {
 		if recs[r.session].ID != session {
 			continue
 		}
-		l.elsewhere(session)
-		switch r.state.Load() {
+		state := r.state.Load()
+		l.elsewhere(session, r.tells && state == roadMaybe) // that road has told how it ended
+		switch state {
 		case roadBrought:
 			return coverCame, ""
 		case roadMaybe:
@@ -901,7 +971,7 @@ func (l *seatLine) coverInRoom(session string) (seatCover, string) {
 	recs, whole := sessionsOf(l.cfg, names, sessionIdentityAskTimeout)
 	for _, name := range names {
 		if recs[name].ID == session {
-			l.elsewhere(session)
+			l.elsewhere(session, false)
 			return comes[name], "the room's own road brings the line, and is not through"
 		}
 	}
@@ -911,12 +981,13 @@ func (l *seatLine) coverInRoom(session string) (seatCover, string) {
 	return coverNone, ""
 }
 
-// elsewhere notes that another road had the line for the session.
-func (l *seatLine) elsewhere(session string) {
-	if row := l.row(session, SeatAsk{}); row != nil && !row.Elsewhere {
+// elsewhere notes that another road had the line for the session, and whether that road told
+// somebody that it is late.
+func (l *seatLine) elsewhere(session string, told bool) {
+	if row := l.row(session, SeatAsk{}); row != nil && (!row.Elsewhere || (told && !row.Told)) {
 		l.write(func(cur *IngressReceipt) {
 			if row := cur.seatRow(session, SeatAsk{}); row != nil {
-				row.Elsewhere = true
+				row.Elsewhere, row.Told = true, row.Told || told
 			}
 		})
 	}

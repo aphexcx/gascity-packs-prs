@@ -118,19 +118,19 @@ func (g *companyGateway) ambiguousTargets(r *IngressReceipt, names map[string]bo
 	return out
 }
 
-// seatHasTheLine reports whether the target's session has its own copy of the line already
-// (seat_rows.go), by gc's id of it at this moment. The room's road looks before its first
-// post to a session: a row of the directory can change after the line came.
-func (g *companyGateway) seatHasTheLine(r *IngressReceipt, td TargetDelivery) bool {
+// seatHasTheLine reports whether a session of this city has its own copy of the line, or gets
+// it (seat_rows.go), by gc's id of it at this moment. Every other road looks before its first
+// post to a session.
+func (g *companyGateway) seatHasTheLine(r *IngressReceipt, session string) bool {
 	var own []string
 	for _, row := range slices.Concat(r.SeatRows, r.SeatRowsDone) {
 		if row.Own && row.Why == "" {
 			own = append(own, row.Session)
 		}
 	}
-	if len(own) == 0 || g.farCity(td.City) != "" {
+	if len(own) == 0 {
 		return false
 	}
-	a := askGCSessionIdentity(g.cfg, td.Session, seatSessionLookupTimeout)
+	a := askGCSessionIdentity(g.cfg, session, seatSessionLookupTimeout)
 	return a.found && a.rec.live() && slices.Contains(own, a.rec.ID)
 }

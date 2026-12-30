@@ -372,14 +372,15 @@ func (v recordView) done(end string) (rows []rowView) {
 // virtual clock, for rooms that are no company room.
 type seatLane struct {
 	*seatCity
-	gc    *pasteGC
-	cfg   config
-	clock *handClock
-	hist  *fakeHistory
-	mails *noticeSpy
-	of    *companyGateway // whose directory and rows the adapter has, nil for none
-	dir   string
-	lines int
+	gc      *pasteGC
+	cfg     config
+	clock   *handClock
+	hist    *fakeHistory
+	mails   *noticeSpy
+	onStart func()          // runs before the next run reads the records
+	of      *companyGateway // whose directory and rows the adapter has, nil for none
+	dir     string
+	lines   int
 }
 
 // handClock is the lanes' clock. It moves only when a test moves it, so that a test says
@@ -663,7 +664,17 @@ func (s *seatLane) again(t *testing.T) {
 	s.cfg.draining = &atomic.Bool{}
 	s.cfg.channelClaims, s.cfg.mentionOnlyOrder, s.cfg.deliveredIDs = newEventDedupCache(time.Minute), &mentionOnlyOrder{}, newDeliveredIDs()
 	s.start(t)
+	if s.onStart != nil {
+		s.onStart()
+	}
 	ctx, cancel := context.WithCancel(context.Background())
 	t.Cleanup(func() { cancel(); adapterRun = run })
 	s.cfg.companyGateway.startRecovery(ctx)
+}
+
+// signs counts the sessions for which the line has its sign.
+func (s *seatLane) signs(ts string) int {
+	mentionOnlyFailures.mu.Lock()
+	defer mentionOnlyFailures.mu.Unlock()
+	return len(mentionOnlyFailures.m[seatRoom+"|"+ts])
 }

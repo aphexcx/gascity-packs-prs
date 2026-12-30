@@ -5394,6 +5394,9 @@ func processSlackEvent(cfg config, aliasReg *handleAliasRegistry, threadReg *thr
 			defer dispatchInflightWG.Done()
 			lane := mentionOnlyLaneFor(cfg, "mention-only:", nil)
 			lane.person = true
+			if seats != nil {
+				targets, _ = cfg.companyGateway.withoutOwnCopies(seats.origin, targets)
+			}
 			// Slack got its 200 before the lane ran and owes no
 			// redelivery, and an own-thread follow-up has no app_mention
 			// twin — the forgotten event id alone lost the message on one

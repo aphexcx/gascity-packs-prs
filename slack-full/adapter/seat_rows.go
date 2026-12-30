@@ -60,7 +60,8 @@ type SeatRow struct {
 	Detail  string    `json:"detail,omitempty"` // what gc or the adapter said last
 	// Elsewhere: another road had the line for this session, so it is looked for before it
 	// is posted. Again: an ended session of the seat may have read it.
-	// Own: this row's own copy was posted.
+	// Own: this row's own copy goes out, and a road that comes later leaves the session to it
+	// (claimRow, withoutOwnCopies).
 	Elsewhere bool `json:"elsewhere,omitempty"`
 	Again     bool `json:"again,omitempty"`
 	Own       bool `json:"own,omitempty"`
@@ -106,6 +107,16 @@ func askedRows(names []SeatAsk) (rows []SeatRow) {
 
 // owesSeats reports a record with a copy that is neither delivered nor set aside.
 func (r *IngressReceipt) owesSeats() bool { return len(r.SeatRows) > 0 }
+
+// roads counts the other roads that the record has for the line's sessions.
+func (r *IngressReceipt) roads() int {
+	return len(r.Targets) + len(r.MentionOnlyPending) + len(r.MentionOnlyDelivered)
+}
+
+// seatHasIt reports a session whose copy was delivered.
+func (r *IngressReceipt) seatHasIt(session string) bool {
+	return slices.ContainsFunc(r.SeatRowsDone, func(row SeatRow) bool { return row.Session == session && row.End == seatDelivered })
+}
 
 // finishedAt is when the clean-up begins to count: the line's arrival, or the end of the
 // last copy.
@@ -206,7 +217,6 @@ func (row *SeatRow) take(t mentionOnlyTarget) {
 	default:
 		row.Held = seatNotPosted
 	}
-	row.Own = row.Own || !o.firstPostAt.IsZero()
 	row.Detail, row.BehindCut, row.NoRepost, row.InPane = t.detail, t.behindCut(), row.NoRepost || t.once, o.inPane
 	row.TypedAt, row.TypedInto, row.PastQueue, row.Told = o.typedAtOrZero().UTC(), o.typedInto, o.pastQueue, row.Told || o.told
 }

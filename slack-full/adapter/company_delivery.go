@@ -1108,7 +1108,7 @@ func (g *companyGateway) deliverReceipt(origin ReceiptOrigin) deliverOutcome {
 			results[key] = td
 			continue
 		}
-		if td.Attempts == 0 && td.RequestID == "" && g.seatHasTheLine(r, td) {
+		if td.Attempts == 0 && td.RequestID == "" && g.farCity(td.City) == "" && g.seatHasTheLine(r, td.Session) {
 			td.Status, td.Detail, td.UpdatedAt = companyTargetDelivered, "the session has its own copy (seat_rows)", now
 			results[key] = td
 			continue
@@ -2460,7 +2460,9 @@ func (g *companyGateway) startRecovery(ctx context.Context) {
 			log.Printf("company: startup recovery complete; admission barrier open")
 			g.replayMentionOnly(replays)
 			for _, r := range owing {
-				g.resumeSeats(r)
+				if !g.hasEventAtWork(r) { // else the sweep looks again
+					g.resumeSeats(r)
+				}
 			}
 			go g.runSweep(ctx)
 			return

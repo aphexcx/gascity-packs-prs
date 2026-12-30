@@ -1471,6 +1471,7 @@ func giveUpMentionOnly(cfg config, lane mentionOnlyLane, t mentionOnlyTarget, in
 	notThere := (p.refused || p.over) && !t.behindCut()
 	if notThere {
 		cfg.mentionOnlyDeliveries.remove(t.binding, channel, ts)
+		t.open.postedAt = time.Time{} // mayHaveLanded
 	}
 	markMentionOnlyMiss(cfg, channel, ts, t.binding.SessionID)
 	log.Printf("mention-only: GAVE UP session=%s chan=%s ts=%s known_not_landed=%t — not re-posting, the message carries ⚠️ — %s",

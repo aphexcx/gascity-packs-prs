@@ -370,7 +370,7 @@ func TestSeatRow_ARoomsCopyThatNeverLandedEndsNothing(t *testing.T) {
 }
 
 // gc opens a seat's closed session again under the id that it had. The debt stays with it. So
-// it does when another session had the seat in between.
+// it does when another session had the seat in between, also after a try that gc refused.
 func TestSeatRow_ASessionThatGCOpensAgainHasItsDebt(t *testing.T) {
 	for _, between := range []bool{false, true} {
 		t.Run(fmt.Sprintf("another one in between %v", between), func(t *testing.T) {
@@ -401,6 +401,24 @@ func TestSeatRow_ASessionThatGCOpensAgainHasItsDebt(t *testing.T) {
 	}
 }
 
+// The same after a try that gc refused: the first session's place in the lane is free again.
+func TestSeatRow_ASessionThatGCOpensAgainAfterATryHasItsDebt(t *testing.T) {
+	s := newSeatLane(t, planner(), map[string]string{"ops": "ci-1"})
+	s.reopens, s.gc.refuse = "ci-1", func(int, string, string) string { return refusedHooksRunning }
+	ts := s.tell(t, orangesLine)
+	s.soon(t, "gc refused the copy", s.heldAs(t, ts, "ci-1", "refused"))
+	s.set(func(c *seatCity) {
+		c.sessions["ci-1"], c.sessions["ci-2"] = citySession{lasting: "planner", closed: true}, planner()["ci-1"]
+	})
+	s.soon(t, "the other session's copy is refused too", s.heldAs(t, ts, "ci-2", "refused"))
+	s.end("ci-2")
+	s.soon(t, "the first one has the debt again", func() bool { v := s.record(t, ts); return len(v.Rows) == 1 && v.Rows[0].Session == "ci-1" })
+	s.gc.mu.Lock()
+	s.gc.refuse = func(int, string, string) string { return "" }
+	s.gc.mu.Unlock()
+	s.soon(t, "it has the line", func() bool { return s.given("ci-1", oranges) == 1 && len(s.record(t, ts).Rows) == 0 })
+}
+
 // A line has the seat's name twice. The first is settled and the seat has the line while gc is
 // still silent about the second. When that is settled too, the line holds no newer one back.
 func TestSeatRow_ANameTwiceLeavesNoPlaceBehind(t *testing.T) {
@@ -416,6 +434,7 @@ func TestSeatRow_ANameTwiceLeavesNoPlaceBehind(t *testing.T) {
 	s.soon(t, "the seat has the line", func() bool { return s.given("ci-1", oranges) == 1 && len(s.record(t, ts).done("delivered")) == 1 })
 	close(first)
 	s.soon(t, "gc was silent about the second name", func() bool { return len(s.record(t, ts).Rows) == 1 && s.record(t, ts).Rows[0].Detail != "" })
+	s.soon(t, "the line has its sign", func() bool { return s.signs(ts) == 1 })
 	s.set(func(c *seatCity) { c.silentOn = map[string]bool{} })
 	s.quiet(t)
 	if v := s.record(t, ts); len(v.Rows) != 0 || len(s.posts(oranges)) != 1 {
@@ -428,6 +447,9 @@ func TestSeatRow_ANameTwiceLeavesNoPlaceBehind(t *testing.T) {
 	}
 	if n := len(s.cfg.mentionOnlyOrder.also); n != 0 {
 		t.Errorf("%d names of the finished line stay in memory", n)
+	}
+	if n := s.signs(ts); n != 0 {
+		t.Errorf("%d signs stay on a line that arrived", n)
 	}
 }
 
@@ -456,6 +478,9 @@ func TestSeatRow_ARoadWithoutAKnownEndIsLookedAtFirst(t *testing.T) {
 		s.pass(25 * time.Minute)
 		if to := s.posts(oranges); len(to) != 1 {
 			t.Errorf("nobody could look, and the line was posted to %v", to)
+		}
+		if s.told() != 1 {
+			t.Errorf("%d mails about one line for one session", s.told())
 		}
 		s.gc.mu.Lock()
 		s.gc.transcript = ""
@@ -559,16 +584,11 @@ func TestSeatRow_TheSignGoesWithTheRecordThatIsNotMeant(t *testing.T) {
 	s.cfg.identities, s.silent = ids, true
 	s.start(t)
 	ts := s.tell(t, "please ask Quill about the oranges")
-	signs := func() int {
-		mentionOnlyFailures.mu.Lock()
-		defer mentionOnlyFailures.mu.Unlock()
-		return len(mentionOnlyFailures.m[seatRoom+"|"+ts])
-	}
-	s.soon(t, "the line has its sign", func() bool { return signs() == 1 })
+	s.soon(t, "the line has its sign", func() bool { return s.signs(ts) == 1 })
 	s.set(func(c *seatCity) { c.silent = false })
 	s.soon(t, "the seat has the line", s.isDelivered(t, ts, "ci-1"))
 	s.quiet(t)
-	if n := signs(); n != 0 {
+	if n := s.signs(ts); n != 0 {
 		t.Errorf("%d signs stay on a line that arrived", n)
 	}
 }
@@ -719,4 +739,99 @@ func TestSeatRow_SlacksAnswerDoesNotWaitForAName(t *testing.T) {
 	<-answered
 	s.h.wait()
 	wantPosts(t, "please ask Quill", s.counts(), "ci-planner")
+}
+
+// Slack brings a line twice, as a message and as an app_mention, and only the second chooses
+// the room's listener, which is the seat. It comes when the seat's own copy is out already, or
+// while the keeper still finds out who else brings the line. The seat has the line once.
+func TestSeatRow_AListenerThatIsChosenLaterAddsNoCopy(t *testing.T) {
+	again := func(env slackEventEnvelope) slackEventEnvelope {
+		env.EventID += "-again"
+		env.Event = []byte(strings.Replace(string(env.Event), `"type":"message"`, `"type":"app_mention"`, 1))
+		return env
+	}
+	for _, out := range []bool{true, false} {
+		t.Run(fmt.Sprintf("the seat's copy is out %v", out), func(t *testing.T) {
+			s := newSeatLane(t, planner(), map[string]string{"ops": "ci-1"})
+			if err := s.cfg.mentionOnly.Set(seatRoom, mentionOnlyBinding{SessionID: "planner"}); err != nil {
+				t.Fatal(err)
+			}
+			reached, goOn, once := make(chan struct{}), make(chan struct{}), sync.Once{}
+			if !out {
+				s.onRooms = func() { once.Do(func() { close(reached); <-goOn }) }
+			}
+			ts := fmt.Sprintf("%d.000081", s.clock.now().Unix())
+			env := inChannel(plainRoomEnvelope(t, "Ev-both", seatRoom, ts, "", orangesLine), "channel")
+			s.bring(env)
+			if out {
+				s.soon(t, "the seat has its copy", s.isDelivered(t, ts, "ci-1"))
+				s.bring(again(env))
+			} else {
+				<-reached
+				s.bring(again(env))
+				s.soon(t, "the listener's copy is out", func() bool { return len(s.posts(oranges)) == 1 })
+				close(goOn)
+			}
+			s.quiet(t)
+			if n, rows := s.given("ci-1", oranges), s.record(t, ts).ends(t); n != 1 || !slices.Equal(rows, []string{"ci-1 delivered"}) {
+				t.Errorf("the session was given the line %d times by %v, the record says %q", n, s.posts(oranges), rows)
+			}
+		})
+	}
+	t.Run("a directory room", func(t *testing.T) {
+		s := newSeatRoomRun(t, map[string]citySession{"ci-planner": {alias: "planner", name: "planner-desk", lasting: "planner"}}, map[string]string{"ci-planner": "Quill"}, nil, noAmbient)
+		if err := s.h.gw.cfg.mentionOnly.Set(testChannelID, mentionOnlyBinding{SessionID: "planner"}); err != nil {
+			t.Fatal(err)
+		}
+		const ts = "1700000000.009750"
+		s.say(t, ts, "please ask Quill")
+		s.h.wait()
+		wantPosts(t, "the message", s.counts(), "ci-planner")
+		admitCompanyRoomAppMention(t, s.h, humanMessage(ts, "please ask Quill"))
+		s.h.wait()
+		wantPosts(t, "and the app_mention", s.counts(), "ci-planner")
+	})
+}
+
+// gc says that the listener's copy went nowhere. The seat's own goes out at once, and waits for
+// no look.
+func TestSeatRow_AListenersKnownFailureIsNotLookedAt(t *testing.T) {
+	s := newSeatLane(t, planner(), map[string]string{"ops": "ci-1"})
+	if err := s.cfg.mentionOnly.Set(seatRoom, mentionOnlyBinding{SessionID: "planner"}); err != nil {
+		t.Fatal(err)
+	}
+	s.gc.refuse = func(n int, _, _ string) string {
+		if n == 1 {
+			return "session is closed: planner"
+		}
+		return ""
+	}
+	ts := s.tell(t, "<@"+testBotUserID+"> "+orangesLine)
+	s.soon(t, "the seat has the line", s.isDelivered(t, ts, "ci-1"))
+	if age := s.clock.now().Sub(s.since(t, ts)); age > 2*time.Minute || s.given("ci-1", oranges) != 1 {
+		t.Errorf("the seat has the line %d times, after %s", s.given("ci-1", oranges), age)
+	}
+}
+
+// An event of the line is at work already when the start reads the records. The start leaves
+// the line to it, like the sweep, and the sweep looks again later.
+func TestSeatRow_TheStartLeavesALineWhoseEventIsAtWork(t *testing.T) {
+	s := newSeatLane(t, planner(), map[string]string{"ops": "ci-1"})
+	s.roomsUnread = true
+	ts := s.tell(t, orangesLine)
+	s.soon(t, "the copy is held", s.heldAs(t, ts, "ci-1", "not_posted"))
+	s.stop()
+	s.set(func(c *seatCity) { c.roomsUnread = false })
+	var done func()
+	s.onStart = func() {
+		done = s.cfg.companyGateway.eventAtWork(s.cfg, "T1", slackMessageEvent{Channel: seatRoom, TS: ts})
+	}
+	s.again(t)
+	s.pass(20 * time.Minute)
+	if to := s.posts(oranges); len(to) != 0 {
+		t.Errorf("the start posted to %v while the event was at work", to)
+	}
+	done()
+	s.cfg.companyGateway.sweepOnce()
+	s.soon(t, "the seat has the line", s.isDelivered(t, ts, "ci-1"))
 }
