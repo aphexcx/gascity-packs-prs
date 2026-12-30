@@ -26,6 +26,12 @@
   and hands it to the box in the same run, and says "done" only when the box
   and the gateway both do. The code and the admin key are shown nowhere.
   `ops/teams-code.md` has its sentences and the next step for each.
+- `ops/teams-code.py end BOX` ends one box's key at the Teams gateway, for a
+  customer who leaves, a box that is rebuilt or a key that leaked. Without
+  `--live` it shows which enrolment it would end and changes nothing. The
+  gateway has a new route for it, by the enrolment's id: the old key is refused
+  from then on, the box's open connections are closed, and nothing is deleted.
+  Before, that took SQL typed by hand against the gateway's database.
 - The reader confirms its subscription with Microsoft at the latest every 30
   minutes, and whenever the key holder has served a newer token. Before, it
   sent the first renewal 21 hours after the start. Microsoft pauses delivery
