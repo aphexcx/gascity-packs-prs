@@ -208,7 +208,10 @@ func (r *Reader) handle(ctx context.Context, v row, batch map[string][]message) 
 		if r.s.Rejected[v.ID][i] {
 			continue
 		}
-		reject := func(reason string) { r.reject(v.ID, i, reason, v.about(raw)...) }
+		reject := func(reason string) {
+			r.s.Foreign.refused(v, reason)
+			r.reject(v.ID, i, reason, v.about(raw)...)
+		}
 		var n notice
 		switch {
 		case json.Unmarshal(raw, &n) != nil:
@@ -220,8 +223,8 @@ func (r *Reader) handle(ctx context.Context, v row, batch map[string][]message) 
 		case n.TenantID == "":
 			reject("company absent")
 			continue
-		case n.TenantID != r.account.Tenant:
-			reject("company not ours")
+		case !r.ours(n.TenantID):
+			reject(notOurs)
 			continue
 		// Basic lifecycle collections carry clientState without rich data.
 		case fault != "" && (v.Kind != "lifecycle" || len(tokens) > 0):
@@ -239,6 +242,9 @@ func (r *Reader) handle(ctx context.Context, v row, batch map[string][]message) 
 				return err
 			}
 			if m.ID != "" {
+				if r.s.Foreign.taken(v) {
+					r.missed() // the chats' history still has what was thrown away
+				}
 				m.row = v.ID
 				batch[m.ChatID] = append(batch[m.ChatID], m)
 			}

@@ -20,23 +20,52 @@ func (r *Reader) identify(ctx context.Context) error {
 	if err != nil {
 		return errRemote
 	}
-	account := r.source.Status()
-	if account.ClientID == "" || account.Tenant == "" {
+	account := r.source.Status().Account
+	if account.Tenant == "" {
+		return r.findCompany(ctx, "")
+	}
+	if account.ClientID == "" {
 		return errRemote
 	}
-	if r.me != "" && account.Account == r.account {
-		return nil
+	if r.me != "" && account == r.account {
+		return r.findCompany(ctx, account.Tenant) // known, so nobody is asked
 	}
 	me, err := graph.GetMe(ctx, r.cfg.GraphBase, access)
 	if err != nil {
 		return errRemote
 	}
-	identity := digest([]byte(account.ClientID + "\x00" + account.Tenant + "\x00" + me.ID))
-	if r.s.Account != "" && r.s.Account != identity {
-		return errRemote
+	s := &r.s
+	// The app and the user say whose state this is. An older version wrote the
+	// company's name into its mark too, as the key holder had it.
+	person := digest([]byte(account.ClientID + "\x00" + me.ID))
+	mark := func(company string) string {
+		return digest([]byte(account.ClientID + "\x00" + company + "\x00" + me.ID))
 	}
-	r.s.Account = identity
-	r.me, r.account = me.ID, account.Account
+	same := s.Person == person || (s.Person == "" && (s.Account == "" || s.Account == mark(account.Tenant)))
+	if same && s.Person == "" {
+		// Before the company is looked for: its name may have to be mended.
+		s.Person = person
+		if err := r.save(); err != nil {
+			return err
+		}
+	}
+	if err := r.findCompany(ctx, account.Tenant); err != nil {
+		return err
+	}
+	now := mark(r.company)
+	if !same && (s.Person != "" || s.Account != now) {
+		return r.otherAccount()
+	}
+	if s.Account != "" && s.Account != now {
+		// Every message was thrown away under the other name. The chats'
+		// history still has them.
+		r.missed()
+	}
+	s.Person, s.Account = person, now
+	if r.domain != "" {
+		s.Domain, s.Company = r.domain, r.company
+	}
+	r.me, r.account = me.ID, account
 	return r.save()
 }
 
