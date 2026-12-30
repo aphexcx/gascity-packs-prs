@@ -655,7 +655,9 @@ export function adapterEnv({ dir, clock, gw, gc, extra = {} }) {
     // 5 s, not production's 30: a withheld answer still times out quickly,
     // and a child on a loaded host still answers in time.
     WHATSAPP_GC_POST_TIMEOUT_MS: '5000',
-    WHATSAPP_GATEWAY_TIMEOUT_MS: '600',
+    // Long enough for a loaded host: a read that this ends is tried again on
+    // the test clock, which stands still while a test waits.
+    WHATSAPP_GATEWAY_TIMEOUT_MS: '5000',
     WHATSAPP_WATERMARK_CHECK_MS: '60000',
     WHATSAPP_COMPACT_MS: '3600000',
     WHATSAPP_KEEPER_WINDOW_READ_MS: '60000',

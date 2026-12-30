@@ -13,6 +13,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 )
 
@@ -849,7 +850,13 @@ func TestRefusedCollapsedDuplicateIsChargedAsSubmitted(t *testing.T) {
 // failure on the reaction-group probe puts the channel in backoff
 // (codex r5 finding 2) instead of leaving the overflow flush free to
 // re-POST on the next reaction.
+// On a fake clock, so that neither the window nor the backoff, both 20 ms,
+// is over before the test gets there.
 func TestReactionGroupTransientFailureAfterIsolationSetsBackoff(t *testing.T) {
+	synctest.Test(t, reactionGroupTransientFailureAfterIsolationSetsBackoff)
+}
+
+func reactionGroupTransientFailureAfterIsolationSetsBackoff(t *testing.T) {
 	deliver, calls := recordingDeliver(func(batch []pendingChannelInbound) error {
 		real := false
 		for _, p := range batch {
@@ -1190,7 +1197,12 @@ func TestReturnedTwinKeepsTheDeadline(t *testing.T) {
 // A reaction lane that overflows during a reactions-only backoff is
 // timer-worthy: the scheduler places its flush AT the deadline, and it
 // delivers with no further traffic (r8 finding 2).
+// On a fake clock, so that the lane is full before the deadline.
 func TestReactionOverflowDuringBackoffDeliversAtDeadline(t *testing.T) {
+	synctest.Test(t, reactionOverflowDuringBackoffDeliversAtDeadline)
+}
+
+func reactionOverflowDuringBackoffDeliversAtDeadline(t *testing.T) {
 	deliver, calls := recordingDeliver(func([]pendingChannelInbound) error { return nil })
 	c := newInboundCoalescer(50*time.Millisecond, nil)
 	c.deliver = deliver
@@ -1545,7 +1557,12 @@ func TestAdmissionAdoptsTheLadderVerdict(t *testing.T) {
 // the ladder does not withhold that copy, and the urgent path is told
 // the ladder owns the message (r10 finding 2): the stripped retry — not
 // the fresh event's attachments — is what reaches gc.
+// On a fake clock, so that the twin arrives within the backoff.
 func TestUrgentTwinDefersToTheLadder(t *testing.T) {
+	synctest.Test(t, urgentTwinDefersToTheLadder)
+}
+
+func urgentTwinDefersToTheLadder(t *testing.T) {
 	var mu sync.Mutex
 	probesOfB := 0
 	var strippedPosts []int // attachment counts of every single-A POST after the refusal
@@ -1575,6 +1592,7 @@ func TestUrgentTwinDefersToTheLadder(t *testing.T) {
 	c.enqueue("C1", testPendingWithAttachment("C1", "1.0", "A with a voice memo", "/tmp/x/memo.m4a"))
 	c.enqueue("C1", testPending("C1", "2.0", "B"))
 	waitForCalls(t, calls, []string{"1.0,2.0", "1.0", "2.0"}) // refused; A stripped; B paused → backoff
+	synctest.Wait()                                           // the pause is on record
 	c.mu.Lock()
 	inBackoff := c.inBackoffLocked("C1")
 	c.mu.Unlock()
@@ -1589,6 +1607,7 @@ func TestUrgentTwinDefersToTheLadder(t *testing.T) {
 		t.Fatal("the urgent path must be told the ladder owns this message")
 	}
 	waitForCalls(t, calls, []string{"1.0,2.0", "1.0", "2.0", "1.0", "2.0"})
+	synctest.Wait()
 	mu.Lock()
 	defer mu.Unlock()
 	if len(strippedPosts) != 1 || strippedPosts[0] != 0 {
