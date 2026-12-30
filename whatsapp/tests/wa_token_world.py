@@ -4,8 +4,10 @@ id and number is made up.
 
 Run as a program (`python3 wa_token_world.py PORT PROGRAM OPENED ARGS...`) it starts the real wa-token.py
 with each outside address turned to the stand-in, and writes down every file it opens under a key folder
-and every other program it starts.
+and every other program it starts. It asks its questions in a way that loses no Ctrl-C, and goes only when its last
+words have been read.
 """
+import getpass
 import importlib.util
 import json
 import os
@@ -15,6 +17,7 @@ import select
 import signal
 import subprocess
 import sys
+import termios
 import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -126,6 +129,7 @@ class World:
         shown, waits, seen, end = b"", list(typed), 0, time.monotonic() + timeout
         try:
             while time.monotonic() < end:
+                gone = running.poll() is not None   # asked before the look: what it said last is read before the end counts
                 if select.select([ours], [], [], 0.05)[0]:
                     try:
                         some = os.read(ours, 65536)
@@ -134,7 +138,7 @@ class World:
                     if not some:
                         break
                     shown += some
-                elif running.poll() is not None:
+                elif gone:
                     break
                 if waits and waits[0][0].encode() in shown[seen:]:
                     seen = len(shown)
@@ -266,7 +270,6 @@ def main():
     signal.signal(signal.SIGINT, signal.default_int_handler)
     if os.isatty(0):   # make the test's terminal this process's own, so that a hidden prompt and Ctrl-C work as they do for a person
         import fcntl
-        import termios
         fcntl.ioctl(0, termios.TIOCSCTTY, 0)
 
     def watch(event, details):
@@ -290,25 +293,34 @@ def main():
         request.full_url = f"http://127.0.0.1:{port}{url.path}" + (f"?{url.query}" if url.query else "")
         return request
 
+    woken, wake = os.pipe()   # every signal writes into it, as long as this process lives
+    os.set_blocking(wake, False)
+    signal.set_wakeup_fd(wake)
+
+    def awaited(source):
+        """Waits until a line can be read from `source`, or until a signal has come. Python shows a prompt and then reads, and a Ctrl-C between
+        the two is only noted: the read goes on until Enter, Ctrl-D or a second Ctrl-C. A person types again. A test that types at the
+        sight of the prompt waited for ever, now and then. Here the signal itself ends the wait."""
+        select.select([source, woken], [], [])
+        return source
+
     def asked(prompt):
-        """input() that loses no Ctrl-C. Python's own shows the prompt and then reads, and a signal between the two is only noted: the read waits
-        on, until the next key. A person presses again; a test that types at the sight of the prompt waited for ever, now and then. Here the
-        signal itself ends the wait, through a pipe, whenever it comes."""
-        woken, wake = os.pipe()
-        os.set_blocking(wake, False)
-        before = signal.set_wakeup_fd(wake)
-        try:
-            print(prompt, end="", flush=True)
-            select.select([sys.stdin, woken], [], [])
-        finally:
-            signal.set_wakeup_fd(before)
-            os.close(woken)
-            os.close(wake)
-        return input()   # what was typed is there already
+        print(prompt, end="", flush=True)
+        awaited(sys.stdin)
+        return input()
+
+    def asked_hidden(prompt="", stream=None, input=None, **more):
+        return hidden(prompt, stream, SimpleNamespace(readline=lambda: awaited(input or sys.stdin).readline()), **more)
+    hidden, getpass._raw_input = getpass._raw_input, asked_hidden   # it shows the prompt of getpass and reads the answer
     wa_token.input = asked
     wa_token.outside = outside
     wa_token.PAUSE = 0.01
-    sys.exit(wa_token.main(args))
+    try:
+        sys.exit(wa_token.main(args))
+    finally:
+        if os.isatty(1):   # its last words are read before it goes: macOS throws away what a closed terminal still holds
+            sys.stdout.flush()
+            termios.tcdrain(1)
 
 
 if __name__ == "__main__":
