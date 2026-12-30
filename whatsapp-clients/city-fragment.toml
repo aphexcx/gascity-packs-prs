@@ -1,0 +1,13 @@
+# City-config fragment for the whatsapp-clients pack: add this file's path to the
+# `include` list in city.toml, before the service runs for the first time. (A
+# pack.toml cannot carry it.)
+#
+# It gives what the clients' line posts to gc to the session `clients`: one
+# conversation, with a count of who waits and never a client's words. The
+# fragment of the whatsapp pack gives every other account to the owner's session,
+# and gc keeps the first route that a conversation got.
+
+[[extmsg.default_route]]
+provider = "whatsapp"
+account_id = "clients"
+agent = "clients"

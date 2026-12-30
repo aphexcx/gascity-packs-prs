@@ -1,0 +1,2 @@
+description = "the gateway's 15-minute look at Meta: does it run, and what did it find"
+run = "./run.sh"
