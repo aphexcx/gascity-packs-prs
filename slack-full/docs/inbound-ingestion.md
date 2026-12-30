@@ -32,9 +32,10 @@ What gc had queued for a session arrives as one block of items, and a line
 counts by its own item. gc begins each item with a source in brackets
 (`- [session] `) and writes how many there are on top. When more lines than that
 begin with `- [`, a line in the text of a chat message is not taken for an item,
-nor is a checkbox. When a text in a block of several items quotes the beginning of
-another chat item, nobody can say where the items end: nothing in that block
-counts, and its lines are reported as unseen.
+nor is a checkbox. In a nudge or a mention-only room line, one word in brackets
+(`- [urgent] `) still is. When a text in a block of several items quotes the
+beginning of another chat item, nobody can say where the items end. In both cases
+nothing in that block counts, and its lines are reported as unseen.
 
 ## What counts as seen
 

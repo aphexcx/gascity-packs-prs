@@ -231,7 +231,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   proved nothing: thirty minutes later the session was told that lines were lost
   although it had them. A line inside a chat text, a checkbox, and brackets with
   more than one word in them no longer count as an item's beginning. Where a text
-  quotes a whole item, the lines of that block are still reported, as before.
+  in a block of several items quotes a whole item, the lines of that block are
+  still reported, as before.
 - **A line the session has is no longer called unseen for its bytes.** The
   ingestion observer compares the text the adapter sent with the text the
   session recorded. A terminal paste does not keep every byte, so some thread
