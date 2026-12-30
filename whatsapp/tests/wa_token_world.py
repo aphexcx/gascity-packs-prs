@@ -289,6 +289,23 @@ def main():
         request.add_header("X-Stand-In-For", url.netloc)
         request.full_url = f"http://127.0.0.1:{port}{url.path}" + (f"?{url.query}" if url.query else "")
         return request
+
+    def asked(prompt):
+        """input() that loses no Ctrl-C. Python's own shows the prompt and then reads, and a signal between the two is only noted: the read waits
+        on, until the next key. A person presses again; a test that types at the sight of the prompt waited for ever, now and then. Here the
+        signal itself ends the wait, through a pipe, whenever it comes."""
+        woken, wake = os.pipe()
+        os.set_blocking(wake, False)
+        before = signal.set_wakeup_fd(wake)
+        try:
+            print(prompt, end="", flush=True)
+            select.select([sys.stdin, woken], [], [])
+        finally:
+            signal.set_wakeup_fd(before)
+            os.close(woken)
+            os.close(wake)
+        return input()   # what was typed is there already
+    wa_token.input = asked
     wa_token.outside = outside
     wa_token.PAUSE = 0.01
     sys.exit(wa_token.main(args))
