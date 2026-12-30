@@ -13,6 +13,9 @@ listener:
     (``POST /internal/company/redrive``), reusing the recorded idempotency
     keys — never reposting to Slack.
 
+One verb is a seat's own: ``gc slack hand-over-thread`` gives a thread's untagged
+lines to another seat (``POST /internal/company/thread-handover``).
+
 The Go adapter owns the receipt store. Commands use the private city service
 proxy unless an explicit adapter socket or listener selects a direct connection.
 """
@@ -543,6 +546,42 @@ def cmd_company_redact(argv: list[str]) -> int:
         return 1
 
 
+# --- hand-over-thread ------------------------------------------------------
+
+def cmd_hand_over_thread(argv: list[str]) -> int:
+    parser = argparse.ArgumentParser(prog="slack hand-over-thread")
+    parser.add_argument("--conversation-id", required=True, help="The company room's channel id (Cxxx)")
+    parser.add_argument("--thread-ts", required=True,
+                        help="The thread: its thread= value, or the ts of any message in it")
+    parser.add_argument("--to", required=True, help="The agent that takes the thread (its name in the directory)")
+    args = parser.parse_args(argv)
+    session = os.environ.get("GC_SESSION_NAME", "").strip()
+    if not session:
+        raise AdminError("GC_SESSION_NAME is not set: the seat that leaves the thread runs this command itself")
+
+    status, data = _internal_request("POST", "/internal/company/thread-handover", {
+        "session": session,
+        "city": os.environ.get("GC_CITY_NAME", "").strip(),
+        "channel_id": args.conversation_id,
+        "thread_ts": args.thread_ts,
+        "to": args.to,
+    })
+    if status != 200 or not isinstance(data, dict):
+        reason = _redrive_reason(data, f"HTTP {status}")
+        if status == 404 and data is None:
+            reason = "the running Slack adapter is older than this command"
+        print(f"hand-over-thread: nothing was changed: {reason}", file=sys.stderr)
+        return 1
+    print(json.dumps({
+        "room": data.get("room"), "conversation_id": data.get("channel_id"),
+        "thread_ts": data.get("thread_ts"), "from": data.get("from"), "to": data.get("to"),
+    }, indent=2))
+    if data.get("seen") is False:
+        print("hand-over-thread: note: no message of this thread is on record here (records are "
+              "kept seven days); check the channel and the timestamp", file=sys.stderr)
+    return 0
+
+
 # --- CLI entry point -------------------------------------------------------
 
 def cmd_inbound_redrive(argv: list[str]) -> int:
@@ -574,7 +613,7 @@ def cmd_inbound_redrive(argv: list[str]) -> int:
 def main(argv: list[str]) -> int:
     if not argv:
         print("error: expected a subcommand "
-              "(company-status | company-redrive | company-redact | inbound-redrive)",
+              "(company-status | company-redrive | company-redact | hand-over-thread | inbound-redrive)",
               file=sys.stderr)
         return 2
     sub, rest = argv[0], argv[1:]
@@ -587,6 +626,8 @@ def main(argv: list[str]) -> int:
             return cmd_company_redrive(rest)
         if sub == "company-redact":
             return cmd_company_redact(rest)
+        if sub == "hand-over-thread":
+            return cmd_hand_over_thread(rest)
         print(f"error: unknown subcommand {sub!r}", file=sys.stderr)
         return 2
     except AdminError as exc:

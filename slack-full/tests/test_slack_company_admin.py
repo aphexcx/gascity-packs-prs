@@ -29,6 +29,7 @@ def _isolate_env(monkeypatch: pytest.MonkeyPatch, tmp_path: pathlib.Path) -> Non
     monkeypatch.setenv("GC_CITY_NAME", "test-city")
     monkeypatch.setenv("GC_CITY_PATH", str(tmp_path))
     monkeypatch.setenv("SLACK_WORKSPACE_ID", "T0AAAAAAA")
+    monkeypatch.setenv("GC_SESSION_NAME", "ollie-main")
     for var in (
         "SLACK_COMPANY_SECRETS_DIR", "SLACK_COMPANY_INTENTS_DIR",
         "SLACK_COMPANY_DELEGATIONS_DIR", "SLACK_COMPANY_TURNS_DIR",
@@ -191,6 +192,8 @@ _ADMIN_COMMANDS = [
     (["company-status"], "GET", "/internal/company/receipts"),
     (["company-redrive", "--receipt", "fake"], "POST", "/internal/company/redrive"),
     (["company-redact", "--receipt", "fake"], "POST", "/internal/company/redact"),
+    (["hand-over-thread", "--conversation-id", "CFAKE", "--thread-ts", "420.01", "--to", "riley"],
+     "POST", "/internal/company/thread-handover"),
 ]
 
 
@@ -708,3 +711,72 @@ def test_company_status_shows_each_seats_reply_command_check(monkeypatch, capsys
     out = json.loads(capsys.readouterr().out)
     assert out["reply_command"] == {"seat-a": {"has_command": True}, "seat-b": {"has_command": False}}
     assert calls[1]["url"] == "/reply-check"
+
+
+# --------------------------------------------------------------------------
+# hand-over-thread: the seat that leaves names the thread and the seat that
+# takes it, and the command prints what was done.
+# --------------------------------------------------------------------------
+
+_HAND_OVER = ["hand-over-thread", "--conversation-id", "C0AAAAAAA",
+              "--thread-ts", "1700000000.050000", "--to", "riley"]
+_HANDED_OVER = {"room": "orchestrator-team", "channel_id": "C0AAAAAAA",
+                "thread_ts": "1700000000.050000", "from": "ollie", "to": "riley", "seen": True}
+
+
+def test_hand_over_thread_prints_the_thread_and_both_seats(monkeypatch, capsys) -> None:
+    mod = _mod()
+    calls = _mock_conn(mod, monkeypatch, [(200, _HANDED_OVER)])
+    assert mod.main(_HAND_OVER) == 0
+    assert calls[0]["url"] == "/internal/company/thread-handover"
+    assert calls[0]["body"] == {
+        "session": "ollie-main", "city": "test-city", "channel_id": "C0AAAAAAA",
+        "thread_ts": "1700000000.050000", "to": "riley"}
+    out = capsys.readouterr()
+    assert json.loads(out.out) == {
+        "room": "orchestrator-team", "conversation_id": "C0AAAAAAA",
+        "thread_ts": "1700000000.050000", "from": "ollie", "to": "riley"}
+    assert out.err == ""
+
+
+def test_hand_over_thread_says_when_the_thread_is_unknown_here(monkeypatch, capsys) -> None:
+    mod = _mod()
+    _mock_conn(mod, monkeypatch, [(200, {**_HANDED_OVER, "seen": False})])
+    assert mod.main(_HAND_OVER) == 0
+    out = capsys.readouterr()
+    assert json.loads(out.out)["to"] == "riley"
+    assert "no message of this thread" in out.err
+
+
+def test_hand_over_thread_prints_the_refusal(monkeypatch, capsys) -> None:
+    mod = _mod()
+    _mock_conn(mod, monkeypatch, [(409, {"error": "the thread is with sam, so sam has to hand it over"})])
+    assert mod.main(_HAND_OVER) == 1
+    out = capsys.readouterr()
+    assert out.out == ""
+    assert "the thread is with sam" in out.err
+
+
+def test_hand_over_thread_on_an_older_adapter(monkeypatch, capsys) -> None:
+    """An adapter from before the command answers 404 with no reason of its own."""
+    mod = _mod()
+    _mock_conn(mod, monkeypatch, [(404, None)])
+    assert mod.main(_HAND_OVER) == 1
+    assert "older than this command" in capsys.readouterr().err
+
+
+def test_hand_over_thread_needs_the_session_that_leaves(monkeypatch, capsys) -> None:
+    mod = _mod()
+    monkeypatch.delenv("GC_SESSION_NAME")
+    calls = _mock_conn(mod, monkeypatch, [])
+    assert mod.main(_HAND_OVER) == 1
+    assert calls == []
+    assert "GC_SESSION_NAME" in capsys.readouterr().err
+
+
+def test_hand_over_thread_is_a_command_of_the_pack() -> None:
+    commands = PACK_DIR / "commands"
+    assert 'run = "../hand-over-thread.sh"' in (commands / "hand-over-thread/command.toml").read_text()
+    assert "slack_company_admin.py\" hand-over-thread" in (commands / "hand-over-thread.sh").read_text()
+    assert (commands / "hand-over-thread.sh").stat().st_mode & 0o111
+    assert (commands / "hand-over-thread/help.md").is_file()

@@ -698,6 +698,10 @@ type config struct {
 	companyDelegationsDir string
 	companyTurnsDir       string
 	companyLocksDir       string
+	// companyHandOversDir holds one file per handed-over thread
+	// (company_thread_handover.go), resolved like the directories above. Only the
+	// adapter reads and writes it.
+	companyHandOversDir string
 	// claudeProjectsDir is where Claude Code keeps the conversations of this
 	// user's sessions, and gc finds them (ended_conversation.go). Empty in bare
 	// test configs, which then ask none.
@@ -1364,6 +1368,7 @@ func loadConfigFromLookup(lookup func(string) (string, bool)) (config, error) {
 	cfg.companyDelegationsDir = envOrFn("SLACK_COMPANY_DELEGATIONS_DIR", companyStateDirDefault(cfg.cityPath, "company-delegations"))
 	cfg.companyTurnsDir = envOrFn("SLACK_COMPANY_TURNS_DIR", companyStateDirDefault(cfg.cityPath, "company-current-turn"))
 	cfg.companyLocksDir = envOrFn("SLACK_COMPANY_LOCKS_DIR", companyStateDirDefault(cfg.cityPath, "locks"))
+	cfg.companyHandOversDir = envOrFn("SLACK_COMPANY_HAND_OVERS_DIR", companyStateDirDefault(cfg.cityPath, "company-thread-handovers"))
 	if home := getenv("HOME"); home != "" {
 		cfg.claudeProjectsDir = filepath.Join(home, ".claude", "projects")
 	}
@@ -2357,6 +2362,7 @@ func main() {
 		internalMux.HandleFunc("/internal/company/receipts", cfg.companyGateway.handleCompanyReceipts)
 		internalMux.HandleFunc("/internal/company/redrive", cfg.companyGateway.handleCompanyRedrive)
 		internalMux.HandleFunc("/internal/company/redact", cfg.companyGateway.handleCompanyRedact)
+		internalMux.HandleFunc("POST /internal/company/thread-handover", cfg.companyGateway.handleThreadHandOver)
 	}
 	internalMux.HandleFunc("/healthz", handleHealthz)
 	internalMux.HandleFunc("POST /internal/inbound/redrive", cfg.inboundRecovery.handleRedrive)

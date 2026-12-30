@@ -68,6 +68,10 @@ type companyGateway struct {
 	threadParticipants       map[threadParticipantKey][]threadParticipantEvent
 	threadParticipantsLoaded bool
 
+	// handOverMu makes one hand-over of a thread a single step
+	// (company_thread_handover.go).
+	handOverMu sync.Mutex
+
 	// peerTurnsMu makes counting a thread's peer turns and committing one more
 	// a single step (company_peer_limit.go).
 	peerTurnsMu sync.Mutex
@@ -946,6 +950,7 @@ func (g *companyGateway) deliverReceipt(origin ReceiptOrigin) deliverOutcome {
 		// human thread replies retain configured ambient wakes and add prior
 		// authenticated participants under the distinct thread_ambient kind.
 		decision = g.addThreadAmbientWakes(dir, room, r, msg, decision)
+		decision = g.handOverWakes(dir, room, r, msg, decision, g.liveChannelMembers)
 		// A live thread participant can join configured readers. Mention
 		// candidates remain exclusive and only arise on mentioned_no_eligible.
 		if overlay := g.admitRosterDriftWakes(dir, room, decision, msg); len(overlay) > 0 {

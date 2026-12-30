@@ -43,7 +43,7 @@ rooms keeps the legacy pipeline unchanged.
   native mention of a company agent.
 - **Thread ambient wake**: a member whose authenticated agent identity has
   already posted in a thread and therefore receives later untagged human turns
-  in that same thread.
+  in that same thread, or the member that a thread was handed to.
 - **Mention wake**: a member that receives a message whose native mention
   tokens include that member's registered bot user ID.
 - **Delegation**: a visible, directed company-bot message created with
@@ -289,7 +289,7 @@ for that message; they do not add to it.
 | Author and message | Sessions woken |
 | --- | --- |
 | Allowed human root, no native company-agent mention | The room's `ambient_wake` members |
-| Allowed human thread reply, no native company-agent mention | The room's `ambient_wake` members plus authenticated prior agent participants in that thread |
+| Allowed human thread reply, no native company-agent mention | The room's `ambient_wake` members plus authenticated prior agent participants in that thread; in a handed-over thread, only the seat that took it |
 | Allowed human, one or more native company-agent mentions | Only the mentioned, eligible members |
 | Registered company bot, no native company-agent mention | Nobody |
 | Registered company bot with native company-agent mentions | Only the mentioned, eligible members |
@@ -317,6 +317,26 @@ configured room ambient set and add those participants with wake kind
 `thread_ambient`; a native company-agent mention remains exclusive and adds no
 thread readers. The verified author name is stored on the ingress receipt, so
 participation survives adapter restarts and expires with receipt retention.
+
+A seat that leaves a thread hands it to another seat with `gc slack
+hand-over-thread --conversation-id <channel> --thread-ts <ts> --to <agent>`. From
+then on the thread's untagged human lines wake the new seat alone, with the wake
+kind `thread_ambient`: not the seat that left, no ambient reader, no other
+participant, and no mention-only session that posted there. A native mention
+keeps its rule: a tag of the old seat still reaches it, and does not give it the
+thread back. The command prints the thread, the seat that left and the seat that
+took it. It posts nothing and wakes nobody, so the old seat tags the new one if
+it should start now. Only the seat that has the thread can hand it on, and the
+same command the other way undoes a hand-over: the thread's untagged lines then
+wake the old seat alone.
+
+The new seat must be in the room, by the roster or by Slack's member list, and
+have a session bound. The adapter keeps one file per handed-over thread under
+`company-thread-handovers/` and reads it when it routes a line, so a hand-over
+counts at once, survives a restart and has no end date; a line routed before it
+keeps its recorded targets. When the new seat has left the room, or Slack does
+not say whether a seat the roster lacks is still there, the line goes to the
+thread's usual readers instead of to nobody.
 
 Plain text such as `riley` is intentionally not adapter-level addressing. A
 thread participant or configured ambient reader receives that turn and applies
@@ -520,6 +540,7 @@ gc slack peers [--room <name>]
 gc slack delegate --turn-ref <ref> --to <agent> --body-file <path>
 gc slack delegate --turn-ref <ref> --cancel --to <agent>
 gc slack reply-current --turn-ref <ref> --body-file <path>
+gc slack hand-over-thread --conversation-id <channel> --thread-ts <ts> --to <agent>
 ```
 
 `import-company-directory` validates and normalizes the TOML, verifies

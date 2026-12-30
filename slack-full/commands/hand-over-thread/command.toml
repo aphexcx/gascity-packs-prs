@@ -1,0 +1,2 @@
+description = "Hand a company-room thread to another seat: its untagged lines then wake that seat alone"
+run = "../hand-over-thread.sh"
