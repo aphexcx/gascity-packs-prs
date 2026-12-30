@@ -24,6 +24,9 @@ func (r *Reader) identify(ctx context.Context) error {
 	if account.ClientID == "" || account.Tenant == "" {
 		return errRemote
 	}
+	if err := r.findCompany(ctx, account.Tenant); err != nil {
+		return err
+	}
 	if r.me != "" && account.Account == r.account {
 		return nil
 	}
@@ -31,11 +34,21 @@ func (r *Reader) identify(ctx context.Context) error {
 	if err != nil {
 		return errRemote
 	}
-	identity := digest([]byte(account.ClientID + "\x00" + account.Tenant + "\x00" + me.ID))
-	if r.s.Account != "" && r.s.Account != identity {
-		return errRemote
+	mark := func(company string) string {
+		return digest([]byte(account.ClientID + "\x00" + company + "\x00" + me.ID))
 	}
-	r.s.Account = identity
+	if s := r.s.Account; s != "" && s != mark(r.company) {
+		// An older version took the setting as it is written. With a domain it
+		// threw every message away, and the chats' history still has them.
+		if s != mark(account.Tenant) {
+			return errRemote
+		}
+		r.missed()
+	}
+	r.s.Account = mark(r.company)
+	if r.domain != "" {
+		r.s.Domain, r.s.Company = r.domain, r.company
+	}
 	r.me, r.account = me.ID, account.Account
 	return r.save()
 }

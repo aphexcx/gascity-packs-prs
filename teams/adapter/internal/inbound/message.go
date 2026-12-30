@@ -64,7 +64,7 @@ func (r *Reader) speaker(ctx context.Context, m message) (identity, string, stri
 	if !bot && u.ID != "" && !strings.EqualFold(u.UserIdentityType, "anonymousGuest") {
 		var found *member
 		err := pages(ctx, r, "chats/"+url.PathEscape(m.ChatID)+"/members", func(v member) error {
-			if v.UserID == u.ID && (u.TenantID == "" || u.TenantID == v.TenantID) {
+			if v.UserID == u.ID && (u.TenantID == "" || strings.EqualFold(u.TenantID, v.TenantID)) {
 				if found != nil {
 					return errRemote
 				}
@@ -84,7 +84,7 @@ func (r *Reader) speaker(ctx context.Context, m message) (identity, string, stri
 			switch {
 			case r.owner(u.TenantID, u.ID):
 				class = "owner"
-			case u.TenantID == r.account.Tenant && !guest:
+			case r.ours(u.TenantID) && !guest:
 				class = "organization"
 			}
 		}

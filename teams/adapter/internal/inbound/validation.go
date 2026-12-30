@@ -13,6 +13,7 @@ import (
 	"encoding/json"
 	"errors"
 	"math/big"
+	"strings"
 	"time"
 
 	"github.com/golang-jwt/jwt/v5"
@@ -89,18 +90,18 @@ func (r *Reader) validate(ctx context.Context, tokens []string) (string, error) 
 		if err != nil {
 			return tokenFault(err, c), nil
 		}
-		if c.Tenant != r.account.Tenant {
-			return "token company", nil
+		if !r.ours(c.Tenant) {
+			return tokenCompany, nil
 		}
 		var publisher, issuer string
 		switch c.Version {
 		case "1.0":
-			publisher, issuer = c.AppID, "https://sts.windows.net/"+r.account.Tenant+"/"
+			publisher, issuer = c.AppID, "https://sts.windows.net/"+r.company+"/"
 		case "2.0":
-			publisher, issuer = c.Authorized, "https://login.microsoftonline.com/"+r.account.Tenant+"/v2.0"
+			publisher, issuer = c.Authorized, "https://login.microsoftonline.com/"+r.company+"/v2.0"
 		}
-		if issuer == "" || c.Issuer != issuer {
-			return "token issuer or version", nil
+		if issuer == "" || !strings.EqualFold(c.Issuer, issuer) {
+			return tokenIssuer, nil
 		}
 		if publisher != graphPublisher {
 			return "token publisher", nil

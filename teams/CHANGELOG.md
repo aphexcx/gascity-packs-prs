@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+- A key holder that names the company by one of its domains works. Before, the
+  reader compared that domain with the company's id on Microsoft's notices,
+  letter by letter, and threw every message away, while `gc teams status` and
+  `gc doctor` said that all was well. The reader now asks Microsoft once for
+  the domain's id and keeps it. At the first start of this version on such a
+  box, the lines that were thrown away come in from the chats' history. The
+  setting can then be changed from the domain to the id and back.
+- `gc teams status` says `not-hearing`, and `gc doctor` fails with the reason,
+  while the company's id is not known and after a notice was thrown away
+  because it is not for the box's company.
 - `gc teams status --json` names the gateway that the running service speaks
   to: `inbound.gateway`, its scheme and host alone. `ops/teams-code.py` gives
   a box no code when that is another gateway, or when the adapter is older

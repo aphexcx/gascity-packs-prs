@@ -239,6 +239,20 @@ The key holder must report the app's client id and the account's tenant
 through `/v1/info`. The separate ingress holds sealed notices until ack.
 No inbound port is needed on the box.
 
+The tenant is the company's id or one of its domains. Microsoft names a
+company by its id alone, on every notice, on every token and on the members of
+a chat. For a domain the reader asks Microsoft's public sign-in service once
+which id it has (`GET https://login.microsoftonline.com/<domain>/v2.0/.well-known/openid-configuration`,
+without a sign-in: the `issuer` in the answer carries the id). It keeps the id
+in `inbound.json` and compares with it from then on, so a later start does not
+depend on that answer. Capital letters in an id say nothing. While the id is
+not known the state is `not-hearing`, before the enrolment too, and the reader
+asks again every half minute. No notice is lost meanwhile: they wait at the
+ingress. The reason names one of three causes: Microsoft knows no company by
+that domain, Microsoft did not answer, or the tenant is neither an id nor a
+domain (`common`, for example). The adapter learns the tenant together with a
+new token, so restart the service after a change of it.
+
 Configure a Teams route in gc before enabling inbound. The pack supplies
 no default route. For an offline box, put a prebuilt `gc-teams-adapter`
 on PATH or populate the Go module cache before starting the service.
@@ -296,7 +310,14 @@ The box may not hear when
 - there is no live subscription: it was removed or its date passed, and the
   new one failed;
 - the last good call lies ahead of the box's clock, because the clock was set
-  back. The reader sees that at its next look and renews.
+  back. The reader sees that at its next look and renews;
+- the company's id is not known (above);
+- a notice was thrown away because it is not for the box's company: `company
+  not ours`, `token company` or `token issuer or version` (below). Microsoft
+  then sends and the box refuses, so the times in the status look well. The
+  reason has the count since the last message that was taken, also after a
+  restart. The next message that passes the checks ends it, and the reader then
+  reads every chat for what was thrown away before.
 
 `gc teams status` then says `not-hearing` in place of `ready`, with the
 reason, and `gc doctor` fails with the same words. Sending does not change:

@@ -48,6 +48,8 @@ type state struct {
 	Began                                                      bool            // a chat can have begun in the gap
 	LastExtra                                                  time.Time       // the last discovery for such a chat
 	Unread                                                     map[string]bool // chats to read again, after a gap or a discovery
+	Domain, Company                                            string          // the domain that was last looked up, and its company's id
+	Foreign                                                    foreign         // the notices thrown away as another company's
 }
 
 func writePrivate(path string, data []byte) error {

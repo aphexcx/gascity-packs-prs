@@ -31,10 +31,11 @@ import (
 // holder is the box's key holder on the bubble's clock. It keeps one token
 // and takes a new one when five minutes or less are left of it.
 type holder struct {
-	mu     sync.Mutex
-	ends   time.Time
-	life   time.Duration
-	minted map[string]time.Time // when each token was first handed out
+	mu      sync.Mutex
+	ends    time.Time
+	life    time.Duration
+	minted  map[string]time.Time // when each token was first handed out
+	company string               // what it is set to, ours when empty
 }
 
 func (h *holder) Token(context.Context, []string) (keyholder.Token, error) {
@@ -51,8 +52,13 @@ func (h *holder) Token(context.Context, []string) (keyholder.Token, error) {
 }
 
 func (h *holder) Info(context.Context) (keyholder.Info, error) {
-	yes := true
-	return keyholder.Info{SignedIn: &yes, ClientID: "our-app", Tenant: "local", SubjectID: "self"}, nil
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	yes, company := true, h.company
+	if company == "" {
+		company = ours
+	}
+	return keyholder.Info{SignedIn: &yes, ClientID: "our-app", Tenant: company, SubjectID: "self"}, nil
 }
 
 type confirmation struct {

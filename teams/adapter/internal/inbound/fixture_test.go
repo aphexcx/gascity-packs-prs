@@ -39,11 +39,16 @@ type object = map[string]any
 const chat = "19:room@thread.v2"
 const caller = "0bf30f3b-4a52-48df-9a82-234910c4a086"
 
+// The company of the made-up box. In two parts, because no file of the pack
+// holds an id that could be a real one (tests/test_teams_docs.py).
+const ours = "aaaaaaaa-1111-4222-" + "8333-bbbbbbbbbbbb"
+
 type fixture struct {
 	t                             *testing.T
 	r                             *Reader
 	cfg                           config.Config
 	src                           *token.Source
+	kh                            *fakekeyholder.Keyholder
 	signer                        *rsa.PrivateKey
 	now                           time.Time
 	log                           bytes.Buffer
@@ -62,8 +67,9 @@ type fixture struct {
 	pending                       bool
 	delivery, receipt             object // gc's word on the POST and on its receipt
 	single                        object
-	mu                            sync.Mutex // Run reads and listens at once
-	hold                          string     // this request waits for release
+	companies                     map[string]string // by domain, as Microsoft's public address tells them
+	mu                            sync.Mutex        // Run reads and listens at once
+	hold                          string            // this request waits for release
 	release                       chan struct{}
 }
 
@@ -75,26 +81,39 @@ func must(t *testing.T, err error) {
 }
 
 func setup(t *testing.T) *fixture {
+	f := enrolled(t, ours)
+	f.poll()
+	return f
+}
+
+// enrolled is a box before its reader's first cycle. Its key holder is set to
+// company, an id or a domain.
+func enrolled(t *testing.T, company string) *fixture {
 	f := &fixture{t: t, now: time.Now().UTC().Truncate(time.Second)}
 	var err error
 	f.signer, err = rsa.GenerateKey(rand.Reader, 2048)
 	must(t, err)
-	kh := fakekeyholder.Start(t)
-	kh.SetInfo(object{"client_id": "our-app", "tenant": "local", "signed_in": true})
-	client, err := keyholder.New(kh.Socket)
-	must(t, err)
-	clock := func() time.Time { return f.now }
-	kh.SetLifetime(time.Hour, clock)
-	f.src = token.New(client, token.Options{Scopes: keyholder.GraphScopes, Now: clock})
+	f.kh = fakekeyholder.Start(t)
+	f.kh.SetLifetime(time.Hour, func() time.Time { return f.now })
 	server := httptest.NewServer(http.HandlerFunc(f.serve))
 	t.Cleanup(server.Close)
 	dir := t.TempDir()
-	f.cfg = config.Config{KeyholderSocket: kh.Socket, StateFile: filepath.Join(dir, "state.json"), GraphBase: server.URL,
+	f.cfg = config.Config{KeyholderSocket: f.kh.Socket, StateFile: filepath.Join(dir, "state.json"), GraphBase: server.URL,
 		GatewayURL: server.URL, Credential: filepath.Join(dir, "credential"), City: "test", GCBase: server.URL, Owners: filepath.Join(dir, "owners.json")}
 	must(t, Enroll(t.Context(), f.cfg, "one-time", "box"))
-	f.restart()
-	f.poll()
+	f.set(company)
 	return f
+}
+
+// set changes the company that the key holder is set to. The service starts
+// again, as it does on a box.
+func (f *fixture) set(company string) {
+	f.t.Helper()
+	f.kh.SetInfo(object{"client_id": "our-app", "tenant": company, "signed_in": true})
+	client, err := keyholder.New(f.kh.Socket)
+	must(f.t, err)
+	f.src = token.New(client, token.Options{Scopes: keyholder.GraphScopes, Now: func() time.Time { return f.now }})
+	f.restart()
 }
 
 func (f *fixture) restart() {
@@ -103,6 +122,7 @@ func (f *fixture) restart() {
 	start := f.now
 	f.r.up = func() time.Duration { return f.now.Sub(start) }
 	f.r.keys.endpoint = f.cfg.GraphBase + "/keys"
+	f.r.signIn = f.cfg.GraphBase + "/"
 }
 func (f *fixture) poll() {
 	f.t.Helper()
@@ -123,6 +143,21 @@ func (f *fixture) serve(w http.ResponseWriter, r *http.Request) {
 		panic(http.ErrAbortHandler)
 	}
 	send := func(v any) { _ = json.NewEncoder(w).Encode(v) }
+	if domain, ok := strings.CutSuffix(p, "/v2.0/.well-known/openid-configuration"); ok && event != f.fail {
+		// Microsoft's two answers, read at its public address on 2026-12-30
+		// for its own example domain and for one that nobody has.
+		id := f.companies[strings.TrimPrefix(domain, "/")]
+		if r.Header.Get("Authorization") != "" {
+			f.t.Error("a question without a sign-in carried a token")
+		}
+		if id == "" {
+			w.WriteHeader(400)
+			send(object{"error": "invalid_tenant", "error_description": "AADSTS90002: private body", "error_codes": []int{90002}})
+			return
+		}
+		send(object{"issuer": "https://login.microsoftonline.com/" + id + "/v2.0", "tenant_region_scope": "NA"})
+		return
+	}
 	if event == f.fail {
 		code := f.failCode
 		if code == 0 {
@@ -314,7 +349,7 @@ func (f *fixture) serve(w http.ResponseWriter, r *http.Request) {
 }
 
 func (f *fixture) jwt(change object) string {
-	claims := object{"ver": "1.0", "appid": caller, "aud": "our-app", "iss": "https://sts.windows.net/local/", "tid": "local", "exp": f.now.Add(time.Hour).Unix()}
+	claims := object{"ver": "1.0", "appid": caller, "aud": "our-app", "iss": "https://sts.windows.net/" + ours + "/", "tid": ours, "exp": f.now.Add(time.Hour).Unix()}
 	for k, v := range change {
 		claims[k] = v
 	}
@@ -328,7 +363,7 @@ func (f *fixture) jwt(change object) string {
 
 func (f *fixture) message(id string) object {
 	return object{"chatId": chat, "id": id, "messageType": "message", "lastModifiedDateTime": f.now.Format(time.RFC3339Nano),
-		"from": object{"user": object{"id": "member", "displayName": "Test | [member]", "tenantId": "local", "userIdentityType": "aadUser"}},
+		"from": object{"user": object{"id": "member", "displayName": "Test | [member]", "tenantId": ours, "userIdentityType": "aadUser"}},
 		"body": object{"contentType": "html", "content": "<p>private &amp; <a href=\"https://example.invalid/\">link</a></p>"}}
 }
 
@@ -351,7 +386,7 @@ func (f *fixture) notice(id int, m object, change string) object {
 	cipher.NewCBCEncrypter(block, key[:16]).CryptBlocks(data, data)
 	mac := hmac.New(sha256.New, key)
 	mac.Write(data)
-	item := object{"changeType": change, "tenantId": "local", "subscriptionId": "sub", "clientState": f.sub["clientState"],
+	item := object{"changeType": change, "tenantId": ours, "subscriptionId": "sub", "clientState": f.sub["clientState"],
 		"resource":         fmt.Sprintf("chats('%s')/messages('%s')", m["chatId"], m["id"]),
 		"encryptedContent": object{"encryptionCertificateId": f.sub["encryptionCertificateId"], "data": b64.EncodeToString(data), "dataKey": b64.EncodeToString(wrapped), "dataSignature": b64.EncodeToString(mac.Sum(nil))}}
 	f.rows = append(f.rows, object{"id": id, "kind": "notification", "received_at": f.now.Unix(), "payload": object{"value": []object{item}, "validationTokens": []string{f.jwt(nil)}}})
@@ -359,6 +394,6 @@ func (f *fixture) notice(id int, m object, change string) object {
 }
 
 func (f *fixture) lifecycle(id int, kind string) {
-	item := object{"clientState": f.sub["clientState"], "subscriptionId": "sub", "tenantId": "local", "lifecycleEvent": kind}
+	item := object{"clientState": f.sub["clientState"], "subscriptionId": "sub", "tenantId": ours, "lifecycleEvent": kind}
 	f.rows = append(f.rows, object{"id": id, "kind": "lifecycle", "received_at": f.now.Unix(), "payload": object{"value": []object{item}}})
 }
