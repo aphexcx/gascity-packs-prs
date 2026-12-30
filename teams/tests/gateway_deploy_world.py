@@ -26,7 +26,7 @@ from urllib.parse import urlsplit
 REPO = Path(__file__).resolve().parents[2]
 PROGRAM = REPO / "teams/ops/gateway-deploy.py"
 HOST, CLOUDFLARE = "teams.dynasty.computer", "api.cloudflare.com"
-TOKEN = "Zq7vK2xW9bJ4mT8rLp3sYd6fHc1gNa5eUo0iQtRw"
+TOKEN = "made0up0key0" + "Qz7Xk4Wv9Jb2" * 2 + "="
 ACCOUNT, DATABASE = "0" * 31 + "a", "-".join(["0000000a", "0000", "4000", "8000", "00000000000b"])
 FIRST_DAY = "2026-12-13"
 WELL = {"healthz": (200, {"ok": True, "held_total": 0, "last_notification_at": 1798550000}), "GET /v1/admin/cities": 401, "GET /v1/status": 401,
@@ -112,6 +112,10 @@ def make_template(folder):
     return folder
 
 
+class Server(ThreadingHTTPServer):
+    request_queue_size = 64   # the usual five are few when a Mac is busy
+
+
 class World:
     """Everything outside the program, as one state that a test may read and may break."""
 
@@ -121,18 +125,18 @@ class World:
         shutil.copytree(template / "tool", self.home / "tool", symlinks=True)
         self.repository, self.tool = self.home / "github", self.home / "tool"
         self.first, self.head = git(self.repository, "rev-list", "--reverse", "main").split()
-        self.versions, self.calls, self.faults, self.looks, self.made, self.killed = {}, [], {}, [], 0, 0
+        self.versions, self.calls, self.faults, self.looks, self.made, self.killed, self.asked = {}, [], {}, [], 0, 0, 0
         self.next = dict(answers=WELL, bindings=BINDINGS)   # what the next upload brings
-        self.env, self.breaks, self.pause, self.watch = {"GC_AGENT": "made-up/worker-1"}, "", 0.05, 0.25
+        self.env, self.breaks, self.pause, self.watch, self.limit, self.deaf = {"GC_AGENT": "made-up/worker-1"}, "", 0.05, 0.25, None, False
         self.live = self.version(tag=None, made=FIRST_DAY + "T19:44:22.123Z")
         self.lock = threading.RLock()
-        self.server = ThreadingHTTPServer(("127.0.0.1", 0), self._handler())
+        self.server = Server(("127.0.0.1", 0), self._handler())
         self.port = self.server.server_address[1]
         threading.Thread(target=self.server.serve_forever, args=(0.02,), daemon=True).start()
         self.token_file, self.folder = self.home / ".config/citadel-mayor/cloudflare/api-token", self.home / ".config/gateway-deploy"
         self.log_file, self.settings_file = self.folder / "log", self.folder / "settings.json"
         self.write(self.token_file, TOKEN + "\n")
-        self.settings = {"account": ACCOUNT, "node": str(self.tool / "node"), "packages": str(self.tool / "node_modules"), "tool_sum": self.sum(),
+        self.settings = {"account": ACCOUNT, "python": sys.executable, "node": str(self.tool / "node"), "packages": str(self.tool / "node_modules"), "tool_sum": self.sum(),
                          "teams": {"database_id": DATABASE, "first_day": FIRST_DAY, "first_commit": self.first}}
         self.save_settings()
         self.tool_does()
@@ -211,13 +215,16 @@ class World:
         """The real program in a process of its own. `opened`: each key file it opened, once for each time. `started`: each program."""
         seen, setup = self.home / "seen.jsonl", self.home / "setup.json"
         seen.write_text("")
-        setup.write_text(json.dumps({"port": self.port, "home": str(self.home), "seen": str(seen), "breaks": self.breaks, "pause": self.pause, "watch": self.watch,
+        setup.write_text(json.dumps({"port": self.port, "home": str(self.home), "seen": str(seen), "breaks": self.breaks, "pause": self.pause, "watch": self.watch, "limit": self.limit,
                                      "repository": f"file://{self.repository}"}))
         env = {"PATH": os.environ["PATH"], "HOME": str(self.home / "another-home"), "PYTHONDONTWRITEBYTECODE": "1", **self.env}
         command = [sys.executable, *(["-I"] if isolated else []), __file__, str(setup), *args]
         running = self.running = subprocess.Popen(command, env=env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, start_new_session=True)
+        if self.deaf:
+            running.stdout.close()
+            running.stdout = None
         try:
-            out, err = running.communicate(timeout=timeout)
+            out, err = ((text or "") for text in running.communicate(timeout=timeout))
         finally:
             if running.poll() is None:
                 running.kill()
@@ -226,6 +233,10 @@ class World:
         assert "Traceback" not in err, err
         self.killed += running.returncode < 0
         assert len(list(self.folder.glob("run.*"))) <= self.killed, "the folder of the run is still there"
+        # At the start that does the work nothing of the caller's environment is left, so also Python itself has read none of it.
+        starts = [row["start"] for row in rows if "start" in row]
+        assert all(row["environment"] == [] for row in rows if "environment" in row) and starts[1:] in ([], [["GATEWAY_DEPLOY_CALLER"]]), rows
+        assert len(starts) == 2 or not any("key" in row or "environment" in row for row in rows), rows
         return SimpleNamespace(code=running.returncode, out=out, err=err, all=" ".join((out + err).split()),
                                opened=[row["key"] for row in rows if "key" in row], started=[row["program"] for row in rows if "program" in row])
 
@@ -248,6 +259,7 @@ class World:
         if bearer != TOKEN:
             return 403, {"success": False, "errors": [{"code": 10000, "message": "Authentication error"}]}
         root = f"/client/v4/accounts/{ACCOUNT}/workers/scripts/teams-gateway"
+        self.asked += 1
         if (method, path) == ("GET", root + "/deployments"):
             return 200, {"success": True, "result": {"deployments": [{"id": "made-up", "versions": [{"version_id": self.live, "percentage": 100}]}, {"id": "older", "versions": []}]}}
         if (method, path) == ("POST", root + "/deployments"):
@@ -317,7 +329,7 @@ class World:
 
 
 def main():
-    setup, args = json.loads(Path(sys.argv[1]).read_text()), sys.argv[2:]
+    setup, args, sys_argv = json.loads(Path(sys.argv[1]).read_text()), sys.argv[2:], list(sys.argv)
     # A shell that starts the tests in the background hands down an ignored Ctrl-C; a person's terminal does not.
     signal.signal(signal.SIGINT, signal.default_int_handler)
 
@@ -330,9 +342,10 @@ def main():
             note({"key": os.fspath(details[0]).split("/.config/citadel-mayor/")[1]})
         if event == "subprocess.Popen":
             note({"program": [str(word) for word in details[1]]})
-        if event in ("os.exec", "os.posix_spawn", "os.system"):
+        if event in ("os.posix_spawn", "os.system"):
             note({"program": [event]})
     sys.addaudithook(watch)
+    note({"start": sorted(set(os.environ) - {"LC_CTYPE", "__CF_USER_TEXT_ENCODING"})})
     sys.argv = [str(PROGRAM), *args]
     spec = importlib.util.spec_from_file_location("gateway_deploy", PROGRAM)
     program = importlib.util.module_from_spec(spec)
@@ -345,6 +358,7 @@ def main():
         request.full_url = f"http://127.0.0.1:{setup['port']}{url.path}"
         request.add_header("X-World", str(setup["port"]))
         request.add_header("X-Host", url.netloc)
+        note({"environment": sorted(set(os.environ) - {"LC_CTYPE", "__CF_USER_TEXT_ENCODING"})})
         return request
     home = Path(setup["home"])
     assert str(program.TOKEN).endswith("/.config/citadel-mayor/cloudflare/api-token") and home not in program.TOKEN.parents and home not in program.FOLDER.parents
@@ -355,8 +369,9 @@ def main():
         def broken(*_):
             raise RuntimeError("words with " + TOKEN)
         setattr(program, name, broken)
-    if "TIME_LIMIT" in os.environ:   # for a tool that hangs
-        limit, run = float(os.environ["TIME_LIMIT"]), program.run
+    program.execute = lambda python, words, env: os.execve(python, [python, "-I", __file__, sys_argv[1], *words], env)
+    if limit := setup["limit"]:   # for a tool that hangs
+        run = program.run
         program.run = lambda command, folder, _, more=None: run(command, folder, limit, more)
     sys.exit(program.main(args))
 

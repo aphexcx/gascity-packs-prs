@@ -25,24 +25,33 @@ list of installed programs beside the program's:
 ```json
 {
   "account": "<the account's id at Cloudflare>",
+  "python": "<full path of Python 3.12 or newer: the program does its work in this one>",
   "node": "<full path of Node 24, the file itself and no link>",
   "packages": "<full path of a node_modules folder that was installed from teams/gateway/pnpm-lock.yaml>",
   "tool_sum": "<the sum of these two, see below>",
   "teams": {
     "database_id": "<the id of the gateway's D1 database>",
     "first_day": "<the day of the version that is live before the first run, as 2026-01-31>",
-    "first_commit": "<the commit of main that this version was built from, in full>"
+    "first_commit": "<the commit of main that this version was built from, in full>",
+    "looked_at": "<empty, or a commit of main in full: see below>"
   }
 }
 ```
 
 - **The tool's sum.** Node and wrangler get the key, so the program looks at every file of
-  them first: another sum, and nothing starts. The plan names the sum that it found. Take it
-  into the settings only when you installed the packages yourself, from the lock file of main.
+  them first: another sum, and nothing starts. Leave `tool_sum` empty at first. The plan then
+  stops and names the sum that it found. Take it into the settings only when you installed the
+  packages yourself, from the lock file of main.
 - **The first version.** A version that this program brought carries its commit as a tag at
   Cloudflare. The one from before has none, so the settings name its day and its commit.
+- **`looked_at`.** When the plan stops at "A person looks first at", that person does what is to
+  be done, applies a migration for example or installs the packages anew. Then `looked_at` gets
+  the commit of main up to which that is done, and the program goes on. It does not help with a
+  change of what the Worker is bound to in `wrangler.toml`: the look after the deploy would find
+  other bindings and go back. A person deploys that one, by `teams/gateway/README.md`.
 
-It needs Python 3.12 or newer and git. The program's sum is taken from the merged commit,
+It needs git beside it. Whichever Python starts it, the work is done by the one that the
+settings name, started anew with an empty environment. The program's sum is taken from the merged commit,
 never from a working copy:
 
 ```sh
@@ -56,6 +65,8 @@ git -C <clone> show <merged commit>:teams/ops/gateway-deploy.py | shasum -a 256
    changes nothing. It says what is live, what main has, what would change, by title, and
    what stands in the way.
 2. **`gateway-deploy.py teams live`** does it, once. It makes the same looks again first.
+   When the look after the last deploy never came to a good end, it makes that look up and
+   uploads nothing.
    Then main's commit is uploaded and takes over at once. The boxes' open connections break
    and come back by themselves within about half a minute, and no message is lost.
 3. **`gateway-deploy.py teams back`** goes back to the version that was live before the last
@@ -69,7 +80,7 @@ they are run before the merge.
 names the new version, bound to the same database, objects, values and secrets as the one
 before. The gateway says that it is well. Its last notification is not older than before,
 which another database would show. A caller without a key is refused as before. Three bad
-looks in a row are a bad look, and it goes back.
+looks in a row are a bad look, and so are more bad ones than good ones. Then it goes back.
 
 It does not see everything. Whether a message reaches an assistant, a person sees: one line
 written in Teams on a box of our own.
@@ -81,10 +92,10 @@ the `NEXT` command. Each live run stands in the log.
 
 | The words | What stands | What to do |
 |---|---|---|
-| `DONE` | the new version is live, and it was well for a minute | one line in Teams on a box of our own |
+| `DONE` | the new version is live, and it was well for a minute. "Not all the time" names bad looks in between | one line in Teams on a box of our own |
 | "NOTHING TO DO" | the code that is live is main's | nothing |
 | "Nothing was changed" | everything is as it was | what the line before it says |
-| "A person looks first at" | the same. Main has more than new code since the live version: other settings, other packages or another form of the database | the lines name the files. A person does that step first, a migration for example. This program does not |
+| "A person looks first at" | the same. Main has more than new code since the live version: other settings, other packages or another form of the database | the lines name the files. A person does that step first, a migration for example. Then `looked_at` in the settings, above |
 | "it is not known which commit is live" | the same. Somebody deployed, or changed a secret, by another way | look at Cloudflare who did what. Then the settings name that version's day and commit |
 | "Its sum is" | the same; the tool got no key | find out who changed Node or the packages before you change the settings |
 | "the gateway does not" ... before a deploy | the same: the gateway was not well before | look at the gateway first. `back` works all the same |
@@ -92,9 +103,12 @@ the `NEXT` command. Each live run stands in the log.
 | "The version from before is live" | the upload brought nothing | what the line before it says, then the plan |
 | "It went back" | the look was bad, and the version from before is live and well | the reason stands there and in the log. The plan says that this commit was taken back once |
 | "The gateway needs a person now" | the look was bad, and the way back did not end well | the plan says what is live. Then Cloudflare's own page, Deployments |
-| "somebody else deployed" | another version came in the same minute. This run left it alone | the plan |
-| "It is not known which version is live" | Cloudflare did not answer after the upload | the plan |
-| "was cut off in the middle" | an earlier run was killed. The plan says what is live now | `back`, or `live` again |
+| "somebody else deployed" | another version came in the same minute, or "while this run got ready". This run left it alone | the plan |
+| "It is not known which version is live" | Cloudflare did not answer after the upload | the plan. When the new version is live, it wants the look made up |
+| "was cut off in the middle" | an earlier run was killed. The plan says what is live now | what the plan says |
+| "DID NOT COME TO A GOOD END" | the version of the last deploy is live, and nobody has looked at it for long enough. At this one look it is well | `live`: it makes the look up, uploads nothing, and goes back when it is bad |
+| "has no good end" ... "the gateway is not well" | the same, and the gateway is ill | `back` |
+| "The act had begun" | the run was broken off, or the program has a fault. The new version may be live | the plan |
 | "is live already" | there is nothing to go back from | nothing |
 | "something else is live" | the version that is live is not from the last deploy of this program | a person looks at Cloudflare first |
 

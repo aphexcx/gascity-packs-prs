@@ -6,7 +6,8 @@
   gateway-deploy.py teams back     goes back to the version that was live before the last deploy of this program
 
 It takes the gateway's name and one of these words, and nothing else: no path, no commit, no address and no key. Of the
-environment it reads who calls, for its log, and drops the rest.
+environment it reads who calls, for its log. Then it starts itself anew, with the Python that its settings name and an empty
+environment.
 
 THE KEY THIS PROGRAM OPENS, the only one: ~/.config/citadel-mayor/cloudflare/api-token, once in a run. It goes to
 https://api.cloudflare.com, and in its environment to the one child that uploads. No part of it is ever printed.
@@ -49,7 +50,7 @@ TOKEN = Path(ACCOUNT.pw_dir, ".config/citadel-mayor/cloudflare/api-token")
 FOLDER = Path(ACCOUNT.pw_dir, ".config/gateway-deploy")   # settings.json, log and the folder of a run: no key is in any of them
 GIT = "/usr/bin/git"
 COMMIT, VERSION = r"[0-9a-f]{40}", r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}"
-SETTINGS = {"account": r"[0-9a-f]{32}", "node": r"/\S.*", "packages": r"/\S.*", "tool_sum": r"[0-9a-f]{64}"}
+SETTINGS = {"account": r"[0-9a-f]{32}", "python": r"/\S.*", "node": r"/\S.*", "packages": r"/\S.*", "tool_sum": r"[0-9a-f]{64}|"}
 OF_A_GATEWAY = {"database_id": VERSION, "first_day": r"\d{4}-\d\d-\d\d", "first_commit": COMMIT}
 # A change of one of these is more than new code. A person looks first: the words say at what.
 GUARDED = {"wrangler.toml": "the settings of the Worker: what is bound, scheduled or routed, and whether Cloudflare has it already",
@@ -58,7 +59,7 @@ GUARDED = {"wrangler.toml": "the settings of the Worker: what is bound, schedule
            "pnpm-lock.yaml": "the packages: they have to be installed anew, and the settings of this program with them",
            "pnpm-workspace.yaml": "the packages: they have to be installed anew, and the settings of this program with them",
            "migrations": "the database's form: a migration has to be applied before the code that needs it"}
-NOTHING = "Nothing was changed"
+NOTHING, MAYBE = "Nothing was changed", "The act had begun, and it is not known here how far it came"
 PAUSE = 5     # seconds between two looks
 WATCH = 60    # for so long the gateway is looked at after a change: the version before may still answer in between
 BAD = 3       # so many bad looks in a row are a bad look
@@ -102,7 +103,10 @@ def scrub(text):
 
 
 def say(text="", out=None):
-    print(scrub(text), file=out or sys.stdout, flush=True)
+    try:
+        print(scrub(text), file=out or sys.stdout, flush=True)
+    except OSError:   # nobody reads any more. The run still goes to its end
+        pass
 
 
 def on_one_line(text):
@@ -189,13 +193,19 @@ class Cloudflare:
             version = one["version_id"]
             if one["percentage"] != 100 or not re.fullmatch(VERSION, version):
                 raise ValueError
+        except (KeyError, IndexError, TypeError, ValueError):
+            raise Stop("Cloudflare does not say clearly which one version of the gateway answers") from None
+        return self.about(version)
+
+    def about(self, version):
+        try:
             about = self.ask("GET", f"/versions/{version}")
             made, tag = about["metadata"]["created_on"], (about.get("annotations") or {}).get("workers/tag") or ""
-            bindings = {(row["name"], row["type"], str(row.get("id") or row.get("database_id") or row.get("text") or "")) for row in about["resources"]["bindings"]}
+            bindings = {(row["name"], row["type"], json.dumps(row, sort_keys=True)) for row in about["resources"]["bindings"]}
             if not re.match(r"\d{4}-\d\d-\d\dT\d\d:\d\d", made):
                 raise ValueError
         except (KeyError, IndexError, TypeError, ValueError):
-            raise Stop("Cloudflare does not say clearly which one version of the gateway answers") from None
+            raise Stop(f"Cloudflare does not say clearly what the version {version} is") from None
         # A version from before this program has no tag: the settings say which commit the first one was.
         commit = tag if re.fullmatch(COMMIT, tag) else self.own["first_commit"] if made[:10] == self.own["first_day"] else None
         return Live(version, made[:16].replace("T", " ") + "Z", commit, bindings)
@@ -228,22 +238,27 @@ def compared(gateway, before, now):
     last, said = ask_the_gateway(gateway)
     if before[0] is not None and (last is None or last < before[0]):
         raise Stop("the gateway shows an older last notification than before: it does not read the same database")
-    if said != before[1]:
+    if before[1] is not None and said != before[1]:
         raise Stop(f"the gateway answers otherwise than before: {next(ask for ask in said if said[ask] != before[1][ask])}")
     now()
 
 
 def watch(gateway, before, now):
-    """Looks for WATCH seconds. "" when it is well at the end, else what the bad look saw. `now` asks Cloudflare."""
-    bad, why, end = 0, "", time.monotonic() + WATCH
+    """Looks for WATCH seconds. Gives back what the bad look saw, "" when it is well, and words about bad looks in between. BAD of them in a
+    row are a bad look, and so are more bad ones than good ones. `now` asks Cloudflare."""
+    looks, all_bad, bad, why, end = 0, 0, 0, "", time.monotonic() + WATCH
     while True:
+        looks += 1
         try:
             compared(gateway, before, now)
-            bad, why = 0, ""
+            bad = 0
         except Stop as seen:
-            bad, why = bad + 1, str(seen)
-        if bad >= BAD or (not bad and time.monotonic() >= end):
-            return why
+            bad, all_bad, why = bad + 1, all_bad + 1, str(seen)
+        if bad >= BAD:
+            return why, ""
+        if not bad and time.monotonic() >= end:
+            some = f"{all_bad} of {looks} looks were bad, the last one: {why}" if all_bad else ""
+            return (some, "") if all_bad * 2 > looks else ("", some)
         time.sleep(PAUSE)
 
 
@@ -261,7 +276,7 @@ def read_settings(gateway):
 
     def fits(values, forms):
         return isinstance(values, dict) and all(isinstance(values.get(name), str) and re.fullmatch(form, values[name]) for name, form in forms.items())
-    if not private or not fits(settings, SETTINGS) or not fits(settings.get(gateway.name), OF_A_GATEWAY):
+    if not private or not fits(settings, SETTINGS) or not fits(settings.get(gateway.name), OF_A_GATEWAY) or not fits({"looked_at": "", **settings[gateway.name]}, {"looked_at": COMMIT + "|"}):
         raise Stop(f"{path} must have the mode 600 and hold what gateway-deploy.md says")
     return settings
 
@@ -364,6 +379,11 @@ class Source:
     def on_main(self, commit):
         return commit in self.git("rev-list", "refs/heads/main").split()
 
+    def later(self, one, other):
+        """The later one of two commits of main."""
+        rows = self.git("rev-list", "refs/heads/main").split()
+        return one if one in rows and rows.index(one) < rows.index(other) else other
+
     def titles(self, since):
         """Each change of the gateway's code between two commits, the newest first."""
         rows = self.git("log", "--no-merges", "--format=%h %s", f"{since}..{self.head}", "--", f"{self.gateway.folder}/src").splitlines()
@@ -398,12 +418,26 @@ class Source:
 LINE = re.compile(rf"(\S+) (\w+) (live|back) (BEGIN|\w+) commit=({COMMIT}|-) before=({VERSION}|-) after=({VERSION}|-) by=(\S+)(?: (.*))?")
 
 
-def drop_the_environment():
-    """Gives back who calls, for the log: a session of the city, or the person at the keyboard. Nothing else of the caller's environment
-    stays: no other home, no proxy, no other certificates, nothing for a child."""
-    who = os.environ.get("GC_AGENT") or os.environ.get("GC_SESSION_NAME") or f"{ACCOUNT.pw_name}@terminal"
-    os.environ.clear()
-    return re.sub(r"[^A-Za-z0-9_@./-]+", "-", who)[:120]
+CALLER = "GATEWAY_DEPLOY_CALLER"
+OF_THE_SYSTEM = {"LC_CTYPE", "__CF_USER_TEXT_ENCODING"}   # Python and macOS set these two themselves
+
+
+def execute(python, words, env):
+    os.execve(python, [python, "-I", os.path.abspath(__file__), *words], env)   # the tests start their own world here
+
+
+def who_calls(settings, words):
+    """Who calls, for the log: a session of the city, or the person at the keyboard. Nothing else of the caller's environment has a say. By
+    now Python has read some of it, which certificates to trust for one, so the program starts itself anew without it."""
+    env = os.environ
+    who = re.sub(r"[^A-Za-z0-9_@./-]+", "-", env.get(CALLER) or env.get("GC_AGENT") or env.get("GC_SESSION_NAME") or f"{ACCOUNT.pw_name}@terminal")[:120]
+    if not sys.flags.isolated or set(env) - OF_THE_SYSTEM != {CALLER}:
+        try:
+            execute(settings["python"], words, {CALLER: who})
+        except OSError:
+            raise Stop("the Python that the settings name cannot be started") from None
+    env.clear()
+    return who
 
 
 class Log:
@@ -485,6 +519,12 @@ def cut_off(log, live):
     return f"The run of {last.at} (`{last.act}`, commit {last.commit[:12]}, by {last.by}) was cut off in the middle. Now {now}."
 
 
+def unfinished(log, live):
+    """The last deploy of this program, when its version is live and the look after it never came to a good end."""
+    last = log.last("live", but=("NOTHING_CHANGED",))
+    return last if last and last.end in ("", "NOT_KNOWN", "NOT_BACK") and live.commit == last.commit and last.after in ("-", live.version) and live.version != last.before else None
+
+
 def ready(settings, gateway, source, live):
     """Everything that must be so before a deploy. Gives back what will change, by title, and what the gateway says now."""
     own = settings[gateway.name]
@@ -492,15 +532,16 @@ def ready(settings, gateway, source, live):
         raise Stop("it is not known which commit is live, so nobody can say what a deploy would change. Somebody deployed or changed the Worker by another way: a person looks at it at Cloudflare")
     if not source.on_main(live.commit):
         raise Stop(f"the commit that is live, {live.commit[:12]}, is not in main's history")
-    if ("d1", own["database_id"]) not in {(kind, value) for name, kind, value in live.bindings if name == gateway.database}:
+    if not any(name == gateway.database and kind == "d1" and own["database_id"] in json.loads(row).values() for name, kind, row in live.bindings):
         raise Stop("the settings name another database than the one that the live gateway uses")
-    moved = [f"{name}: {why}" for path, why in GUARDED.items() for name in source.changed(live.commit, path)]
+    if (tool := sum_of(settings)) != settings["tool_sum"]:
+        raise Stop(f"the tool that deploys is not the one that the settings name: Node or a file of its packages is another. Its sum is {tool}")
+    since = source.later(own.get("looked_at", ""), live.commit)   # up to there a person has looked, and done what was to be done
+    moved = [f"{name}: {why}" for path, why in GUARDED.items() for name in source.changed(since, path)]
     if moved:
         raise Stop("more than the code has changed since the live version, so this program does not deploy it. A person looks first at\n  " + "\n  ".join(moved))
     if not source.changed(live.commit, "src"):
         raise Same("there is nothing to deploy: the code that is live is main's")
-    if (tool := sum_of(settings)) != settings["tool_sum"]:
-        raise Stop(f"the tool that deploys is not the one that the settings name: Node or a file of its packages is another. Its sum is {tool}")
     source.lay_out(own)
     Tool(settings, source).build()
     return source.titles(live.commit), ask_the_gateway(gateway)
@@ -513,8 +554,16 @@ LIVE: {in_words(source, live)}.
 MAIN: commit {source.head[:12]}: {source.title(source.head)}.""")
     if log.busy():
         say("A deploy is running at this moment: this plan may be old when it ends.")
-    elif words := cut_off(log, live):
-        say(words)
+    else:
+        if words := cut_off(log, live):
+            say(words)
+        if last := unfinished(log, live):
+            try:
+                ask_the_gateway(gateway)
+            except Stop as ill:
+                raise Stop(f"the deploy of {last.at} has no good end, its version is live, and the gateway is not well: {ill}", "The gateway needs the way back", f"{ME} {gateway.name} back") from None
+            say(f"THE LOOK AFTER THE DEPLOY OF {last.at} DID NOT COME TO A GOOD END, and its version is live. At this one look the gateway is well.\nMake the whole look up first, nothing new is uploaded: {ME} {gateway.name} live")
+            return
     if (last := log.last("live")) and last.end == "WENT_BACK" and last.commit == source.head:
         say(f"This very commit was deployed at {last.at} and taken back, for the look after it was bad. The log says why.")
     try:
@@ -555,11 +604,19 @@ def switched(cloudflare, version):
 
 
 def live(settings, gateway, top, log):
-    source, cloudflare = Source(gateway, top), Cloudflare(settings, gateway)
+    cloudflare = Cloudflare(settings, gateway)
     was = cloudflare.live()
     if words := cut_off(log, was):
         say(words)
+    if last := unfinished(log, was):
+        say(f"The look after the deploy of {last.at} did not come to a good end. It is made up now, and nothing new is uploaded.")
+        log.write("live", "BEGIN", last.commit, last.before)
+        look_after(gateway, cloudflare, log, was, cloudflare.about(last.before), (None, None), "")
+        return
+    source = Source(gateway, top)
     titles, before = ready(settings, gateway, source, was)
+    if cloudflare.live() != was:
+        raise Stop("somebody else deployed or changed the Worker while this run got ready. Run the plan again", then=f"{ME} {gateway.name}")
     log.write("live", "BEGIN", source.head, was.version)
     say(f"Uploading commit {source.head[:12]}: {'; '.join(titles)}")
     fault = said = ""
@@ -569,7 +626,7 @@ def live(settings, gateway, top, log):
         fault = str(broken) or "broken off"
     # What counts is what Cloudflare names, whatever the tool said. An upload that was cut off may still arrive a little later.
     now, silent = None, ""
-    for turn in range(3 if fault else 1):
+    for turn in range(3):
         time.sleep(PAUSE if turn else 0)
         try:
             now, silent = cloudflare.live(), ""
@@ -584,33 +641,40 @@ def live(settings, gateway, top, log):
         fault = fault or f"the tool named no fault, and Cloudflare names the same version as before. Its last words: {said}"
         log.write("live", "NOTHING_CHANGED", source.head, was.version, was.version, fault)
         raise Stop(fault, f"The version from before is live, {was.version}")
-    others = "somebody else deployed or changed the Worker at the same time, so this run leaves it alone"
     if now.commit != source.head:
-        log.write("live", "NOT_KNOWN", source.head, was.version, now.version, others)
-        raise Stop(others, f"Version {now.version} is live, and it is not from this run", f"{ME} {gateway.name}")
+        log.write("live", "NOT_KNOWN", source.head, was.version, now.version, OTHERS)
+        raise Stop(OTHERS, f"Version {now.version} is live, and it is not from this run", f"{ME} {gateway.name}")
+    look_after(gateway, cloudflare, log, now, was, before, fault)
+
+
+OTHERS = "somebody else deployed or changed the Worker at the same time, so this run leaves it alone"
+
+
+def look_after(gateway, cloudflare, log, now, was, before, fault):
+    """The look after a deploy, and the way back when it is bad. `now` is the version that came, `was` the one from before it."""
     try:
-        why = watch(gateway, before, same_as(cloudflare, now.version, was.bindings))
+        why, some = watch(gateway, before, same_as(cloudflare, now.version, was.bindings))
         if why and cloudflare.live().version != now.version:
-            log.write("live", "NOT_KNOWN", source.head, was.version, now.version, others)
-            raise Stop(others, "Another version than this run's is live", f"{ME} {gateway.name}")
-    except KeyboardInterrupt:   # no line for its end: the next run says that it was cut off
-        raise Stop("broken off while the gateway was looked at", f"Commit {source.head[:12]} is live as version {now.version}, and the look after it did not come to its end", f"{ME} {gateway.name}") from None
+            log.write("live", "NOT_KNOWN", now.commit, was.version, now.version, OTHERS)
+            raise Stop(OTHERS, "Another version than this run's is live", f"{ME} {gateway.name}")
+    except KeyboardInterrupt:   # no line for its end: the next run makes the look up
+        raise Stop("broken off while the gateway was looked at", f"Commit {now.commit[:12]} is live as version {now.version}, and the look after it did not come to its end", f"{ME} {gateway.name} live") from None
     except Stop as silent:
         if silent.stands:
             raise
         why = f"{why}. {silent}"   # Cloudflare does not answer: the way back is tried all the same
     if not why:
-        log.write("live", "DONE", source.head, was.version, now.version, fault)
-        say(f"DONE: commit {source.head[:12]} is live as version {now.version}. For {WATCH} seconds the gateway answered as before."
-            + (f"\nThe tool did not say so: {fault}." if fault else "") + f"\nBack, if it is ever needed: {ME} {gateway.name} back")
+        log.write("live", "DONE", now.commit, was.version, now.version, " ".join(filter(None, (fault, some))))
+        say(f"DONE: commit {now.commit[:12]} is live as version {now.version}. For {WATCH} seconds the gateway was looked at, and it is well."
+            + (f"\nNot all the time: {some}." if some else "") + (f"\nThe tool did not say so: {fault}." if fault else "") + f"\nBack, if it is ever needed: {ME} {gateway.name} back")
         return
-    say(f"A BAD LOOK: {why}. Going back to version {was.version}.")
-    wrong = switched(cloudflare, was.version) or watch(gateway, before, same_as(cloudflare, was.version, was.bindings))
+    wrong = switched(cloudflare, was.version) or watch(gateway, before, same_as(cloudflare, was.version, was.bindings))[0]
+    say(f"A BAD LOOK: {why}. The way back to version {was.version} " + ("did not end well." if wrong else "is done, and the look after it is good."))
     if wrong:
-        log.write("live", "NOT_BACK", source.head, was.version, now.version, f"{why}. Then: {wrong}")
+        log.write("live", "NOT_BACK", now.commit, was.version, now.version, f"{why}. Then: {wrong}")
         raise Stop(f"the look after the deploy was bad: {why}. The way back did not end well either: {wrong}", "The gateway needs a person now", f"{ME} {gateway.name}")
-    log.write("live", "WENT_BACK", source.head, was.version, was.version, why)
-    raise Stop(f"the look after the deploy was bad: {why}", f"It went back: version {was.version} is live again, and the gateway answers as before the deploy")
+    log.write("live", "WENT_BACK", now.commit, was.version, was.version, why)
+    raise Stop(f"the look after the deploy was bad: {why}", f"It went back: version {was.version} is live again, and the gateway answers as it should")
 
 
 def back(settings, gateway, top, log):   # it needs no look at GitHub, which may be away
@@ -633,7 +697,7 @@ def back(settings, gateway, top, log):   # it needs no look at GitHub, which may
     try:
         wrong = switched(cloudflare, last.before)
         if not wrong:
-            wrong = watch(gateway, before or until_well(gateway), same_as(cloudflare, last.before, now.bindings))
+            wrong, _ = watch(gateway, before or until_well(gateway), same_as(cloudflare, last.before, now.bindings))
     except Stop as ill:
         wrong = str(ill)
     if wrong:
@@ -667,15 +731,14 @@ def words():
 
 def main(argv=None):
     os.umask(0o077)
-    args = words().parse_args(argv)
-    gateway, who = GATEWAYS[args.gateway], drop_the_environment()
+    args, log = words().parse_args(argv), None
+    gateway = GATEWAYS[args.gateway]
     for ends in (signal.SIGTERM, signal.SIGHUP):   # a time limit or a closed window: it still says and logs what stands
         if signal.getsignal(ends) == signal.SIG_DFL:
             signal.signal(ends, signal.default_int_handler)
     try:
-        if not sys.flags.isolated:
-            raise Stop("start it by its path, or with python3 -I: a caller's folder must not lend it a module")
-        settings, log = read_settings(gateway), Log(gateway, who)
+        settings = read_settings(gateway)
+        log = Log(gateway, who_calls(settings, [args.gateway, args.act]))
         for left in FOLDER.glob("run.*"):   # of a run that was killed: main's code and nothing else
             if time.time() - left.lstat().st_mtime > 86400:
                 shutil.rmtree(left, ignore_errors=True)
@@ -696,12 +759,12 @@ def main(argv=None):
         if stop.then:
             say(f"NEXT: {stop.then}", sys.stderr)
     except KeyboardInterrupt:
-        say(f"STOP: broken off.\nNEXT: {ME} {gateway.name}", sys.stderr)
+        say(f"STOP: broken off.\nNOW: {MAYBE if log and log.begun else NOTHING}.\nNEXT: {ME} {gateway.name}", sys.stderr)
     except Exception as fault:   # its words may hold anything, so only its kind and place are shown
         place = fault.__traceback__
         while place.tb_next:
             place = place.tb_next
-        say(f"STOP: a fault in this program itself ({type(fault).__name__}, line {place.tb_lineno}).\nNEXT: {ME} {gateway.name}", sys.stderr)
+        say(f"STOP: a fault in this program itself ({type(fault).__name__}, line {place.tb_lineno}).\nNOW: {MAYBE if log and log.begun else NOTHING}.\nNEXT: {ME} {gateway.name}", sys.stderr)
     return 1
 
 
