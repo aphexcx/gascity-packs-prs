@@ -194,7 +194,7 @@ export function clientsMode(db: D1Database, { holder, newestId, stranger }: Iden
       return db
         .prepare(
           `INSERT INTO chats (id, whose, since)
-           WITH o(id) AS (SELECT COALESCE(?1, (SELECT k.user_id FROM marks k WHERE k.number = ?3 AND k.stamp <= ?4)))
+           WITH o(id) AS (SELECT COALESCE(?1, (SELECT k.user_id FROM marks k WHERE k.number IN (?3, ${twin("?3")}) AND k.stamp <= ?4 ORDER BY k.number = ?3 DESC LIMIT 1)))
            SELECT ${chatId("?2")}, c.whose, c.since FROM chats c
            WHERE c.id IN (${old}, ${holder(old)}) OR c.id IN ${numbersOf(old)}
              OR (c.id IN (?3, ${twin("?3")}) AND NOT EXISTS (SELECT 1 FROM marks k WHERE k.number = ?3 AND k.user_id IS NOT NULL AND k.user_id IS NOT ${old}))

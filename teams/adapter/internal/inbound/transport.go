@@ -111,6 +111,18 @@ func validBase(s string) bool {
 	return s != "" && err == nil
 }
 
+// origin is a base address's scheme and host and nothing else of it, so that
+// two spellings of one address are equal. An address that no call would be
+// made to is "".
+func origin(base string) string {
+	u, err := url.Parse(base)
+	if err != nil || !validBase(base) {
+		return ""
+	}
+	port := map[string]string{"https": ":443", "http": ":80"}[u.Scheme]
+	return u.Scheme + "://" + strings.TrimSuffix(strings.ToLower(u.Host), port)
+}
+
 func Enroll(ctx context.Context, c config.Config, code, name string) error {
 	if !validBase(c.GatewayURL) || c.Credential == "" || strings.TrimSpace(code) == "" || strings.TrimSpace(name) == "" {
 		return errors.New("set TEAMS_GATEWAY_URL and TEAMS_GATEWAY_CREDENTIAL and provide a code and name")

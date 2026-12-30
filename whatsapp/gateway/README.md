@@ -691,8 +691,8 @@ write first and the customer's assistant answers. One such gateway serves one nu
 has a store and keys of its own. The rules are in `src/clients.ts`.
 
 **The switch** is the var `LINE_MODE`. Not set, or empty: the Dynasty number's mode, as everywhere
-else in this file. `clients`: this mode. Any other value answers 503 `not_configured` on every route
-but `/healthz`, so that a slip of the pen never runs a customer's number in the Dynasty number's mode.
+else in this file. `clients`: this mode. Any other value, `false` and `0` without quotes too, answers
+503 `not_configured` on every route but `/healthz`, so that a slip of the pen never runs a customer's number in the Dynasty number's mode.
 
 In this mode the gateway writes no line of its own (no welcome, no canned line, no answer to a code).
 `/v1/invites` is 404, and six digits are a line like any other.
@@ -704,7 +704,7 @@ One row (`door`), with three states: `closed` (at birth, and by the owner's word
 
 | Route (the box's bearer) | What |
 |---|---|
-| `GET /v1/door` | `{state, opened_at, changed_at, why, dropped, answers_last_day, figures: {lines, day}}`. `why` is `never_opened` or `owner`, or what held it. `dropped` counts the lines not taken since the last close. |
+| `GET /v1/door` | `{state, opened_at, changed_at, why, dropped, answers_last_day, figures: {lines, day}}`. `why` is `never_opened` or `owner`, or what held it. `dropped` counts the lines not taken since the last close, by delivery: one that Meta sends twice counts twice, and it is no number of people. |
 | `POST /v1/door {state?, lines?, day?}` | `state` is `open` or `closed`; `lines` 1 to 99 (starts at 3); `day` 0 to 99999, or null for no limit (starts at 500). At least one. Answers as GET does. Opening an open door changes nothing. 409 `door_held` when it is held, 403 `other_box` for any box but the first that opened it. |
 
 Whoever holds the box's credential can open the door. The owner's yes is asked and proven on the box.
@@ -875,9 +875,15 @@ in place. The deployment commands below are operator steps, not actions taken by
    first message id with no duplicate on the phone. This live proof, the
    deploy and city pin rolls are the mayor's work; lane tests use fakes only.
 4. If the checks fail, stop file publishes and restore each affected city's
-   previous pack pin and adapter env, then restart its adapter. From
-   `whatsapp/gateway/`, run `$PNPM exec wrangler rollback <previous-version-id>`
-   using the recorded Worker version and repeat the text check. Leave 0004
+   previous pack pin and adapter env, then restart its adapter. Then the Worker,
+   from `whatsapp/gateway/`. First `$PNPM exec wrangler versions list`: when a
+   "Secret Change" is newer than the recorded version, or that version is not on
+   the list, it may have an old Meta token that is dead, and a rollback would
+   silence the number. Then run no rollback: deploy the older commit with
+   `$PNPM exec wrangler deploy` ([`ops/wa-token.md`](../ops/wa-token.md) says why).
+   Only when the list shows the version and no such change after it, run
+   `$PNPM exec wrangler rollback <previous-version-id>`
+   using the recorded Worker version. Repeat the text check. Leave 0004
    and its upload rows in place: the previous Worker ignores the additive
    table. Preserve adapter journals and retry keys for recovery when files
    out is restored; do not resend an uncertain file under a fresh key.
@@ -975,6 +981,11 @@ then the migrations (step 3), then the deploy (step 4).
 
    `META_VERIFY_TOKEN` and `ADMIN_TOKEN` are ours to generate (`openssl rand -base64 32`). The
    verify token goes to Afik for the webhook form. The admin token stays with the mayor.
+
+   This is the first setting. A gateway that serves customers gets another
+   `META_ACCESS_TOKEN` through [`ops/wa-token.py`](../ops/wa-token.md) alone: it checks the new
+   token first and ends the old one last. Never press "Revoke tokens" at Meta: that ends every
+   token of the system user, the live one with it.
 6. **Check.**
 
    ```sh

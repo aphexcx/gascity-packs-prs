@@ -83,13 +83,21 @@ def test_command_entries_resolve_to_nested_words():
 def test_no_meta_secret_name_in_the_pack():
     # The box never holds a Meta secret: no META_* name, no access token name,
     # anywhere in the box side of the pack (whatsapp/gateway/ is the key holder).
+    # Four files are the operator's, not the box's: ops/wa-token.py and its page
+    # name the key files it opens on the operator's Mac, and two files test it. No
+    # other file is let through, and nothing that a box runs may call that program.
+    operators = {'ops/wa-token.py', 'ops/wa-token.md', 'tests/test_wa_token.py', 'tests/wa_token_world.py'}
     offenders = []
     for path in PACK.rglob('*'):
         if not path.is_file() or 'gateway' in path.relative_to(PACK).parts[:1] or 'node_modules' in path.parts:
             continue
         if '__pycache__' in path.parts or path.suffix in {'.pyc', '.png', '.jpg', '.ogg'}:
             continue
+        if path.relative_to(PACK).as_posix() in operators:
+            continue
         text = path.read_text(errors='replace')
+        if path.suffix != '.md' and 'wa-token' in text and path.name != 'test_pack.py':
+            offenders.append(f'{path.relative_to(PACK)} calls wa-token')
         if re.search(r'META_|ACCESS_TOKEN', text) and path.name != 'test_pack.py':
             offenders.append(str(path.relative_to(PACK)))
     assert offenders == []

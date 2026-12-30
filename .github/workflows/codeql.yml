@@ -8,6 +8,12 @@ on:
   schedule:
     - cron: "37 3 * * 1"
 
+# A newer push to a pull request cancels the run of the commit it replaces.
+# Every other run is alone in its group, so none on main is ever cancelled.
+concurrency:
+  group: codeql-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 permissions:
   actions: read
   contents: read
