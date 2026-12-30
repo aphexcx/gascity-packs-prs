@@ -17,6 +17,10 @@
  * never by its number, and every send goes to a user_id: the design of record,
  * whatsapp/docs/design-bsuid-pairing-and-spans.md (README.md, "Business-scoped user ids").
  *
+ * A customer's own number: with LINE_MODE = "clients" the same gateway, with a store of its own,
+ * takes people nobody invited and holds back every answer the door's rules forbid (src/clients.ts;
+ * README.md, "The clients' mode"). Without it `clients` below is null and nothing of that runs.
+ *
  * Logs: fixed event names and counts only. Never a body, a phone number, a user id, a username, a
  * profile name, a code, a token or a secret, and never an error's message (a parse error can quote
  * its input).
@@ -39,6 +43,11 @@ import {
   sha256Hex,
   verifySignature,
 } from "./meta.js";
+import { clientsMode, doorChange, isLine, isWithheld, type Refusal } from "./clients.js";
+import { forgetPeople, NOT_OF_THE_KEPT } from "./forget.js";
+import { createSignup, NotSignedUp } from "./signup.js";
+import { stopChange } from "./stops.js";
+import { day, healthCheck, type SignedUp } from "./health.js";
 import { movesWindow, windowClosesAt, windowOpen } from "./window.js";
 import { isMediaKind, upload, validFilename } from "./uploads.js";
 
@@ -128,6 +137,14 @@ export interface GatewayConfig {
   adminToken: string;
   graphVersion: string;
   displayName: string;
+  /** "clients": a customer's own number (src/clients.ts). Not set, or empty: the Dynasty number's mode. */
+  lineMode?: string;
+  /** A customer's own number alone (src/signup.ts): our app's id, the key that seals the customer's, this gateway's address. */
+  metaAppId?: string;
+  wrapKey?: string;
+  publicUrl?: string;
+  /** The commit a clients' gateway runs, as its deployer names it: how one version is told from the next. */
+  lineCommit?: string;
   graphBase?: string;
 }
 
@@ -139,6 +156,10 @@ export interface Deps {
   fetch: typeof fetch;
   log(event: LogEvent): void;
   wake?: import("./wake-client.js").Wake;
+  /** The Worker's own: work that goes on when the caller has gone. */
+  waitUntil?(work: Promise<unknown>): void;
+  /** For the tests of the check: a stand-in for the sign-up of a clients' line. */
+  line?: SignedUp;
 }
 
 class HttpError extends Error {
@@ -335,6 +356,9 @@ const floorOf = (id: string) =>
       UNION
       SELECT CASE WHEN l.old_id = comp.id THEN l.new_id ELSE l.old_id END FROM comp JOIN links l ON l.old_id = comp.id OR l.new_id = comp.id)
     SELECT MAX(u.unbound_at) FROM comp JOIN unbinds u ON u.user_id = comp.id)`;
+/** The last id the links from a user id lead to, itself when there are none (a clients' line alone asks it). */
+const newestId = (id: string) =>
+  `(${walkFrom(id)} SELECT walk.id FROM walk WHERE NOT EXISTS (SELECT 1 FROM links l WHERE l.old_id = walk.id) LIMIT 1)`;
 /**
  * The binding a message routes to: the one answering to its user id at Meta's stamp, or NULL. The
  * stamp is at or after the binding's invite text and after the id's last unbind, and at or before
@@ -467,8 +491,18 @@ interface Plan {
 export function createGateway(deps: Deps) {
   const { db, config: cfg } = deps;
   const log = (e: LogEvent) => deps.log(e);
+  const clients = cfg.lineMode === "clients" ? clientsMode(db, { holder, newestId, stranger }) : null;
+  /**
+   * A LINE_MODE that is no mode answers 503: a slip of the pen must not run a customer's number as the
+   * Dynasty number. A false or 0 without quotes in wrangler.toml is such a slip, and comes as it is.
+   */
+  const noSuchMode = !clients && cfg.lineMode !== undefined && cfg.lineMode !== "";
+  /** On a customer's own number the key and the number come from its sign-up, never from the settings. */
+  const signup = clients ? createSignup(deps) : null;
+  const health = signup && healthCheck(deps, deps.line ?? signup);
 
-  function graph(): GraphClient {
+  async function graph(): Promise<GraphClient> {
+    if (signup) return signup.graph();
     if (!cfg.metaAccessToken || !cfg.metaPhoneNumberId) throw new HttpError(503, "not_configured");
     return {
       base: cfg.graphBase ?? "https://graph.facebook.com",
@@ -528,11 +562,12 @@ export function createGateway(deps: Deps) {
   }
 
   async function webhook(request: Request): Promise<Response> {
-    if (!cfg.metaAppSecret || !cfg.metaPhoneNumberId) {
+    const phoneNumberId = signup ? await signup.numberId() : cfg.metaPhoneNumberId;
+    if (!cfg.metaAppSecret || !phoneNumberId) {
       log({ event: "webhook_refused", reason: "not_configured" });
       return fail(503, "not_configured");
     }
-    const raw = await readCapped(request, MAX_BODY_BYTES);
+    const raw = await readCapped(request, clients?.maxNotice ?? MAX_BODY_BYTES);
     if (!raw) {
       log({ event: "webhook_refused", reason: "too_large" });
       return fail(413, "too_large");
@@ -548,9 +583,10 @@ export function createGateway(deps: Deps) {
       log({ event: "webhook_refused", reason: "bad_json" });
       return fail(400, "bad_request");
     }
-    const batch = parseWebhook(payload, cfg.metaPhoneNumberId);
+    const batch = parseWebhook(payload, phoneNumberId, clients?.appFields);
     const now = deps.now();
-    const plan = await planWebhook(batch.messages, batch.statuses, now);
+    const app = clients?.fromTheApp(batch.app, now);
+    const plan = await planWebhook(batch.messages, batch.statuses, now, app?.statements);
     if (plan.overCap) {
       log({ event: "webhook_deferred", reason: "pending_cap" });
       return fail(503, "pending_cap");
@@ -567,6 +603,7 @@ export function createGateway(deps: Deps) {
       ["orphaned_statuses", plan.orphanedStatuses],
       ["stale_messages", plan.stale],
       ["notices_without_previous_id", plan.noPreviousId],
+      ...(app?.counters ?? []),
     ] as const) {
       if (n > 0) plan.statements.push(bumpStatement(name, n));
     }
@@ -632,6 +669,7 @@ export function createGateway(deps: Deps) {
       welcomed,
       canned,
       code_answers: codeAnswers,
+      ...(app ? { office_lines: app.lines } : {}),
     });
     return json({ ok: true });
   }
@@ -656,7 +694,7 @@ export function createGateway(deps: Deps) {
   /** One gateway-authored text (the welcome, the canned line, a code's answer) to a user id, in `recipient`. Never throws. */
   async function tell(id: string, text: string, kind: "welcome" | "canned" | "code_answer"): Promise<boolean> {
     try {
-      await graphSend({ ...graph(), timeoutMs: TELL_TIMEOUT_MS }, sendBody(id, { type: "text", text }));
+      await graphSend({ ...(await graph()), timeoutMs: TELL_TIMEOUT_MS }, sendBody(id, { type: "text", text }));
       return true;
     } catch (e) {
       log({
@@ -669,10 +707,11 @@ export function createGateway(deps: Deps) {
     }
   }
 
-  async function planWebhook(messages: InboundMessage[], statuses: InboundStatus[], now: number): Promise<Plan> {
+  /** `first`: statements of their own that go before every message's (a clients' line: the office's lines). */
+  async function planWebhook(messages: InboundMessage[], statuses: InboundStatus[], now: number, first: D1PreparedStatement[] = []): Promise<Plan> {
     const plan: Plan = {
-      statements: [],
-      groupStarts: [],
+      statements: [...first],
+      groupStarts: first.map((_, i) => i),
       replies: [],
       unrouted: [],
       noPreviousId: 0,
@@ -680,6 +719,7 @@ export function createGateway(deps: Deps) {
       stale: 0,
       overCap: false,
     };
+    if (!messages.length && !statuses.length) return plan; // nothing for a box: its cap holds nothing back
     // Meta retries a delivery for up to 7 days, and a body-less row dedups a wamid for 8 days from
     // its receipt (never earlier than Meta's stamp). A message stamped longer ago than that could
     // be a copy whose dedup row is gone, so it is dropped and counted, never delivered again.
@@ -717,8 +757,10 @@ export function createGateway(deps: Deps) {
         )
       ).map((r) => [r.wamid, r.city_id]),
     );
+    const box = await clients?.box();
     const cities = [
       ...new Set([
+        ...(box ? [box] : []),
         ...owners.flatMap((o) => (o ? [o.city_id] : [])),
         ...codeCities.map((r) => r.city_id),
         ...statusCities.values(),
@@ -741,12 +783,15 @@ export function createGateway(deps: Deps) {
       // The window's clock and the invite's expiry read Meta's stamp clamped to the gateway's
       // clock (at); who held an id reads Meta's own stamps (stamp), all on one clock.
       const at = Math.min(m.timestamp ?? now, now);
-      const stamp = m.timestamp ?? now;
+      // (On a clients' line a message Meta did not stamp counts as older than any opening.)
+      const stamp = m.timestamp ?? (clients ? 0 : now);
+      const onlyTaken = (param: string) => clients?.onlyTaken(param) ?? "";
       const body = JSON.stringify(m.raw);
       const owned = owners[i] !== undefined;
       // Only a user id binds, hears one of the gateway's own lines, or counts a code attempt:
       // every send goes to a user id (design note, section 2, point 3).
-      const code = owned || user === null ? null : inviteCodeIn(m);
+      // On a clients' line nobody is invited: six digits are a line like any other.
+      const code = owned || user === null || clients ? null : inviteCodeIn(m);
       if (wa !== null && m.fromUserId !== null && !m.change) {
         // Meta pairs this number with this user id at the stamp: the number's high-water mark
         // moves to it, unless Meta stamped the message below the mark (a late retry). The mark
@@ -838,6 +883,24 @@ export function createGateway(deps: Deps) {
         push(db.prepare(REKEY).bind(user));
         plan.replies.push({ kind: "code", id: user, wamid: m.wamid, attempt, bind });
       }
+      // Stored under a key of its own (deliveries.status): Meta does not say whether the full message
+      // follows under the same wamid, and it must not be taken for a second copy of the notice.
+      const withheld = clients !== null && isWithheld(m.raw);
+      const line = isLine(m.type) || (!owned && withheld);
+      if (clients && line) {
+        // A person's line. A stranger's makes them known to the one box when the door takes it, and
+        // every statement below then treats them as it does an owner; a link already waiting from
+        // their id is reached now, as after a code's bind.
+        if (user !== null && !owned) {
+          push(clients.takeIn(user, m.wamid, stamp, at, now));
+          push(db.prepare(REKEY).bind(user));
+        }
+        push(clients.countDropped(m.wamid, stamp));
+      }
+      if (clients && user !== null && !m.change) {
+        for (const s of clients.bringMarks(user)) push(s);
+        if (line) for (const s of clients.clientWrote(user, at, now)) push(s);
+      }
       // The message itself, routed to the binding answering to its user id when Meta stamped it,
       // as the tables stand inside this transaction (point 1). After a bind by this very text its
       // wamid is already the joined row's, so this is one row. A wamid any city already holds is
@@ -848,8 +911,8 @@ export function createGateway(deps: Deps) {
           .prepare(
             `INSERT OR IGNORE INTO deliveries
                (city_id, received_at, kind, wamid, status, wa_id, user_id, username, conversation_id, profile_name, body, sent_at)
-             SELECT p.city_id, ?1, 'message', ?2, '', COALESCE(?3, ${shownNumber("p")}), COALESCE(?4, p.user_id), ?5, p.conversation_id, ?6, ?7, ?9
-             FROM phones p WHERE p.conversation_id = ${route("?4", "?8")}`,
+             SELECT p.city_id, ?1, 'message', ?2, '${withheld ? "withheld" : ""}', COALESCE(?3, ${shownNumber("p")}), COALESCE(?4, p.user_id), ?5, p.conversation_id, ?6, ?7, ?9
+             FROM phones p WHERE p.conversation_id = ${route("?4", "?8")}${onlyTaken("?8")}`,
           )
           .bind(now, m.wamid, wa, user, m.username, m.profileName, body, stamp, m.timestamp),
       );
@@ -862,10 +925,10 @@ export function createGateway(deps: Deps) {
         db
           .prepare(
             `INSERT INTO stats (name, value) SELECT 'unrouted_messages', 1
-             WHERE ${route("?1", "?2")} IS NULL AND (?3 OR NOT ${stranger("?1", "?2")})
+             WHERE ${route("?1", "?2")} IS NULL AND (?3 OR NOT ${stranger("?1", "?2")})${onlyTaken("?2")}
              ON CONFLICT (name) DO UPDATE SET value = value + 1`,
           )
-          .bind(user, stamp, m.change ? 1 : 0),
+          .bind(user, stamp, m.change || clients ? 1 : 0),
       ));
       if (m.mediaId) {
         // The media goes to the city that holds the message's wamid, from when it first did: never
@@ -890,9 +953,9 @@ export function createGateway(deps: Deps) {
                last_inbound_at = CASE WHEN ?3 THEN MAX(COALESCE(last_inbound_at, 0), ?4) ELSE last_inbound_at END,
                profile_name = CASE WHEN user_id = ?5 THEN COALESCE(?1, profile_name) ELSE profile_name END,
                username = CASE WHEN user_id = ?5 THEN COALESCE(?2, username) ELSE username END
-             WHERE conversation_id = ${route("?5", "?6")}`,
+             WHERE conversation_id = ${route("?5", "?6")}${onlyTaken("?6")}`,
           )
-          .bind(m.profileName, m.username, movesWindow(m.type) ? 1 : 0, at, user, stamp),
+          .bind(clients ? null : m.profileName, clients ? null : m.username, (clients ? isLine : movesWindow)(m.type) ? 1 : 0, at, user, stamp),
       );
       if (m.change) {
         // A number change (point 2). The notice becomes a link from its previous user id to its
@@ -915,6 +978,7 @@ export function createGateway(deps: Deps) {
           // reached when that one lands, by this same statement.
           push(db.prepare(REKEY).bind(previousUserId));
         }
+        if (clients && userId !== null) for (const s of clients.moveMarks(previousUserId, userId, wa, stamp)) push(s);
         // The mark: the new number shows the new id from the notice's stamp, the old number shows
         // nobody, each unless Meta already paired it later (point 4).
         if (waId !== null && userId !== null) {
@@ -939,7 +1003,9 @@ export function createGateway(deps: Deps) {
         }
         if (previousUserId === null) plan.noPreviousId += 1;
       }
-      if (!owned && !m.change && user !== null && code === null) {
+      // A stop word counts whatever the door did with the line.
+      if (clients) for (const s of await clients.stops.heard(m, at)) push(s);
+      if (!clients && !owned && !m.change && user !== null && code === null) {
         // A stranger hears the canned line at its user id at most once per 7 days, claimed before
         // it is sent. A code text has an answer of its own, so it neither hears the canned line
         // nor claims it; nor does any text of a locked user id, which the line would ask for a
@@ -1119,6 +1185,25 @@ export function createGateway(deps: Deps) {
     return Boolean(known);
   }
 
+  /** The owners of this city (on a clients' line: the people) that a `to` names, at most two. */
+  async function namedBy(to: string, cityId: string) {
+    const { results } = await db
+      .prepare(
+        `SELECT conversation_id, user_id, last_inbound_at FROM phones p
+         WHERE city_id = ?2 AND (conversation_id = ?1 OR user_id = ?1
+           OR EXISTS (SELECT 1 FROM marks k WHERE k.number = ?1 AND k.user_id = p.user_id)) LIMIT 2`,
+      )
+      .bind(to, cityId)
+      .all<{ conversation_id: string; user_id: string | null; last_inbound_at: number | null }>();
+    return results;
+  }
+
+  /** On a clients' line, the answer to what the door's rules forbid: 403 for nobody known, 422 for the rest. */
+  function forbiddenBy(what: "send" | "read", { code, extra }: { code: Refusal; extra: Record<string, unknown> }): HttpError {
+    log({ event: `${what}_refused`, reason: code });
+    return new HttpError(code === "not_bound" ? 403 : 422, code, extra);
+  }
+
   async function send(request: Request): Promise<Response> {
     const cityId = await cityOf(request);
     const body = await readJson(request);
@@ -1135,14 +1220,9 @@ export function createGateway(deps: Deps) {
     // `to` names THIS city's owners by their conversation_id (the id the box files one under), by
     // their current user_id, or by a number one shows: the number whose newest pairing (its mark)
     // is with the owner's current user_id. The rows are every owner it names.
-    const { results: named } = await db
-      .prepare(
-        `SELECT conversation_id, user_id, last_inbound_at FROM phones p
-         WHERE city_id = ?2 AND (conversation_id = ?1 OR user_id = ?1
-           OR EXISTS (SELECT 1 FROM marks k WHERE k.number = ?1 AND k.user_id = p.user_id)) LIMIT 2`,
-      )
-      .bind(to, cityId)
-      .all<{ conversation_id: string; user_id: string | null; last_inbound_at: number | null }>();
+    const named = await namedBy(to, cityId);
+    if (clients && req.type === "template") throw forbiddenBy("send", clients.refusal("no_template"));
+    if (clients && named.length === 0) throw forbiddenBy("send", clients.refusal("not_bound"));
     if (named.length === 0) {
       log({ event: "send_refused", reason: "not_bound" });
       throw new HttpError(403, "not_bound");
@@ -1181,6 +1261,9 @@ export function createGateway(deps: Deps) {
       log({ event: "send_refused", reason: "not_bound" });
       throw new HttpError(403, "not_bound");
     }
+    // On a clients' line every rule of the door, the 24 hours among them; the claim below asks again.
+    const forbidden = await clients?.refused(owner.conversation_id, now);
+    if (forbidden) throw forbiddenBy("send", forbidden);
     if (req.type !== "template" && !windowOpen(owner.last_inbound_at, now)) {
       log({ event: "send_refused", reason: "window_closed", type: req.type });
       throw new HttpError(422, "window_closed");
@@ -1200,11 +1283,11 @@ export function createGateway(deps: Deps) {
       if (!grant) throw new HttpError(404, "media_not_found");
       req = { ...req, mediaId: grant.meta_id };
     }
-    const client = graph();
+    const client = await graph();
     const claim = await db
       .prepare(
         `INSERT INTO sends (city_id, idempotency_key, wamid, state, type, created_at, conversation_id, activity_attempt_id)
-         VALUES (?1, ?2, NULL, 'claimed', ?3, ?4, ?5, ?6)
+         ${clients?.claim ?? "VALUES (?1, ?2, NULL, 'claimed', ?3, ?4, ?5, ?6)"}
          ON CONFLICT (city_id, idempotency_key) DO NOTHING`,
       )
       .bind(cityId, key, req.type, now, owner.conversation_id, activityAttempt)
@@ -1215,6 +1298,8 @@ export function createGateway(deps: Deps) {
         .bind(cityId, key)
         .first<{ wamid: string | null; state: string; created_at: number; activity_attempt_id: string | null }>();
       if (raced) return repeatAnswer(raced, now, askedQuote);
+      const byNow = await clients?.refused(owner.conversation_id, now);
+      if (byNow) throw forbiddenBy("send", byNow);
       throw new HttpError(409, "in_flight");
     }
     let wamid: string;
@@ -1225,7 +1310,12 @@ export function createGateway(deps: Deps) {
         if (!(e instanceof GraphError) || !("context" in req && req.context)
           || e.status < 400 || e.status >= 500 || e.status === 429 || e.code === META_OUTSIDE_WINDOW) throw e;
         // A definite refusal sent nothing. Retry plain once within this claim;
-        // ambiguous outcomes never enter this branch.
+        // ambiguous outcomes never enter this branch. On a clients' line Meta's first answer can
+        // have taken seconds: with the door shut or the chat the office's by now, its refusal stands.
+        // (The rules on how much would count this very claim.)
+        await clients?.nothingSent(owner.conversation_id).run();
+        const byNow = await clients?.refused(owner.conversation_id, now);
+        if (byNow && clients?.outOfTheChat(byNow.code)) throw e;
         const { context: _context, ...plain } = req;
         quoted = "false";
         quoteReason = "meta_refused";
@@ -1237,7 +1327,7 @@ export function createGateway(deps: Deps) {
       if (e.status >= 400 && e.status < 500) {
         // Meta answered and refused: nothing was sent, so the key is free for a retry.
         await db
-          .prepare("DELETE FROM sends WHERE city_id = ? AND idempotency_key = ? AND state = 'claimed' AND created_at = ?")
+          .prepare(`DELETE FROM sends WHERE city_id = ? AND idempotency_key = ? AND state = 'claimed' AND created_at ${clients ? ">=" : "="} ?`)
           .bind(cityId, key, now)
           .run();
         if (e.code === META_OUTSIDE_WINDOW) throw new HttpError(422, "window_closed");
@@ -1266,6 +1356,7 @@ export function createGateway(deps: Deps) {
           )
           .bind(cityId, wamid, owner.conversation_id),
         db.prepare("DELETE FROM orphan_statuses WHERE wamid = ?").bind(wamid),
+        ...(clients ? [clients.notTheOffices(wamid)] : []),
       ]);
       if (deps.wake) await (await import("./wake-client.js")).wakeDeliveries(deps, [wamid]);
     } catch (e) {
@@ -1302,13 +1393,26 @@ export function createGateway(deps: Deps) {
     const body = await readJson(request);
     const messageId = boundedString(body.message_id, 1, 256);
     if (!messageId) throw new HttpError(400, "bad_request");
+    if (clients) {
+      // It shows "typing" and takes the chat's unread mark away. So the box says whose chat it is,
+      // and the rules on who may be answered hold; those on how much and how late are a send's.
+      const [person] = await namedBy(parseTo(body.to), cityId);
+      const forbidden = person ? await clients.refused(person.conversation_id, deps.now()) : clients.refusal("not_bound");
+      if (forbidden && clients.outOfTheChat(forbidden.code)) throw forbiddenBy("read", forbidden);
+      // A message in another chat than the one it names. After the ack no row says whose it was.
+      const another = await db
+        .prepare("SELECT 1 AS one FROM deliveries WHERE wamid = ? AND conversation_id <> ? LIMIT 1")
+        .bind(messageId, person?.conversation_id ?? "")
+        .first();
+      if (another) throw new HttpError(404, "not_found");
+    }
     const known = await db
       .prepare("SELECT 1 AS one FROM deliveries WHERE city_id = ? AND wamid = ? AND kind IN ('message', 'joined') LIMIT 1")
       .bind(cityId, messageId)
       .first();
     if (!known) throw new HttpError(404, "not_found");
     try {
-      await graphMarkRead(graph(), messageId);
+      await graphMarkRead(await graph(), messageId);
     } catch (e) {
       if (!(e instanceof GraphError)) throw e;
       log({ event: "read_failed", meta_status: e.status, meta_code: e.code });
@@ -1319,6 +1423,10 @@ export function createGateway(deps: Deps) {
 
   async function windows(request: Request): Promise<Response> {
     const cityId = await cityOf(request);
+    if (clients) {
+      const people = await clients.windows(cityId, deps.now());
+      return json({ windows: people.map((p) => ({ ...p, window_closes_at: windowClosesAt(p.last_inbound_at) })) });
+    }
     const { results } = await db
       .prepare("SELECT conversation_id, user_id, last_inbound_at FROM phones WHERE city_id = ? ORDER BY bound_at, conversation_id")
       .bind(cityId)
@@ -1342,7 +1450,7 @@ export function createGateway(deps: Deps) {
       .first();
     if (!known) throw new HttpError(404, "not_found");
     try {
-      return await graphMedia(graph(), mediaId);
+      return await graphMedia(await graph(), mediaId);
     } catch (e) {
       if (!(e instanceof GraphError)) throw e;
       log({ event: "media_failed", meta_status: e.status, meta_code: e.code });
@@ -1363,7 +1471,80 @@ export function createGateway(deps: Deps) {
     return json({ ok: true, ...row });
   }
 
+  // ---------------------------------------------------------------- A clients' line, for its box
+
+  type Line = NonNullable<typeof clients>;
+
+  /** The door and the chats answer to one box, the first that opened the door. */
+  async function theBox(request: Request, line: Line): Promise<string> {
+    const cityId = await cityOf(request);
+    if (((await line.box()) ?? cityId) !== cityId) throw new HttpError(403, "other_box");
+    return cityId;
+  }
+
+  async function door(request: Request, line: Line): Promise<Response> {
+    const cityId = await theBox(request, line);
+    if (request.method === "POST") {
+      const change = doorChange(await readJson(request));
+      if (!change) throw new HttpError(400, "bad_request");
+      if (!(await line.setDoor(cityId, change, deps.now()))) throw new HttpError(409, "door_held");
+      log({ event: "door_changed", state: change.state });
+    }
+    const stands: Record<string, unknown> = await line.door(deps.now());
+    return json({ ...stands, joined_at: (await signup?.facts())?.joined_at ?? null, ...(await health?.forTheBox(stands.why)) });
+  }
+
+  async function chats(request: Request, line: Line): Promise<Response> {
+    await theBox(request, line);
+    const now = deps.now();
+    if (request.method === "GET") return json({ chats: await line.officeChats(now) });
+    const body = await readJson(request);
+    const to = parseTo(body.to);
+    const { whose, since = now, keep = false } = body;
+    if (whose !== "office" && whose !== "assistant") throw new HttpError(400, "bad_request");
+    if (typeof keep !== "boolean" || (keep && whose !== "office")) throw new HttpError(400, "bad_request");
+    if (typeof since !== "number" || !Number.isSafeInteger(since) || since < 0 || since > now) throw new HttpError(400, "bad_request");
+    await db.batch(line.markedByBox(to, keep ? "kept" : whose, since));
+    log({ event: "chat_marked", whose });
+    return json(await line.chatOf(to, now));
+  }
+
+  async function stops(request: Request, line: Line): Promise<Response> {
+    await theBox(request, line);
+    if (request.method === "GET") return json({ stops: await line.stops.all() });
+    const body = await readJson(request);
+    const change = stopChange(body, body.to === undefined ? null : parseTo(body.to), deps.now());
+    if (!change) throw new HttpError(400, "bad_request");
+    log({ event: "stop_changed", stop: change.stop });
+    return json(await line.stops.change(change));
+  }
+
   // ---------------------------------------------------------------- Operator side
+
+  type Health = NonNullable<typeof health>;
+
+  const lineNow = async (line: Health) => json({ ...(await line.forUs()), commit: cfg.lineCommit || null });
+
+  async function adminLine(request: Request, line: Health): Promise<Response> {
+    await requireAdmin(request);
+    if (request.method === "POST") {
+      const { no_training, ...more } = await readJson(request);
+      const seen = day(no_training);
+      if (!seen || Object.keys(more).length) throw new HttpError(400, "bad_request");
+      await line.keepNoTraining(seen);
+      log({ event: "no_training_marked" });
+    }
+    return lineNow(line);
+  }
+
+  /** Our switch on a clients' line: 'held' closes the door for its box too, 'closed' lets go of it. */
+  async function adminDoor(request: Request, line: Health): Promise<Response> {
+    await requireAdmin(request);
+    const { state, ...more } = await readJson(request);
+    if ((state !== "held" && state !== "closed") || Object.keys(more).length) throw new HttpError(400, "bad_request");
+    await (state === "held" ? line.hold() : line.letGo());
+    return lineNow(line);
+  }
 
   async function mintEnrollCode(request: Request): Promise<Response> {
     await requireAdmin(request);
@@ -1456,7 +1637,17 @@ export function createGateway(deps: Deps) {
     "/healthz": { GET: () => healthz() },
     "/meta/webhook": { GET: handshake, POST: (r) => webhook(r) },
     "/v1/enroll": { POST: (r) => enroll(r) },
-    "/v1/invites": { POST: (r) => invites(r) },
+    ...(clients
+      ? {
+          "/v1/door": { GET: (r: Request) => door(r, clients), POST: (r: Request) => door(r, clients) },
+          "/v1/chats": { GET: (r: Request) => chats(r, clients), POST: (r: Request) => chats(r, clients) },
+          "/v1/stops": { GET: (r: Request) => stops(r, clients), POST: (r: Request) => stops(r, clients) },
+        }
+      : { "/v1/invites": { POST: (r: Request) => invites(r) } }),
+    ...(health && {
+      "/v1/admin/line": { GET: (r: Request) => adminLine(r, health), POST: (r: Request) => adminLine(r, health) },
+      "/v1/admin/door": { POST: (r: Request) => adminDoor(r, health) },
+    }),
     "/v1/inbox": { GET: inbox },
     "/v1/wake": { GET: async (r) => {
       if (!deps.wake || deps.wake.enabled === false) return fail(404, "not_found");
@@ -1472,15 +1663,32 @@ export function createGateway(deps: Deps) {
     "/v1/admin/enroll-codes": { POST: (r) => mintEnrollCode(r) },
     "/v1/admin/cities": { GET: (r) => listCities(r) },
     "/v1/admin/unbind": { POST: (r) => unbindOwner(r) },
+    ...(signup
+      ? {
+          "/v1/signup": {
+            OPTIONS: async () => signup.preflight(),
+            GET: (r: Request) => signup.ask(bearer(r)),
+            POST: (r: Request) => signup.take(bearer(r), () => readJson(r)),
+          },
+          "/v1/admin/signup-tickets": { POST: async (r: Request) => (await requireAdmin(r), signup.mint(await readJson(r))) },
+          "/v1/admin/leave": { POST: async (r: Request) => (await requireAdmin(r), signup.leave(await readJson(r))) },
+        }
+      : {}),
   };
   const MEDIA_PREFIX = "/v1/media/";
 
   async function handle(request: Request): Promise<Response> {
+    const res = await answer(request);
+    return signup && new URL(request.url).pathname === "/v1/signup" ? signup.forThePage(res) : res;
+  }
+
+  async function answer(request: Request): Promise<Response> {
     const url = new URL(request.url);
     const path = url.pathname;
     const isMedia = path.startsWith(MEDIA_PREFIX);
     const route = isMedia ? "/v1/media/:id" : path;
     try {
+      if (noSuchMode && path !== "/healthz") return fail(503, "not_configured");
       if (isMedia) {
         if (request.method !== "GET") return fail(405, "method_not_allowed");
         return await media(request, path.slice(MEDIA_PREFIX.length));
@@ -1493,6 +1701,7 @@ export function createGateway(deps: Deps) {
       return await handler(request, url);
     } catch (e) {
       if (e instanceof HttpError) return fail(e.status, e.code, e.extra);
+      if (e instanceof NotSignedUp) return fail(503, "not_configured");
       log({ event: "internal_error", route: Object.hasOwn(routes, route) || isMedia ? route : "unknown", error: errorName(e) });
       return fail(500, "internal");
     }
@@ -1551,9 +1760,10 @@ export function createGateway(deps: Deps) {
       db
         .prepare(
           `DELETE FROM marks WHERE stamp <= ?1
-             AND (user_id IS NULL OR NOT EXISTS (SELECT 1 FROM phones p WHERE p.user_id = marks.user_id))`,
+             AND (user_id IS NULL OR NOT EXISTS (SELECT 1 FROM phones p WHERE p.user_id = marks.user_id))${clients ? clients.andNotMarked + NOT_OF_THE_KEPT : ""}`,
         )
         .bind(now - EVIDENCE_SECONDS),
+      ...(clients?.clean(now) ?? []),
     ]);
     const [bodies, rows, mediaRows, strangers, invitesGone, enrollGone, sendsGone, orphansGone, idsLeft, codeWamidsGone, linksGone, unbindsGone, marksGone] =
       results.map(changes);
@@ -1571,8 +1781,12 @@ export function createGateway(deps: Deps) {
       links_deleted: linksGone ?? 0,
       unbinds_deleted: unbindsGone ?? 0,
       marks_deleted: marksGone ?? 0,
+      ...(clients ? await forgetPeople(db, now) : {}),
     };
   }
 
-  return { handle, maintain };
+  /** A clients' line's own check, for the timed job (health.ts); null on the Dynasty number. */
+  const check = async () => (health ? health.check() : null);
+
+  return { handle, maintain, check, line: signup };
 }
