@@ -1704,7 +1704,9 @@ the adapter goes on asking, for a day at most. The room's own copy goes out as a
 
 **An edited line is another line.** When the sender changes or deletes the line in Slack,
 a copy that did not go out yet is set aside, and the names of the new text are asked like
-those of a new line. A copy that went out is looked for as before, and is not posted again.
+those of a new line. A copy that went out is looked for as before, and its words are not
+posted again: when the new text names the same seat, and the older copy was refused or
+never read, the seat gets the new words.
 The adapter reads Slack's notice of an edit for a line that still has a word asked or a
 copy that no session is known to have, and for no other. When the notice lacks the text or
 a well formed time of the edit, the line is read again from Slack. In a company room the

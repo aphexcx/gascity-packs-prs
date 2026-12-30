@@ -120,6 +120,16 @@ func (c *seatCauses) releaseLine(line string) {
 	c.dropLocked(func(k string) bool { return strings.HasPrefix(k, line+"|") }, "")
 }
 
+// about gives the cause that somebody was told about for a line: the one that it waits for now
+// when that had its mail, by whichever line, and else the one of before. The record names no
+// other: a mail about one cause says nothing about the next.
+func (c *seatCauses) about(key string, now, before seatCause) seatCause {
+	if c.told(key) {
+		return now
+	}
+	return before
+}
+
 // told reports a line whose cause had its mail.
 func (c *seatCauses) told(key string) bool {
 	c.mu.Lock()
@@ -263,12 +273,12 @@ func (l *seatLine) tellSession(session string, f lateLineFacts, told bool) (know
 	if row == nil {
 		return told
 	}
-	before := row.Cause
+	key, before := l.g.causes.key(receiptID(l.origin), session), row.Cause
 	defer func() {
-		if knows && before != cause {
+		if about := l.g.causes.about(key, cause, before); about != before {
 			l.write(func(cur *IngressReceipt) {
 				if row := cur.seatRow(session); row != nil {
-					row.Cause = cause
+					row.Cause = about
 				}
 			})
 		}
@@ -276,7 +286,7 @@ func (l *seatLine) tellSession(session string, f lateLineFacts, told bool) (know
 	l.mu.Lock()
 	since := l.since
 	l.mu.Unlock()
-	l.g.causes.hold(l.g.causes.key(receiptID(l.origin), session), cause, seatHeldLine{channel: l.origin.ChannelID, ts: l.origin.TS, since: since, open: f.detail}, told && before == cause)
+	l.g.causes.hold(key, cause, seatHeldLine{channel: l.origin.ChannelID, ts: l.origin.TS, since: since, open: f.detail}, told && before == cause)
 	if told {
 		return true
 	}
@@ -287,15 +297,18 @@ func (l *seatLine) tellSession(session string, f lateLineFacts, told bool) (know
 	f.also, f.forAll = l.g.openFor(session, l.origin), true
 	knows = l.g.mailLateLine(f, now)
 	l.g.causes.mu.Lock()
-	defer l.g.causes.mu.Unlock()
 	at.telling, at.told = false, knows
+	l.g.causes.mu.Unlock()
 	return knows
 }
 
 // tellOverAtStart tells about lines that a start set aside, because they were older than a
 // day by then.
-func (g *companyGateway) tellOverAtStart(over []seatHeldLine) {
-	if len(over) == 0 {
+//
+// unsigned are the ones that somebody was told about while they were on their way, and that
+// have no sign yet: they get it, and no second mail.
+func (g *companyGateway) tellOverAtStart(over, unsigned []seatHeldLine) {
+	if len(over)+len(unsigned) == 0 {
 		return
 	}
 	slices.SortFunc(over, func(a, b seatHeldLine) int {
@@ -304,10 +317,10 @@ func (g *companyGateway) tellOverAtStart(over []seatHeldLine) {
 	dispatchInflightWG.Add(1)
 	go func() { // the start waits neither for Slack nor for gc
 		defer dispatchInflightWG.Done()
-		for _, line := range over {
+		for _, line := range slices.Concat(over, unsigned) {
 			markMentionOnlyMiss(g.cfg, line.channel, line.ts, placeAsked)
 		}
-		if g.sendLateNotice == nil {
+		if g.sendLateNotice == nil || len(over) == 0 {
 			return
 		}
 		n := lateNotice{Key: "slack-seats:a-day:" + over[0].channel + ":" + over[0].ts, Subject: "Slack lines for seats were set aside: older than a day at the adapter's start",

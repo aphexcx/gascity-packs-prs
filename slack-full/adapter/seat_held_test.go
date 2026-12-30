@@ -594,7 +594,7 @@ func TestSeatHeld_TheOneMailLastsOverARestart(t *testing.T) {
 	s.pass(12 * time.Minute)
 	s.soon(t, "somebody is told, and both records say so", func() bool { return s.told() == 1 && strings.Count(s.onDisk(t), sessionLate) == 2 })
 	s.set(func(c *seatCity) { c.silentOn["ci-1"] = true })
-	s.pass(2 * time.Minute)
+	s.soon(t, "both lines meet a gc that does not answer", func() bool { return strings.Count(s.onDisk(t), "gc did not say whether session") == 2 })
 	s.set(func(c *seatCity) { c.silentOn = map[string]bool{} })
 	s.pass(2 * time.Minute)
 	lines = append(lines, s.tell(t, "please ask @ops about the limes"))
@@ -624,6 +624,67 @@ func TestSeatHeld_TheOneMailLastsOverARestart(t *testing.T) {
 	}
 	if n := s.told(); n != 1 {
 		t.Errorf("%d mails at the end of the day, want the one that said how it ends", n)
+	}
+}
+
+// Somebody was told about a line because gc was silent. Then the line waits for something else,
+// of which nobody was told: the session takes nothing, or Slack cannot be read. The line has no
+// second mail of its own, and it does not make that cause count as told either: the next line
+// that waits for it has the one mail, which names both.
+func TestSeatHeld_AMailCountsForItsOwnCauseAlone(t *testing.T) {
+	for _, refused := range []bool{true, false} {
+		t.Run(fmt.Sprintf("the session takes nothing %v", refused), func(t *testing.T) {
+			s := newSeatLane(t, planner(), map[string]string{"ops": "ci-1"})
+			s.sawLive()
+			s.silent = true
+			first := s.tell(t, orangesLine)
+			s.pass(8 * time.Minute)
+			s.soon(t, "somebody is told about gc", func() bool { return s.told() == 1 && strings.Contains(s.onDisk(t), "seat_warned") })
+			second := ""
+			if refused {
+				s.refuses(refusedHooksRunning)
+				s.set(func(c *seatCity) { c.silent = false })
+				s.soon(t, "the first copy is refused", s.heldAs(t, first, "ci-1", "refused"))
+				s.pass(10 * time.Minute) // many steps
+				second = s.tell(t, "please ask @ops about the lemons")
+			} else {
+				second = s.tell(t, "please ask @ops about the lemons")
+				s.soon(t, "the second word is asked", s.asks(t, second, 1))
+				s.stopped(t)
+				s.set(func(c *seatCity) { c.silent = false })
+				s.slackWithout().hideAll()
+				s.again(t)
+			}
+			s.pass(20 * time.Minute)
+			s.soon(t, "somebody is told about the other cause", func() bool { return s.told() == 2 })
+			s.pass(20 * time.Minute)
+			mails := slices.DeleteFunc(s.mails.all(), func(n lateNotice) bool { return !n.Wake })
+			if len(mails) != 2 || !strings.Contains(mails[1].Body, first) || !strings.Contains(mails[1].Body, second) {
+				t.Errorf("%d mails; the last one does not name both lines: %+v", len(mails), mails)
+			}
+		})
+	}
+}
+
+// A copy in the queue of a live session was told about without a sign. The adapter is down when
+// its day runs out, and the next start sets it aside: the line gets its sign.
+func TestSeatHeld_ATimeWithoutTheAdapterLeavesNoLineUnsigned(t *testing.T) {
+	s := newSeatLane(t, planner(), map[string]string{"ops": "ci-1"})
+	slackStub, reactions := newReactionRecordingSlackStub(t)
+	withSlackAPIStub(t, slackStub)
+	s.gc.typedAway(1)
+	ts := s.tell(t, orangesLine)
+	s.soon(t, "the copy is typed", s.heldAs(t, ts, "ci-1", "typed"))
+	s.pass(8 * time.Minute)
+	s.soon(t, "somebody is told, and the record says so", func() bool { return s.told() == 1 && strings.Contains(s.onDisk(t), `"told"`) })
+	s.stop()
+	s.clock.pass(25 * time.Hour)
+	s.again(t)
+	s.soon(t, "the copy is set aside", s.through(t, ts))
+	s.soon(t, "the line has its sign", func() bool { added, _ := warnings(reactions, ts); return added == 1 })
+	s.quiet(t)
+	if s.told() != 1 {
+		t.Errorf("%d mails about one line", s.told())
 	}
 }
 

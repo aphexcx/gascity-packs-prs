@@ -66,7 +66,7 @@ type SeatRow struct {
 	Names   []SeatAsk `json:"names"`             // the names of the line that led here, for people to read
 	Held    string    `json:"held,omitempty"`
 	Detail  string    `json:"detail,omitempty"` // what gc or the adapter said last
-	Cause   seatCause `json:"cause,omitempty"`  // what a copy waits for that nobody can post now
+	Cause   seatCause `json:"cause,omitempty"`  // the cause that somebody was told about, by whichever line's mail
 	// Elsewhere: another road had the line for this session, so it is looked for before it
 	// is posted. Again: an ended session of the seat may have read it.
 	// Own: this row's own copy goes out, and a road that comes later leaves the session to it

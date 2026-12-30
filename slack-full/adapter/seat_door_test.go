@@ -117,18 +117,29 @@ type slackWithout struct {
 	*fakeHistory
 	mu     sync.Mutex
 	hidden string // the line's ts
+	all    bool
 	reads  int
 }
 
 func (h *slackWithout) history(ctx context.Context, channel, oldest, latest string, limit int) ([]slackHistoryMessage, bool, error) {
 	h.mu.Lock()
-	hidden := h.hidden
+	hidden, all := h.hidden, h.all
 	h.reads++
 	h.mu.Unlock()
+	if all {
+		return nil, false, errors.New("conversations.history not ok: ratelimited (example)")
+	}
 	if hidden != "" && (oldest == "" || compareSlackTS(hidden, oldest) > 0) && (latest == "" || compareSlackTS(hidden, latest) < 0) {
 		return nil, false, errors.New("conversations.history not ok: ratelimited (example)")
 	}
 	return h.fakeHistory.history(ctx, channel, oldest, latest, limit)
+}
+
+// hideAll hides every line.
+func (h *slackWithout) hideAll() {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.all = true
 }
 
 func (h *slackWithout) hide(ts string) {

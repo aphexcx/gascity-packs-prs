@@ -415,7 +415,7 @@ type IngressReceipt struct {
 	// text of SeatText are still asked, and no name (olderQuestions for a record of an older
 	// adapter). SeatSince is since when they are asked, zero for the line's arrival, and
 	// SeatWarned that somebody was told, SeatSigned that the line has its warning sign.
-	// SeatOpen and SeatCause say what it waits for.
+	// SeatOpen says what it waits for, SeatCause the cause that somebody was told about.
 	SeatAsked  []SeatWord `json:"seat_asked,omitempty"`
 	SeatSince  time.Time  `json:"seat_since,omitzero"`
 	SeatWarned bool       `json:"seat_warned,omitempty"`

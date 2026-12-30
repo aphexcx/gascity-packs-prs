@@ -918,6 +918,7 @@ func (l *seatLine) noteWaiting(session string, rec gcSessionIdentityRecord, row 
 	}
 	told := l.late(seatWait{place: session, sessions: rec.names(), told: row.Told, before: row.Cause, limit: limit, cause: cause, open: detail, unknown: unknown})
 	signed := row.Signed || mentionOnlyFailures.has(l.origin.ChannelID, l.origin.TS, session)
+	cause = l.g.causes.about(l.g.causes.key(receiptID(l.origin), session), cause, row.Cause)
 	if told == row.Told && signed == row.Signed && detail == row.Detail && cause == row.Cause {
 		return
 	}

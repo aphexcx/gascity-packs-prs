@@ -221,6 +221,10 @@ func (g *companyGateway) eventAtWork(cfg config, team string, ev slackMessageEve
 	return func() {
 		count(-1)
 		g.seatMu.Lock()
+		if g.seatEvents[id] > 0 { // Slack's other copy of the event is at work still
+			g.seatMu.Unlock()
+			return
+		}
 		waits := g.seatNotices[id]
 		delete(g.seatNotices, id)
 		g.seatMu.Unlock()
@@ -1102,6 +1106,7 @@ func (l *seatLine) noteAsked(cause seatCause, open string) {
 	}
 	told := l.late(seatWait{place: placeAsked, told: r.toldAsked(), before: r.SeatCause, limit: companyUnreadAge, cause: cause, open: open})
 	signed := mentionOnlyFailures.has(l.origin.ChannelID, l.origin.TS, placeAsked)
+	cause = l.g.causes.about(l.g.causes.key(receiptID(l.origin), placeAsked), cause, r.SeatCause)
 	if told == r.SeatWarned && signed == r.SeatSigned && open == r.SeatOpen && cause == r.SeatCause {
 		return
 	}
@@ -1165,8 +1170,8 @@ func (g *companyGateway) seatRowsAtStart() (owing []*IngressReceipt, err error) 
 		return nil, fmt.Errorf("named seats at the start: %w", err)
 	}
 	now := mentionOnlyNow()
-	var over []seatHeldLine
-	defer func() { g.tellOverAtStart(over) }()
+	var over, unsigned []seatHeldLine
+	defer func() { g.tellOverAtStart(over, unsigned) }()
 	for _, r := range receipts {
 		if !r.owesSeats() {
 			continue
@@ -1174,10 +1179,10 @@ func (g *companyGateway) seatRowsAtStart() (owing []*IngressReceipt, err error) 
 		if now.Sub(r.seatSince()) >= companyMentionOnlyReplayMaxAge {
 			const detail = "older than a day at a start"
 			line := seatHeldLine{channel: r.Origin.ChannelID, ts: r.Origin.TS, since: r.seatSince(), open: "no seat had the line"}
-			told := !r.asksSeats() || r.toldAsked()
+			told, signed := !r.asksSeats() || r.toldAsked(), r.SeatSigned
 			for _, row := range r.SeatRows {
 				if told = told && (row.Session == "" || row.Told); row.Session != "" {
-					line.open = "session " + row.Session + " is not known to have it"
+					line.open, signed = "session "+row.Session+" is not known to have it", signed || row.Signed
 				}
 			}
 			if err := g.commitReceipt(r, func(cur *IngressReceipt) {
@@ -1194,6 +1199,8 @@ func (g *companyGateway) seatRowsAtStart() (owing []*IngressReceipt, err error) 
 				log.Printf("named seat: record %s could not be written: %v", r.ID, err)
 			} else if !told {
 				over = append(over, line)
+			} else if !signed {
+				unsigned = append(unsigned, line)
 			}
 			continue
 		}
