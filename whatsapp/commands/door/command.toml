@@ -1,0 +1,2 @@
+description = "The owner's door of the business's own number: open, close, whose chat it is, who said stop, the figures"
+run = "../door.sh"

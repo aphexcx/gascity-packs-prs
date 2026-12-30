@@ -27,14 +27,16 @@ import { pathToFileURL } from 'node:url';
 
 import { createClock } from './clock.js';
 import { createDeadLetters } from './deadletter.js';
+import { createGivenUpMail } from './given-up.js';
 import { createGatewayClient } from './gateway.js';
 import { createGcClient } from './gc.js';
 import { createInbound } from './inbound.js';
 import { openJournal } from './journal.js';
 import { createKeeper } from './keeper.js';
 import { createLedger, lastFour } from './ledger.js';
+import { waitForLock } from './lock.js';
 import { createMedia, describeAttachments } from './media.js';
-import { createPublisher, outboundChunkChars } from './outbound.js';
+import { createPublisher, outboundChunkChars, settledReceipt } from './outbound.js';
 import { createChoice, createArrival } from './arrival.js';
 import { createStopwatch } from './stopwatch.js';
 import { createNeverSilent } from './never-silent.js';
@@ -104,6 +106,7 @@ export function loadConfig() {
     transcribeTimeoutMs: intEnv('WHATSAPP_TRANSCRIBE_TIMEOUT_MS', 180000),
     mediaDownloadTimeoutMs: intEnv('WHATSAPP_MEDIA_DOWNLOAD_TIMEOUT_MS', 120000),
     scribeURL: getenv('WHATSAPP_SCRIBE_URL', 'https://api.elevenlabs.io/v1/speech-to-text'),
+    voiceText: path.join(os.homedir(), '.local', 'bin', 'voice-text'),
     callbackURL: '',
   };
   const missing = ['cityName', 'gcAPIBase', 'gatewayURL'].filter((k) => !cfg[k]);
@@ -148,11 +151,28 @@ function parseJSON(text) {
 }
 
 export function createListener({ inbound, publisher, keeper, ledger, gateway, health, notices }) {
+  // A delivered answer that names the message it answers settles that message
+  // on the inbound side. A send that failed answered nobody, and a reaction
+  // taken away is no answer. The caller's result never waits on it.
+  function settles(by, answer, raw) {
+    if (answer.status !== 200 || !answer.json?.delivered) return answer;
+    const body = parseJSON(raw) ?? {};
+    const messageId = by === 'reply' ? body.reply_to_message_id : body.emoji && body.message_id;
+    if (typeof messageId === 'string' && messageId) {
+      void inbound?.answered({
+        by,
+        messageId,
+        conversationId: String(body.conversation?.conversation_id).trim(),
+        sessionId: String(body.session_id || body.metadata?.source_session_id).trim(),
+      });
+    }
+    return answer;
+  }
   const routes = {
     'GET /healthz': async () => ({ status: 200, json: health() }),
-    'POST /publish': async (body) => publisher.handlePublish(body),
+    'POST /publish': async (body) => settles('reply', await publisher.handlePublish(body), body),
     'POST /publish-update': async (body) => publisher.handlePublishUpdate(body),
-    'POST /react': async (body) => publisher.handleReact(body),
+    'POST /react': async (body) => settles('reaction', await publisher.handleReact(body), body),
     'GET /status': async () => ({
       status: 200,
       json: { inbound: inbound.status(), keeper: keeper.status(), ledger: ledger.snapshot(), health: health(), never_silent: notices?.status() },
@@ -200,7 +220,8 @@ export function createListener({ inbound, publisher, keeper, ledger, gateway, he
     },
   };
 
-  return async (req, res) => {
+  // held: the body, when the waiting listener has read it already.
+  return async (req, res, held) => {
     const { pathname } = new URL(req.url, 'http://adapter');
     const handler = routes[`${req.method} ${pathname}`];
     if (!handler) {
@@ -208,7 +229,7 @@ export function createListener({ inbound, publisher, keeper, ledger, gateway, he
       return;
     }
     try {
-      const body = req.method === 'POST' ? await readBody(req) : '';
+      const body = held ?? (req.method === 'POST' ? await readBody(req) : '');
       const { status, json } = await handler(body);
       res.writeHead(status, { 'Content-Type': 'application/json' }).end(JSON.stringify(json ?? {}));
     } catch (err) {
@@ -220,6 +241,37 @@ export function createListener({ inbound, publisher, keeper, ledger, gateway, he
             : (err.message && /hours|zone|tz/i.test(err.message) ? 400 : 500);
       res.writeHead(status, { 'Content-Type': 'application/json' }).end(JSON.stringify({ error: err.message }));
     }
+  };
+}
+
+const WAITING = 'waiting for the adapter before me';
+
+// What answers while another adapter holds the lock (lock.js). The health
+// check gets a 2xx with gc's advisory header, so gc sees no failed start and
+// sends its calls here. Such a call is held until this adapter runs, for as
+// long as a send to the gateway may take; then it gets the 503 that gc itself
+// gives for a service that is not ready. Not held: a send that the adapter
+// before this one has settled (settledReceipt says why).
+function createWaitingListener({ running, holdMs, city, stateDir }) {
+  return async (req, res) => {
+    if (req.method === 'GET' && req.url === '/healthz') {
+      res.writeHead(200, { 'Content-Type': 'application/json', 'X-GC-Health': 'degraded', 'X-GC-Health-Reason': WAITING })
+        .end(JSON.stringify({ ok: true, city, waiting: WAITING }));
+      return;
+    }
+    let body = '';
+    // A refusal has ended the connection: too long, or the caller has gone.
+    try { if (req.method === 'POST') body = await readBody(req); } catch { return; }
+    const receipt = req.url === '/publish' && settledReceipt({ stateDir, raw: body });
+    if (receipt) {
+      res.writeHead(200, { 'Content-Type': 'application/json' }).end(JSON.stringify(receipt));
+      return;
+    }
+    const listener = await Promise.race([running, sleep(holdMs, undefined, { ref: false })]);
+    // The caller gave up and may have sent it again: it must not go out late.
+    if (res.destroyed) return;
+    if (listener) await listener(req, res, body);
+    else res.writeHead(503, { 'Content-Type': 'application/json' }).end(JSON.stringify({ error: `service unavailable: ${WAITING}` }));
   };
 }
 
@@ -253,6 +305,30 @@ async function registerUntilDone(gc, cfg, isStopping) {
 
 export async function main() {
   const cfg = loadConfig();
+  let listener;
+  const server = http.createServer((req, res) => listener(req, res));
+  server.headersTimeout = 10000;
+  server.requestTimeout = 60000;
+  const listen = () => {
+    if (cfg.serviceSocket) {
+      try { fs.unlinkSync(cfg.serviceSocket); } catch { /* ENOENT is fine */ }
+      server.listen(cfg.serviceSocket, () => log(`internal listener on UDS ${cfg.serviceSocket}`));
+    } else {
+      const [host, port] = cfg.listenInternal.split(':');
+      server.listen(Number(port), host, () => log(`internal listener on ${cfg.listenInternal}`));
+    }
+  };
+  // Before anything reads or writes the state folder.
+  let run;
+  const running = new Promise((resolve) => { run = resolve; });
+  await waitForLock({
+    stateDir: cfg.stateDir,
+    log,
+    onWait: () => {
+      listener = createWaitingListener({ running, holdMs: cfg.gatewayTimeoutMs, city: cfg.cityName, stateDir: cfg.stateDir });
+      listen();
+    },
+  });
   const clock = createClock(process.env);
   const choice = createChoice({ log, now: clock });
   const timingDir = process.env.GC_SERVICE_STATE_ROOT || cfg.stateDir;
@@ -289,6 +365,9 @@ export async function main() {
     minFreeBytes: cfg.mediaMinFreeBytes,
     scribeURL: cfg.scribeURL,
     transcribeTimeoutMs: cfg.transcribeTimeoutMs,
+    cityDir: cfg.cityDir,
+    voiceText: cfg.voiceText,
+    clock,
   });
   const media = { hydrate: (args) => mediaStore.hydrate(args), describe: (results) => describeAttachments(results) };
   const notices = createNeverSilent({
@@ -297,6 +376,7 @@ export async function main() {
     localAgent: cfg.routeAgent, gcBin: cfg.gcBin, clock, log,
     post: (message, line, canPost) => publisher.notice(message.conversation, line, `never-silent:${message.id}:${message.created}`, canPost),
   });
+  const givenUp = createGivenUpMail({ stateDir: cfg.stateDir, deadLetters, agent: cfg.routeAgent, gcBin: cfg.gcBin, clock, log });
   const publisher = createPublisher({
     stopwatch,
     stateDir: cfg.stateDir,
@@ -345,16 +425,9 @@ export async function main() {
     city: cfg.cityName,
   });
 
-  const server = http.createServer(createListener({ inbound, publisher, keeper, ledger, gateway, health, notices }));
-  server.headersTimeout = 10000;
-  server.requestTimeout = 60000;
-  if (cfg.serviceSocket) {
-    try { fs.unlinkSync(cfg.serviceSocket); } catch { /* ENOENT is fine */ }
-    server.listen(cfg.serviceSocket, () => log(`internal listener on UDS ${cfg.serviceSocket}`));
-  } else {
-    const [host, port] = cfg.listenInternal.split(':');
-    server.listen(Number(port), host, () => log(`internal listener on ${cfg.listenInternal}`));
-  }
+  listener = createListener({ inbound, publisher, keeper, ledger, gateway, health, notices });
+  run(listener);
+  if (!server.listening) listen();
 
   let stopping = false;
   const stop = (signal) => {
@@ -380,6 +453,7 @@ export async function main() {
     try {
       await inbound.tick();
       void notices.poll().catch(() => log('never-silent: poll failed; durable state retained'));
+      void givenUp.poll();
     } catch (err) {
       log(`tick failed: ${err.message}`);
     }
