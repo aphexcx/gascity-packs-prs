@@ -95,6 +95,7 @@ points at all of them.
 | `tests/test_pack.py` | discovery, every doctor row failing closed, the verbs against a fake adapter |
 | `gateway/` | the Cloudflare Worker that holds the Meta keys (bead A's; not part of this pack's box side) |
 | `ops/wa-token.py` | the operator's program for a new Meta token on that gateway and the end of an old one. It runs on no box. [`ops/wa-token.md`](ops/wa-token.md) says how |
+| `ops/wa-line.py` | the operator's program for the gateway of one customer's own number: make, enroll, mark, ticket, status, close, open, roll, remove. It runs on no box. [`ops/INSTALL.md`](ops/INSTALL.md) says how it is installed and what each act does |
 
 The box talks ONLY to the gateway at `whatsapp.dynasty.computer`, over HTTPS
 with the per-city credential `gc whatsapp enroll` writes. It never holds a
@@ -543,6 +544,11 @@ Operator mail contains only city, adapter, cause, times, aggregate counts and ag
 cd whatsapp/adapter && pnpm exec node --test 'test/*.test.js'
 env -u GC_TEMPLATE python3 -m pytest whatsapp/tests -q
 ```
+
+`tests/test_wa_line.py` runs the real `ops/wa-line.py`, each act in a process of
+its own, against stand-ins on 127.0.0.1 (`tests/wa_line_world.py`): Cloudflare,
+the vault, the gateways, the box runner, pnpm and wrangler. Every key in it is
+made up, and it writes down each key file the program opens.
 
 The node suite runs every crash case against a real child process on a fake
 gateway and a fake gc (one transcript record per provider message id, the

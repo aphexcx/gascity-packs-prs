@@ -83,10 +83,12 @@ def test_command_entries_resolve_to_nested_words():
 def test_no_meta_secret_name_in_the_pack():
     # The box never holds a Meta secret: no META_* name, no access token name,
     # anywhere in the box side of the pack (whatsapp/gateway/ is the key holder).
-    # Four files are the operator's, not the box's: ops/wa-token.py and its page
-    # name the key files it opens on the operator's Mac, and two files test it. No
-    # other file is let through, and nothing that a box runs may call that program.
-    operators = {'ops/wa-token.py', 'ops/wa-token.md', 'tests/test_wa_token.py', 'tests/wa_token_world.py'}
+    # Eight files are the operator's, not the box's. ops/wa-token.py with its page and
+    # ops/wa-line.py with its INSTALL.md name the key files they open on the operator's
+    # Mac, and two files test each. No other file is let through, and nothing that a box
+    # runs may call either program.
+    operators = {'ops/wa-token.py', 'ops/wa-token.md', 'tests/test_wa_token.py', 'tests/wa_token_world.py',
+                 'ops/wa-line.py', 'ops/INSTALL.md', 'tests/test_wa_line.py', 'tests/wa_line_world.py'}
     offenders = []
     for path in PACK.rglob('*'):
         if not path.is_file() or 'gateway' in path.relative_to(PACK).parts[:1] or 'node_modules' in path.parts:
@@ -96,8 +98,9 @@ def test_no_meta_secret_name_in_the_pack():
         if path.relative_to(PACK).as_posix() in operators:
             continue
         text = path.read_text(errors='replace')
-        if path.suffix != '.md' and 'wa-token' in text and path.name != 'test_pack.py':
-            offenders.append(f'{path.relative_to(PACK)} calls wa-token')
+        for program in ('wa-token', 'wa-line'):
+            if path.suffix != '.md' and program in text and path.name != 'test_pack.py':
+                offenders.append(f'{path.relative_to(PACK)} calls {program}')
         if re.search(r'META_|ACCESS_TOKEN', text) and path.name != 'test_pack.py':
             offenders.append(str(path.relative_to(PACK)))
     assert offenders == []
