@@ -455,7 +455,7 @@ def plan_of_the_end(box, row):
              f"{box.name} is not on the city's list of boxes any more. The list of our own still has it, so it is one of our own boxes." if box.still_ours else
              f"{box.name} is not on the city's lists any more, so say whose box it was: --customer or --ours.")
     reason = """
-Add --owner-yes and the reason in your words to the command: the owner's answer, or the ticket of a customer who leaves. It goes into the log here and nowhere else.""" if wants_a_reason(box) else ""
+Add --owner-yes and the reason in your words, in quotes, to the command: the owner's answer, or the ticket of a customer who leaves. It goes into the log here and nowhere else.""" if wants_a_reason(box) else ""
     say(f"""THE PLAN for {box.name}. Nothing is done yet.
 {whose}
 The enrolment: {in_words(row)}.
@@ -475,6 +475,8 @@ def end_it(gateway, box, row):
     """What counts is the gateway's list, read after the call. Gives back whether open connections are closed, what went wrong on the way, and the
     other live enrolments that this list has for the name."""
     fault, closed, unknown = "", False, f"It is not known whether the key of {box.name} was ended"
+    if not row["credentials"]:
+        unknown = f"The key of {box.name} was ended before this run. It is not known whether its connections are closed"
     try:
         try:
             closed = gateway.end(row["id"])
@@ -526,12 +528,12 @@ def end(args, settings):
     if not row["credentials"]:
         say("It was so before this run, which ended no key.")
     if fault:
-        say(f"The gateway did it, and its answer was lost: {fault}.")
+        say(f"The gateway did it, and its answer was lost: {fault}." if row["credentials"] else f"This run's call did not come through: {fault}.")
     if not closed:
         say("A connection of the box to the gateway may still be open. It carries no message. It closes when the next notification comes for this enrolment, or when the same command runs again.")
     if others:
         say(f"Live enrolments that have to do with this name: {'; '.join(map(in_words, others))}.")
-    say("NEXT: nothing. When the box is to hear Teams again, teams-code.md, \"Ending a box's key\", says what comes before a new enrol.")
+    say(("NEXT: nothing." if closed else "NEXT: the same command once more.") + " When the box is to hear Teams again, teams-code.md, \"Ending a box's key\", says what comes before a new enrol.")
 
 
 def add_line(file, line):

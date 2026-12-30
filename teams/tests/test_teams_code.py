@@ -764,14 +764,28 @@ def test_a_second_end_ends_none_and_goes_to_the_gateway_again(world):
     row = world.cities[0]
     world.sockets_close = False
     first = world.end_key()
-    assert first.code == 0 and "or when the same command runs again" in first.all
+    assert first.code == 0 and "or when the same command runs again" in first.all and "NEXT: the same command once more." in first.all
     world.sockets_close = True
     world.calls.clear()
     run = world.end_key()
-    assert run.code == 0 and world.calls == [CITIES, END, CITIES] and "may still be open" not in run.all
+    assert run.code == 0 and world.calls == [CITIES, END, CITIES] and "may still be open" not in run.all and "NEXT: nothing." in run.all
     assert run.out.startswith(f"DONE: {BOX}, {row['id']}: {ENDED}, by the gateway's list.") and "It was so before this run, which ended no key" in run.all
     plan = world.run("end", BOX, "--id", row["id"])
     assert plan.code == 1 and f"{row['id']}: {ENDED}" in plan.all and NONE_ENDED in plan.all and world.calls.count(END) == 1
+
+
+@pytest.mark.parametrize("answer", [(500, {"error": "internal"}), (0, "")])
+def test_a_second_end_that_does_not_come_through_claims_nothing(world, answer):
+    world.cities.append(tw.city(BOX, credentials=0))
+    world.faults = {END: answer}
+    run = world.end_key()
+    assert run.code == 0 and "It was so before this run" in run.all and "This run's call did not come through: " in run.all and "The gateway did it" not in run.all
+    assert "NEXT: the same command once more." in run.all
+    looks = iter([None, answer])
+    world.faults = {CITIES: lambda _: next(looks)}
+    run = world.end_key()
+    assert run.code == 1 and f"The key of {BOX} was ended before this run. It is not known whether its connections are closed" in run.all
+    assert "It is not known whether the key of" not in run.all
 
 
 def test_no_live_key_of_that_name(world):
@@ -1083,7 +1097,7 @@ def test_the_page_has_every_sentence_that_a_run_ends_with():
                   "It is not known whether the gateway made a code", "is NOT enrolled", "but the box did not say that it keeps its key", "last notification", "five minutes", "wait two minutes", "default_route", "can still lie in `/tmp`", "speaks to another gateway",
                   "It is not known here whether", "nothing was sent to the box", "more than one box", "do not agree whose box", "another teams-code is running",
                   "not enrolled (its key was ended)", "has no live key for", "it is not plain which enrolment is meant", "It is not known whether the key of", "our own name for it is",
-                  "that is a customer's", "a live end names its enrolment", "It was so before this run", "Live enrolments that have to do with this name", "four days", ".config/gc-teams-adapter", "may still be open", "does not have this command yet",
+                  "that is a customer's", "a live end names its enrolment", "It was so before this run", "Live enrolments that have to do with this name", "four days", ".config/gc-teams-adapter", "GC_TEAMS_ADAPTER_ENV", "in quotes", "may still be open", "does not have this command yet",
                   "This run ended no key", "has the id", "ends only with a reason",
                   "still has `inbound.json`: wait a whole day, then `enrol`", "does not have it: `enrol` at once", "`end` the new key, delete its file, and wait the day"):
         assert words in page, words
