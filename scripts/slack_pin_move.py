@@ -3,21 +3,21 @@
 
   slack_pin_move.py --old SHA --new SHA --city DIR --cache DIR --gc FILE COMMAND
 
-  check      changes nothing: the pin, the lock, the running adapter and its health, GitHub, Go
+  check      changes nothing in the city: the pin, the lock, the running adapter and its health, GitHub, Go
   build      builds the new commit in gc's cache, where the pin does not point yet; keeps a copy of the old program
   move       moves the pin, lets gc install and reload, starts the new adapter when the old one has ended
-  readback   changes nothing: files, gc's own checks, the adapter, Slack's first event, gc's log since the move
+  readback   changes nothing in the city: files, gc's own checks, the adapter, Slack's first event, gc's log since the move
   back       the way back to the old commit, also after a move that failed or was cut off. pack.toml, packs.lock and
              city.toml as they were lie beside themselves as *.bak-slack-pin-TIME; `move` and `back` name them
 
-One file, standard library only (Python 3.9 and later), macOS and Linux. It needs git, Go, ps and lsof on the machine, and
-no key or right: it reads no settings file of the adapter, prints no message text, and hands the programs it starts only
-the variables named in PASSED. The city's gc must be running.
+One file, standard library only (Python 3.9 and later), macOS and Linux. It needs git, Go, ps, pgrep, lsof and Bash on the
+machine, and no key or right: it reads no settings file of the adapter and no message, and hands the programs it starts only
+the variables named in PASSED. What git, Go and gc say is printed as they say it. The city's gc must be running.
 
 WHY NOT BY AN EDIT OF THE PIN. The Slack adapter runs out of the cache folder of its pin. A new pin is a new folder without
 the built program: gc gives a start five seconds, and those go into a build while Slack is deaf. And gc's reload starts the new
-adapter BEFORE it ends the old one. The second one ends by itself only where both want the same public port, and not before
-it has dialled Slack and opened the first one's state files.
+adapter BEFORE it ends the old one. The second one ends by itself only where both want the same public port, and by then it
+may have dialled Slack and opened the first one's state files.
 THE GATE. In the folder that is to come up, the file gc starts is a small script. While an adapter of the other folder runs
 it ends with 75; else it becomes the real adapter, which lies beside it as gc-slack-adapter.build.ready (a name the pack's
 .gitignore covers). `move` puts the real adapter in the script's place once it is up.
@@ -25,7 +25,8 @@ WHERE IT DOES NOT GO. Later commits of the pack start an installed gc-slack-adap
 and the gate does not stand before that one. The tool moves to such a commit only from another such commit whose own program
 runs, on a machine where no installed one is on PATH.
 
-`move` and `back` may be run again: a second run goes on where the first one was cut off. Give each ten minutes.
+`move` and `back` may be run again: a second run goes on from what the files and the running adapter show. They end by
+themselves, as a rule within a minute; --minutes bounds the two long waits.
 Every refusal starts with STOP. Exit 0 = good, 1 = a check failed, 2 = STOP, 3 = no event from Slack yet, not finished.
 """
 import argparse
@@ -600,7 +601,7 @@ class PinMove:
             if time.time() - gone > 300:
                 raise Stop("not healthy five minutes after the other one's end: %s" % "; ".join(bad))
             time.sleep(0.5)
-        say("healthy, and connected as before; the gap was at most %.0f s" % (time.time() - gone))
+        say("healthy, and connected as before, %.0f s after the other one was found gone" % (time.time() - gone))
         if self.of(frm):
             raise Stop("TWO ADAPTERS: one from %s runs again" % frm[:8])
         self.ungate(to)
