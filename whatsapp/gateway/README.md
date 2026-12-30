@@ -32,8 +32,10 @@ A city box never holds a Meta secret. It holds one gateway credential, minted at
 | `migrations/0002_bsuid.sql` | Business-scoped user ids (gp-ac0u): phones keyed by `conversation_id` with `wa_id`, `user_id` and `username`; the ids on deliveries, sends and orphan statuses; strangers keyed by `sender_key`. |
 | `migrations/0003_retries.sql` | Meta's retries (gp-0g2s; re-cut in place by gp-lv49 to the design of record): the deliveries dedup key without the city; `phones.bound_stamp`; `links` (each number change, old user id to new), `unbinds` (the user ids an unbind recorded) and `marks` (each number's newest pairing with a user id); `code_attempt_wamids` (every counted wrong-code text, seeded from `unknown_senders.last_code_wamid`, gp-w376). |
 | `migrations/0005_send_attempt.sql` | Nullable opaque attempt identity on sends, for original activity attribution after a lost answer. |
+| `migrations/0007_clients.sql` | The clients' mode (gp-qet27): `door` (one row: its state and the owner's figures) and `chats` (whose chat it is), and two indexes on sends. Additive; the Dynasty number's gateway never reads the two tables. |
 | `src/index.ts` | The Worker entry: env to gateway, the cron to `maintain()`. |
 | `src/gateway.ts` | The routes, the webhook plan and its one D1 transaction, enrollment, the inbox and ack, send, read, window, media, the operator routes, the cron. |
+| `src/clients.ts` | The clients' mode ("The clients' mode"): the door, whose chat it is, and the one expression that holds back a send. |
 | `src/meta.ts` | The Cloud API wire: the signature, the payload parse, the send bodies, the Graph calls. |
 | `src/window.ts` | The 24-hour window: its arithmetic and which inbound types move it. |
 | `src/wake.ts` | `CityWake`: one hibernating Durable Object per city, holding wake-only sockets without storage, timers or alarms. |
@@ -680,6 +682,98 @@ These rules add to the contract without changing a route or a field. Each has it
 - **Platform logs.** The Worker's per-request invocation logs are off (`wrangler.toml`): they
   would record the URL, and Meta's handshake carries the verify token in its query string.
 
+## The clients' mode (gp-qet27)
+
+The same gateway, set up once more on a customer's OWN WhatsApp number, where people nobody invited
+write first and the customer's assistant answers. One such gateway serves one number and one box, and
+has a store and keys of its own. The rules are in `src/clients.ts`.
+
+**The switch** is the var `LINE_MODE`. Not set, or empty: the Dynasty number's mode, as everywhere
+else in this file. `clients`: this mode. Any other value, `false` and `0` without quotes too, answers
+503 `not_configured` on every route but `/healthz`, so that a slip of the pen never runs a customer's number in the Dynasty number's mode.
+
+In this mode the gateway writes no line of its own (no welcome, no canned line, no answer to a code).
+`/v1/invites` is 404, and six digits are a line like any other.
+
+### The door
+
+One row (`door`), with three states: `closed` (at birth, and by the owner's word), `open`, and `held`
+(closed by us or by a check; the box cannot open it).
+
+| Route (the box's bearer) | What |
+|---|---|
+| `GET /v1/door` | `{state, opened_at, changed_at, why, dropped, answers_last_day, figures: {lines, day}}`. `why` is `never_opened` or `owner`, or what held it. `dropped` counts the lines not taken since the last close, by delivery: one that Meta sends twice counts twice, and it is no number of people. |
+| `POST /v1/door {state?, lines?, day?}` | `state` is `open` or `closed`; `lines` 1 to 99 (starts at 3); `day` 0 to 99999, or null for no limit (starts at 500). At least one. Answers as GET does. Opening an open door changes nothing. 409 `door_held` when it is held, 403 `other_box` for any box but the first that opened it. |
+
+Whoever holds the box's credential can open the door. The owner's yes is asked and proven on the box.
+
+**A line that comes in** is taken when the door is open and Meta stamped the line after the opening.
+Then the person is known from this line on, and it reaches the box as a delivery of kind `message`
+(there is no `joined`). Any other line is counted and dropped: its text and the person's name are
+written nowhere. The pair of number and user id is noted as for any stranger, for 8 days ("Data,
+retention, logs", Marks). Every opening starts afresh: who wrote before it has to write again.
+
+A line is text, a picture, voice, a video, a file, a sticker, a place, a contact card, a button's
+answer or an order. A reaction, an edit, a deletion and a type Meta marks unsupported are no lines.
+With the door open they go to the box from somebody known, but give neither new hours nor new answers,
+and from a stranger they are counted as `unrouted_messages`. With the door shut they are dropped and
+not counted.
+
+One notice of Meta's is a line all the same, from a stranger alone: `unsupported` with error 131060, a
+message Meta does not pass on, often a person's very first. They are known from it on, the box gets
+the notice as Meta sent it, and it can be answered. Whether Meta opens its own 24 hours on it is not
+known; if not, its 131047 reads `window_closed`. From somebody known it is no line, because Meta also
+sends it when the person's device receives a message of the business. The full message is delivered
+too when it follows, under the same id or another: the box can get two deliveries with one `id`, the
+first of type `unsupported`.
+
+### Whose chat it is
+
+`POST /v1/chats {to, whose, since?}`: `whose` is `office` or `assistant`. `to` is a user id, a
+`conversation_id` or a whole number, also of somebody who has not written yet. `since` is the second
+the word was given (now when left out, never ahead of now). It answers the mark that stands,
+`{whose, since}`: **the newest wins**, whatever order they arrive in, and at the same second the
+office's. The mark stays with the person when they change the number, known to the gateway or not, by
+the old user id in Meta's notice or, where that is left out, by the old number. A
+Brazilian mobile number is the same with and without its ninth digit; every other number has to be
+written as Meta writes it.
+
+Two limits, because Meta does not say who the person is:
+
+- Somebody who has not written yet, and whom Meta then shows without a number, is not found by a mark
+  made under their number.
+- When Meta's notice of a new number leaves out the old user id, the person is somebody new to the
+  gateway. The mark that stands at the notice goes with them. One made later under the old chat does
+  not. The same holds for a mark made under the old number after any change of number.
+
+### What holds back a send
+
+One SQL expression holds the rules, in this order. It is asked before the send and again inside the
+statement that claims it, so neither a change in between nor a second send at the same moment slips
+past. The answer is `{error, words}`, and `words` can be shown as they stand.
+
+| Status | Code | When |
+|---|---|---|
+| 422 | `no_template` | A template, always. |
+| 403 | `not_bound` | Nobody by that name has written while the door was open. |
+| 422 | `door_closed` (with `state`) | The door is closed or held. |
+| 422 | `no_line` | Their last line is from before the present opening. |
+| 422 | `office_chat` | The chat is the office's. |
+| 422 | `window_closed` | The 24 hours less two minutes after their last line are over ("The window"), or Meta's own 131047 (without `words`). |
+| 422 | `lines_spent` (with `figure`) | So many sends of ours stand after their last line. |
+| 422 | `day_spent` (with `figure`, `free_at`) | So many sends went out in the last 24 hours, to all people together. |
+
+A text, a file and a reaction each count as one send. One that Meta refused does not count; one whose
+outcome is unknown does. A repeated `idempotency_key` gets its first answer whatever the rules say now.
+
+`POST /v1/read` needs `to` beside `message_id` and is held back by the rules on who may be answered
+(`not_bound`, `door_closed`, `no_line`, `office_chat`): it shows "typing" and takes the chat's unread
+mark away. A message of another person's chat is 404 `not_found`, until the box has acknowledged it:
+after that no row says whose it was.
+
+`GET /v1/window` lists only the people whose last line is less than 24 hours old, each with `whose` and
+with `refused`: null, or the code a send would get now.
+
 ## Develop and test
 
 Use the city's pnpm by its absolute path (it pins Node 24). Run these from `whatsapp/gateway/`:
@@ -974,6 +1068,9 @@ Admin calls carry `Authorization: Bearer $ADMIN_TOKEN`.
   UPDATE credentials SET revoked_at = unixepoch() WHERE city_id = '<old>' AND revoked_at IS NULL
   ```
 
+  On a clients' line one statement more goes with them, or the new box gets 403 `other_box`:
+  `UPDATE door SET city_id = '<new>' WHERE city_id = '<old>';`
+
   The new city is fresh, so no row collides. The box re-reads every held delivery from
   `after=0`. Moving upload grants and claims keeps a restored outbound journal's
   pending file handles and idempotency keys usable under the new credential.
@@ -1009,6 +1106,8 @@ Admin calls carry `Authorization: Bearer $ADMIN_TOKEN`.
 
 ## Data, retention, logs
 
+- **On a clients' line** a person's row keeps the `conversation_id`, the user id and the times, and no
+  name. It and the marks in `chats` stay until the gateway goes; nothing deletes them yet.
 - **Bodies.** A delivery's body is deleted on the city's ack, or by the daily cron 7 days after
   receipt, and its wa_id, user_id, username, conversation_id and profile name go with it. The
   body-less row keeps its timing fields and deduplication data until the existing
