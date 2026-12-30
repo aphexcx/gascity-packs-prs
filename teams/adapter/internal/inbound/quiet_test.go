@@ -183,7 +183,7 @@ func inQuiet(t *testing.T, first, life time.Duration, test func(*quiet)) {
 	signer, err := rsa.GenerateKey(rand.Reader, 2048)
 	must(t, err)
 	synctest.Test(t, func(t *testing.T) {
-		q := &quiet{fixture: &fixture{t: t, signer: signer}, holder: &holder{ends: time.Now().Add(first), life: life, minted: map[string]time.Time{}}}
+		q := &quiet{fixture: &fixture{t: t, who: "self", signer: signer}, holder: &holder{ends: time.Now().Add(first), life: life, minted: map[string]time.Time{}}}
 		http.DefaultTransport = q
 		q.src = token.New(q.holder, token.Options{Scopes: keyholder.GraphScopes})
 		dir := t.TempDir()

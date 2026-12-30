@@ -56,6 +56,7 @@ type fixture struct {
 	hashes                        []string
 	events                        []string
 	rows, sent, messages, members []object
+	who                           string // the user that Microsoft names for the token
 	own                           string // the company on the account's own row in a chat, none when empty
 	fail                          string
 	failCode                      int
@@ -90,7 +91,7 @@ func setup(t *testing.T) *fixture {
 // enrolled is a box before its reader's first cycle. Its key holder is set to
 // company, an id or a domain.
 func enrolled(t *testing.T, company string) *fixture {
-	f := &fixture{t: t, own: ours, now: time.Now().UTC().Truncate(time.Second)}
+	f := &fixture{t: t, who: "self", own: ours, now: time.Now().UTC().Truncate(time.Second)}
 	var err error
 	f.signer, err = rsa.GenerateKey(rand.Reader, 2048)
 	must(t, err)
@@ -255,7 +256,7 @@ func (f *fixture) serve(w http.ResponseWriter, r *http.Request) {
 		f.rows = slices.DeleteFunc(f.rows, func(row object) bool { return slices.Contains(req.IDs, row["id"].(int)) })
 		send(object{"ok": true})
 	case "GET /v1.0/me":
-		send(object{"id": "self", "userPrincipalName": "box@example.invalid"})
+		send(object{"id": f.who, "userPrincipalName": "box@example.invalid"})
 	case "POST /v1.0/subscriptions":
 		f.sub = object{}
 		decode(&f.sub)

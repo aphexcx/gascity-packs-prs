@@ -237,9 +237,9 @@ seconds, so enrolling needs no second restart. `gc teams status` then says
 `enrolled`, and shows the subscription's expiry once Microsoft has accepted
 it. With either key missing, inbound stays off and token handling
 continues. gc supplies `GC_CITY_NAME` and `GC_API_BASE_URL` for delivery.
-The key holder must report the app's client id and the account's tenant
-through `/v1/info`. The separate ingress holds sealed notices until ack.
-No inbound port is needed on the box.
+The key holder must report the app's client id and its tenant through
+`/v1/info`; that tenant says whose notices the box takes. The separate ingress
+holds sealed notices until ack. No inbound port is needed on the box.
 
 The tenant is the company's id or one of its domains. Microsoft names a
 company by its id alone, on every notice, on every token and on the members of
@@ -361,12 +361,11 @@ Root can list owners as
 Both the file and its parent must be root-owned, free of symlinks at
 those two entries, and writable only by root. Missing or untrusted lists
 grant nothing. Other verified members of the account's own company are
-`organization` unless guests. The account's own row in the chat's list of
-members says which company that is; the key holder's tenant can be another one,
-the app's. Other senders, including applications and
-unverified members, are `external`. The reader skips the account's own
-messages and system events. It names attachments and reactions without
-downloading them.
+`organization` unless guests: the account's own row in the chat's list of
+members says which company that is, and not the key holder's tenant. Other
+senders, including applications and unverified members, are `external`. The
+reader skips the account's own messages and system events. It names attachments
+and reactions without downloading them.
 
 A notice that fails a check is one line in the log, `Teams item dropped`, in
 fixed words. `reason` names the check, among them `item shape`, `clientState`,

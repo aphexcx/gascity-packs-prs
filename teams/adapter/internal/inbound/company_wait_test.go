@@ -105,12 +105,78 @@ func TestNeverReadyWithoutACompany(t *testing.T) {
 	}
 }
 
-// Microsoft is asked again when the next try is due. A wake from the gateway
-// brings a cycle and no question.
+// The account changes while the reader runs, and the key holder names no
+// company for the new one. What the reader knew belongs to the old account: it
+// reads no chat with the new one's token, hands nothing on and acknowledges
+// nothing.
+func TestAnotherAccountWithoutACompanyIsNotRead(t *testing.T) {
+	for _, setting := range []string{ours, domain} {
+		t.Run(setting, func(t *testing.T) {
+			f := named(t, setting)
+			f.poll()
+			sign := func(id string, info object) {
+				info["client_id"], info["signed_in"], info["subject"] = "our-app", true, object{"id": id}
+				f.kh.SetInfo(info)
+				f.who, f.now = id, f.now.Add(time.Hour)
+			}
+			sign("other", object{})
+			f.fail, f.failCode = renew, 403
+			f.r.s.LastDaily = f.now.Add(-25 * time.Hour)
+			m := f.message("1")
+			f.messages = append(f.messages, m)
+			f.notice(1, m, "created")
+			f.events = nil
+			for range 3 {
+				if f.r.cycle(t.Context()) == nil {
+					t.Error("the cycle went on")
+				}
+				f.now = f.now.Add(time.Minute)
+			}
+			for _, e := range f.events {
+				if e != "GET /v1.0/me" {
+					t.Errorf("without a company the reader asked for %s", e)
+				}
+			}
+			if len(f.sent) != 0 || len(f.rows) != 1 {
+				t.Errorf("gc got %d messages, and %d rows wait", len(f.sent), len(f.rows))
+			}
+			if got := f.r.Status().NotHearing; !strings.HasPrefix(got, "The key holder does not say which company") {
+				t.Errorf("the status says %q", got)
+			}
+			// The first account is back.
+			sign("self", object{"tenant": setting})
+			f.fail = ""
+			f.poll()
+			if st := f.r.Status(); st.NotHearing != "" || len(f.sent) != 1 || len(f.rows) != 0 {
+				t.Errorf("%q, gc got %d messages, and %d rows wait", st.NotHearing, len(f.sent), len(f.rows))
+			}
+		})
+	}
+	t.Run("waiting", func(t *testing.T) {
+		inWaiting(t, ours, func(q *quiet, _ func()) {
+			q.start()
+			q.pass(5 * time.Second)
+			if got := q.r.Status().NotHearing; got != "" {
+				t.Errorf("with a company the status says %q", got)
+			}
+			q.holder.mu.Lock()
+			q.holder.company = "none"
+			q.holder.mu.Unlock()
+			q.pass(time.Hour)
+			if got := q.r.Status().NotHearing; !strings.HasPrefix(got, "The key holder does not say which company") {
+				t.Errorf("without one the status says %q", got)
+			}
+		})
+	})
+}
+
+// Microsoft is asked for the company's id again when the next try is due. A
+// wake from the gateway brings a cycle and no such question. The test counts
+// these questions alone: every cycle without a company also asks /me.
 func TestAWakeDoesNotAskMicrosoftAgain(t *testing.T) {
 	for _, tc := range []struct {
 		after string
-		want  int // questions within three minutes
+		want  int // questions for the company's id within three minutes
 	}{{"", 6}, {"60", 3}, {"100000", 1}} {
 		f := setup(t)
 		f.set(domain)
@@ -122,7 +188,7 @@ func TestAWakeDoesNotAskMicrosoftAgain(t *testing.T) {
 			f.now = f.now.Add(5 * time.Second)
 		}
 		if n := f.count(askedAt); n != tc.want {
-			t.Errorf("Retry-After %q: Microsoft was asked %d times in three minutes, want %d", tc.after, n, tc.want)
+			t.Errorf("Retry-After %q: Microsoft was asked for the company's id %d times in three minutes, want %d", tc.after, n, tc.want)
 		}
 		f.fail, f.after, f.companies = "", "", map[string]string{domain: ours}
 		f.now = f.now.Add(time.Hour)

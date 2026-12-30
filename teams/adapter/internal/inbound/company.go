@@ -67,6 +67,11 @@ type unanswered struct {
 // of the company's domains. An id that was found once stays in the state file,
 // so no later question can make the box deaf.
 func (r *Reader) findCompany(ctx context.Context, setting string) error {
+	const cure = "so no message from Teams is read; set the key holder to the company's id or to one of its domains, and restart the service"
+	// Before all that is known already: that belongs to a company with a name.
+	if setting == "" {
+		return &lack{"the key holder names no company", "The key holder does not say which company the box is set to, " + cure}
+	}
 	name := strings.ToLower(setting)
 	switch {
 	case companyID.MatchString(name):
@@ -80,10 +85,6 @@ func (r *Reader) findCompany(ctx context.Context, setting string) error {
 	}
 	if q := r.unanswered; q.why != nil && q.name == name && r.up() < q.until {
 		return q.why
-	}
-	const cure = "so no message from Teams is read; set the key holder to the company's id or to one of its domains, and restart the service"
-	if name == "" {
-		return &lack{"the key holder names no company", "The key holder does not say which company the box is set to, " + cure}
 	}
 	if len(name) > 253 || !companyDomain.MatchString(name) {
 		return &lack{"the company is neither an id nor a domain", fmt.Sprintf("The key holder is set to %q, which is neither a company's id nor a domain, %s", setting, cure)}
