@@ -109,6 +109,11 @@ describe("the fixed line to a stranger, when it did not go out", () => {
     await t.say(wa, "thanks");
     expect(tried(t, wa)).toHaveLength(2);
     expect(await figures()).toEqual([1, 131049, start + 3]);
+    // Meta repeats a report for days, and the first copy is gone after one: the refusal keeps its hour.
+    t.clock.now = start + 3 * DAY;
+    await t.gateway.maintain();
+    expect((await t.webhook(failed)).status).toBe(200);
+    expect(await figures()).toEqual([0, 131049, start + 3]);
   });
 
   it("the report overtakes the send's own answer: the same", async () => {
@@ -120,6 +125,33 @@ describe("the fixed line to a stranger, when it did not go out", () => {
     };
     await t.say(wa, "Hello");
     expect(await figures()).toEqual([1, 131026, start]);
+    t.clock.now = start + HOUR;
+    await t.say(wa, "Hello?");
+    expect(tried(t, wa)).toHaveLength(2);
+  });
+
+  it("a report that it was sent overtakes the send's own answer: no refusal, and never a second line", async () => {
+    const { t, start, figures } = gateway();
+    const wa = phone();
+    const was = await figures();
+    t.graph.hooks.onSend = async (wamid) => {
+      t.graph.hooks.onSend = null;
+      expect((await t.webhook(report(wamid, "sent", wa, start))).status).toBe(200);
+    };
+    await t.say(wa, "Hello");
+    expect(await figures()).toEqual(was);
+    t.clock.now = start + HOUR;
+    await t.say(wa, "Hello?");
+    expect(tried(t, wa)).toHaveLength(1);
+  });
+
+  it("the answer to a code is refused in the second in which the fixed line went out: the fixed line was heard, so its note stays", async () => {
+    const { t, start } = gateway();
+    const wa = phone();
+    await t.say(wa, "Hello");
+    t.graph.failNext(refusal(131026));
+    await t.say(wa, "000000");
+    expect(tried(t, wa)).toHaveLength(2);
     t.clock.now = start + HOUR;
     await t.say(wa, "Hello?");
     expect(tried(t, wa)).toHaveLength(2);

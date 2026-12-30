@@ -11,7 +11,8 @@
   (`last_refused_code`, `last_refused_at`). No number, no country, no text.
 
 The gateway's store gets one table (`0012_own_lines.sql`), to be applied before the
-deploy. No box changes, and nothing changes for an owner or on a customer's own number.
+deploy. No box changes, and nothing changes for an owner. The gateway of a customer's own
+number writes no line of its own: it shows the three fields too, always 0, null and null.
 
 ## Unreleased (gp-a40ml)
 

@@ -37,7 +37,7 @@ A city box never holds a Meta secret. It holds one gateway credential, minted at
 | `migrations/0009_signup.sql` | The sign-up of a customer's own number (gp-2drmu): `signup`, one row with the ticket's SHA-256, the sealed key and how far it has got. Additive; the Dynasty number's gateway never reads it. |
 | `migrations/0010_health.sql` | The check of a clients' line (gp-tbnkv): `health`, one row with what the last check found. Additive; the Dynasty number's gateway never reads it. |
 | `migrations/0011_office.sql` | The office's own lines (gp-wotjw): `door.quiet_days`, and `chats` with one row for each id and kind (0007's rows are copied over). The Dynasty number's gateway never reads either. |
-| `migrations/0012_own_lines.sql` | The gateway's own lines (gp-8ks0n): `own_lines`, one row for each that Meta took or refused. Additive; a clients' gateway never writes it. |
+| `migrations/0012_own_lines.sql` | The gateway's own lines (gp-8ks0n): `own_lines`, one row for each that Meta took or refused. Additive; a clients' gateway writes none, and so its table stays empty. |
 | `src/index.ts` | The Worker entry: env to gateway, the cron to `maintain()` and, on a clients' line, to an unfinished sign-up and to `check()`. |
 | `src/gateway.ts` | The routes, the webhook plan and its one D1 transaction, enrollment, the inbox and ack, send, read, window, media, the operator routes, the cron. |
 | `src/clients.ts` | The clients' mode ("The clients' mode"): the door, whose chat it is, and the one expression that holds back a send. |
@@ -230,14 +230,17 @@ again.
 | `last_refused_code` | Meta's error code of the last one, or null when Meta gave none |
 | `last_refused_at` | When the last one was refused or reported failed, in Unix seconds |
 
-Without a refusal in the last 8 days it is 0, null and null. A line that may have gone out is no
-refusal and is not counted here; the counters of `GET /v1/admin/cities` have it. A city's own sends
-are not counted either: their refusal is the answer the box gets. The page shows no number, no user id,
-no country and none of Meta's words. What a code means stands on Meta's page of error codes.
+The daily job forgets a line 8 days after it; with no refusal left they are 0, null and null. A line
+that may have gone out is no refusal and is not counted here; the counters of `GET /v1/admin/cities`
+have it. A city's own sends are not counted either: their refusal is the answer the box gets. The page
+shows no number, no user id, no country and none of Meta's words. What a code means stands on Meta's
+page of error codes. A clients' gateway shows the three fields too, always 0, null and null: it writes
+no line of its own.
 
 Apply `0012_own_lines.sql` before deploying the Worker. Without its table `/healthz` answers 500, and so
 does a payload with a failed status, and the daily job stops. Older code ignores the table, so the way
-back is the older Worker, and the table stays.
+back is the older Worker, and the table stays. Whom Meta refused before that deploy stays without an
+answer until 7 days after that line: nothing says which of the older notes were refusals.
 
 ## Quoted replies
 
