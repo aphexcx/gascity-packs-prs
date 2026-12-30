@@ -65,7 +65,7 @@ BAD = 3       # so many bad looks in a row are a bad look
 BAD_ENDS = ("BAD_LOOK", "NOT_BACK")   # of a run whose version may still be live
 ME = shlex.quote(os.path.abspath(sys.argv[0]))   # so that a command on the screen can be copied
 
-Live = namedtuple("Live", "version made commit bindings")   # what Cloudflare says answers now
+Live = namedtuple("Live", "version made commit bindings ours")   # what Cloudflare says answers now. ours: it carries this program's tag
 # One run as the log has it. `end` is "" when it was cut off; `look` is how the gateway answered before it, and `words` what its last line says.
 Run = namedtuple("Run", "at act commit before after end by look words")
 
@@ -208,8 +208,9 @@ class Cloudflare:
         except (KeyError, IndexError, TypeError, ValueError):
             raise Stop(f"Cloudflare does not say clearly what the version {version} is") from None
         # The version from before this program has no tag: the settings name its id and the commit it was built from.
-        commit = tag if re.fullmatch(COMMIT, tag) else self.own["first_commit"] if version == self.own["first_version"] else None
-        return Live(version, made[:16].replace("T", " ") + "Z", commit, bindings)
+        ours = bool(re.fullmatch(COMMIT, tag))
+        commit = tag if ours else self.own["first_commit"] if version == self.own["first_version"] else None
+        return Live(version, made[:16].replace("T", " ") + "Z", commit, bindings, ours)
 
     def go_to(self, version):
         """Without the word "force": when a secret was changed since that version, Cloudflare refuses, for the old value would come back with it."""
@@ -249,24 +250,27 @@ def unpacked(gateway, word):
 
 
 def compared(gateway, before, now):
-    """Asked again after a change, and held against how it answered before it. The last notification never goes back: another database would show it."""
+    """Asked again after a change, and held against how it answered before it. The last notification never goes back: another database would show it.
+    Gives back what it says now."""
     last, said = ask_the_gateway(gateway)
     if before[0] is not None and (last is None or last < before[0]):
         raise Stop("the gateway shows an older last notification than before: it does not read the same database")
     if before[1] is not None and said != before[1]:
         raise Stop(f"the gateway answers otherwise than before: {next(ask for ask in said if said[ask] != before[1][ask])}")
     now()
+    return last, said
 
 
 def watch(gateway, before, now):
     """Looks for WATCH seconds. Gives back what the bad look saw, "" when it is well, and words about bad looks in between. BAD of them in a
-    row are a bad look, and so are more bad ones than good ones. `now` asks Cloudflare."""
+    row are a bad look, and so are more bad ones than good ones. `now` asks Cloudflare. When nobody knows how the gateway answered before, the
+    first good look is what the later ones are held against."""
     looks, all_bad, bad, why, end = 0, 0, 0, "", time.monotonic() + WATCH
     while True:
         looks += 1
         try:
-            compared(gateway, before, now)
-            bad = 0
+            good, bad = compared(gateway, before, now), 0
+            before = before if before[1] is not None else good
         except Stop as seen:
             bad, all_bad, why = bad + 1, all_bad + 1, str(seen)
         if bad >= BAD:
@@ -283,8 +287,8 @@ def watch_the_way_back(gateway, before, now):
     end = time.monotonic() + WATCH
     while True:
         try:
-            compared(gateway, before, now)
-            return watch(gateway, before, now)[0]
+            good = compared(gateway, before, now)
+            return watch(gateway, before if before[1] is not None else good, now)[0]
         except Stop as ill:
             if time.monotonic() >= end:
                 return str(ill)
@@ -379,9 +383,9 @@ class Tool:
         return (built / "index.js").read_bytes()
 
     def upload(self, key, bundle, top):
-        """These bytes go up as they are: with --no-bundle the gateway is not built again where the key is, wrangler only looks what form the file has.
-        The folder for it is made after the build has ended, under a name that nobody knew, and nobody writes to it. --strict: when somebody changed the Worker by hand at Cloudflare, it stops and
-        writes nothing over it."""
+        """These bytes go up as they are: with --no-bundle the gateway is not built again where the key is, wrangler only looks what form the file
+        has. Its source map stays behind. The folder for it is made after the build has ended, under a name that nobody knew, and nobody writes to
+        it. --strict: when somebody changed the Worker by hand at Cloudflare, it stops and writes nothing over it."""
         folder, home = (Path(tempfile.mkdtemp(prefix=name, dir=top)) for name in ("up.", "home."))
         try:
             (folder / "index.js").write_bytes(bundle)
@@ -493,8 +497,8 @@ def who_calls(settings, words):
         if not sys.flags.isolated or set(env) - OF_THE_SYSTEM != {CALLER} or not os.path.samefile(sys.executable, python):
             raise Stop("the program did not start anew as it should: the Python is another one than the settings name, or its environment is not empty")
         env.clear()
-        return who
-    who = re.sub(r"[^A-Za-z0-9_@./-]+", "-", env.get("GC_AGENT") or env.get("GC_SESSION_NAME") or f"{ACCOUNT.pw_name}@terminal")[:120]
+        return re.sub(r"[^A-Za-z0-9_@./-]+", "-", who)[:120]   # only what the caller says, and one word, so that it cannot break a line of the log
+    who = env.get("GC_AGENT") or env.get("GC_SESSION_NAME") or f"{ACCOUNT.pw_name}@terminal"
     try:
         execute(python, words, {CALLER: f"{os.getpid()} {who}"})
     except OSError:
@@ -545,8 +549,11 @@ class Log:
             say(f"This line is not in the log, which cannot be written: {line}", sys.stderr)
         self.begun = True
 
+    WORDS = {"BEGIN", "DONE", "BAD_LOOK", "WENT_BACK", "NOT_BACK", "NOT_KNOWN", "STOPPED"}
+
     def runs(self):
-        """Each run that began, the oldest first. A later line of a run says how far it came."""
+        """Each run that began, the oldest first. A later line of a run says how far it came. A line with a word that this program does not write
+        stops it: nobody can say what came of that run, and to guess could mean to go back to the wrong version."""
         try:
             lines = self.path.read_text(errors="replace").splitlines()
         except FileNotFoundError:
@@ -556,6 +563,9 @@ class Log:
         runs = []
         for line in lines:
             row = LINE.fullmatch(line)
+            if row and row[2] == self.gateway.name and row[4] not in self.WORDS:
+                raise Stop(f"the log {self.path} has a line of {row[1]} with the word {row[4]}, which this program does not write",
+                           f"{NOTHING}. A person looks at Cloudflare which version should be live, and then puts this log aside")
             if not row or row[2] != self.gateway.name or row[4] == "STOPPED":
                 continue
             begins = row[4] == "BEGIN"
@@ -577,25 +587,30 @@ def in_words(source, live):
     return f"version {live.version}, made {live.made}, commit {live.commit[:12]}: {title}"
 
 
+def brought_by(run, live):
+    """Is what is live the version that this run brought? Only our own tag proves it: the same commit can be deployed by hand as well."""
+    return live.ours and live.commit == run.commit and live.version != run.before and run.after in ("-", live.version)
+
+
 def open_end(log, live):
     """Words about the last run when it had no clear end, for the next one."""
     last = (log.runs() or [None])[-1]
     how = last and {"": "was cut off in the middle", "BAD_LOOK": "was cut off in the middle, on its way back after a bad look", "NOT_KNOWN": "had no clear end"}.get(last.end)
     if not how:
         return ""
-    there = live.commit == last.commit if last.act == "live" else live.version == last.after
+    there = brought_by(last, live) if last.act == "live" else live.version == last.after
     now = "the version from before it is live" if live.version == last.before else "what it was bringing is live" if there else "neither what it was bringing nor the version from before is live"
     return f"The run of {last.at} (`{last.act}`, commit {last.commit[:12]}, by {last.by}) {how}. Now {now}."
 
 
 def that_counts(log, live):
-    """The last deploy of this program whose version came. When a run had no clear end, two things prove that it came: its commit is live now, in
-    another version than the one before it, or a later `back` went from its commit to the version before it. Without them it is passed over."""
+    """The last deploy of this program whose version came. Its line in the log names the version that it brought. Without one, two things prove
+    that it came: that version is live, or a later `back` went from its commit to the version before it. Else it is passed over."""
     gone_back = set()
     for run in reversed(log.runs()):
         if run.act == "back":
             gone_back.add((run.commit, run.after))
-        elif run.end not in ("", "NOT_KNOWN") or (live.commit == run.commit and live.version != run.before) or (run.commit, run.before) in gone_back:
+        elif run.after != "-" or brought_by(run, live) or (run.commit, run.before) in gone_back:
             return run
     return None
 
@@ -603,7 +618,7 @@ def that_counts(log, live):
 def unfinished(log, live):
     """The last deploy of this program, when its version is live and the look after it never came to a good end."""
     last = that_counts(log, live)
-    return last if last and last.end in ("", "NOT_KNOWN", *BAD_ENDS) and live.commit == last.commit and last.after in ("-", live.version) and live.version != last.before else None
+    return last if last and last.end in ("", "NOT_KNOWN", *BAD_ENDS) and brought_by(last, live) else None
 
 
 def ready(settings, gateway, source, live):
@@ -653,11 +668,15 @@ MAIN: commit {source.head[:12]}: {source.title(source.head)}.""")
             say(f"THE LOOK AFTER THE DEPLOY OF {last.at} DID NOT COME TO A GOOD END, and its version is live. At this one look the gateway is well.\nMake the whole look up first, nothing new is uploaded: {ME} {gateway.name} live")
             return
     clear = [run for run in log.runs() if run.act == "live" and run.end not in ("", "NOT_KNOWN")]
-    if clear and clear[-1].end in ("WENT_BACK", *BAD_ENDS) and clear[-1].commit == source.head:
+    bad = clear and clear[-1].end in ("WENT_BACK", *BAD_ENDS) and clear[-1].commit == source.head
+    if bad:
         say(f"This very commit was deployed before, and the look after it was bad at {clear[-1].at}. The log says why.")
     try:
         titles, _, _ = ready(settings, gateway, source, live)
     except Same as same:
+        if bad:
+            raise Stop("the code that is live is main's, and the last look after this very commit was bad",
+                       "There is nothing to deploy. A person looks at Cloudflare's page, Deployments, which version should be live") from None
         say(f"NOTHING TO DO: {same}.")
         return
     say("WHAT CHANGES, by title:\n  " + "\n  ".join(titles or ["(no title: the code goes back to an earlier form)"]))
@@ -730,8 +749,8 @@ def live(settings, gateway, top, log):
         seen = silent or f"Cloudflare names the version from before, {was.version}"
         log.write("live", "NOT_KNOWN", source.head, was.version, words=f"{fault}. Then: {seen}")
         raise Stop(f"{fault}. Then: {seen}", "It is not known whether the new version came, or still comes. The plan holds it against what is live", f"{ME} {gateway.name}")
-    if now.commit != source.head:
-        log.write("live", "NOT_KNOWN", source.head, was.version, now.version, OTHERS)
+    if now.commit != source.head:   # what this run brought is not known by its id, and may still come
+        log.write("live", "NOT_KNOWN", source.head, was.version, words=f"{OTHERS}. Version {now.version} is live")
         raise Stop(OTHERS, f"Version {now.version} is live, and it is not from this run", f"{ME} {gateway.name}")
     look_after(gateway, cloudflare, log, now, was, before, fault)
 
@@ -762,7 +781,7 @@ def look_after(gateway, cloudflare, log, now, was, before, fault):
     refused = switched(cloudflare, was.version)
     wrong = refused or watch_the_way_back(gateway, before, same_as(cloudflare, was.version, was.bindings))
     if wrong:
-        log.write("live", "NOT_BACK", now.commit, was.version, now.version if refused else was.version, f"{why}. Then: {wrong}")
+        log.write("live", "NOT_BACK", now.commit, was.version, now.version, f"{why}. Then: {wrong}")   # the version that came, wherever the gateway is
         raise Stop(f"the look after the deploy was bad: {why}. The way back did not end well either: {wrong}", "The gateway needs a person now", f"{ME} {gateway.name}")
     log.write("live", "WENT_BACK", now.commit, was.version, was.version, why)
     raise Stop(f"the look after the deploy was bad: {why}", f"It went back: version {was.version} is live again, and the gateway answers as it should")
@@ -774,11 +793,11 @@ def back(settings, gateway, top, log):   # it needs no look at GitHub, which may
     last = that_counts(log, now)
     if words := open_end(log, now):
         say(words)
-    if not last:
+    if not last and not any(run.act == "live" and run.before != now.version for run in log.runs()):
         raise Stop("the log has no deploy of this program to go back from")
-    if now.version == last.before:
+    if last and now.version == last.before:
         raise Stop(f"the version from before the last deploy is live already, {now.version}")
-    if now.commit != last.commit or last.after not in ("-", now.version):
+    if not last or not brought_by(last, now):
         raise Stop("something else is live than the last deploy of this program: a person looks at it at Cloudflare first")
     earlier = cloudflare.about(last.before)
     log.write("back", "BEGIN", now.commit, now.version, last.before)
@@ -807,7 +826,8 @@ def clear_away():
         try:
             if time.time() - left.lstat().st_mtime > 86400:
                 for folder in left.glob("up.*") if not left.is_symlink() else ():
-                    folder.chmod(0o700)   # it was made so that nobody writes to it
+                    if not folder.is_symlink():
+                        folder.chmod(0o700)   # it was made so that nobody writes to it
                 shutil.rmtree(left, ignore_errors=True)
         except OSError:
             pass
@@ -823,6 +843,7 @@ def main(argv=None):
     try:
         settings = read_settings(gateway)
         log = Log(gateway, who_calls(settings, [args.gateway, args.act]))
+        log.runs()   # a log that cannot be read as it should stops it here, before the key is opened
         with tempfile.TemporaryDirectory(prefix="run.", dir=FOLDER, ignore_cleanup_errors=True) as top:
             if args.act == "plan":
                 plan(settings, gateway, Path(top), log)

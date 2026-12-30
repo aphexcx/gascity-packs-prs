@@ -393,6 +393,30 @@ def test_a_way_back_that_is_refused(world):
     assert "NOW: The gateway needs a person now." in run.err
 
 
+def test_a_way_back_that_is_accepted_and_not_carried_out(world):
+    """Cloudflare says yes to the way back and goes on with the ill version. Then the plan names it, and `back` goes as soon as it can."""
+    before = world.live
+    world.next["answers"] = ILL["not ok"]
+    world.faults = {BACK_CALL: (200, {"success": True, "result": {"id": "made-up"}})}
+    run = world.deploy()
+    bad = world.live
+    assert run.code == 1 and "NOW: The gateway needs a person now." in run.err and world.ends() == ["BEGIN", "BAD_LOOK", "NOT_BACK"] and bad != before
+    plan = world.run("teams")
+    assert plan.code == 1 and "was bad, and its version is still live" in plan.err and "gateway-deploy.py teams back" in plan.err and "NOTHING TO DO" not in plan.all
+    world.faults = {}
+    assert world.run("teams", "back").code == 0 and world.live == before
+
+
+def test_a_plan_finds_nothing_to_deploy_and_the_look_after_that_commit_was_bad(world):
+    before = world.live
+    world.next["answers"] = ILL["not ok"]
+    world.deploy()
+    assert world.live == before and world.ends()[-1] == "WENT_BACK"
+    world.live = list(world.versions)[1]   # by another hand
+    plan = world.run("teams")
+    assert plan.code == 1 and "the last look after this very commit was bad" in plan.err and "NOTHING TO DO" not in plan.all
+
+
 def test_a_way_back_whose_answer_was_lost(world):
     before = world.live
     world.next["answers"] = ILL["not ok"]
@@ -569,11 +593,16 @@ def test_one_good_look_after_a_way_back_is_not_enough(world):
     assert run.code == 1 and "the way back did not end well" in run.err and world.live == before
 
 
-def test_back_after_a_log_line_that_has_no_look(world):
+@pytest.mark.parametrize("later, code", [(401, 0), (404, 1)])
+def test_back_after_a_log_line_that_has_no_look(world, later, code):
+    """Nobody knows how it answered before. Then the first good look is what the later ones are held against."""
     before = world.live
     world.deploy()
     world.write(world.log_file, re.sub(r" look=\S+", "", world.log_file.read_text()))
-    assert world.run("teams", "back").code == 0 and world.live == before
+    first = iter([(401, {})])
+    world.faults = {"GET /v1/status": lambda: next(first, (later, {}))}
+    run = world.run("teams", "back")
+    assert run.code == code and world.live == before and ("answers otherwise than before: GET /v1/status" in run.err) == bool(code), run.all
 
 
 @pytest.mark.parametrize("act", ["live", "back"])
@@ -594,6 +623,26 @@ def test_somebody_else_deploys_at_the_same_time(world):
     run = world.deploy()
     assert run.code == 1 and "somebody else deployed" in run.err and world.changes() == [] and world.ends() == ["BEGIN", "NOT_KNOWN"]
     assert "Now neither what it was bringing nor the version from before is live." in world.run("teams").out
+    back = world.run("teams", "back")   # a deploy of ours stands in the log, though nobody knows whether it came
+    assert back.code == 1 and "something else is live" in back.err and world.changes() == []
+    world.live = world.version(tag=world.head)   # now ours comes late, after all
+    assert "Now what it was bringing is live." in world.run("teams").out
+    assert world.deploy().code == 0 and world.ends()[-1] == "DONE" and len(world.uploads()) == 1
+
+
+@pytest.mark.parametrize("bindings", [BINDINGS, BINDINGS[:-1]], ids=["the same bindings", "others"])
+def test_the_same_commit_deployed_by_hand_is_not_ours(world, bindings):
+    """After an upload with no clear end a person deploys that commit by hand, and the settings name the version, as the page says."""
+    world.tool_does(upload="fails")
+    assert world.deploy().code == 1
+    hand = world.live = world.version(tag=None, bindings=bindings)
+    world.settings["teams"].update(first_version=hand, first_commit=world.head)
+    world.save_settings()
+    world.tool_does()
+    plan = world.run("teams")
+    assert "Now neither what it was bringing nor the version from before is live." in plan.out and "NOTHING TO DO" in plan.out and "DID NOT COME" not in plan.out
+    for act in ("live", "back"):
+        assert world.run("teams", act).code == 1 and world.live == hand and world.changes() == [], act
 
 
 def test_somebody_else_deploys_while_it_looks(world):
@@ -666,6 +715,13 @@ def test_back_without_a_deploy_of_this_program(world):
     stopped_before_anything(world, world.run("teams", "back"), "has no deploy of this program to go back from")
 
 
+def test_back_after_a_first_upload_that_never_came(world):
+    world.tool_does(upload="fails")
+    world.deploy()
+    run = world.run("teams", "back")
+    assert run.code == 1 and "the log has no deploy of this program to go back from" in run.err and world.changes() == []
+
+
 def test_back_when_something_else_is_live(world):
     world.deploy()
     world.live = world.version(tag=None)
@@ -706,6 +762,34 @@ def test_back_twice_after_an_upload_that_never_came(world):
     assert world.run("teams", "back").code == 0 and world.live == before
     again = world.run("teams", "back")
     assert again.code == 1 and world.live == before and "is live already" in again.err
+
+
+def test_back_after_a_person_went_back_during_the_look(world):
+    """The line in the log names the version that came, so `back` knows that the one from before it is live already."""
+    world.deploy()
+    second = world.live
+    world.merge("bad (#3)", {"src/index.ts": "3\n"})
+
+    def person():
+        if len(world.versions) == 3 and world.looks.count(world.live) > 8:
+            world.live = second
+    world.faults = {"GET /": person}
+    assert world.deploy().code == 1 and world.live == second and world.ends()[-1] == "NOT_KNOWN"
+    world.faults = {}
+    back = world.run("teams", "back")
+    assert back.code == 1 and "is live already" in back.err and world.live == second and world.changes() == []
+
+
+@pytest.mark.parametrize("act", ["plan", "live", "back"])
+def test_a_word_in_the_log_that_this_program_does_not_write(world, act):
+    """A line of an older form. It is never taken for a finished deploy: `back` would then say that the version from before is live already."""
+    world.deploy()
+    second = world.live
+    lines = [f"2026-12-30T17:30:0{number}Z teams live {word} commit={'c' * 40} before={second} after={after} by=x" for number, word, after in ((0, "BEGIN", "-"), (5, "NOTHING_CHANGED", second))]
+    world.write(world.log_file, world.log_file.read_text() + "\n".join(lines) + "\n")
+    run = world.run("teams", act)
+    assert run.code == 1 and "has a line of 2026-12-30T17:30:05Z with the word NOTHING_CHANGED, which this program does not write" in run.err and UNCHANGED[:-1] in run.err
+    assert run.opened == [] and world.live == second and world.changes() == [] and len(world.log()) == 4
 
 
 def test_back_passes_over_runs_that_changed_nothing(world):
@@ -756,6 +840,20 @@ def test_a_run_that_was_killed_leaves_a_line_that_the_next_one_reads(world, does
     assert left.exists()   # a plan changes nothing anywhere
     world.deploy()
     assert not left.exists() and world.repository.exists()
+
+
+def test_what_is_cleared_away_is_not_followed(world):
+    """The folder of a killed run holds a link and a file under the name of an upload's folder. Neither changes the rights of something else."""
+    left, other = world.folder / "run.killed", world.home / "of-another"
+    for folder in (left, other):
+        folder.mkdir(parents=True)
+    other.chmod(0o755)
+    (left / "up.link").symlink_to(other)
+    (left / "up.file").write_text("x")
+    (left / "up.real").mkdir(mode=0o500)
+    gw.os.utime(left, (1, 1))
+    world.killed += 1
+    assert world.deploy().code == 0 and not left.exists() and other.stat().st_mode & 0o777 == 0o755
 
 
 @pytest.mark.parametrize("sent", [signal.SIGINT, signal.SIGTERM, signal.SIGHUP])
@@ -910,6 +1008,15 @@ def test_the_python_that_runs_must_be_the_one_of_the_settings(monkeypatch):
                 program.who_calls({"python": python}, [])
 
 
+def test_a_callers_name_stays_one_word_in_the_log(monkeypatch):
+    """Also with the right process number it is only what a caller says. Spaces and line ends could make a second line of the log."""
+    program = the_program()
+    monkeypatch.setattr(program.sys, "flags", gw.SimpleNamespace(isolated=1))
+    monkeypatch.setattr(program.os, "environ", {"GATEWAY_DEPLOY_CALLER": f"{gw.os.getpid()} me look=1:401\n2026 teams live DONE " + "x" * 300})
+    name = program.who_calls({"python": sys.executable}, [])
+    assert re.fullmatch(r"[\w@./-]{1,120}", name) and name.startswith("me-look-1-401-2026-teams-live-DONE-x")
+
+
 def test_no_path_of_the_caller_says_which_python_starts_it():
     assert gw.PROGRAM.read_text().splitlines()[0] == "#!/usr/bin/python3 -I"
 
@@ -989,5 +1096,6 @@ def test_the_page_has_every_sentence_that_a_run_ends_with():
                   "builds into more than the one file", "somebody else deployed",
                   "A person looks first at", "it is not known which commit is live", "Its sum is", "was cut off in the middle", "another gateway-deploy is running",
                   "something else is live", "has no tag of this program", "the gateway does not", "is live already", "takes the gateway's name and nothing else", "DID NOT COME TO A GOOD END",
-                  "has no good end", "Not all the time", "The act had begun", "looked_at", "while this run got ready"):
+                  "has no good end", "Not all the time", "The act had begun", "looked_at", "while this run got ready",
+                  "the last look after this very commit was bad", "which this program does not write", "does not count: then it goes back from the deploy before that one", "without its source map"):
         assert words in page, words

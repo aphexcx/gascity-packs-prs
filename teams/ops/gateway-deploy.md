@@ -78,11 +78,17 @@ git -C <clone> show <merged commit>:teams/ops/gateway-deploy.py | shasum -a 256
    run makes that look up and uploads nothing. It says so, and main's newer code needs another
    `live`.
 3. **`gateway-deploy.py teams back`** goes back to the version that was live before the last
-   deploy of this program. It asks GitHub nothing.
+   deploy of this program. It asks GitHub nothing. A deploy whose upload never came does not
+   count: then it goes back from the deploy before that one. The plan says first what is live.
 
 **What is deployed** is the head of main as GitHub has it, fetched anew in each run. Nothing
 that lies on this Mac is ever deployed. The gateway's own tests run in no hosted check, so
 they are run before the merge.
+
+The one file goes up without its source map. So a fault in the log of the live gateway names a
+line of the built file. To find it in the code, build the same commit in `teams/gateway`, with the
+packages of its lock file: `wrangler deploy --dry-run --outdir built` gives the same file, and
+its map beside it.
 
 **The look before and after.** For a minute after the change, every few seconds: Cloudflare
 names the new version, bound to the same database, objects, values and secrets as the one
@@ -105,6 +111,8 @@ the `NEXT` command. Each live run stands in the log.
 |---|---|---|
 | `DONE` | the new version is live, and it was well for a minute. "Not all the time" names bad looks in between | one line in Teams on a box of our own |
 | "NOTHING TO DO" | the code that is live is main's | nothing |
+| "the last look after this very commit was bad" | the code that is live is main's, and it was not well after its deploy | a person looks at Cloudflare's own page, Deployments, which version should be live |
+| "which this program does not write" | the log has a line of an older form of this program, or of another hand. No key was opened | a person looks at Cloudflare which version should be live, and puts the log aside. After that `back` knows of no deploy |
 | "Nothing was changed" | everything is as it was | what the line before it says |
 | "A person looks first at" | the same. Main has more than new code since the live version: other settings, other packages or another form of the database | the lines name the files. A person does that step first, a migration for example. Then `looked_at` in the settings, above |
 | "it is not known which commit is live" ... "has no tag of this program" | the same. Before the first run: the settings do not name the first version yet. Later: somebody deployed, or changed a secret, by another way | before the first run see "The first version", above. Later look at Cloudflare who did what. Then the settings name that version's id and commit |
@@ -140,7 +148,8 @@ The database is never touched, forward or back. So a key of a box that was ended
   same user on this Mac could read it there in that time. It is on no command line. The
   gateway is not built there: the build runs before that, in a child without the key, and the one
   file that it made goes up as it is, from a folder of its own, which nobody writes to. Wrangler
-  only looks through that file with a helper of its own, to see what form it has.
+  only looks through that file with a helper of its own, to see what form it has. That helper
+  is a child of wrangler, so it can have the key too in that time. Its sum is in `tool_sum`.
 - What wrangler prints is never shown as it is. The program takes out every part of the key,
   of six signs or more, before it shows or logs a word. Wrangler writes no log file.
 
