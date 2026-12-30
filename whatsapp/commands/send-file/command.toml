@@ -1,0 +1,2 @@
+description = "Send one file to a person who wrote to the business's own number"
+run = "../send-file.sh"

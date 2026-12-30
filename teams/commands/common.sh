@@ -20,6 +20,13 @@ teams_http() {
     teams_body=${teams_response%"$teams_newline"*}
     case $teams_code in
         2??) printf '%s\n' "$teams_body" ;;
+        404)
+            # A command newer than the running adapter has no route there.
+            [ -z "${teams_newer_command:-}" ] || {
+                printf '%s\n' "gc teams: HTTP 404: $teams_body: the running gc-teams-adapter may be older than this pack" >&2
+                exit 4
+            }
+            teams_die "HTTP 404: $teams_body" ;;
         *) teams_die "HTTP $teams_code: $teams_body" ;;
     esac
 }

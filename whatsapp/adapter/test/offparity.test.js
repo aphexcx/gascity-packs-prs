@@ -15,6 +15,7 @@
 //   (contract item 15: the stopwatch records whether ACK_REACTION is on or off);
 // - the words-attempts directory and its markers (RULING 1 of round 1: the
 //   words line's acceptance_uncertain);
+// - the lock file adapter.lock in the state directory (gp-w9u8m, src/lock.js);
 // - the health field jev_api_key (contract item 10: status says whether the
 //   key is set);
 // - the stopwatch's own warn-once lines, which a healthy script never prints
@@ -382,7 +383,7 @@ function listing(root) {
         if (entry.name === 'words-attempts') continue; // RULING 1, allowed
         out.push(`${name}/`);
         walk(path.join(dir, entry.name), name);
-      } else if (!STOPWATCH_FILE.test(entry.name)) out.push(name); // item 15, allowed
+      } else if (entry.name !== 'adapter.lock' && !STOPWATCH_FILE.test(entry.name)) out.push(name); // gp-w9u8m and item 15, allowed
     }
   };
   walk(root, '');

@@ -31,6 +31,7 @@ const (
 
 type alarmMessage struct {
 	channel, ts, thread, state, composer string
+	mailKey                              string
 	replies                              unreadReplyRange
 	row, held                            time.Time
 	class                                int
@@ -315,7 +316,7 @@ func (a *deadLetterAlarm) localMail(ctx context.Context, key string, r alarmReco
 		m.channel, m.thread, m.ts, m.held.UTC().Format(time.RFC3339), m.row.UTC().Format(time.RFC3339), m.state, m.composer, a.operatorSetting(), deadLetterRecoveryGuidance(m.channel, m.ts, m.replies))
 	release := a.reserveLocal(key)
 	defer release()
-	out, err, timedOut := a.command(ctx, "--city", a.cfg.operatorMailCity(), "mail", "send", "mayor", "--dedup", "slack-dead:"+ingestionDigest(key), "--notify", "--json", "-s", "slack: a message did not reach the session", "-m", body)
+	out, err, timedOut := a.command(ctx, "--city", a.cfg.operatorMailCity(), "mail", "send", "mayor", "--dedup", m.mailKey, "--notify", "--json", "-s", "slack: a message did not reach the session", "-m", body)
 	r.LocalEnded = true
 	if err == nil {
 		for line := range bytes.Lines(out) {

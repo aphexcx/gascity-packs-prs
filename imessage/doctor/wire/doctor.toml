@@ -1,0 +1,2 @@
+description = "Send tripwire"
+run = "../check-wire.sh"

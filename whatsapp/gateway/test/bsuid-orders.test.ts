@@ -32,7 +32,7 @@ const T3 = T0 + 3 * HOUR;
 const T4 = T0 + 4 * HOUR;
 const T5 = T0 + 5 * HOUR;
 const LATER = HOUR / 4;
-const CANNED = "This number serves Dynasty cities. Ask your city for an invite code.";
+const CANNED = "This is Dynasty Computer. To connect, send the six-digit code from your page: press Get my code there.";
 const TEMPLATE = { type: "template", template: { name: "dynasty_update", language: "en_US", params: ["x"] } };
 
 type T = ReturnType<typeof setup>;

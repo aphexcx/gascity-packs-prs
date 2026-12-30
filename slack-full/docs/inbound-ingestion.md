@@ -6,6 +6,9 @@ deliveries had complete tmux receipts with `submitted=true`, but no harness
 enqueue or rendered attachment; three neighboring deliveries had both.
 
 The adapter now fingerprints each journaled payload without storing its text.
+The fingerprint leaves out the control characters that gc takes out of a text
+before a session sees it, all but tab, LF and CR. It is the same whether gc took
+them out or, as before gascity 8d729799f2, kept them.
 A background observer checks gc's raw session transcript every five seconds,
 sharing one bounded fetch across each target's pending receipts. Rendered-input
 proof requires a complete matching

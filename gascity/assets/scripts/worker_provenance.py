@@ -65,6 +65,11 @@ def sha(value: str) -> str:
     return value
 
 
+def valid_review_sha(value: object) -> bool:
+    return (isinstance(value, str) and len(value) in (40, 64)
+            and re.fullmatch(r"[0-9a-f]+", value) is not None)
+
+
 def pr_number(value: str) -> int:
     match = re.fullmatch(r"https://github\.com/[^/\s]+/[^/\s]+/pull/([1-9][0-9]*)", value)
     if not match:
@@ -99,6 +104,49 @@ def require_ignored_in_worktree(path: Path, submitted_path: str) -> None:
         raise ValueError(f"{submitted_path}: cannot determine Git ignore status")
 
 
+def file_sha256(path: str) -> str:
+    checksum = hashlib.sha256()
+    with open(path, "rb") as stream:
+        for chunk in iter(lambda: stream.read(1024 * 1024), b""):
+            checksum.update(chunk)
+    return checksum.hexdigest()
+
+
+def verified_manifest_sha256(path: Path) -> str:
+    """Hash the very lines we check, relative to the submitted manifest's folder."""
+    folder = path.parent.resolve()
+    checksum = hashlib.sha256()
+    seen = set()
+    with path.open("rb") as stream:
+        for number, line in enumerate(stream, 1):
+            checksum.update(line)
+            prefix = f"{path} line {number}"
+            match = re.fullmatch(rb"([0-9a-f]{64}) [ *](.+)\n?", line)
+            if not match:
+                raise ValueError(f"{prefix}: expected a SHA-256 sum and relative path")
+            name = os.fsdecode(match[2])
+            relative = Path(name)
+            if relative.is_absolute() or ".." in relative.parts:
+                raise ValueError(f"{prefix}: expected a relative path without '..': {name!r}")
+            if relative in seen:
+                raise ValueError(f"{prefix}: duplicate path {name!r}")
+            seen.add(relative)
+            # Preserve trailing slashes and other path syntax when opening the file.
+            member = os.path.join(folder, name)
+            try:
+                if folder not in Path(member).resolve(strict=True).parents:
+                    raise ValueError("path leaves the manifest folder")
+                if not stat.S_ISREG(os.stat(member).st_mode):
+                    raise ValueError("not a regular file")
+                if file_sha256(member) != match[1].decode("ascii"):
+                    raise ValueError("checksum mismatch")
+            except (OSError, RuntimeError, ValueError) as exc:
+                raise ValueError(f"{prefix}: {name!r}: {exc}") from None
+    if not seen:
+        raise ValueError(f"{path} line 1: empty manifest")
+    return checksum.hexdigest()
+
+
 def verified_artifact(value: str, digest: str) -> dict:
     nonempty(value)
     path = Path(value)
@@ -116,11 +164,8 @@ def verified_artifact(value: str, digest: str) -> dict:
     entry = path.parent.resolve() / path.name
     for candidate in dict.fromkeys((entry, path.resolve())):
         require_ignored_in_worktree(candidate, value)
-    checksum = hashlib.sha256()
-    with open(value, "rb") as stream:
-        for chunk in iter(lambda: stream.read(1024 * 1024), b""):
-            checksum.update(chunk)
-    if checksum.hexdigest() != digest:
+    actual = verified_manifest_sha256(path) if path.name == "SHA256SUMS" else file_sha256(value)
+    if actual != digest:
         raise ValueError(f"{value}: checksum mismatch")
     # Store the full path in the payload. Beads limits the indexed ref to 255 characters.
     return fact("used", "transcript", digest, "artifact", path=value, sha256=digest)
@@ -133,8 +178,8 @@ def close_facts(args) -> list[dict]:
     if args.artifact is not None or args.sha256 is not None:
         if args.artifact is None or args.sha256 is None:
             raise ValueError("--artifact and --sha256 must be supplied together")
-        if args.outcome != "shipped" or args.commit:
-            raise ValueError("--artifact requires --outcome shipped without --commit")
+        if args.outcome not in ("shipped", "staged", "ran") or args.commit:
+            raise ValueError("--artifact requires --outcome shipped, staged or ran without --commit")
         records.append(verified_artifact(args.artifact, args.sha256))
         deliverable = dict(path=args.artifact, sha256=args.sha256)
     elif args.outcome == "shipped" and not args.commit:
@@ -157,9 +202,11 @@ def close_facts(args) -> list[dict]:
             round_number = review.get("round", 1)
             if type(round_number) is not int or round_number < 1:
                 raise ValueError("review round must be a positive integer")
+            if not valid_review_sha(review.get("sha")):
+                raise ValueError("review sha must be a Git SHA or SHA-256 digest (40 or 64 lowercase hex digits)")
             records.append(fact("used", "transcript", review["ref"], "review",
                                 stage=stage, round=round_number,
-                                verdict=nonempty(review["verdict"]), sha=sha(review["sha"]), pr=args.pr))
+                                verdict=nonempty(review["verdict"]), sha=review["sha"], pr=args.pr))
     if args.evidence_dir:
         if not Path(args.evidence_dir).is_absolute():
             raise ValueError("evidence directory must be absolute")
@@ -320,7 +367,7 @@ def summary(events: list[dict]) -> str:
     reviews = [p for _, _, _, p in facts if p["fact"] == "review"
                and p.get("stage") in ("codex", "gate", "read")
                and type(p.get("round")) is int and p["round"] > 0
-               and isinstance(p.get("sha"), str) and re.fullmatch(r"[0-9a-f]{40}", p["sha"])]
+               and valid_review_sha(p.get("sha"))]
     head = commit if commits else "unknown"
     subject = f"PR {prs[-1]['number'] if prs else 'unknown'}"
     review_sha = commit if commits else None
@@ -335,6 +382,12 @@ def summary(events: list[dict]) -> str:
                 subject += "; historical reviews (PR association unknown)"
         else:
             reviews = scoped
+        if outcome.get("sha256"):
+            # A shipped artifact can also have reviews of the producing Git head.
+            # Keep them independent of seals so adding a seal cannot hide a block.
+            shipped = outcome.get("outcome") == "shipped"
+            reviews = [p for p in reviews if (shipped and len(p["sha"]) == 40)
+                       or (artifact and p["sha"] == artifact["sha256"])]
         heads = {p["sha"] for p in reviews}
         if len(heads) == 1:
             review_sha, = heads
@@ -352,7 +405,7 @@ def summary(events: list[dict]) -> str:
     line = f"{subject} at {head}"
     line += f", gate {verdicts.get('gate', 'unknown')}, read {verdicts.get('read', 'unknown')}"
     if artifact:
-        line = f"shipped {artifact['path']} ({artifact['sha256'][:12]}); " + line
+        line = f"{outcome.get('outcome', 'unknown')} {artifact['path']} ({artifact['sha256'][:12]}); " + line
     elif outcome.get("outcome") != "shipped":
         line = str(outcome.get("outcome", "unknown")) + "; " + line
     return line
@@ -365,11 +418,11 @@ def main() -> int:
     writer.add_argument("bead")
     writer.add_argument("--outcome", required=True, choices=OUTCOMES)
     writer.add_argument("--commit", default="")
-    writer.add_argument("--artifact", metavar="PATH", help="absolute path to a shipped file, used with --sha256")
-    writer.add_argument("--sha256", metavar="HEX", help="64 lowercase hex digits hashing the shipped file")
+    writer.add_argument("--artifact", metavar="PATH", help="absolute file or SHA256SUMS path for shipped, staged or ran")
+    writer.add_argument("--sha256", metavar="HEX", help="64 lowercase hex digits hashing the artifact file")
     writer.add_argument("--pr", default="")
     writer.add_argument("--reviews", metavar="FILE",
-                        help="path to a JSON array file: stage, round, verdict, sha, ref; "
+                        help="path to a JSON array file: stage, round, verdict, sha (Git SHA or SHA-256), ref; "
                              "a file containing [] for no reviews")
     writer.add_argument("--evidence-dir", default="")
     reader = commands.add_parser("summary", help="render typed provenance; no metadata fallback")

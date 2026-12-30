@@ -233,8 +233,13 @@ reader. Paths below are relative to the repository root.
   once per 24 hours. Persist the start of discovery before listing chats,
   even if the list or a later delivery fails. A replacement or an outage
   within that window reads known chats from their cursors. Discovery of
-  any new quiet chats waits for the next daily scan.
-  The [Teams rule](https://learn.microsoft.com/graph/teams-concept-overview)
+  any new quiet chats waits for the next daily scan, except after a time in
+  which Microsoft sent nothing because the subscription was not confirmed.
+  A chat can have begun in it, so its end adds one discovery, at most one
+  between two daily scans. That one is made once Microsoft has confirmed the
+  subscription again, and is spent when the list was read to its end. One
+  that failed is tried again.
+  The [Teams rule](https://learn.microsoft.com/graph/api/resources/teams-api-overview#polling-requirements)
   says “If your app polls to see whether a resource has changed, you can
   only do that once per day.” It also says “You're allowed to GET the
   same resource multiple times a day, as long as it's not polling.”
@@ -248,6 +253,26 @@ reader. Paths below are relative to the repository root.
   positions while a row is outstanding. If gc takes a POST but its answer
   never arrives, the reader can only retry with the same message and
   deduplication keys. A second notification is possible in that window.
+* gc's receipt, read in gc's source at `7826259f`
+  (`internal/extmsg/inbound_receipt_store.go`, `inbound_delivery.go` and
+  `inbound_member.go`). `GET .../receipts/{id}` answers a `state` of
+  `pending`, `concluded` or `unknown`, with a `delivery` only when concluded.
+  A running receipt never expires. A concluded one is kept for an hour. So
+  `delivery.status: pending` is gc's last word, not a reason to wait: the
+  text landed, and gc did not see the agent take the turn. When every
+  member's `delivered_bytes` equal its `expected_bytes` and nothing is marked
+  `terminal`, the reader counts the message as delivered, as
+  `gchat/adapter/internal/inbound/inbound.go:617-684` does.
+* A wait never delivers twice. The delivery key is the hash of chat, message
+  and version. The receipt is on disk under that key before the reader does
+  anything else, and while it is there the reader only asks for the receipt.
+  gc has its own guard: a second POST with the same `provider_message_id`
+  gets the running receipt back and starts nothing
+  (`internal/api/handler_extmsg.go`, `extmsgClaimInboundFanout`). The reader
+  sends a message again only after `held`, which gc answers when nothing
+  reached a terminal.
+* A row that stays keeps the result of its first check. Its tokens can expire
+  while the message waits behind a draft, and the reader would then drop it.
 * F5. Renew by PATCH. A second POST for the same resource and changes
   would give 409. Keep the retiring clientState hash for the four-hour
   retry period. Retiring an old hook after a box moves is an operator
@@ -268,3 +293,29 @@ reader. Paths below are relative to the repository root.
   `azp` and require `https://login.microsoftonline.com/<account-tenant>/v2.0`.
   Reject all other versions. Basic lifecycle notices without tokens
   still require the account tenant and a matching clientState.
+
+## Starting a chat and adding a person
+
+Read on 2026-12-25 on learn.microsoft.com, under `/en-us/graph/api/`:
+`chat-post` (updated 2025-12-03), `chat-post-members` (2025-07-23),
+`chat-list-members` (2026-06-19) and `resources/conversationmember`. The
+tests compare the adapter's requests with the pages' own examples, listed in
+`adapter/internal/fakes/fakegraph/examples/SOURCES.md`.
+
+| What the page says | What the adapter does |
+| --- | --- |
+| Least delegated permission: `Chat.Create` to start, `ChatMember.ReadWrite` to add. `Chat.Read` is among those that list members. | Asks for each alone, when the command runs. |
+| "Every user who will participate in the chat, including the user who initiates the create request, must be specified in this list." | Puts the account first. |
+| "Out-of-tenant external users must be assigned with `owner` role." Example 7 names one by user id with `tenantId`. No example names one by mail address. | `--outsider` takes both ids and nothing else. |
+| "In-tenant guest users must be assigned the `guest` role." | Not built. `--member` always gives `owner`, and a sign-in name with `#EXT#` is refused before the request. |
+| It names no error answers for a start or an add. | Only 400, 401, 403, 404 and 429 free the key. Any other answer leaves the outcome unknown. |
+| "If a one-on-one chat already exists, this operation returns the existing chat and doesn't create a new one." | After a lost answer the caller may ask for a one-to-one chat again. |
+| It gives no such rule for a group and names no request id. | After a lost answer the same key never asks for a group again. |
+| Adding answers 201 with a `Location` header. The example without `visibleHistoryStartDateTime` is titled "sharing no chat history". | Leaves that field out. |
+| "For group chats, the chat must be initiated by a user in the tenant the request initiates from" (listing). | Passes Microsoft's refusal on in its own words. |
+
+**NOT TESTED** against Microsoft: a group of two people, the status code for a
+one-to-one chat that already exists (any 2xx with an id counts as the chat),
+adding a person who is already there, and whether Teams shows a new group to
+its people before the first message. If it does not, nobody finds a group whose
+start lost its answer, and a new key makes a second one beside the empty first.

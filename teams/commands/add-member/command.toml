@@ -1,0 +1,2 @@
+description = "Add one person to a Teams group chat"
+run = "../add-member.sh"

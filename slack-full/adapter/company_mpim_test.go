@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -11,6 +12,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"time"
 )
 
 // company_mpim_test.go — Slack company-rooms Phase 4b (group-DM / mpim) coverage,
@@ -90,6 +92,22 @@ func getMpimReceipt(t *testing.T, h *companyHarness, ts string) *IngressReceipt 
 	return r
 }
 
+// frozenMpimProvenance reads the provenance verdict frozen into the receipt's
+// hydration. The compact reminder no longer prints it, so the
+// downgrade is asserted where it lives.
+func frozenMpimProvenance(t *testing.T, h *companyHarness, ts string) string {
+	t.Helper()
+	r := getMpimReceipt(t, h, ts)
+	if r == nil || len(r.Hydration) == 0 {
+		t.Fatalf("mpim receipt %s has no frozen hydration: %+v", ts, r)
+	}
+	var hy companyHydration
+	if err := json.Unmarshal(r.Hydration, &hy); err != nil {
+		t.Fatalf("decode frozen hydration: %v", err)
+	}
+	return hy.RootProvenance
+}
+
 func readMpimPointer(t *testing.T, h *companyHarness, session string) companyCurrentTurn {
 	t.Helper()
 	data, err := os.ReadFile(filepath.Join(h.turnsDir, "mpim", session+".json"))
@@ -128,7 +146,8 @@ func TestMpimMentionOnlyWakesMentioned(t *testing.T) {
 	if len(calls) != 1 || !strings.Contains(calls[0].path, "/session/ollie/messages") {
 		t.Fatalf("session calls = %+v, want exactly one to ollie", calls)
 	}
-	if !strings.Contains(calls[0].body, "group direct message to agent \"ollie\"") {
+	if !strings.Contains(calls[0].body, "\nSlack "+mpimOrigin(ts).ChannelID+":\n\n") || // below the mark of a late copy
+		!strings.Contains(calls[0].body, " (human, mpim): ") {
 		t.Errorf("reminder missing mpim framing: %q", calls[0].body)
 	}
 	// No riley target at all (unmentioned, not merely failed).
@@ -330,14 +349,12 @@ func TestMpimUnregisteredApp(t *testing.T) {
 		wantHandled bool
 		wantCode    int
 	}{
+		// No registered agent app that joins a directory agent can hold a copy
+		// of the group, so the switchboard's copy falls through to the legacy
+		// room path whether or not a directory is loaded (gp-va02).
 		{name: "NoCompanySetupFallsThrough"},
-		{name: "DirectoryOnly", dir: &CompanyDirectory{}, wantHandled: true, wantCode: http.StatusOK},
-		{
-			name:        "AgentAppOnly",
-			apps:        &AgentApps{byAppID: map[string]*AgentApp{"A0OTHERAPP": {}}},
-			wantHandled: true,
-			wantCode:    http.StatusOK,
-		},
+		{name: "DirectoryOnlyFallsThrough", dir: &CompanyDirectory{}},
+		{name: "UnjoinedAgentAppFallsThrough", apps: &AgentApps{byAppID: map[string]*AgentApp{"A0OTHERAPP": {}}}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			h := newCompanyHarness(t, "", nil, nil, 1)
@@ -382,8 +399,19 @@ func TestMpimNoCompanySetupDeliversLegacyRoomOnce(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	body, err := json.Marshal(slackEventEnvelope{
-		Type: "event_callback", TeamID: testTeamID, APIAppID: switchAppID, EventID: "EvGroupDM", Event: raw,
+	// Shape own: both envelope team_id and authorizations[0].team_id match the
+	// configured SLACK_WORKSPACE_ID (T01234567).
+	body, err := json.Marshal(map[string]any{
+		"type":       "event_callback",
+		"team_id":    env["SLACK_WORKSPACE_ID"],
+		"api_app_id": switchAppID,
+		"event_id":   "EvGroupDM",
+		"event":      json.RawMessage(raw),
+		"authorizations": []map[string]any{{
+			"team_id": env["SLACK_WORKSPACE_ID"],
+			"user_id": "U0BOT0001",
+			"is_bot":  true,
+		}},
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -403,6 +431,144 @@ func TestMpimNoCompanySetupDeliversLegacyRoomOnce(t *testing.T) {
 	if conv.Kind != "room" || conv.ConversationID != ev.Channel || conv.AccountID != env["SLACK_WORKSPACE_ID"] {
 		t.Errorf("conversation = %+v, want room %s on account %s", conv, ev.Channel, env["SLACK_WORKSPACE_ID"])
 	}
+}
+
+// Twin of TestMpimNoCompanySetupDeliversLegacyRoomOnce: keeps the original
+// mismatched T0AAAAAAA envelope (no authorization) against workspace T01234567
+// (shape no-auth-other). Armed enforce refuses it with 0 posts; observe delivers
+// 1 post and counts 1 WOULD REFUSE.
+func TestMpimNoCompanySetupForeignTeamEnvelope(t *testing.T) {
+	ev := mpimMessage("U0HUMAN01", "1700000000.001044", "foreign group dm secret")
+	ev.Type = "message"
+	raw, err := json.Marshal(ev)
+	if err != nil {
+		t.Fatal(err)
+	}
+	body, err := json.Marshal(slackEventEnvelope{
+		Type: "event_callback", TeamID: testTeamID, APIAppID: switchAppID, EventID: "EvGroupDMForeign", Event: raw,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	t.Run("EnforceArmed", func(t *testing.T) {
+		mail := newICMailFixture(t)
+		slack := &icFakeSlack{authTeam: baseSlackEnv()["SLACK_WORKSPACE_ID"]}
+		slackSrv := httptest.NewServer(slack.handler())
+		defer slackSrv.Close()
+		prev := slackAPIBase
+		slackAPIBase = slackSrv.URL
+		defer func() { slackAPIBase = prev }()
+
+		capture := &inboundCapture{}
+		mux := http.NewServeMux()
+		mux.HandleFunc("POST /v0/city/test-city/extmsg/inbound", capture.handler())
+		gc := httptest.NewServer(mux)
+		defer gc.Close()
+
+		city := t.TempDir()
+		env := baseSlackEnv()
+		env["GC_CITY_PATH"] = city
+		env["GC_API_BASE_URL"] = gc.URL
+		env["SLACK_COALESCE_WINDOW"] = "0s"
+		env["SLACK_INSTALL_CHECK"] = "enforce"
+		env["SLACK_INBOUND_HOLD_NOTICE"] = "off"
+		cfg, err := loadConfigFromLookup(func(k string) (string, bool) { v, ok := env[k]; return v, ok })
+		if err != nil {
+			t.Fatal(err)
+		}
+		h := newCompanyHarness(t, gc.URL, nil, nil, 1)
+		h.openBarrier()
+		cfg.companyGateway = h.gw
+		cfg.dispatchSem = h.gw.cfg.dispatchSem
+		cfg.eventWG = &sync.WaitGroup{}
+		cfg.eventDedup = newEventDedupCache(eventDedupTTL)
+		cfg.channelClaims = newEventDedupCache(eventDedupTTL)
+		// Arm the way main() does, before the handler is built: the handler
+		// itself never calls Slack (gp-331c item 6).
+		armCtx, cancelArm := context.WithCancel(context.Background())
+		defer cancelArm()
+		cfg.installCheck.startArming(armCtx)
+
+		req := signedSlackEventRequest(t, cfg.slackSigningKey, body)
+		w := httptest.NewRecorder()
+		handleSlackEvents(cfg, newTestHandleAliasRegistry(t), nil, nil, nil, nil)(w, req)
+		cfg.eventWG.Wait()
+		if w.Code != http.StatusOK || w.Body.String() != "" {
+			t.Fatalf("mpim enforce status=%d body=%q, want 200 empty", w.Code, w.Body.String())
+		}
+		if msgs := capture.snapshot(); len(msgs) != 0 {
+			t.Fatalf("inbound deliveries under enforce = %d, want 0", len(msgs))
+		}
+		recs, rawRec := icReadRecords(t, city)
+		if len(recs) != 1 || recs[0]["verdict"] != "UNPROVEN" {
+			t.Fatalf("records = %+v, want 1 UNPROVEN", recs)
+		}
+		if strings.Contains(rawRec, "foreign group dm secret") {
+			t.Errorf("record leaked text: %s", rawRec)
+		}
+		_ = mail.waitCalls(t, 1, 2*time.Second)
+	})
+
+	t.Run("Observe", func(t *testing.T) {
+		mail := newICMailFixture(t)
+		slack := &icFakeSlack{authTeam: baseSlackEnv()["SLACK_WORKSPACE_ID"]}
+		slackSrv := httptest.NewServer(slack.handler())
+		defer slackSrv.Close()
+
+		capture := &inboundCapture{}
+		mux := http.NewServeMux()
+		mux.HandleFunc("POST /v0/city/test-city/extmsg/inbound", capture.handler())
+		gc := httptest.NewServer(mux)
+		defer gc.Close()
+
+		base := baseSlackEnv()
+		proc := startICProcess(t, gc.URL, slackSrv.URL, mail.bin,
+			"SLACK_WORKSPACE_ID="+base["SLACK_WORKSPACE_ID"],
+			"SLACK_SIGNING_SECRET="+base["SLACK_SIGNING_SECRET"],
+			"SLACK_INSTALL_CHECK=observe",
+		)
+		ts := strconv.FormatInt(time.Now().Unix(), 10)
+		sig := signFor(base["SLACK_SIGNING_SECRET"], ts, body)
+		req, err := http.NewRequest(http.MethodPost, proc.public+"/slack/events", strings.NewReader(string(body)))
+		if err != nil {
+			t.Fatal(err)
+		}
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("X-Slack-Request-Timestamp", ts)
+		req.Header.Set("X-Slack-Signature", sig)
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		resp.Body.Close()
+		if resp.StatusCode != http.StatusOK {
+			t.Fatalf("observe status = %d, want 200", resp.StatusCode)
+		}
+		deadline := time.Now().Add(3 * time.Second)
+		for time.Now().Before(deadline) {
+			if len(capture.snapshot()) >= 1 {
+				break
+			}
+			time.Sleep(20 * time.Millisecond)
+		}
+		msgs := capture.snapshot()
+		if len(msgs) != 1 {
+			t.Fatalf("observe inbound deliveries = %d, want 1", len(msgs))
+		}
+		conv := msgs[0].Conversation
+		if conv.Kind != "room" || conv.ConversationID != ev.Channel || conv.AccountID != base["SLACK_WORKSPACE_ID"] {
+			t.Errorf("conversation = %+v, want room %s on account %s", conv, ev.Channel, base["SLACK_WORKSPACE_ID"])
+		}
+		_, _, hz := proc.healthz(t)
+		if !strings.Contains(hz, "install_check=observe") || !strings.Contains(hz, "install_check_would_refuse_total=1") || !strings.Contains(hz, "install_check_refused_total=0") {
+			t.Fatalf("/healthz = %q, want install_check=observe, would_refuse=1, refused=0", hz)
+		}
+		logBytes, _ := os.ReadFile(proc.logPath)
+		if !strings.Contains(string(logBytes), "slack install check: WOULD REFUSE") {
+			t.Errorf("log missing WOULD REFUSE line:\n%s", string(logBytes))
+		}
+	})
 }
 
 // ---- item 7: membership probe ----------------------------------------------
@@ -546,8 +712,8 @@ func TestMpimProvenanceDowngradeUnlistedExcerpt(t *testing.T) {
 	if len(calls) != 1 {
 		t.Fatalf("session calls = %d, want 1", len(calls))
 	}
-	if !strings.Contains(calls[0].body, "root_provenance: "+companyRootProvenanceUnlisted) {
-		t.Errorf("reminder provenance not downgraded: %q", calls[0].body)
+	if got := frozenMpimProvenance(t, h, ts); got != companyRootProvenanceUnlisted {
+		t.Errorf("frozen provenance = %q, want downgraded %q", got, companyRootProvenanceUnlisted)
 	}
 }
 
@@ -732,8 +898,8 @@ func TestMpimProvenanceDowngradeUnlistedRootAuthor(t *testing.T) {
 	if len(calls) != 1 {
 		t.Fatalf("session calls = %d, want 1", len(calls))
 	}
-	if !strings.Contains(calls[0].body, "root_provenance: "+companyRootProvenanceUnlisted) {
-		t.Errorf("unlisted root author not downgraded: %q", calls[0].body)
+	if got := frozenMpimProvenance(t, h, ts); got != companyRootProvenanceUnlisted {
+		t.Errorf("unlisted root author not downgraded: frozen provenance %q", got)
 	}
 }
 
@@ -772,15 +938,15 @@ func TestMpimProvenanceIgnoresBotExcerptAuthors(t *testing.T) {
 	if len(calls) != 1 {
 		t.Fatalf("session calls = %d, want 1", len(calls))
 	}
-	if !strings.Contains(calls[0].body, "root_provenance: "+companyRootProvenanceVerified) {
-		t.Errorf("agent/bot excerpt lines wrongly downgraded provenance: %q", calls[0].body)
+	if got := frozenMpimProvenance(t, h, ts); got != companyRootProvenanceVerified {
+		t.Errorf("agent/bot excerpt lines wrongly downgraded provenance: frozen %q", got)
 	}
 }
 
 // ---- C4/m2: provenance frozen — retries render byte-identical bodies --------
 
 func TestMpimProvenanceFrozenAcrossAllowlistChange(t *testing.T) {
-	// The first delivery POST is retryable (gc 500) so the target stays pending;
+	// gc does not take the first delivery POST (503) so the target stays pending;
 	// the DM allowlist is then WIDENED to include the previously-unlisted excerpt
 	// author before the retry. A per-attempt recomputation from the live directory
 	// would flip the retry's provenance line to verified — divergent bytes under
@@ -796,7 +962,7 @@ func TestMpimProvenanceFrozenAcrossAllowlistChange(t *testing.T) {
 	gc.mu.Lock()
 	gc.respStatus = func(reqNum int) int {
 		if reqNum == 0 {
-			return http.StatusInternalServerError // retryable → target stays pending
+			return http.StatusServiceUnavailable // target stays pending
 		}
 		return http.StatusOK
 	}
@@ -821,6 +987,8 @@ func TestMpimProvenanceFrozenAcrossAllowlistChange(t *testing.T) {
 	if err := h.dirStore.StageReload(h.dirPath); err != nil {
 		t.Fatalf("StageReload: %v", err)
 	}
+	first := h.gw.now()
+	h.gw.now = func() time.Time { return first.Add(time.Minute) } // its next try is due
 	h.gw.triggerDelivery(mpimOrigin(ts))
 	h.wait()
 
@@ -830,13 +998,13 @@ func TestMpimProvenanceFrozenAcrossAllowlistChange(t *testing.T) {
 	}
 	calls := gc.sessionCalls()
 	if len(calls) != 2 {
-		t.Fatalf("session POSTs = %d, want 2 (initial 500 + retry)", len(calls))
+		t.Fatalf("session POSTs = %d, want 2 (initial 503 + retry)", len(calls))
 	}
 	if calls[0].body != calls[1].body {
 		t.Errorf("reminder bytes diverged across allowlist change:\n#1 %q\n#2 %q", calls[0].body, calls[1].body)
 	}
-	if !strings.Contains(calls[0].body, "root_provenance: "+companyRootProvenanceUnlisted) {
-		t.Errorf("frozen provenance not the downgraded value: %q", calls[0].body)
+	if got := frozenMpimProvenance(t, h, ts); got != companyRootProvenanceUnlisted {
+		t.Errorf("frozen provenance = %q, want the downgraded value", got)
 	}
 }
 

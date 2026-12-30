@@ -70,13 +70,36 @@ def test_doc_examples_and_cli_pins_follow_the_gate_default(command_env):
     )
 
 
-def test_worker_prompt_gate_command_follows_the_gate_default(command_env):
-    model = gate_default_model()
+def test_worker_prompt_gate_command_leaves_the_model_to_the_gate(command_env):
     commands = documented_argv(fence_text(FRAGMENT, '## Codex gates'), command_env)
     assert len(commands) == 1 and commands[0][:1] == ['review'], (
         f'{FRAGMENT.name}: expected one review command under Codex gates'
     )
-    assert_passes_model(commands[0], model, f'{FRAGMENT.name}: the review command must pass --model {model}')
+    assert '--model' not in commands[0], f'{FRAGMENT.name}: the review command must leave the model to the gate'
+    named = re.findall(r'gpt-\d[\w.-]*', FRAGMENT.read_text(encoding='utf-8'))
+    assert named == [], f'{FRAGMENT.name}: the worker prompt must name no model for the gate'
+
+
+def test_worker_prompt_gate_command_gives_the_bead_for_its_review_class(command_env):
+    fence = fence_text(FRAGMENT, '## Codex gates')
+    review, = documented_argv(fence, command_env)
+    assert review.count('--bead') == 1 and '--class' not in review, (
+        f'{FRAGMENT.name}: the review command must take its class from the bead'
+    )
+    assert review[review.index('--bead') + 1] == command_env['CLAIMED_BEAD_ID']
+
+    # The helper refuses --bead in exec mode, so the documented swap must drop it.
+    section = FRAGMENT.read_text(encoding='utf-8').partition('\n## Codex gates\n')[2].partition('\n## ')[0]
+    for option in ('--class', '--class-named-by'):
+        assert f'`{option}`' in section, f'{FRAGMENT.name}: a refusal over the class needs its way out, {option}'
+    swap = re.search(r'For a prompt-file gate, replace `([^`]+)` with `([^`]+)`', ' '.join(section.split()))
+    assert swap, f'{FRAGMENT.name}: expected the prompt-file swap under Codex gates'
+    command = ' '.join(fence.replace('\\\n', ' ').split())
+    assert command.count(swap[1]) == 1, f'{FRAGMENT.name}: the swap must quote the review command as written'
+    (Path(command_env['TMPDIR']) / 'helper-args.jsonl').unlink()
+    prompt_file, = documented_argv(command.replace(swap[1], swap[2]), command_env)
+    assert prompt_file == ['exec', command_env['PROMPT_FILE'], '-C', command_env['REPO_DIR'],
+                           '--output', command_env['REVIEW_OUTPUT']]
 
 
 @pytest.mark.parametrize('tail', ['--model {model}#old', '# --model {model}', '--model "$NEW_MODEL"'])
@@ -106,7 +129,7 @@ def command_env(tmp_path):
         'PROMPT_FILE': str(tmp_path / 'prompt file.txt'),
         'REPO': str(tmp_path / 'repo'), 'REPO_DIR': str(tmp_path / 'repo'),
         'REVIEW_OUTPUT': str(tmp_path / 'real record'), 'REVIEW_BASE': 'review-base',
-        'REVIEW_CLASS': 'STANDARD',
+        'REVIEW_CLASS': 'STANDARD', 'CLAIMED_BEAD_ID': 'zz-claimed',
     }
     assert Path(env['GC_CITY_PATH']).resolve().parent == tmp_path.resolve()
     return env
@@ -200,8 +223,8 @@ def test_city_astra_invocation_and_stdin(gate, mode):
     assert result.returncode == 0, result.stderr
     args = call['args']
     assert args[args.index('-p') + 1] == 'city'
-    assert args[args.index('-m') + 1] == 'gpt-6.2-astra'
-    assert 'review_model="gpt-6.2-astra"' in args
+    assert args[args.index('-m') + 1] == 'gpt-6.3-astra'
+    assert 'review_model="gpt-6.3-astra"' in args
     assert args[args.index('-s') + 1] == 'read-only'
     assert args[args.index('-a') + 1] == 'never'
     assert any(a.startswith('developer_instructions=') for a in args)

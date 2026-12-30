@@ -47,7 +47,7 @@ esac
 `
 
 func TestRealGCReplyReminder(t *testing.T) {
-	bin := os.Getenv("GC_BIN")
+	bin := realGC
 	if bin == "" {
 		t.Skip("set GC_BIN to a real gc binary to run the rendered reply contract")
 	}

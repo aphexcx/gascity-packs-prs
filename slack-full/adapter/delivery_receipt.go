@@ -344,8 +344,13 @@ func (r deliveryReceipt) verdict(gated bool) receiptVerdict {
 	// 2026-08-28, on the 05:39Z reproduction — a 223-byte founder
 	// message reached the session with 89 bytes eaten off the head and
 	// read as a complete sentence starting mid-thought).
-	held := false
+	held, superseded, allCovered := false, false, true
 	for _, m := range r.members {
+		if r.coveredByAnotherSelector(m) {
+			superseded = true
+			continue
+		}
+		allCovered = allCovered && m.SessionID != "" && m.roomState() == memberCovered
 		switch {
 		case receiptStatusNegative(m.Status):
 			return receiptUnconfirmed
@@ -355,7 +360,23 @@ func (r deliveryReceipt) verdict(gated bool) receiptVerdict {
 			held = true
 		}
 	}
+	// gc sums bytes and statuses by selector. A miss on an alias can
+	// leave that sum short even when every session has a complete copy.
+	// A pending copy still needs the queue or submit follow-up.
+	if superseded && allCovered && r.id != "" {
+		switch normalizeReceiptStatus(r.status) {
+		case "pending", "partial", "delivered":
+			if held {
+				return receiptHeld
+			}
+			return receiptVouched
+		}
+	}
 	switch {
+	case normalizeReceiptStatus(r.status) == "partial" && r.queuedAnswer(gated):
+		// A mixed room can summarize a queue plus complete pastes as
+		// partial. No member needs a replacement POST in this case.
+		return receiptHeld
 	case receiptStatusNegative(r.status):
 		return receiptUnconfirmed
 	case receiptStatusPending(r.status):

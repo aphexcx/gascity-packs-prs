@@ -8,9 +8,12 @@ explicit ``--via adapter`` opt-in skips gc and hits the local adapter.
 from __future__ import annotations
 
 import argparse
+import http.client
+import io
 import json
 import pathlib
 import sys
+import urllib.error
 import urllib.parse
 from typing import Any
 
@@ -22,10 +25,9 @@ sys.path.insert(0, str(SCRIPTS_DIR))
 
 
 @pytest.fixture(autouse=True)
-def _isolate_env(monkeypatch: pytest.MonkeyPatch, tmp_path: pathlib.Path) -> None:
+def _isolate_env(monkeypatch: pytest.MonkeyPatch, tmp_path: pathlib.Path, empty_gc_reads) -> None:
     monkeypatch.setenv("GC_CITY_NAME", "test-city")
     monkeypatch.setenv("GC_CITY_PATH", str(tmp_path))
-    monkeypatch.setenv("GC_API_BASE_URL", "http://127.0.0.1:8372")
     monkeypatch.setenv("SLACK_WORKSPACE_ID", "T0TESTWS")
     monkeypatch.setenv("GC_SESSION_ID", "gc-test-session")
     monkeypatch.delenv("GC_SLACK_ADAPTER_ENV", raising=False)
@@ -274,6 +276,252 @@ def test_reply_current_exits_nonzero_on_gc_outbound_delivered_false(
     err = capsys.readouterr().err
     assert "delivered=false" in err
     assert "failure_kind=not_found" in err
+
+
+@pytest.mark.parametrize("outcome", [
+    "accepted", "pending", "refused", "timeout", "missing", "wrong_key", "old_server", "unreadable",
+])
+def test_outbound_timeout_checks_receipt_without_reposting(monkeypatch, capsys, outcome):
+    rc, common = _import_modules()
+    key = "key + /?&=#"
+    session = "session+1&2"
+    calls = []
+
+    class StalledResponse(io.BytesIO):
+        def read(self):
+            raise TimeoutError("body stalled after POST")
+
+    def urlopen(req, *, timeout):
+        calls.append(req.get_method())
+        url = urllib.parse.urlsplit(req.full_url)
+        if req.get_method() == "POST":
+            assert url.path == "/v0/city/test-city/extmsg/outbound"
+            assert json.loads(req.data)["idempotency_key"] == key
+            return StalledResponse()
+        assert url.path == "/v0/city/test-city/extmsg/outbound/receipt"
+        assert urllib.parse.parse_qs(url.query) == {"session_id": [session], "idempotency_key": [key]}
+        if outcome == "timeout":
+            raise TimeoutError("lookup stalled")
+        if outcome == "old_server":
+            raise urllib.error.HTTPError(req.full_url, 404, "Not Found", {}, io.BytesIO())
+        if outcome == "unreadable":
+            return io.BytesIO(b"\xff")
+        receipt = {
+            "accepted": {"Delivered": True, "MessageID": "1700.001"},
+            "pending": {"Delivered": None, "FailureKind": "unknown"},
+            "refused": {"Delivered": False, "FailureKind": "rate_limited"},
+            "missing": {},
+            "wrong_key": {"Delivered": True, "MessageID": "wrong", "IdempotencyKey": "other"},
+        }[outcome]
+        return io.BytesIO(json.dumps({"IdempotencyKey": key, **receipt}).encode())
+
+    monkeypatch.setattr(common.urllib.request, "urlopen", urlopen)
+    monkeypatch.setattr(common, "session_is_mention_only_in", lambda *_: pytest.fail("unsafe fallback"))
+    code = rc.main(["--session", session, "--conversation-id", "C0123ROOM", "--reply-to", "1690.5",
+                    "--body", "hello", "--idempotency-key", key])
+    output = capsys.readouterr()
+    result = json.loads(output.out)
+    assert calls == ["POST", "GET"]
+    assert result["thread_ts"] == "1690.5"
+    if outcome == "accepted":
+        assert code == 0 and result["delivered"] is True
+        assert result["message_id"] == "1700.001"
+    elif outcome == "refused":
+        assert code == 1 and result["delivered"] is False
+        assert result["failure_kind"] == "rate_limited"
+    else:
+        assert code != 0 and result["delivered"] is None
+        assert result["failure_kind"] == "unknown"
+        assert result["idempotency_key"] == key
+        assert "delivered=false" not in output.err
+        assert "read the thread" in output.err and "do not resend" in output.err
+
+
+@pytest.mark.parametrize("ending", [
+    500, 502, 503, 504, "reset_read", "reset_headers", "closed", "cut_body",
+    "wrapped_reset", "bad_json", "empty", "no_receipt", "invalid_delivery",
+])
+def test_outbound_lost_response_checks_receipt_once(monkeypatch, capsys, ending):
+    rc, common = _import_modules()
+    calls = []
+
+    class BrokenResponse(io.BytesIO):
+        def read(self):
+            if ending == "reset_read":
+                raise ConnectionResetError("reset while reading")
+            raise http.client.IncompleteRead(b'{"Receipt":', 40)
+
+    def urlopen(req, *, timeout):
+        url = urllib.parse.urlsplit(req.full_url)
+        calls.append((req.get_method(), url.path.rsplit("/", 1)[-1]))
+        if req.get_method() == "GET":
+            assert url.path.endswith("/extmsg/outbound/receipt")
+            assert urllib.parse.parse_qs(url.query)["idempotency_key"] == ["sent-key"]
+            return io.BytesIO(b'{"Delivered":null}')
+        assert url.path.endswith("/extmsg/outbound")
+        assert json.loads(req.data)["idempotency_key"] == "sent-key"
+        if isinstance(ending, int):
+            raise urllib.error.HTTPError(req.full_url, ending, "unavailable", {}, io.BytesIO())
+        if ending == "reset_headers":
+            raise ConnectionResetError("reset before headers")
+        if ending == "wrapped_reset":
+            raise urllib.error.URLError(ConnectionResetError("reset during write"))
+        if ending == "closed":
+            raise http.client.RemoteDisconnected("closed without response")
+        if ending in ("reset_read", "cut_body"):
+            return BrokenResponse()
+        return io.BytesIO({
+            "bad_json": b'{"Receipt":',
+            "empty": b"",
+            "no_receipt": b'{"Receipt":{}}',
+            "invalid_delivery": b'{"Receipt":{"Delivered":"false"}}',
+        }[ending])
+
+    monkeypatch.setattr(common.urllib.request, "urlopen", urlopen)
+    monkeypatch.setattr(common, "session_is_mention_only_in", lambda *_: True)
+    code = rc.main(["--conversation-id", "C0123ROOM", "--reply-to", "1690.5",
+                    "--body", "hello", "--idempotency-key", "sent-key"])
+    output = capsys.readouterr()
+    assert calls == [("POST", "outbound"), ("GET", "receipt")]
+    receipt = json.loads(output.out)
+    assert code == 1 and receipt["delivered"] is None
+    assert receipt["idempotency_key"] == "sent-key" and receipt["failure_kind"] == "unknown"
+    assert "read the thread, do not resend" in output.err
+
+
+@pytest.mark.parametrize("delivered", [True, False])
+def test_lost_response_uses_settled_answer(monkeypatch, capsys, delivered):
+    rc, common = _import_modules()
+    calls = []
+
+    def urlopen(req, *, timeout):
+        calls.append(req.get_method())
+        if req.get_method() == "POST":
+            raise http.client.RemoteDisconnected()
+        return io.BytesIO(json.dumps({"Delivered": delivered, "FailureKind": "auth"}).encode())
+
+    monkeypatch.setattr(common.urllib.request, "urlopen", urlopen)
+    monkeypatch.setattr(common, "session_is_mention_only_in", lambda *_: True)
+    code = rc.main(["--conversation-id", "C0123ROOM", "--reply-to", "1690.5", "--body", "hi"])
+    assert calls == ["POST", "GET"]
+    assert json.loads(capsys.readouterr().out)["delivered"] is delivered
+    assert code == (0 if delivered else 1)
+
+
+@pytest.mark.parametrize("failure", [400, 409, 422, "refused"])
+def test_definite_outbound_failure_skips_receipt_lookup(monkeypatch, capsys, failure):
+    rc, common = _import_modules()
+    calls = []
+
+    def urlopen(req, *, timeout):
+        calls.append(req.get_method())
+        if failure == "refused":
+            raise urllib.error.URLError(ConnectionRefusedError())
+        raise urllib.error.HTTPError(req.full_url, failure, "rejected", {}, io.BytesIO())
+
+    monkeypatch.setattr(common.urllib.request, "urlopen", urlopen)
+    monkeypatch.setattr(common, "session_is_mention_only_in", lambda *_: False)
+    assert rc.main(["--conversation-id", "C0123ROOM", "--reply-to", "1690.5", "--body", "hi"]) == 1
+    assert json.loads(capsys.readouterr().out)["delivered"] is False
+    assert calls == ["POST"]
+
+
+def test_mention_only_listing_cannot_rule_out_group_publish(monkeypatch, capsys):
+    rc, common = _import_modules()
+    sends = []
+
+    def urlopen(req, *, timeout):
+        if req.get_method() == "GET":
+            return io.BytesIO(b'{"Delivered":true,"MessageID":"1700.003"}')
+        # A group participant needs no direct binding. Slack accepted the
+        # first send before gc's response stalled.
+        sends.append(urllib.parse.urlsplit(req.full_url).path.rsplit("/", 1)[-1])
+        raise TimeoutError("lost response")
+
+    monkeypatch.setattr(common, "session_is_mention_only_in", lambda *_: True)
+    monkeypatch.setattr(common.urllib.request, "urlopen", urlopen)
+    assert rc.main(["--conversation-id", "C0123ROOM", "--reply-to", "1690.5", "--body", "hi"]) == 0
+    assert json.loads(capsys.readouterr().out)["message_id"] == "1700.003"
+    assert sends == ["outbound"]
+
+
+@pytest.mark.parametrize("route", ["explicit", "mention_only", "fallback"])
+def test_adapter_timeout_reports_unknown_without_lookup(monkeypatch, capsys, route):
+    rc, common = _import_modules()
+    calls = []
+
+    def urlopen(req, *, timeout):
+        assert req.get_method() == "POST"
+        assert json.loads(req.data)["idempotency_key"] == "sent-key"
+        calls.append(urllib.parse.urlsplit(req.full_url).path.rsplit("/", 1)[-1])
+        if calls[-1] == "outbound":
+            return io.BytesIO(b'{"Receipt":{"Delivered":false,"FailureKind":"auth"}}')
+        raise TimeoutError("adapter reply stalled")
+
+    monkeypatch.setattr(common.urllib.request, "urlopen", urlopen)
+    monkeypatch.setattr(common, "session_is_mention_only_in", lambda *_: True)
+    args = ["--conversation-id", "C0123ROOM", "--body", "hello", "--idempotency-key", "sent-key"]
+    if route == "mention_only":
+        monkeypatch.setattr(common, "find_latest_inbound_thread_for_session", lambda _: (
+            "1690.5", "", {"conversation_id": "C0123ROOM", "mention_only": "1"}))
+        args.append("--thread-current")
+    else:
+        args.extend(["--reply-to", "1690.5"])
+        if route == "explicit":
+            args.extend(["--via", "adapter"])
+    assert rc.main(args) == 1
+    assert calls == (["outbound", "publish"] if route == "fallback" else ["publish"])
+    output = capsys.readouterr()
+    receipt = json.loads(output.out)
+    assert receipt["delivered"] is None and receipt["failure_kind"] == "unknown"
+    assert receipt["idempotency_key"] == "sent-key"
+    assert "read the thread, do not resend" in output.err
+
+
+def test_late_post_replays_same_key_without_second_slack_send(monkeypatch, capsys):
+    rc, common = _import_modules()
+    sends = []
+    requests = []
+
+    def urlopen(req, *, timeout):
+        requests.append(req.get_method())
+        if req.get_method() == "GET":
+            assert urllib.parse.parse_qs(urllib.parse.urlsplit(req.full_url).query)["idempotency_key"] == sends
+            return io.BytesIO(b'{"Delivered":null,"FailureKind":"unknown"}')
+        key = json.loads(req.data)["idempotency_key"]
+        # Model gc's keyed replay window. The first request finishes after
+        # the lookup and its stored receipt answers the caller's retry.
+        if key not in sends:
+            sends.append(key)
+            raise urllib.error.URLError(TimeoutError("no response"))
+        return io.BytesIO(b'{"Receipt":{"Delivered":true,"MessageID":"1700.002"}}')
+
+    monkeypatch.setattr(common.urllib.request, "urlopen", urlopen)
+    argv = ["--conversation-id", "C0123ROOM", "--reply-to", "1690.5", "--body", "hello"]
+    assert rc.main(argv + ["--verbose"]) != 0
+    first = json.loads(capsys.readouterr().out)["result"]["Receipt"]
+    assert first["Delivered"] is None
+    assert first["IdempotencyKey"] == sends[0] and sends[0]
+    assert requests == ["POST", "GET"]
+    assert rc.main(argv) == 0
+    assert json.loads(capsys.readouterr().out)["message_id"] == "1700.002"
+    assert requests == ["POST", "GET", "POST"]
+    assert len(sends) == 1
+
+
+@pytest.mark.parametrize("returned_key", ["pending", "", None])
+def test_replayed_unknown_receipt_stays_unknown(monkeypatch, capsys, returned_key):
+    rc, common = _import_modules()
+    receipt = {"Delivered": None, "FailureKind": "unknown"}
+    if returned_key is not None:
+        receipt["IdempotencyKey"] = returned_key
+    monkeypatch.setattr(common, "gc_post", lambda *_: {"Receipt": receipt})
+    assert rc.main(["--conversation-id", "C0123ROOM", "--reply-to", "1690.5",
+                    "--body", "hello", "--idempotency-key", "pending"]) != 0
+    output = capsys.readouterr()
+    result = json.loads(output.out)
+    assert result["delivered"] is None and result["idempotency_key"] == "pending"
+    assert "delivered=false" not in output.err
 
 
 # --------------------------------------------------------------------------
@@ -751,7 +999,7 @@ def test_company_peer_delegation_posts_result(
     assert rc_code == 0
     assert len(captured) == 1
     p = captured[0]["payload"]
-    # Acting agent's own token, requester the only live mention, into the root.
+    # Acting agent's own token, the requester mentioned first, into the root.
     assert captured[0]["token"] == "xoxb-riley"
     assert p["text"].startswith("<@U0AAAAAA1> ")
     assert p["thread_ts"] == "1700000000.000100"
@@ -760,8 +1008,8 @@ def test_company_peer_delegation_posts_result(
     assert p["metadata"]["event_payload"]["delegation_ts"] == "1700000000.000500"
 
 
-def test_company_peer_result_posts_synthesis_no_mentions(
-        monkeypatch: pytest.MonkeyPatch, tmp_path: pathlib.Path) -> None:
+def test_company_peer_result_posts_synthesis_as_written(
+        monkeypatch: pytest.MonkeyPatch, tmp_path: pathlib.Path, adapter_handles) -> None:
     rc, _common = _import_modules()
     outbound = _import_outbound()
     _setup_company(outbound, tmp_path)
@@ -777,15 +1025,15 @@ def test_company_peer_result_posts_synthesis_no_mentions(
         return 200, {}, {"ok": True, "ts": "1700000000.000900"}
     monkeypatch.setattr(outbound, "_slack_web_post", fake_post)
 
-    rc_code = rc.main(["--body", "riley says <b>42</b> & @here"])
+    body = "<@U12345678> says <b>42</b> & <!here> <@U0AAAAAA2> <@UUNKNOWN>"
+    rc_code = rc.main(["--body", body])
     assert rc_code == 0
     p = captured[0]["payload"]
     assert captured[0]["token"] == "xoxb-ollie"
     assert p["thread_ts"] == "1700000000.000100"
-    assert "<@" not in p["text"]  # no live agent mentions
-    assert "&amp;" in p["text"] and "&lt;b&gt;" in p["text"]
-    # Synthesis is now durable-intent-backed: it carries a reconcile-only
-    # metadata nonce (inert to the router — no live mention wakes anyone).
+    assert p["text"] == body
+    # Synthesis is durable-intent-backed: it carries a reconcile-only metadata
+    # nonce, which the router does not read.
     assert p["metadata"]["event_type"] == "gc_delegation_synthesis"
     assert p["metadata"]["event_payload"]["nonce"].startswith("gcs-")
 
@@ -805,6 +1053,37 @@ def test_company_origin_ts_mismatch_is_hard_error(
     with pytest.raises(SystemExit) as exc:
         rc.main(["--body", "x", "--origin-ts", "1700000000.999999"])
     assert "origin-ts" in str(exc.value)
+
+
+@pytest.mark.parametrize("channel", ["C0AAAAAAA", "C12345678"], ids=["bound", "unbound"])
+def test_company_room_without_turn_missing_extmsg_group(monkeypatch, tmp_path, capsys, channel):
+    rc, common = _import_modules()
+    outbound = _import_outbound()
+    _setup_company(outbound, tmp_path)
+    monkeypatch.setenv("GC_SESSION_NAME", "ollie-main")
+    monkeypatch.setenv("SLACK_WORKSPACE_ID", "T0AAAAAAA")
+    monkeypatch.setattr(common, "session_is_mention_only_in", lambda *_: False)
+    monkeypatch.setattr(common, "publish_via_adapter", lambda **kw: pytest.fail("adapter retry"))
+    monkeypatch.setattr(outbound, "_slack_web_post", lambda *a, **kw: pytest.fail("no turn"))
+    monkeypatch.setattr(common, "find_latest_inbound_for_session", lambda _sid: None)
+    posts = []
+
+    def missing_group(req, *, timeout):
+        assert req.get_method() == "POST" and req.full_url.endswith("/extmsg/outbound")
+        posts.append(json.loads(req.data)["conversation"]["conversation_id"])
+        detail = io.BytesIO(b'{"code":"extmsg-group-not-found"}')
+        raise urllib.error.HTTPError(req.full_url, 404, "Not Found", {}, detail)
+
+    monkeypatch.setattr(common.urllib.request, "urlopen", missing_group)
+    assert rc.main(["--conversation-id", channel, "--body", "reply"]) == 1
+    assert posts == [channel]
+    captured = capsys.readouterr()
+    failure = json.loads(captured.out)
+    assert failure["delivered"] is False
+    assert "404" in failure["error"] and "extmsg-group-not-found" in failure["error"]
+    if channel == "C0AAAAAAA":
+        assert "reply-current --turn-ref <ref>" in failure["error"]
+        assert "reply-current --turn-ref <ref>" in captured.err
 
 
 def test_no_company_pointer_falls_through_to_legacy(
@@ -827,10 +1106,10 @@ def test_no_company_pointer_falls_through_to_legacy(
     assert captured["url"].endswith("/extmsg/outbound")
 
 
-def test_company_peer_input_posts_root_reply_no_mentions(
-        monkeypatch: pytest.MonkeyPatch, tmp_path: pathlib.Path) -> None:
+def test_company_peer_input_posts_root_reply_as_written(
+        monkeypatch: pytest.MonkeyPatch, tmp_path: pathlib.Path, adapter_handles) -> None:
     """P-A: a keyless peer_input wake replies into the thread root with the
-    acting token and no live mentions — no delegation record involved."""
+    acting token — no delegation record involved, no mention added."""
     rc, _common = _import_modules()
     outbound = _import_outbound()
     _setup_company(outbound, tmp_path)
@@ -852,8 +1131,7 @@ def test_company_peer_input_posts_root_reply_no_mentions(
     p = captured[0]["payload"]
     assert captured[0]["token"] == "xoxb-riley"
     assert p["thread_ts"] == "1700000000.000100"
-    assert "<@" not in p["text"]  # no live agent mentions
-    assert "&lt;b&gt;" in p["text"] and "&amp;" in p["text"]
+    assert p["text"] == "on it <b> & @here"
     assert "metadata" not in p  # ordinary reply carries no gc metadata
 
 
@@ -1670,7 +1948,7 @@ def test_publish_failure_emits_json_envelope(
 
     def failing_request(method: str, url: str, body: dict[str, Any] | None = None,
                         *, csrf: bool = True, timeout: float = 30.0) -> dict[str, Any]:
-        raise common.GCAPIError(f"POST {url} -> 502: upstream adapter unreachable")
+        raise common.GCAPIError(f"POST {url} -> 422: invalid conversation")
 
     monkeypatch.setattr(common, "_request", failing_request)
     monkeypatch.setattr(common, "find_latest_inbound_for_session", lambda _sid: None)
@@ -1686,7 +1964,7 @@ def test_publish_failure_emits_json_envelope(
     envelope = json.loads(out.out)  # stdout must parse as JSON, never be empty
     assert envelope["delivered"] is False
     assert envelope["stage"] == "publish"
-    assert "upstream adapter unreachable" in envelope["error"]
+    assert "invalid conversation" in envelope["error"]
     assert envelope["conversation_id"] == "C0TESTCHAN"
     assert envelope["session_id"] == "gc-test-session"
     assert envelope["via"] == "gc"

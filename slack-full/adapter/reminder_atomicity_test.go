@@ -120,7 +120,7 @@ func TestCoalescedBatch_HelpWithheldOverBudgetThenReArms(t *testing.T) {
 	if !strings.Contains(first.Text, bigBody) {
 		t.Fatalf("body must survive over-budget delivery:\n%s", first.Text)
 	}
-	if strings.Contains(first.Text, "full reply how-to") {
+	if strings.Contains(first.Text, replyHelpMarker) {
 		t.Fatalf("help block must be withheld when over budget:\n%s", first.Text)
 	}
 
@@ -129,7 +129,7 @@ func TestCoalescedBatch_HelpWithheldOverBudgetThenReArms(t *testing.T) {
 		humanEnvelope(t, "Ev2", "C1", "100.000002", "short"), func() {})
 	waitFor(t, "second flush", func() bool { return len(stub.snapshotInbounds()) == 2 })
 	second := stub.snapshotInbounds()[1]
-	if !strings.Contains(second.Text, "full reply how-to") {
+	if !strings.Contains(second.Text, replyHelpMarker) {
 		t.Fatalf("withheld help block must re-arm and ride the next fitting delivery:\n%s", second.Text)
 	}
 }
@@ -158,7 +158,7 @@ func TestUrgent_HelpWithheldAndWholeBodyPreserved(t *testing.T) {
 	if text != body {
 		t.Fatal("the whole current message must survive the optional-context budget")
 	}
-	if strings.Contains(text, "full reply how-to") {
+	if strings.Contains(text, replyHelpMarker) {
 		t.Fatalf("help block must be withheld on an over-budget delivery:\n%s", text)
 	}
 }
@@ -274,7 +274,7 @@ func TestSingleBufferedMessage_BudgetMatchesImmediatePath(t *testing.T) {
 	if text != head+strings.Repeat("T.", 2500) {
 		t.Fatal("single buffered delivery clipped the current message")
 	}
-	if strings.Contains(text, "full reply how-to") {
+	if strings.Contains(text, replyHelpMarker) {
 		t.Fatal("help must be withheld when the whole message exceeds budget")
 	}
 }

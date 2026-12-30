@@ -78,7 +78,7 @@ func ReconcileNeverSilent(l *ledger.Ledger, notices *neversilent.Engine) error {
 			continue
 		}
 		for _, part := range send.Parts {
-			if part.MessageName != "" && strings.TrimSpace(part.Text) != "" && !part.SentAt.IsZero() {
+			if part.MessageName != "" && part.HasWords() && !part.SentAt.IsZero() {
 				if err := notices.Act(send.Space, "", send.Request.SessionID, part.SentAt); err != nil {
 					return err
 				}
@@ -116,7 +116,7 @@ func ReconcileNeverSilent(l *ledger.Ledger, notices *neversilent.Engine) error {
 		case c.NoticeDelivered:
 			err = notices.ResultAt(id, "delivered", nil, c.NoticeAt)
 		case c.Status == "unresolved":
-			err = notices.StopAt(id, strings.HasPrefix(c.Reason, "gc rejected the POST:"), c.NoticeAt)
+			err = notices.StopAt(id, strings.HasPrefix(c.Reason, "gc rejected the POST:") && c.UnansweredAt.IsZero(), c.NoticeAt)
 		case c.Status == "committed" && c.Reason == "no_route":
 			// A merged turn's journal names both observations: the no_route
 			// answer and its definite stop. Preserve both on a cold restart.
