@@ -98,6 +98,9 @@ func (s *roomsSlack) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 				answer["response_metadata"] = map[string]any{"next_cursor": s.rooms[kind][at+1]}
 			}
 		}
+	case "/conversations.replies":
+		s.calls = append(s.calls, "replies:"+room)
+		answer["messages"] = s.msgs[room+"|"+q.Get("ts")]
 	case "/conversations.history":
 		s.calls = append(s.calls, "history:"+room)
 		if why := s.refusedLocked("history:" + room); why != "" {
@@ -146,6 +149,26 @@ func roomsConfig(t *testing.T, now time.Time, lastInbound time.Duration) config 
 		t.Fatal(err)
 	}
 	return config{accountID: "T1", livenessStallAfter: 10 * time.Minute, backfillMaxWindow: time.Hour, livenessStatePath: path}
+}
+
+// rewriteState changes the state file of cfg before a start.
+func rewriteState(t *testing.T, cfg config, change func(*livenessState)) {
+	t.Helper()
+	data, err := os.ReadFile(cfg.livenessStatePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var st livenessState
+	if err := json.Unmarshal(data, &st); err != nil {
+		t.Fatal(err)
+	}
+	change(&st)
+	if data, err = json.Marshal(st); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(cfg.livenessStatePath, data, 0o600); err != nil {
+		t.Fatal(err)
+	}
 }
 
 // startAdapter runs one adapter's tracker until stop is called; stop returns
@@ -224,6 +247,9 @@ func TestFirstLinesOfNewRoomsAreDeliveredAfterAStart(t *testing.T) {
 		t.Errorf("Slack's late copy = %v, want it known as delivered", got)
 	}
 	stop()
+	if ch := l.channels["DNEW"]; ch == nil || ch.Extra {
+		t.Errorf("the new room = %+v, want it watched like any other while there is place", ch)
+	}
 
 	l2, again, stopAgain := startAdapter(t, cfg)
 	waitPass(t, l2)
@@ -323,6 +349,20 @@ func TestRefusedListsLeaveTheKnownRoomsAlone(t *testing.T) {
 	}
 }
 
+// A scope the app does not have will not be there a minute later: the pass ends,
+// and a reconnect's pass need not wait for it.
+func TestAMissingScopeIsNotTriedAgain(t *testing.T) {
+	now := time.Now()
+	slack := newRoomsSlack(t)
+	slack.refuse["im"] = "missing_scope"
+	l, _, stop := startAdapter(t, roomsConfig(t, now, 20*time.Minute))
+	waitPass(t, l)
+	stop()
+	if n := len(slack.called("list:im")); n != 1 {
+		t.Errorf("the direct chats were asked for %d times, want 1", n)
+	}
+}
+
 // What Slack refuses at first (its lists, a room, the bot's own user) is asked
 // for again; a kind the app has no scope for holds up no other.
 func TestARefusedReadIsTriedAgain(t *testing.T) {
@@ -393,12 +433,8 @@ func TestFirstLineOfANewRoomIsDeliveredAfterAReconnect(t *testing.T) {
 	waitPass(t, l)
 	runner := newSocketModeRunner(config{}, nil, nil, l)
 	connected := socketmode.Event{Type: socketmode.EventTypeConnected}
-	lists := len(slack.called("list:"))
 	runner.handleClientEvent(context.Background(), &recordingAcker{}, connected)
 	waitPass(t, l)
-	if n := len(slack.called("list:")); n != lists {
-		t.Errorf("the first connection right after the start made %d more list calls, want none", n-lists)
-	}
 
 	slack.mu.Lock()
 	slack.rooms["public_channel"] = []string{"CNEW"}
@@ -409,41 +445,27 @@ func TestFirstLineOfANewRoomIsDeliveredAfterAReconnect(t *testing.T) {
 	runner.handleClientEvent(context.Background(), &recordingAcker{}, connected)
 	l.noteInboundEnvelope(liveMessageEnvelope(t, "EvAgain", "CNEW", again, "U1", "<@UBOT> hello?"), "")
 	waitPass(t, l)
-	// The reconnect's own probe may be in flight just then; the watchdog's
-	// retry replays what is owed.
-	l.mu.Lock()
-	l.lastProbeAt = time.Time{}
-	l.mu.Unlock()
-	l.tick(context.Background())
-	waitRooms(t, "the first line", func() bool { return len(rec.all()) > 0 })
 	stop()
 	if got, want := roomLines(rec), []string{"backfill:CNEW:" + first}; !slices.Equal(got, want) {
 		t.Errorf("replayed %v, want %v", got, want)
 	}
 }
 
-// A network that comes up long after the start: the first connection counts
-// as the end of a gap.
-func TestALateFirstConnectionIsTheEndOfAGap(t *testing.T) {
+// The first connection ends a gap like any other. While the start's own gap is
+// still to be read, that one covers it.
+func TestTheFirstConnectionIsCoveredByAnUnreadStart(t *testing.T) {
 	now := time.Now()
-	clock := &fakeClock{t: now}
 	l := newInboundLiveness(roomsConfig(t, now, 20*time.Minute), newFakeHistory())
-	l.now = clock.now
-	<-l.roomGaps // the start's own
-	clock.advance(livenessTick - time.Second)
-	l.noteTransportUp(false)
-	if len(l.roomGaps) != 0 {
-		t.Error("a first connection right after the start queued a gap of its own")
+	l.noteInboundEnvelope(liveMessageEnvelope(t, "Ev1", "COTHER", tsAt(now, 0), "U1", "hi"), "")
+	l.noteTransportUp()
+	if gap := <-l.roomGaps; gap.from != tsAt(now, -20*time.Minute) || !gap.done["CKNOWN"] || gap.done["COTHER"] {
+		t.Errorf("the gap = %+v, want the start's: from the last event of the run before, without the known room", gap)
 	}
-	clock.advance(2 * time.Second)
-	l.noteTransportUp(false)
+	l.noteTransportUp()
 	if len(l.roomGaps) != 1 {
-		t.Fatal("a late first connection queued no gap")
+		t.Error("a first connection after the start's read began queued no gap")
 	}
-	if gap := <-l.roomGaps; gap.from != tsAt(now, -20*time.Minute) || !gap.done["CKNOWN"] {
-		t.Errorf("the gap = %+v, want it from the last event on, without the known room", gap)
-	}
-	(*inboundLiveness)(nil).noteTransportUp(true)
+	(*inboundLiveness)(nil).noteTransportUp()
 }
 
 // No event was ever taken in, or replay is switched off: Slack is asked for no
@@ -514,28 +536,6 @@ func TestRoomsAreReadNewestFirstAndReplayedInBatches(t *testing.T) {
 	}
 }
 
-// Another probe is in flight when the reader has found something: the
-// watchdog's retry delivers it.
-func TestARoomFoundDuringAProbeIsDeliveredByTheRetry(t *testing.T) {
-	now := time.Now()
-	slack := newRoomsSlack(t)
-	slack.rooms["im"] = []string{"DNEW"}
-	first := tsAt(now, -5*time.Minute)
-	slack.say("DNEW", first, "U1", "hello")
-	l := newInboundLiveness(roomsConfig(t, now, 20*time.Minute), newSlackHistoryClient("xoxb-made-up"))
-	rec := &deliveryRecorder{}
-	l.deliver = rec.deliver
-	l.probing = true
-	if !l.readUnmarkedRooms(context.Background(), <-l.roomGaps) || len(rec.all()) != 0 {
-		t.Fatalf("the read did not go through, or delivered %v beside a probe", roomLines(rec))
-	}
-	l.probing = false
-	l.tick(context.Background())
-	if got, want := roomLines(rec), []string{"backfill:DNEW:" + first}; !slices.Equal(got, want) {
-		t.Errorf("delivered %v, want %v", got, want)
-	}
-}
-
 // A pinned room is watched from the start on. It had no mark before, so what
 // was written in it during the restart is found like in any other new room.
 func TestAPinnedRoomWithoutAMarkIsReadToo(t *testing.T) {
@@ -554,8 +554,8 @@ func TestAPinnedRoomWithoutAMarkIsReadToo(t *testing.T) {
 	}
 }
 
-// What the reader leaves out it says: a room it has no place for, and the
-// lines below the newest page of a busy one.
+// What the reader leaves out it says: the lines below the newest page of a busy
+// room.
 func TestWhatIsNotReadIsInTheLog(t *testing.T) {
 	now := time.Now()
 	slack := newRoomsSlack(t)
@@ -575,18 +575,138 @@ func TestWhatIsNotReadIsInTheLog(t *testing.T) {
 	if !strings.Contains(read(), "channel=CBUSY has no mark and more than 200 messages") {
 		t.Errorf("the log does not name the lines left out:\n%s", read())
 	}
+}
 
+// Fifty rooms are watched, the most there is place for. A new room's first line
+// is delivered all the same, and costs no watched room its mark or what it is
+// owed. The new room goes from the set once nothing can bring its line again.
+func TestANewRoomTakesNoWatchedRoomsPlace(t *testing.T) {
+	now := time.Now()
+	slack := newRoomsSlack(t)
+	slack.rooms["im"] = []string{"DNEW"}
+	first, owed := tsAt(now, -5*time.Minute), tsAt(now, -10*time.Minute)
+	slack.say("DNEW", first, "U1", "hello")
 	cfg := roomsConfig(t, now, 20*time.Minute)
-	for i := range livenessMaxChannels {
-		cfg.livenessChannels = append(cfg.livenessChannels, fmt.Sprintf("CPIN%d", i))
+	rewriteState(t, cfg, func(st *livenessState) {
+		for i := range livenessMaxChannels - 1 {
+			st.Channels[fmt.Sprintf("C%d", i)] = &livenessChannel{TeamID: "T1", WatermarkTS: tsAt(now, -20*time.Minute), LastSeenAt: now}
+		}
+		// The room heard from longest ago is still owed a line of its own, one
+		// that gc refuses for now.
+		st.Channels["CKNOWN"].LastSeenAt = now.Add(-time.Hour)
+	})
+	slack.say("CKNOWN", owed, "U1", "gc was not up for this one")
+
+	l := newInboundLiveness(cfg, newSlackHistoryClient("xoxb-made-up"))
+	rec := &deliveryRecorder{}
+	refuse := true
+	l.deliver = func(ctx context.Context, env slackEventEnvelope) backfillDelivery {
+		if refuse && strings.HasPrefix(env.EventID, "backfill:CKNOWN:") {
+			return backfillDelivery{status: http.StatusServiceUnavailable}
+		}
+		return rec.deliver(ctx, env)
 	}
-	l, rec, stop = startAdapter(t, cfg)
+	ctx := context.Background()
+	l.probe(ctx, probeModeReconnect, "startup (persisted watermarks)")
+	l.readUnmarkedRooms(ctx, <-l.roomGaps)
+	if got, want := roomLines(rec), []string{"backfill:DNEW:" + first}; !slices.Equal(got, want) {
+		t.Fatalf("delivered %v, want %v", got, want)
+	}
+	if ch := l.channels["CKNOWN"]; ch == nil || len(ch.PendingTS) != 1 {
+		t.Fatalf("the room heard from longest ago = %+v, want it watched and still owed its line", ch)
+	}
+	// A start right now would read from the same last event again: the new room
+	// keeps its mark, so its line does not come twice.
+	l.saveState()
+	if again := newInboundLiveness(cfg, newFakeHistory()); again.channels["DNEW"] == nil {
+		t.Error("the state file has no mark of the new room: a second start would deliver its line again")
+	}
+	refuse = false
+	l.lastProbeAt = time.Time{}
+	l.tick(ctx)
+	if got, want := roomLines(rec), []string{"backfill:DNEW:" + first, "backfill:CKNOWN:" + owed}; !slices.Equal(got, want) {
+		t.Errorf("after gc is back: delivered %v, want %v", got, want)
+	}
+	// A live line moves the last event past the new room's: it goes, and all the
+	// others stay.
+	l.noteInboundEnvelope(liveMessageEnvelope(t, "Ev1", "CKNOWN", tsAt(now, 0), "U1", "hi"), "")
+	l.noteInboundEnvelope(liveMessageEnvelope(t, "Ev2", "CELSE", tsAt(now, time.Second), "U1", "hi"), "")
+	if n := len(l.channels); n != livenessMaxChannels || l.channels["DNEW"] != nil || l.channels["CKNOWN"] == nil {
+		t.Errorf("%d rooms watched, the new one %v; want the first %d again", n, l.channels["DNEW"], livenessMaxChannels)
+	}
+}
+
+// The socket reconnects while the reader's own replay is under way. The rooms
+// with a mark are read right after it: they have an outage behind them.
+func TestAReconnectDuringTheReplayStillReadsTheKnownRooms(t *testing.T) {
+	now := time.Now()
+	slack := newRoomsSlack(t)
+	slack.rooms["im"] = []string{"DNEW"}
+	first, missed := tsAt(now, -5*time.Minute), tsAt(now, -time.Second)
+	slack.say("DNEW", first, "U1", "hello")
+	l := newInboundLiveness(roomsConfig(t, now, 20*time.Minute), newSlackHistoryClient("xoxb-made-up"))
+	rec := &deliveryRecorder{}
+	l.deliver = func(ctx context.Context, env slackEventEnvelope) backfillDelivery {
+		if env.EventID == "backfill:DNEW:"+first {
+			slack.say("CKNOWN", missed, "U1", "written while the socket was down")
+			l.onTransportConnected(ctx, true)
+		}
+		return rec.deliver(ctx, env)
+	}
+	l.readUnmarkedRooms(context.Background(), <-l.roomGaps)
+	if got, want := roomLines(rec), []string{"backfill:DNEW:" + first, "backfill:CKNOWN:" + missed}; !slices.Equal(got, want) {
+		t.Errorf("delivered %v, want %v", got, want)
+	}
+}
+
+// Only a bot's message is new in the room, with a person's reply under it.
+func TestAReplyUnderABotsMessageInANewRoomIsFound(t *testing.T) {
+	now := time.Now()
+	slack := newRoomsSlack(t)
+	slack.rooms["public_channel"] = []string{"CNEW"}
+	parent, reply := tsAt(now, -6*time.Minute), tsAt(now, -5*time.Minute)
+	bot := map[string]any{"type": "message", "subtype": "bot_message", "bot_id": "B1", "ts": parent, "text": "build failed", "reply_count": 1, "latest_reply": reply, "thread_ts": parent}
+	slack.msgs["CNEW"] = []map[string]any{bot}
+	slack.msgs["CNEW|"+parent] = []map[string]any{bot, {"type": "message", "ts": reply, "thread_ts": parent, "user": "U1", "text": "<@UBOT> why?"}}
+	l, rec, stop := startAdapter(t, roomsConfig(t, now, 20*time.Minute))
 	waitPass(t, l)
 	stop()
-	if got := roomLines(rec); len(got) != 0 {
-		t.Errorf("delivered %d lines of a room with no place", len(got))
+	if got, want := roomLines(rec), []string{"backfill:CNEW:" + reply}; !slices.Equal(got, want) {
+		t.Errorf("delivered %v, want %v", got, want)
 	}
-	if !strings.Contains(read(), "could not read room CBUSY: no place among the watched rooms") {
-		t.Errorf("the log does not name the room left out:\n%s", read())
+}
+
+// Another probe is in flight when the reader has found something: the reader
+// waits for its end. Its own replay does not put off the next full probe.
+func TestTheReaderWaitsForAProbeInFlight(t *testing.T) {
+	now := time.Now()
+	slack := newRoomsSlack(t)
+	slack.rooms["im"] = []string{"DNEW"}
+	first := tsAt(now, -5*time.Minute)
+	slack.say("DNEW", first, "U1", "hello")
+	l := newInboundLiveness(roomsConfig(t, now, 20*time.Minute), newSlackHistoryClient("xoxb-made-up"))
+	rec := &deliveryRecorder{}
+	l.deliver = rec.deliver
+	before := now.Add(-time.Hour)
+	l.probing, l.lastProbeAt = true, before
+	done := make(chan struct{})
+	go func() { l.readUnmarkedRooms(context.Background(), <-l.roomGaps); close(done) }()
+	waitRooms(t, "the room to be found", func() bool {
+		l.mu.Lock()
+		defer l.mu.Unlock()
+		return l.channels["DNEW"] != nil
+	})
+	if got := roomLines(rec); len(got) != 0 {
+		t.Errorf("delivered %v beside the other probe", got)
+	}
+	l.mu.Lock()
+	l.probing = false
+	l.mu.Unlock()
+	<-done
+	if got, want := roomLines(rec), []string{"backfill:DNEW:" + first}; !slices.Equal(got, want) {
+		t.Errorf("delivered %v, want %v", got, want)
+	}
+	if !l.lastProbeAt.Equal(before) {
+		t.Error("the reader's own probe moved the clock of the watchdog's")
 	}
 }

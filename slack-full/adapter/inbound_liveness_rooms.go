@@ -3,11 +3,11 @@ package main
 import (
 	"cmp"
 	"context"
-	"errors"
 	"fmt"
 	"log"
 	"net/url"
 	"slices"
+	"strings"
 	"time"
 )
 
@@ -29,8 +29,9 @@ import (
 
 // Variables for the tests.
 var (
-	// livenessRoomEvery spaces the history reads: at most 30 a minute, against
-	// Slack's Tier 3 (50+ a minute for each method), which the probe shares.
+	// livenessRoomEvery spaces the reader's history reads: 30 a minute, against
+	// Slack's Tier 3 (50+ a minute for each method). The probe shares that: it
+	// makes two more for each room in which something was missed.
 	livenessRoomEvery = 2 * time.Second
 	// livenessRoomRetryAfter: what Slack refused is asked for again so long
 	// after, livenessRoomTries times in all.
@@ -75,12 +76,11 @@ func (l *inboundLiveness) openRoomGap() roomGap {
 }
 
 // noteTransportUp queues the gap that ends with this connection. Call it
-// before the connection's first event is handled. A first connection right
-// after the start needs none: the start's own gap covers it. With a gap queued
-// already this one is dropped: the earlier one reaches further back, and is
-// still to be read. Nil-safe.
-func (l *inboundLiveness) noteTransportUp(reconnect bool) {
-	if l == nil || (!reconnect && l.now().Sub(l.startedAt) < livenessTick) {
+// before the connection's first event is handled. With a gap queued already
+// (on the first connection mostly the start's own) this one is dropped: the
+// earlier one reaches further back, and is still to be read. Nil-safe.
+func (l *inboundLiveness) noteTransportUp() {
+	if l == nil {
 		return
 	}
 	select {
@@ -104,8 +104,8 @@ func (l *inboundLiveness) watchUnmarkedRooms(ctx context.Context) {
 }
 
 // readUnmarkedRooms lists the rooms, reads the unmarked ones, the newest
-// first, and has the probe replay what was missed. Reports whether Slack
-// answered everything; called again with the same gap it reads what is left.
+// first, and has the probe replay what was missed. Reports whether all was
+// read that can be; called again with the same gap it reads what is left.
 func (l *inboundLiveness) readUnmarkedRooms(ctx context.Context, gap roomGap) (all bool) {
 	client, ok := l.fetch.(*slackHistoryClient)
 	if !ok || gap.from == "" || l.cfg.backfillMaxWindow <= 0 || l.deliver == nil {
@@ -113,8 +113,8 @@ func (l *inboundLiveness) readUnmarkedRooms(ctx context.Context, gap roomGap) (a
 	}
 	all = true
 	refused := func(what string, err error) {
-		all = false
-		if ctx.Err() == nil && !l.roomRefused[what] { // said once
+		all = all && strings.Contains(err.Error(), "missing_scope") // that will not be there a minute later
+		if ctx.Err() == nil && !l.roomRefused[what] {               // said once
 			l.roomRefused[what] = true
 			log.Printf("inbound liveness: could not read %s: %s — a first line written there after %s is not known unless a later try reads it; rooms with a mark are read as ever", what, scrubSlackSecrets(err.Error()), slackTSClock(gap.from))
 		}
@@ -145,9 +145,15 @@ func (l *inboundLiveness) readUnmarkedRooms(ctx context.Context, gap roomGap) (a
 			found = append(found, room.ID)
 		}
 		if len(found) > 0 && ((i+1)%livenessRoomBatch == 0 || i+1 == len(rooms)) {
-			// With another probe in flight this one does nothing, and the
-			// watchdog's retry replays what is owed two minutes later.
-			l.probe(ctx, probeModeRetry, "rooms without a mark", found...)
+			for !l.probe(ctx, probeModeRetry, "rooms without a mark", found...) && livenessPause(ctx, livenessRoomEvery) {
+			}
+			l.mu.Lock()
+			reconnected := l.reconnectOwed
+			l.evictChannelsLocked()
+			l.mu.Unlock()
+			if reconnected { // during that probe, which read no room with a mark
+				l.probe(ctx, probeModeReconnect, "socket reconnect during a replay")
+			}
 			l.saveState()
 			found = nil
 		}
@@ -161,7 +167,7 @@ func (l *inboundLiveness) readUnmarkedRooms(ctx context.Context, gap roomGap) (a
 // markRoom reads one room above from and reports whether something was missed
 // in it. If so the room has a mark afterwards, and the missed lines are owed to
 // the probe as an unread stretch. A room that got its mark from a live line in
-// the meantime keeps it.
+// the meantime keeps it. With the watched set full the room comes on top of it.
 func (l *inboundLiveness) markRoom(ctx context.Context, from, bot, room string) (bool, error) {
 	now := l.now()
 	if floor := slackTSFromTime(now.Add(-l.cfg.backfillMaxWindow)); compareSlackTS(from, floor) < 0 {
@@ -179,7 +185,8 @@ func (l *inboundLiveness) markRoom(ctx context.Context, from, bot, room string) 
 		if (m.Subtype == "channel_join" || m.Subtype == "group_join") && m.User == bot {
 			first, last = "", "" // the lines so far were written before the bot was here
 		}
-		if !historyMessageDispatchable(m) || l.originSource(room, m.TS) != inboundOriginUnknown {
+		// A thread may hold a missed reply, whoever began it.
+		if m.ReplyCount == 0 && (!historyMessageDispatchable(m) || l.originSource(room, m.TS) != inboundOriginUnknown) {
 			continue
 		}
 		if first == "" {
@@ -193,10 +200,7 @@ func (l *inboundLiveness) markRoom(ctx context.Context, from, bot, room string) 
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	if l.channels[room] == nil {
-		l.channels[room] = &livenessChannel{TeamID: l.teamID, WatermarkTS: last, LastSeenAt: now}
-		if l.evictChannelsLocked(); l.channels[room] == nil {
-			return false, errors.New("no place among the watched rooms: all are pinned")
-		}
+		l.channels[room] = &livenessChannel{TeamID: l.teamID, WatermarkTS: last, LastSeenAt: now, Extra: len(l.channels) >= livenessMaxChannels}
 	}
 	// From the first missed line, not from the gap's start: the window's floor
 	// may stand there, and a floor inside a stretch is an alarm.

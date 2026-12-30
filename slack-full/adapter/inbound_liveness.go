@@ -208,6 +208,10 @@ type livenessChannel struct {
 	WatermarkTS string    `json:"watermark_ts"`
 	LastSeenAt  time.Time `json:"last_seen_at"`
 	Pinned      bool      `json:"pinned,omitempty"`
+	// Extra marks a room the reader of unmarked rooms found while the watched
+	// set was full (inbound_liveness_rooms.go): it takes no other room's place,
+	// and evictChannelsLocked drops it once it is done with.
+	Extra bool `json:"extra,omitempty"`
 	// PendingTS holds the ts of replays that did not commit, and of missed
 	// messages a pass never reached — the per-channel cap, a cancellation
 	// (gf-d7b finding 3n) — (oldest first, capped at
@@ -444,6 +448,9 @@ type inboundLiveness struct {
 	// reader's goroutine only).
 	roomGaps    chan roomGap
 	roomRefused map[string]bool
+	// reconnectOwed: a reconnect's probe found another in flight since that one
+	// began. The reader makes up for it when the other was its own.
+	reconnectOwed bool
 
 	probesTotal     atomic.Uint64
 	missedTotal     atomic.Uint64
@@ -1477,13 +1484,26 @@ func (l *inboundLiveness) holdPendingLocked(m missedMessage, attempted, listing 
 }
 
 // evictChannelsLocked drops the least recently active unpinned channels
-// once the watched set exceeds livenessMaxChannels.
+// once the watched set exceeds livenessMaxChannels. An extra room is not
+// counted; it goes when it owes nothing and the last event is past its mark, so
+// that no later gap reaches back to what was delivered in it.
 func (l *inboundLiveness) evictChannelsLocked() {
-	for len(l.channels) > livenessMaxChannels {
+	extra := 0
+	for id, ch := range l.channels {
+		if !ch.Extra {
+			continue
+		}
+		if _, owes := ch.originFloorLocked(); !owes && compareSlackTS(ch.WatermarkTS, slackTSFromTime(l.lastInboundAt)) < 0 {
+			delete(l.channels, id)
+			continue
+		}
+		extra++
+	}
+	for len(l.channels)-extra > livenessMaxChannels {
 		victim := ""
 		var victimAt time.Time
 		for id, ch := range l.channels {
-			if ch.Pinned {
+			if ch.Pinned || ch.Extra {
 				continue
 			}
 			if victim == "" || ch.LastSeenAt.Before(victimAt) {
@@ -1641,11 +1661,12 @@ func (l *inboundLiveness) tick(ctx context.Context) {
 
 // probe reads every watched channel above its watermark, alarms on
 // missed human messages, and (when deliverMissed) replays them. Serialized:
-// a probe already in flight makes this call a no-op. With only set it reads
-// just those channels, and no remembered thread.
-func (l *inboundLiveness) probe(ctx context.Context, mode probeMode, reason string, only ...string) {
+// a probe already in flight makes this call a no-op, and ran is false. With only
+// set it reads just those channels and no remembered thread, and does not count
+// as the watchdog's last probe.
+func (l *inboundLiveness) probe(ctx context.Context, mode probeMode, reason string, only ...string) (ran bool) {
 	if l == nil || l.fetch == nil {
-		return
+		return true
 	}
 	deliverMissed := l.cfg.backfillMaxWindow > 0
 	l.mu.Lock()
@@ -1656,13 +1677,17 @@ func (l *inboundLiveness) probe(ctx context.Context, mode probeMode, reason stri
 		if deliverMissed && mode == probeModeReconnect {
 			l.markRememberedOwedLocked()
 		}
+		l.reconnectOwed = l.reconnectOwed || mode == probeModeReconnect
 		l.mu.Unlock()
-		return
+		return false
 	}
-	l.probing = true
-	l.lastProbeAt = l.now()
-	probeAt := slackTSFromTime(l.lastProbeAt)
-	retired := l.retireExpiredPendingLocked(l.lastProbeAt)
+	l.probing, l.reconnectOwed, ran = true, false, true
+	now := l.now()
+	if len(only) == 0 {
+		l.lastProbeAt = now
+	}
+	probeAt := slackTSFromTime(now)
+	retired := l.retireExpiredPendingLocked(now)
 	// Remembered threads (gp-y1sa): a probe that covers a gap — a confirmed
 	// stall, a reconnect, the startup probe — marks every one owed (a quiet
 	// watchdog probe, which found nothing missed, marks none); then the idle
@@ -1672,7 +1697,7 @@ func (l *inboundLiveness) probe(ctx context.Context, mode probeMode, reason stri
 	if deliverMissed && (mode == probeModeReconnect || (mode == probeModeWatchdog && !l.stalledSince.IsZero())) {
 		l.markRememberedOwedLocked()
 	}
-	l.expireRememberedLocked(l.lastProbeAt)
+	l.expireRememberedLocked(now)
 	gen := l.owedGen
 	rps := map[string]*rememberedProbe{}
 	var picks map[string]map[string]bool
@@ -1818,6 +1843,7 @@ func (l *inboundLiveness) probe(ctx context.Context, mode probeMode, reason stri
 		go l.postAlert(fmt.Sprintf(":arrows_counterclockwise: gc-slack-adapter backfilled %d message(s) that landed while inbound was down (%s; %s).",
 			delivered, reason, summarizeByChannel(byChannel)))
 	}
+	return ran
 }
 
 // dedupeMissed keeps the first of every (channel, ts) in missed.

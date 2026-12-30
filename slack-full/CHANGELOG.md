@@ -92,11 +92,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - **The first line ever written in a channel is no longer lost when it is written
   while the adapter is down.** After a start and after a socket reconnect the
-  adapter now asks Slack for the rooms the bot is in and reads the ones it has
-  never heard from, back to the last event it took in. New direct chats are
+  adapter now asks Slack for the rooms the bot is in and reads the ones that have
+  no watermark yet, back to the last event it took in. New direct chats are
   covered only where the app has the scope `im:read`, which the pack's manifest
-  does not ask for. No scope and no setting changed. See "Rooms the adapter has
-  not heard from yet" in the README for what is not caught up.
+  does not ask for. No scope and no setting changed. See "Rooms without a
+  watermark" in the README for what is not caught up.
 - **A mention missed during a restart wakes its mention-only session.** The replay
   after a start ran before the adapter knew its own bot user, so the mention came
   in as an ordinary line, woke nobody and counted as delivered. The adapter now

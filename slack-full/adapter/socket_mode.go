@@ -706,7 +706,7 @@ func (r *socketModeRunner) handleClientEvent(ctx context.Context, acker socketAc
 			// restart backfills from the persisted watermark, if any.
 			// The rooms without a mark go by what is known right now,
 			// before this connection's first event.
-			r.liveness.noteTransportUp(reconnect)
+			r.liveness.noteTransportUp()
 			go r.liveness.onTransportConnected(ctx, reconnect)
 		}
 	case socketmode.EventTypeHello:
