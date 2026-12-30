@@ -3589,6 +3589,7 @@ func TestIsolationOwnershipIsDurableBeforeTheProbes(t *testing.T) {
 	durableAtFirstProbe := false
 	probes := 0
 	c := newInboundCoalescer(20*time.Millisecond, nil)
+	t.Cleanup(c.flushAll) // the last landing is recorded after its probe: wait for it before the folder goes
 	c.spill = spool.spillBatch
 	c.recordVerdict = spool.recordVerdict
 	c.deliver = func(_ string, batch []pendingChannelInbound) error {
@@ -3630,6 +3631,7 @@ func TestOwnedPayloadSurvivesACrashDuringUptime(t *testing.T) {
 		return errors.New("dial tcp: connection refused") // gc is down before the stripped retry lands
 	})
 	c1 := newInboundCoalescer(20*time.Millisecond, nil)
+	t.Cleanup(c1.flushAll) // after the test only: both senders write into its folder until they are stopped
 	c1.deliver = deliver1
 	c1.spill = spool.spillBatch
 	c1.recordVerdict = spool.recordVerdict
@@ -3638,6 +3640,7 @@ func TestOwnedPayloadSurvivesACrashDuringUptime(t *testing.T) {
 	// The process dies here: no flushAll, the buffer is gone.
 	deliver2, calls2 := recordingDeliver(func([]pendingChannelInbound) error { return nil })
 	c2 := newInboundCoalescer(20*time.Millisecond, nil)
+	t.Cleanup(c2.flushAll)
 	c2.deliver = deliver2
 	c2.spill = spool.spillBatch
 	c2.recordVerdict = spool.recordVerdict

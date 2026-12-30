@@ -99,11 +99,12 @@ def test_manifest_declares_bot_scopes(manifest: dict) -> None:
     }
     missing = required - set(scopes)
     assert not missing, f"manifest missing required bot scopes: {sorted(missing)}"
-    # im:read was historically declared but no adapter code path uses
-    # it (DMs flow through im:history events). Guard against re-adding
-    # an over-broad scope without a justifying call site.
+    # DMs flow through im:history events. With im:read the adapter would also
+    # find the first line of a new direct chat after a restart, but a new scope
+    # makes every workspace install the app again: guard against adding it in
+    # passing.
     assert "im:read" not in scopes, (
-        "im:read is over-broad — open-group needs only mpim:write to open a group."
+        "a new scope makes every workspace install the app again — im:read is left out on purpose."
     )
 
 

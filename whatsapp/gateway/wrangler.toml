@@ -27,6 +27,8 @@ tag = "city-wake-v1"
 new_sqlite_classes = ["CityWake"]
 
 # One daily maintenance run: bodies past the 7-day hold, expired codes, aged idempotency keys.
+# The gateway of a customer's own number runs this one job every 15 minutes instead, for its check:
+# crons = ["2,17,32,47 * * * *"] (README.md, "The check and the switch").
 [triggers]
 crons = ["17 4 * * *"]
 
@@ -41,6 +43,10 @@ enabled = true
 invocation_logs = false
 
 [vars]
+# LINE_MODE is not set here: this is the Dynasty number's gateway. The gateway of a customer's own
+# number has LINE_MODE = "clients" (README.md, "The clients' mode"); any other value answers 503. That
+# one also has the var META_APP_ID, its own PUBLIC_URL and the secret WRAP_KEY ("The sign-up").
+LATE_SECONDS = "300"
 WAKE = "on"
 PUBLIC_URL = "https://whatsapp.dynasty.computer"
 DISPLAY_NAME = "Dynasty"

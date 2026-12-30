@@ -1,5 +1,233 @@
 # Changelog
 
+## Unreleased (gp-a40ml)
+
+- On the clients' line `gc whatsapp send` and `gc whatsapp handover --matter` take the words
+  on standard input alone (`-`). A file's name is refused, and so is more than the limit:
+  nothing is cut off in silence.
+- The owner's commands and the set-up of that line refuse the session `clients`.
+- `gc whatsapp day` says in which group the team hears of a hand-over and over which line, and
+  when nobody does.
+- The linked road's tool is judged where it is named and before each run: after all links it
+  is a file outside the sessions' folders, the line's own data, `.wa-media` and the
+  temporary folders.
+
+## Unreleased (gp-f54op)
+
+- The clients' line has its session: the pack `whatsapp-clients` brings the agent and the
+  named session `clients`, its rules and its skill. It answers from the owner's own
+  words in `whatsapp-answers` and from the talk, and hands over the rest. A second skill
+  tells the owner's assistant what the owner's words about that number mean and how the
+  answers are kept. The doctor's row `session` is red when that session would run on
+  another account than the owner's assistant, and yellow when gc or the line does not say
+  who that assistant is.
+- `gc whatsapp read` shows where the owner allowed somebody again or gave a chat back, so
+  that an old wish for no more messages is not taken for a new one.
+
+## Unreleased (gp-vy8jq)
+
+- A chat of the clients' line can be given to the office: `gc whatsapp handover p-1234
+  --lang pt --matter FILE`. The client reads one fixed line, the chat is the office's and
+  stays unread on its phone, and the team reads one notice for all who wait, in its own
+  WhatsApp group or else in the owner's chat; with `--urgent`, for somebody in danger, one
+  of its own at once. `gc whatsapp day` is the owner's one line a day, counted by the tool,
+  at the owner's hour. Without a model's turn the team also hears once an hour that people
+  have waited longer than 15 minutes, and the owner's assistant hears when the door is held
+  or Meta's mark falls. What a client wants never goes over the Dynasty number.
+
+## Unreleased (gp-rwlrj)
+
+- The clients' line takes the adapter's lock, on `adapter.lock` in its own folder,
+  before it reads its list of people. gc runs two processes for some seconds when the
+  pack moves to another commit, and each wrote its own list: a client who wrote in
+  those seconds could be lost, and one whom the owner had forgotten could come back.
+  The move to this version itself is not covered: the process before it has no lock.
+
+## Unreleased (gp-pgynx)
+
+- `gc doctor` has seven rows for a clients' line, in the pack `whatsapp-clients`:
+  its route, its session, its gateway, the door with the reason when it is held,
+  the gateway's look at Meta, the AI account's no-training mark with its day, and
+  whether a client has waited longer than ten minutes. `gc whatsapp status --line
+  clients` prints the same in eight lines, and no name, number or text of a
+  client. A box without the line sees no new row.
+
+## Unreleased (gp-vpaqv)
+
+- The owner's door of a clients' line: the new command `gc whatsapp door`. The first
+  yes is the sign-up sitting; a yes after a close is one question with a code, in
+  English, Portuguese or Spanish, and only the owner's own line with that code opens
+  the door, unless a line after it takes it back. "Close the door" in the owner's chat
+  on the Dynasty number closes it within seconds, and needs no proof. The owner keeps a
+  chat or gives it back, allows somebody who said stop, and sets the figures. Who said
+  stop on one road is not answered on the other. The linked road's lists are taken along
+  once. Last digits that fit two people touch nobody, and neither does a name that is
+  somebody else's since it was read. The Dynasty number's adapter is not changed.
+
+## Unreleased (gp-dwqhe)
+
+- The clients' line can be read and answered: `gc whatsapp people`, `read`, `send`,
+  `send-file`, and `react` with `--chat p-1234`. A refusal of the line's gateway is printed in its own words
+  and is final. A send is written down before it goes out and never goes twice, also
+  over a restart; the next command says what became of one that was cut off. An answer
+  goes only to the person whom a read showed under that name, and after a line that they
+  changed or deleted it waits for a new read. `gc whatsapp react --to` is the Dynasty
+  number's as before.
+
+## Unreleased (gp-wfr7i)
+
+- The clients' line takes messages from its gateway. Each goes into the file of the
+  person who wrote it, in the line's own folder, and is confirmed only then. No
+  client's words, number or name go to gc. When somebody waits, the session
+  `clients` gets one wake with a count: after a minute, then at most once in five
+  minutes. The line binds its conversation to that session itself, so that a
+  missing route can never give it to the owner's session. What is kept of a person
+  goes 90 days after their last line, and at once by the new command `gc whatsapp
+  forget`. A talk is shown to the session only when the gateway has said, for the
+  newest message in it, that the chat is the assistant's. There is no command yet to
+  read or to answer.
+
+## Unreleased (gp-w9u8m)
+
+- Two adapters no longer run side by side when the pack's version changes. gc
+  starts the new adapter before it ends the old one, and for a second or more
+  both held one WhatsApp session and wrote one journal. The adapter now takes a
+  lock on `adapter.lock` in its state folder before it opens the journal. A
+  second adapter waits for it, shows as `degraded: waiting for the adapter
+  before me` in `gc service list`, holds the new sends that reach it, and goes on
+  within about a second of the first one's end.
+- Without `flock` (Linux) or `lockf` (macOS) the adapter starts as before, with
+  one line in its log.
+
+The move to this version itself is not covered: the adapter that runs before it
+has no lock. A box gets this with a new pin of the pack and a restart of its
+`whatsapp` service. The gateway is not touched.
+
+## Unreleased (gp-3th9g)
+
+- A box can carry a second line of this adapter, for a business's own number to
+  which its clients write: the new pack `whatsapp-clients`, one service with its
+  own folder, settings and gateway. This version is only the ground for it: the
+  line takes no message yet and sends none. `gc whatsapp enroll` and `gc
+  whatsapp status` take `--line clients`. A box that does not import the new
+  pack is not changed.
+- `gc whatsapp enroll`, for either line, makes the new settings file ready before
+  it sends the code, which is good once. Settings that cannot be read are no
+  longer replaced by a file without them.
+
+## Unreleased (gp-pbb1b)
+
+- `ops/wa-line.py`, a program for the operator's Mac: it makes, rolls, closes and
+  removes the gateway of one customer's own WhatsApp number, keeps the list of
+  these lines, and prints an owner's sign-up link only when somebody has seen,
+  within the last 31 days, that the box's AI account does not train on what it
+  reads. Nothing changes on a box or at the Dynasty number's gateway.
+
+## Unreleased (gp-2drmu)
+
+- A customer's own WhatsApp number can join its gateway, and leave it (the
+  clients' mode alone). The owner connects the number in Meta's window; the
+  gateway trades Meta's code for the customer's key, seals the key into its own
+  store, has Meta send the number's messages to itself, and reads that back. The
+  key has no other copy, and no route gives it out. An admin route takes the
+  same back step by step when the customer leaves, and wipes the key.
+- The link of a sign-up carries the business's name, for the page to show.
+- On such a number a person is forgotten 90 days after the last line in their
+  chat, theirs or the office's. A stop stays, and so does the owner's word to
+  keep somebody from the assistant until the owner takes it back.
+
+The Dynasty number's gateway does nothing differently. Its store gets one table
+that it never reads (`0009_signup.sql`). No box changes.
+
+## Unreleased (gp-wotjw)
+
+For the gateway on a customer's own number (`LINE_MODE` = `clients`):
+
+- When somebody of the office types in the WhatsApp Business app, that chat is
+  theirs and the assistant no longer answers there. This holds with the door
+  closed too, and for people who have not written yet.
+- The owner can have quiet chats come back to the assistant after so many days
+  (`quiet_days`, off at birth). A chat the owner keeps by name (`keep`) never
+  comes back by itself.
+- `GET /v1/chats` lists the chats the office has. `GET /v1/window` says how many
+  lines the office typed to a person in the last 24 hours (`office_lines`) and
+  when the chat last became theirs (`office_last`), without a word of them.
+- Contacts and old chats that Meta sends from the app are counted and dropped.
+
+The Dynasty number's gateway does nothing differently. `0011_office.sql` changes
+two tables that it never reads. No box changes.
+
+## Unreleased (gp-tbnkv)
+
+- The gateway of a customer's own number checks every 15 minutes whether Meta
+  still sends that number's messages here, whether its key works, whether the
+  number is still in the Business app and on Meta's platform, what mark Meta
+  gives it and whether the account may send. When not, it closes the door
+  itself, and `GET /v1/door` has the reason, a sentence for the owner and when
+  Meta's last notice came. An
+  address that got lost is set again once a day. After two hours without an
+  answer from Meta the door closes too, and opens again when Meta answers.
+- Our own switch: `POST /v1/admin/door` stops one line at once and lets go of
+  it; `GET /v1/admin/line` shows it. The box cannot open a door that we hold.
+- `POST /v1/admin/line` keeps the day on which we last saw that the box's AI
+  account does not train; the box reads it in `GET /v1/door`.
+
+The Dynasty number's gateway does nothing differently: its timed job, its routes
+and its answers are as they were. Its store gets one table that it never reads
+(`0010_health.sql`). No box changes.
+
+## Unreleased (gp-gmlvx)
+
+- On a customer's own WhatsApp number (the gateway's clients' mode, below), a
+  person who writes only a stop word ("stop", "pare", "no me escribas") is not
+  answered again until the owner allows them. The gateway hears it, also while
+  the door is shut, and refuses every send to them. It uses the words of the
+  box's own stop list and its key for a number, so that the two can be kept as
+  one (`GET` and `POST /v1/stops`; the gateway README, "Who said stop").
+
+The Dynasty number's gateway does nothing differently. Its store gets one table
+and one column that it never uses (`0008_stops.sql`). No box changes.
+
+## Unreleased (gp-qet27)
+
+- The gateway has a second mode, for a customer's own WhatsApp number: people
+  nobody invited write first, and the customer's assistant answers them. It is
+  off unless the var `LINE_MODE` is `clients`. A door that the owner opens and
+  closes decides whether anybody is taken, and every rule that holds back an
+  answer is checked in the gateway: only after a person's own line, only within
+  24 hours, no templates, not in a chat the office has, three answers after a
+  person's last line, and a daily figure of the owner's. The gateway README has
+  the routes and the refusals ("The clients' mode").
+
+The Dynasty number's gateway does nothing differently. Its store gets two tables
+that it never reads and two indexes (`0007_clients.sql`). No box changes.
+
+## Unreleased (gp-yk8ny)
+
+- `ops/wa-token.py`, a program for the operator's Mac: it gives the Dynasty
+  number's own gateway a new Meta token, checked before it is set, with the way
+  back named, and ends one old token by Meta's own call once a person has seen an
+  answer. Nothing changes on a box or in the gateway's program.
+
+## Unreleased (fewer questions back)
+
+- The WhatsApp skill sends the assistant to nobody for leave. When it is not
+  sure that a file went out, it asks the person whether it came. A file whose
+  path the adapter cannot verify is copied into the city directory and sent from
+  there. A file that helps the owner is sent to the owner without asking.
+  Anybody else gets only a file about their own part of the work that shows
+  nothing the owner would keep inside the business, such as costs, margins, pay
+  or another person's matters; or one the owner wants them to have.
+- The rule for the update template stays: only for an actual update. The skill
+  and the prompt fragment no longer name a founder for it.
+
+## Unreleased (gp-s2kf)
+
+The gateway keeps the original inbound send time after acknowledgment.
+Health checks now report late arrivals and missing or future timestamps
+for the past hour. Administrators can see the same counts per hosted box.
+Apply migration 0006 before deploying the gateway.
+
 ## Unreleased (gp-e9hdv)
 
 - When an owner sends several pictures at once, WhatsApp first sends a

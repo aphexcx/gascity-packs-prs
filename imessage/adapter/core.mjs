@@ -301,6 +301,7 @@ export function createAdapter({ dir, reader, sender, gc, now = Date.now, platfor
     recovering = Boolean(batch.overflow);
     if (!recovering) health = 'ready';
     save();
+    return true;
   }
 
   async function reconcile(x) {
@@ -371,11 +372,12 @@ export function createAdapter({ dir, reader, sender, gc, now = Date.now, platfor
       }
       throw new Error('held');
     }
-    // A stop edit or a late delivery error need not advance the row number.
-    await poll();
+    // A stop edit or a late delivery error need not advance the row number. Only a poll that
+    // reached its end has looked for them. A good inspection after a poll that gave up has not.
+    const looked = await poll();
     const meta = await inspect();
     check(meta && !wire(), 'wire or platform');
-    check(!recovering && meta.newest === s.cursor, 'catching-up');
+    check(looked && !recovering && meta.newest === s.cursor, 'catching-up');
     check(!authorize(c, x, request, p, s.sends, now(), local), 'held');
     check(meta.running && meta.scripting && meta.epoch === arm.epoch, 'restart or permission');
     x.watched = arm.mode === 'watched';

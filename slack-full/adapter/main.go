@@ -181,7 +181,9 @@
 //     colons) added to a targeted inbound
 //     message when it is dispatched and removed
 //     when the agent's reply is published back
-//     into the same conversation/thread — the
+//     into the same conversation/thread, there
+//     also from the same person's older messages
+//     at the top of the channel — the
 //     channel-native replacement for Slack
 //     Assistant-mode assistant.threads.setStatus
 //     (hq-xizo). Set-but-empty (BUSY_REACTION=)
@@ -1152,7 +1154,7 @@ func loadConfigFromLookup(lookup func(string) (string, bool)) (config, error) {
 	}
 
 	if days, err := strconv.Atoi(envOrFn("SLACK_INBOUND_JOURNAL_RETENTION_DAYS", "7")); err == nil && days > 0 && days <= 365 {
-		cfg.inboundJournal = &inboundJournal{dir: companyStateDirDefault(cfg.cityPath, "inbound-journal"), retentionDays: days}
+		cfg.inboundJournal = &inboundJournal{dir: companyStateDirDefault(cfg.cityPath, "inbound-journal"), retentionDays: days, busyEmoji: cfg.busyReaction}
 	} else {
 		return cfg, fmt.Errorf("SLACK_INBOUND_JOURNAL_RETENTION_DAYS must be 1..365")
 	}
@@ -3794,6 +3796,13 @@ func recordDeliveredPublish(cfg config, conversationID, replyTo, messageTS, sess
 	if len(incarnationKey) > 0 {
 		inc = strings.TrimSpace(incarnationKey[0])
 	}
+	// The published message's ts is the cutoff: a mark on an inbound that
+	// arrived after this reply was posted is not one this reply answers,
+	// which matters most on the replay path, where the proof can come long
+	// after the post (the lane's codex round 3). It comes before the session
+	// act: that can settle a held line of this thread, which would then get
+	// its hourglass back on the way out (gp-i9lia).
+	clearBusyReactionBefore(cfg, conversationID, replyTo, messageTS)
 	if at, ok := ingestionPublishTime(messageTS); ok && sessionID != "" {
 		cfg.noticeError(cfg.neverSilent.Act(conversationID, replyTo, sessionID, at))
 	}
@@ -3806,11 +3815,6 @@ func recordDeliveredPublish(cfg config, conversationID, replyTo, messageTS, sess
 	if cfg.ackedDelivery != nil && inc != "" {
 		cfg.ackedDelivery.AckFromSessionAct(context.Background(), conversationID, messageTS, replyTo, sessionID, inc, "reply")
 	}
-	// The published message's ts is the cutoff: a mark on an inbound that
-	// arrived after this reply was posted is not one this reply answers,
-	// which matters most on the replay path, where the proof can come long
-	// after the post (the lane's codex round 3).
-	clearBusyReactionBefore(cfg, conversationID, replyTo, messageTS)
 	root := replyTo
 	if root == "" {
 		root = messageTS
@@ -3838,7 +3842,9 @@ func recordDeliveredPublish(cfg config, conversationID, replyTo, messageTS, sess
 // channel-root reply — and clears every pending mark in the
 // conversation (codex r3): the agent answered in-channel, and a busy
 // emoji nothing will ever remove is worse than clearing a sibling
-// thread's affordance early. Shared by handlePublish and
+// thread's affordance early. A threaded reply also clears the older
+// messages at the top of the channel by the same person for the same
+// assistant (gp-i9lia). Shared by handlePublish and
 // handlePublishFile — either reply shape (text or file) is the
 // agent's answer (hw-94w5k codex r1).
 //
@@ -3862,6 +3868,52 @@ func clearBusyReactionBefore(cfg config, conversationID, threadKey, cutoffTS str
 	for _, tk := range taken {
 		go removeBusyReaction(cfg, conversationID, tk)
 	}
+	// A restart forgot the marks, but not the emoji on the message. The answer
+	// names that message, and removing a reaction that is not there is harmless.
+	// The session posts and reacts as the same bot, so one it placed itself
+	// must be told apart, off the caller's path: the journal can be busy.
+	if cfg.slackBotToken != "" && !busyNameShared(cfg) && cfg.busyMarks.firstAnswer(conversationID, threadKey) {
+		go func() {
+			if !cfg.inboundJournal.sessionPutBusy(conversationID, threadKey) {
+				removeBusyReaction(cfg, conversationID, busyTaken{messageTS: threadKey})
+			}
+		}()
+	}
+	clearOverdueBusyReactions(cfg)
+}
+
+// busyNameShared reports that the adapter also uses the busy emoji's name for
+// something else: then only a mark proves that the one on a message is the
+// busy reaction. ACK_REACTION cannot share it (configureArrival).
+func busyNameShared(cfg config) bool {
+	switch cfg.busyReaction {
+	case ackEmojiWarning:
+		return true
+	case ackEmojiEyes, ackEmojiCheck:
+		return cfg.companyVisibleAcks
+	}
+	return false
+}
+
+// clearOverdueBusyReactions takes the busy emoji off every message, in any
+// channel, whose mark is past busyReactionTTL. It runs whenever a message or
+// an answer passes through, so it needs no timer. The removals go one after
+// the other in their own goroutine: a night's worth of them must not spend
+// Slack's rate limit at once, nor hold up the caller.
+func clearOverdueBusyReactions(cfg config) {
+	if cfg.busyReaction == "" || cfg.slackBotToken == "" {
+		return
+	}
+	channel, tk, ok := cfg.busyMarks.nextOverdue()
+	if !ok {
+		return
+	}
+	go func() {
+		for ok {
+			removeBusyReaction(cfg, channel, tk)
+			channel, tk, ok = cfg.busyMarks.nextOverdue()
+		}
+	}()
 }
 
 // removeBusyReaction removes the busy emoji from one marked message,
@@ -3871,6 +3923,7 @@ func clearBusyReactionBefore(cfg config, conversationID, threadKey, cutoffTS str
 // logged only, and "no_reaction" is benign — the emoji already came
 // off (human removed it, or the add never landed).
 func removeBusyReaction(cfg config, channel string, tk busyTaken) {
+	cfg.busyMarks.dropSibling(channel, tk)
 	if tk.addDone != nil {
 		select {
 		case <-tk.addDone:
@@ -4717,6 +4770,7 @@ func processSlackEvent(cfg config, aliasReg *handleAliasRegistry, threadReg *thr
 	// preamble, because the channel-claim gate below needs it.
 	botMentioned := msg.Type == "app_mention" ||
 		slackTextMentionsUser(msg.Text, env.botUserID())
+	busyBots := cfg.busyMarks.botsIn(msg.Text, env.botUserID())
 	convKind := slackKindFromChannelType(msg.ChannelType, msg.Channel)
 	// Opt-in acknowledged delivery admission check (gp-kp9y). Guaranteed lines
 	// bypass the burst coalescer so every guaranteed message writes ahead to
@@ -5068,7 +5122,8 @@ func processSlackEvent(cfg config, aliasReg *handleAliasRegistry, threadReg *thr
 	// stuck forever. The reactions.add itself still fires only after
 	// the forward succeeds (an emoji on a message no agent received
 	// would be a lie); a failed forward cancels the mark. A mark whose
-	// reply never arrives expires after busyReactionTTL. If alias
+	// reply never arrives is overdue after busyReactionTTL, and the next
+	// message or answer takes its emoji off. If alias
 	// dispatch later fails, reactAliasDispatchFailure posts ⚠️ on the
 	// same TS — semantically distinct (busy affordance vs. delivery
 	// failure). Best-effort: errors are logged and don't block the
@@ -5311,6 +5366,7 @@ func processSlackEvent(cfg config, aliasReg *handleAliasRegistry, threadReg *thr
 		// Buffered chatter takes no busy mark (untargeted, not a bot
 		// mention), so the lane runs ahead of the enqueue.
 		runMentionOnly()
+		clearOverdueBusyReactions(cfg)
 		// A ts the channel audience already received is the trailing
 		// half of a bot-mention pair (message + app_mention, same ts)
 		// whose urgent twin delivered first. Buffering it would hand
@@ -5428,8 +5484,9 @@ func processSlackEvent(cfg config, aliasReg *handleAliasRegistry, threadReg *thr
 	busyHeld := false
 	finishBusyRemoval := func() {}
 	if busyEligible {
-		busyAddDone, busyDisplacedMarks = cfg.busyMarks.markBoth(msg.Channel, msg.ThreadTS, msg.TS)
+		busyAddDone, busyDisplacedMarks = cfg.busyMarks.markBoth(msg.Channel, msg.ThreadTS, msg.TS, busyAskedOf(inbound, busyBots))
 	}
+	clearOverdueBusyReactions(cfg)
 	// Mention-only injections, now that the busy mark exists (codex r2
 	// P2): a session replying before the channel copy lands clears the
 	// mark instead of stranding the hourglass the add below would leave.

@@ -28,7 +28,7 @@ each with a budget of 1,500 milliseconds from first sight. Delivery to gc runs
 independently of choices and channel requests. The reaction request target is
 two seconds from first sight; channel confirmation can take longer.
 
-Slack rejects an acknowledgement that overlaps `BUSY_REACTION`, and rejects enabling both `ACK_REACTION` and `SLACK_COMPANY_VISIBLE_ACKS`. The busy reaction retains its existing add/remove lifecycle. There is no local reaction pace; a channel refusal is not retried by the arrival path.
+Slack rejects an acknowledgement that overlaps `BUSY_REACTION`, and rejects enabling both `ACK_REACTION` and `SLACK_COMPANY_VISIBLE_ACKS`. The busy reaction has its own rules, below. There is no local reaction pace; a channel refusal is not retried by the arrival path.
 
 Slack words times use Slack post timestamps, including file-share timestamps. With `ACK_REACTION` unset the stopwatch makes no Slack call of its own, so an upload whose answer carries no shares gets no words line. Existing session acts and authenticated company self-echo receipts feed the stopwatch; no second session observer is added. Standalone state defaults to the city's `.gc/slack` directory, or `/tmp/gc-slack-adapter` without a city.
 
@@ -64,6 +64,31 @@ This pack lives at `slack-full/` in the
 [`gastownhall/gascity-packs`](https://github.com/gastownhall/gascity-packs)
 catalog. A city opts in by importing it from that repository (see
 "Install" below).
+
+## The hourglass on a message (`BUSY_REACTION`)
+
+A message for the assistant, by a handle or by a mention of the bot, gets the
+`BUSY_REACTION` emoji (default `hourglass`) when gc has it. The answer takes it
+off again. Set `BUSY_REACTION=` (empty) to have no such reaction.
+
+- An answer at the top of the channel takes it off every older message in that
+  channel.
+- An answer in a thread takes it off the messages of that thread, and off the
+  older messages that the same person wrote at the top of the channel for the
+  same assistant. It stays on a message that came later, on one of another
+  person or for another assistant, and on one inside another thread.
+- Without an answer it goes after 30 minutes, when the next message or answer
+  passes through the adapter.
+- A restart of the adapter forgets which messages wear it. An answer in a thread
+  then takes it off the message that the answer names, the first one of the
+  thread as a rule. It stays on the other messages from before the restart, and
+  on that one too when a later message in its thread got an hourglass since.
+  One that a session put on a message itself stays. With
+  `SLACK_INGESTION_OBSERVER_DISABLED=1` the adapter cannot tell the two apart, and
+  takes none off after a restart.
+- A handle and a mention of the bot count as two assistants, also when the same
+  session answers both. Two bot apps in one room count as two as well: it goes by
+  which of them the message mentions, and one that mentions both is for both.
 
 ## Tiering
 
@@ -1078,6 +1103,7 @@ decoders accept them; absent/zero values preserve the previous stored facts.
 | Entry and history | `posted_copies` | The message, thread and text digest of each earlier copy that gc answered and that had another text, and of the first post of a line that went out at once and got no answer. Only the look that asks every session of the channel takes them, and not for a message that its sender deleted. Absent when there is no such copy, and in older state |
 | Entry and history | `acknowledged_at` | Zero means unacknowledged; nonzero removes outstanding counts and replay eligibility |
 | Entry and history | `busy_reaction` | False adds no recovery hourglass; true restores the cancelled eligible affordance; reply completion clears the state intent durably |
+| Entry and history | `busy_bots` | The bot apps that the message mentions, for the hourglass. Empty for a message to a handle, which needs none. Empty in older state too: then an answer to a later mention of the bot does not count for this line |
 | Entry and history | `reaction_receipt_generation` | Zero is the initial/legacy receipt; increases when a buffered reaction acquires a new receipt so older history writes cannot replace it |
 | Entry and history | `alias_original_session_id` | Empty uses the existing alias ID as identity; otherwise preserves dedup identity after retargeting |
 | Entry | `last_attempt_at` | Zero means no recorded recovery send; otherwise its latest time |
@@ -1163,6 +1189,33 @@ check (see "Install check" below): `install_check=observe|enforce|not-armed
 install_check_refused_total=N install_check_would_refuse_total=N
 install_check_own_by_envelope_total=N`.
 
+**Rooms without a watermark.** A room gets its watermark with its first
+live line, as long as fewer than 50 rooms have one. After a start and after
+a socket reconnect the adapter also asks Slack which rooms the bot is in,
+and reads those without a watermark from the last event it took in, at most
+`SLACK_BACKFILL_MAX_WINDOW` back. So the first line ever written in a room
+is delivered late when it was written while the adapter was down. A room
+found beyond the 50 is watched until its lines are delivered and a live
+line comes in from a room that is not watched. Which rooms Slack lists
+depends on the app's scopes: public channels need `channels:read` and
+private channels `groups:read`, which the pack's manifest asks for; direct
+chats need `im:read`, which it does not. Without `im:read` the first line
+of a new direct chat is not caught up, and the log says so once per start.
+To get it, add the scope to the app and install the app again. Never caught
+up: group direct chats without a watermark, a reply in a thread whose first
+message is older than the gap, all but the newest 200 messages of one room,
+rooms still to be read when the adapter starts again and an event came in
+meanwhile, and anything on a first start or after the state file was lost.
+Lines from before the bot was added to a channel are left out by its "has
+joined the channel" line; where a workspace hides those lines, lines
+written between the last event and the invitation are delivered too. The
+adapter reads one room every two seconds, the newest first, so 200 rooms
+take about seven minutes, longer where a room needs more than one page; it
+does so beside the other work, and asks four times in all, a minute apart,
+for what Slack refuses (once for a missing scope). When the bot token
+belongs to another workspace than `SLACK_WORKSPACE_ID`, no room is listed,
+and the log says so once per start.
+
 **Threads a session took part in** (gp-y1sa): the probe's thread
 listing finds a thread by its parent's `latest_reply` on the history it
 reads: one page, the newest 200 top-level messages of the last 24 hours,
@@ -1239,7 +1292,8 @@ it; a session's own post or file post never moves it), or the thread is
 forgotten while it owes nothing (seven days after its last message, by any
 probe, a quiet one in that same outage included; or by the cap). A
 conversation does not leave the 50 watched channels: a 51st is refused, so
-a thread in it is never remembered.
+a thread in it is never remembered (one found by the read above is, until
+the room goes again).
 
 What cannot be recovered is said: one alert per probe names the channels
 and the stretches of time it left unread — a remembered thread's replies

@@ -90,6 +90,27 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **The first line ever written in a channel is no longer lost when it is written
+  while the adapter is down.** After a start and after a socket reconnect the
+  adapter now asks Slack for the rooms the bot is in and reads the ones that have
+  no watermark yet, back to the last event it took in. New direct chats are
+  covered only where the app has the scope `im:read`, which the pack's manifest
+  does not ask for. No scope and no setting changed. See "Rooms without a
+  watermark" in the README for what is not caught up.
+- **A mention missed during a restart wakes its mention-only session.** The replay
+  after a start ran before the adapter knew its own bot user, so the mention came
+  in as an ordinary line, woke nobody and counted as delivered. The adapter now
+  asks Slack for its bot user first.
+- **The hourglass goes from every message that was answered** (gp-i9lia). An answer
+  in a thread took it off that thread only: four messages at the top of a channel
+  and one answer to the last of them left three hourglasses. It now also goes from
+  the older messages at the top of the channel by the same person for the same
+  assistant; two bot apps in one room are two assistants. A held line that was
+  answered this way gets none when it is recovered.
+  After 30 minutes without an answer the adapter only forgot the hourglass and
+  nothing took it off any more. Now the next message or answer that passes takes
+  it off, and an answer after 30 minutes clears it like any other. After a restart
+  of the adapter an answer in a thread takes it off the message that it answers.
 - **A line whose post got no answer from gc, and that a conversation on its way out
   was given, is that conversation's line** (gp-ctksr): when that one is over, the
   receipt no longer says `given_to_a_conversation_on_its_way_out`, the mail about an
