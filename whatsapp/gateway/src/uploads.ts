@@ -63,7 +63,7 @@ export function multipartStream(input: ReadableStream<Uint8Array>, length: numbe
   return { body, state, cancel, contentType: `multipart/form-data; boundary=${boundary}` };
 }
 
-export async function upload(request: Request, cityId: string, db: D1Database, now: number, client: () => GraphClient) {
+export async function upload(request: Request, cityId: string, db: D1Database, now: number, client: () => Promise<GraphClient>) {
   const headers = request.headers;
   const rawLength = headers.get("content-length") ?? "";
   if (!/^[1-9]\d*$/.test(rawLength) || headers.has("transfer-encoding")) return fail(411, "length_required");
@@ -91,7 +91,7 @@ export async function upload(request: Request, cityId: string, db: D1Database, n
   };
   const known = await prior();
   if (known) return repeat(known);
-  const graph = client();
+  const graph = await client();
   const handle = crypto.randomUUID();
   const expires = now + UPLOAD_SECONDS;
   const claim = await db.prepare(`INSERT INTO uploads

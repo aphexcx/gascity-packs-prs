@@ -490,7 +490,19 @@ func TestRound2ReplyDuringRecoveryDoesNotRestoreBusy(t *testing.T) {
 			if cfg.busyMarks.size() != 0 {
 				t.Fatal("answered line re-registered as busy")
 			}
-			reactions.assertNoCall(t, 50*time.Millisecond)
+			// The reply names 99.1. HOLD cancelled the thread's mark, so one
+			// removal for 99.1 itself is due (gp-i9lia); the answered line
+			// gets no new hourglass.
+			for quiet := false; !quiet; {
+				select {
+				case got := <-reactions.ch:
+					if got.op != "remove" || got.timestamp != "99.1" {
+						t.Fatalf("reaction on the answered line: %+v", got)
+					}
+				case <-time.After(50 * time.Millisecond):
+					quiet = true
+				}
+			}
 		})
 	}
 }
@@ -1867,21 +1879,26 @@ func TestRound2AcknowledgementRemainsResponsiveDuringRecovery(t *testing.T) {
 				return receiptPollConcluded, recoveryReceipt("inflight", "s1", false), nil
 			}
 			go func() { r.tick(false); close(tickDone) }()
-			<-entered
-			response, requestDone := httptest.NewRecorder(), make(chan struct{})
-			go func() {
-				body := fmt.Sprintf(`{"conversation_id":%q,"acknowledge":%q}`, channel, ts)
-				r.handleRedrive(response, httptest.NewRequest(http.MethodPost, "/internal/inbound/redrive", strings.NewReader(body)))
-				close(requestDone)
-			}()
-			select {
-			case <-requestDone:
-			case <-time.After(2 * time.Second):
-				close(release)
-				<-tickDone
-				<-requestDone
-				t.Fatal("acknowledgement waited behind recovery I/O")
+			wait := func(done <-chan struct{}, failure string) {
+				t.Helper()
+				select {
+				case <-done:
+				case <-time.After(2 * time.Second):
+					t.Fatal(failure)
+				}
 			}
+			wait(entered, "recovery did not enter I/O within 2s")
+			// The response and its durable write must finish before we
+			// release recovery I/O, even for an unrelated line.
+			response := httptest.NewRecorder()
+			body := fmt.Sprintf(`{"conversation_id":%q,"acknowledge":%q}`, channel, ts)
+			req := httptest.NewRequest(http.MethodPost, "/internal/inbound/redrive", strings.NewReader(body))
+			ackDone := make(chan struct{})
+			go func() {
+				defer close(ackDone)
+				r.handleRedrive(response, req)
+			}()
+			wait(ackDone, "acknowledgement blocked behind recovery I/O for 2s")
 			if response.Code != http.StatusOK || !strings.Contains(response.Body.String(), `"acknowledged":1`) {
 				t.Fatal(response.Body.String())
 			}
@@ -1891,7 +1908,7 @@ func TestRound2AcknowledgementRemainsResponsiveDuringRecovery(t *testing.T) {
 				t.Fatalf("response preceded durable acknowledgement: %v", err)
 			}
 			close(release)
-			<-tickDone
+			wait(tickDone, "recovery did not finish within 2s of release")
 			e := r.state.Entries[key]
 			if e.AcknowledgedAt.IsZero() || (phase == "delivered-post" && e.DeliveredAt.IsZero()) || (phase == "pending-post" && e.PendingReceiptID != "new-pending") {
 				t.Fatalf("in-flight outcome overwrote acknowledgement or receipt: %+v", e)

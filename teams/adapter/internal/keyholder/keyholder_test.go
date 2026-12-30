@@ -204,14 +204,15 @@ func TestInfoReadsTheKeyHoldersAccountOfTheSignIn(t *testing.T) {
 
 func TestExplainPutsEachCodeInPlainWords(t *testing.T) {
 	for code, want := range map[string]string{
-		"not_signed_in":        "no account is signed in",
-		"sign_in_lapsed":       "sign the account in again",
-		"scope_not_granted":    "the consent is missing",
-		"scope_not_allowed":    "does not hand out a permission",
-		"token_refused":        "check the app registration",
-		"endpoint_unavailable": "could not reach Microsoft",
-		"":                     "gave no reason",
-		"some_new_code":        "own log says why",
+		"not_signed_in":         "no account is signed in",
+		"sign_in_lapsed":        "sign the account in again",
+		"scope_not_granted":     "the consent is missing",
+		"scope_not_allowed":     "adds it to the box's own list",
+		"scope_exceeds_setting": "wider than the box's own list",
+		"token_refused":         "check the app registration",
+		"endpoint_unavailable":  "could not reach Microsoft",
+		"":                      "gave no reason",
+		"some_new_code":         "own log says why",
 	} {
 		if got := Explain(code); !strings.Contains(got, want) {
 			t.Errorf("Explain(%q) = %q, want it to say %q", code, got, want)

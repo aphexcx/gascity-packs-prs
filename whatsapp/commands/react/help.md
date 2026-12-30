@@ -17,3 +17,15 @@ The command prints its resume key on stderr before sending. Reuse it with
 or emoji under that key. Exit 0 prints the receipt on stdout; exit 1 explains
 a refusal on stderr; exit 2 means a usage error. When a reaction fails, say
 the same thing in words by the window rule.
+
+## On the clients' line
+
+```sh
+gc whatsapp react ID EMOJI --chat p-1234
+```
+
+With `--chat` it is for a person who wrote to the business's own number (the pack
+`whatsapp-clients`), by the same rules, last lines and exit codes as `gc whatsapp
+send`, and it counts as a line of yours. ID is the message's whole id, as `gc
+whatsapp read` printed it; EMOJI is one of 👍 ❤️ 😂 😮 😢 🙏, or its name (like, love,
+laugh, wow, sad, thanks), or `off`, which takes your reaction away again.

@@ -357,6 +357,14 @@ func TestHeldClockOneTurn(t *testing.T) {
 			}
 			c.through(3600)
 			want := []int{20, 80, 200, 500, 1100, 1800}
+			if outcome == "no answer" {
+				// gc did not take it: a person's line goes on every half minute.
+				want = []int{20, 80}
+				for at := 110; at < 1800; at += 30 {
+					want = append(want, at)
+				}
+				want = append(want, 1800)
+			}
 			if !reflect.DeepEqual(c.posts[key], want) {
 				t.Fatalf("offers=%v want %v", c.posts[key], want)
 			}
@@ -557,7 +565,7 @@ func TestHeldClockOrder(t *testing.T) {
 	c.answer = func(e inboundRecoveryEntry) (deliveryReceipt, error) {
 		key := recoveryKey(e.Inbound)
 		if key == other || c.now.Sub(c.start) > 30*time.Minute {
-			if key == old && !strings.HasPrefix(e.Inbound.Text, "[delivered late: dead-lettered at ") {
+			if key == old && !strings.HasPrefix(e.Inbound.Text, lateLineMark) {
 				t.Error("missing late marker")
 			}
 			landed = append(landed, key)
@@ -643,7 +651,7 @@ func TestHeldClockRow(t *testing.T) {
 		t.Error("clock reported a replay trigger")
 	}
 	c.answer = func(e inboundRecoveryEntry) (deliveryReceipt, error) {
-		if !strings.HasPrefix(e.Inbound.Text, "[delivered late: dead-lettered at ") {
+		if !strings.HasPrefix(e.Inbound.Text, lateLineMark) {
 			t.Error("missing late marker")
 		}
 		return clockReceipt("delivered", "s1"), nil

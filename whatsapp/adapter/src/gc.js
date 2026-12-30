@@ -18,10 +18,14 @@
 //     (huma_handlers_sessions_query.go:255-286 log, 306-325 pane peek)
 //   POST /v0/city/{city}/extmsg/adapters                   (registration)
 //   POST /v0/city/{city}/extmsg/outbound                   (outbound transcript)
+//   POST /v0/city/{city}/extmsg/bind {conversation, agent_name}  (a clients' line; 400 without such an
+//     agent, 409 when somebody else has the conversation: huma_handlers_extmsg.go humaHandleExtMsgBind)
+//   GET  /v0/city/{city}/extmsg/bindings?{conversation}    -> {items: [SessionBindingRecord]}: the active one, on an
+//     AgentName or a SessionID (gc from 54fc25550 on; before that 400: humaHandleExtMsgBindingList)
 
 import { requestJSON } from './http.js';
 
-export function createGcClient({ base, city, postTimeoutMs = 30000, readTimeoutMs = 15000, fetchImpl = fetch } = {}) {
+export function createGcClient({ base, city, account = 'dynasty', postTimeoutMs = 30000, readTimeoutMs = 15000, fetchImpl = fetch } = {}) {
   const root = `${String(base || '').replace(/\/+$/, '')}/v0/city/${encodeURIComponent(city || '')}`;
   const headers = { 'X-GC-Request': 'gc-whatsapp-adapter' };
   const get = (path, timeoutMs = readTimeoutMs) => requestJSON(`${root}${path}`, { headers, timeoutMs, fetchImpl });
@@ -35,7 +39,7 @@ export function createGcClient({ base, city, postTimeoutMs = 30000, readTimeoutM
     receipt: (id) => get(`/extmsg/inbound/receipts/${encodeURIComponent(id)}`),
     messageReceipt: (conversationId, providerMessageId, timeoutMs) => {
       const q = new URLSearchParams({
-        ...conversationRef(city, conversationId),
+        ...conversationRef(city, conversationId, account),
         provider_message_id: providerMessageId,
       });
       return get(`/extmsg/inbound/receipts?${q}`, timeoutMs);
@@ -44,7 +48,7 @@ export function createGcClient({ base, city, postTimeoutMs = 30000, readTimeoutM
       const q = new URLSearchParams({
         scope_id: scopeId,
         provider: 'whatsapp',
-        account_id: 'dynasty',
+        account_id: account,
         conversation_id: conversationId,
         kind: 'dm',
         order,
@@ -58,18 +62,21 @@ export function createGcClient({ base, city, postTimeoutMs = 30000, readTimeoutM
     sessionTranscript: (id, timeoutMs) => get(`/session/${encodeURIComponent(id)}/transcript`, timeoutMs),
     register: (body) => post('/extmsg/adapters', body),
     recordOutbound: (body) => post('/extmsg/outbound', body),
+    bind: (body) => post('/extmsg/bind', body),
+    bindings: (conversationId) => get(`/extmsg/bindings?${new URLSearchParams(conversationRef(city, conversationId, account))}`),
   };
 }
 
 // The conversation ref every inbound envelope, keeper event and outbound
-// transcript uses: account id = the stable alias dynasty (design line 13);
+// transcript uses: account id = the stable alias dynasty (design line 13), or
+// clients for what a clients' line posts;
 // conversation id = the owner's key at the gateway (render.js
 // conversationOf), a phone number or a WhatsApp user id.
-export function conversationRef(city, conversationId) {
+export function conversationRef(city, conversationId, account = 'dynasty') {
   return {
     scope_id: city,
     provider: 'whatsapp',
-    account_id: 'dynasty',
+    account_id: account,
     conversation_id: String(conversationId),
     kind: 'dm',
   };

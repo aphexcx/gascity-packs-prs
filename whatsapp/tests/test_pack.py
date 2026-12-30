@@ -32,9 +32,9 @@ def doctor(name, **env):
                           env=clean_env(**env), text=True, capture_output=True, timeout=20)
 
 
-def verb(script, *args, **env):
+def verb(script, *args, stdin=None, **env):
     return subprocess.run([str(PACK / 'commands' / script), *args],
-                          env=clean_env(**env), text=True, capture_output=True, timeout=20)
+                          env=clean_env(**env), input=stdin, text=True, capture_output=True, timeout=20)
 
 
 # --- discovery -----------------------------------------------------------------
@@ -74,22 +74,35 @@ def test_command_entries_resolve_to_nested_words():
         found[' '.join(manifest.parent.relative_to(PACK / 'commands').parts)] = target.name
     assert found == {
         'publish': 'publish.sh', 'invite': 'invite.sh', 'consent': 'consent.sh', 'hours': 'hours.sh',
-        'enroll': 'enroll.sh', 'status': 'status.sh', 'react': 'react.sh',
+        'enroll': 'enroll.sh', 'status': 'status.sh', 'react': 'react.sh', 'forget': 'forget.sh', 'door': 'door.sh',
+        'handover': 'handover.sh', 'day': 'day.sh',
+        'people': 'people.sh', 'read': 'read.sh', 'send': 'send.sh', 'send-file': 'send-file.sh',
         'stopwatch': 'stopwatch.py',
-        'inbound resolve': 'resolve.sh', 'inbound clear-gap': 'clear-gap.sh',
+        'inbound show': 'show.sh', 'inbound resolve': 'resolve.sh', 'inbound clear-gap': 'clear-gap.sh',
     }
 
 
 def test_no_meta_secret_name_in_the_pack():
     # The box never holds a Meta secret: no META_* name, no access token name,
     # anywhere in the box side of the pack (whatsapp/gateway/ is the key holder).
+    # Eight files are the operator's, not the box's. ops/wa-token.py with its page and
+    # ops/wa-line.py with its INSTALL.md name the key files they open on the operator's
+    # Mac, and two files test each. No other file is let through, and nothing that a box
+    # runs may call either program.
+    operators = {'ops/wa-token.py', 'ops/wa-token.md', 'tests/test_wa_token.py', 'tests/wa_token_world.py',
+                 'ops/wa-line.py', 'ops/INSTALL.md', 'tests/test_wa_line.py', 'tests/wa_line_world.py'}
     offenders = []
     for path in PACK.rglob('*'):
         if not path.is_file() or 'gateway' in path.relative_to(PACK).parts[:1] or 'node_modules' in path.parts:
             continue
         if '__pycache__' in path.parts or path.suffix in {'.pyc', '.png', '.jpg', '.ogg'}:
             continue
+        if path.relative_to(PACK).as_posix() in operators:
+            continue
         text = path.read_text(errors='replace')
+        for program in ('wa-token', 'wa-line'):
+            if path.suffix != '.md' and program in text and path.name != 'test_pack.py':
+                offenders.append(f'{path.relative_to(PACK)} calls {program}')
         if re.search(r'META_|ACCESS_TOKEN', text) and path.name != 'test_pack.py':
             offenders.append(str(path.relative_to(PACK)))
     assert offenders == []
@@ -195,6 +208,7 @@ def test_runtime_unset_socket_is_warning():
     (200, b'{"ok":true,"gateway_auth":"ok"}', 0),
     (503, b'{}', 2),
     (200, b'{"ok":true,"gateway_auth":"revoked or not enrolled"}', 2),
+    (200, b'{"ok":true,"waiting":"waiting for the adapter before me"}', 1),
 ])
 def test_runtime_health(status, body, expected):
     server, address, directory = serve_unix(status, body)
@@ -677,12 +691,33 @@ def test_consent_and_hours_refuse_an_unknown_phone_and_never_confirm_without_the
     assert 'nothing confirmed' in unmatched.stderr and 'cleared' not in unmatched.stdout
 
 
+def test_show_reads_the_files_of_its_own_city_and_refuses_what_is_no_ref(tmp_path):
+    # No adapter answers here: the verb reads the files alone.
+    dead = tmp_path / '.gc' / 'whatsapp' / 'inbound_dead_letter'
+    dead.mkdir(parents=True)
+    (dead / 'example-owner.jsonl').write_text(json.dumps({
+        'rid': 'whatsapp:dynasty:example-one', 'reason': 'held_deadline', 'last_step': 'held', 'reached': 'no',
+        'conversation_id': 'example-owner', 'at': 1793900000000,
+        'envelope': {'kind': 'message', 'profile_name': 'Example Owner', 'message': {'id': 'example-one', 'type': 'text', 'timestamp': '1793890000', 'text': {'body': 'fixture words'}}},
+    }) + '\n')
+    listed = verb('show.sh', GC_CITY_PATH=str(tmp_path))
+    assert listed.returncode == 0, listed.stderr
+    assert 'never reached you' in listed.stdout and 'fixture words' not in listed.stdout
+    ref = listed.stdout.split()[0]
+    one = verb('show.sh', ref, GC_CITY_PATH=str(tmp_path))
+    assert 'fixture words' in one.stdout and '--reply-to example-one' in one.stdout
+    assert verb('show.sh', 'm-0000000000', GC_CITY_PATH=str(tmp_path)).returncode == 1
+    assert verb('show.sh', '--all', GC_CITY_PATH=str(tmp_path)).returncode == 2
+    nowhere = verb('show.sh')
+    assert nowhere.returncode == 1 and 'GC_CITY_PATH' in nowhere.stderr
+
+
 def test_status_renders_holds_gaps_and_windows_without_full_numbers(fake):
     close_ms = 1793900000000
     adapter = fake({'GET /status': (200, {
         'health': {'gateway_auth': 'ok'},
         'inbound': {'last_poll_at': close_ms, 'last_poll_error': '', 'entries': {'accepted:pending': 1}, 'acks_owed': 1, 'binds_owed': 1,
-                    'dead_letters': 2, 'held': [{'ref': 'm-0123456789', 'conversation_last4': '1234', 'receipt_id': 'rcpt-9', 'held_at': close_ms}],
+                    'dead_letters': 2, 'dead_letters_newest_at': close_ms, 'held': [{'ref': 'm-0123456789', 'conversation_last4': '1234', 'receipt_id': 'rcpt-9', 'held_at': close_ms}],
                     'gaps': [{'conversation_id': '...1234', 'watermark_sequence': 9, 'head_sequence': 4}]},
         'keeper': {'conversations': {'5511900001234': {'consent': True, 'window_closes_at': '2026-11-05T15:33:20.000Z',
                                                       'update_day': '2026-11-04', 'marks_fired': [60, 30], 'lapses_7d': 1}},
@@ -693,7 +728,8 @@ def test_status_renders_holds_gaps_and_windows_without_full_numbers(fake):
     result = verb('status.sh', WHATSAPP_ADAPTER_URL=adapter.url)
     assert result.returncode == 0, result.stderr
     out = result.stdout
-    assert 'Enrolled:      yes' in out and 'Dead letters:  2' in out
+    assert 'Enrolled:      yes' in out
+    assert 'Dead letters:  2, the newest given up 2026-11-05T17:33:20Z (gc whatsapp inbound show)' in out
     assert 'm-0123456789  conversation ...1234  receipt rcpt-9' in out
     assert 'acks owed 1 (1 held for a keeper bind)' in out
     assert 'journal watermark 9 not in the gc store (store head 4)' in out
@@ -872,7 +908,7 @@ def test_enroll_writes_the_credential_0600_and_prints_nothing_secret(tmp_path):
     try:
         env_file = tmp_path / 'secrets' / 'env'
         env_file.parent.mkdir()
-        env_file.write_text('GC_CITY_NAME=hou\nGC_API_BASE_URL=http://127.0.0.1:8372\n')
+        env_file.write_text('GC_CITY_NAME=example\nGC_API_BASE_URL=http://127.0.0.1:8372\n')
         gateway = f'http://127.0.0.1:{server.server_address[1]}'
         result = verb('enroll.sh', '--code', 'enroll-ok', '--name', 'Example City',
                       GC_WHATSAPP_ADAPTER_ENV=str(env_file), WHATSAPP_GATEWAY_URL=gateway)
@@ -880,7 +916,7 @@ def test_enroll_writes_the_credential_0600_and_prints_nothing_secret(tmp_path):
         assert 'minted-secret-value' not in result.stdout + result.stderr
         text = env_file.read_text()
         assert "WHATSAPP_GATEWAY_CREDENTIAL='minted-secret-value'" in text
-        assert 'GC_CITY_NAME=hou' in text
+        assert 'GC_CITY_NAME=example' in text
         assert oct(env_file.stat().st_mode & 0o777) == '0o600'
         again = verb('enroll.sh', '--code', 'enroll-ok', '--name', 'Example City',
                      GC_WHATSAPP_ADAPTER_ENV=str(env_file), WHATSAPP_GATEWAY_URL=gateway)

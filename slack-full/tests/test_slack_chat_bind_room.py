@@ -20,7 +20,7 @@ sys.path.insert(0, str(SCRIPTS_DIR))
 
 
 @pytest.fixture(autouse=True)
-def _isolate_env(monkeypatch: pytest.MonkeyPatch, tmp_path: pathlib.Path) -> None:
+def _isolate_env(monkeypatch: pytest.MonkeyPatch, tmp_path: pathlib.Path, empty_gc_reads) -> None:
     monkeypatch.setenv("GC_CITY_NAME", "test-city")
     monkeypatch.setenv("GC_CITY_PATH", str(tmp_path))
     monkeypatch.setenv("SLACK_WORKSPACE_ID", "T0TESTWS")

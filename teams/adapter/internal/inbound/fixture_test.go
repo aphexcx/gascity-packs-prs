@@ -22,6 +22,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -52,9 +53,18 @@ type fixture struct {
 	rows, sent, messages, members []object
 	fail                          string
 	failCode                      int
+	after                         string        // the Retry-After of a failure
+	drop                          string        // the connection ends without an answer
+	grant                         time.Duration // Microsoft allows no more than this
+	gone                          bool          // Microsoft does not know the subscription any more
+	began                         []object      // the messages of a second chat, once there is one
 	refusal                       string
 	pending                       bool
+	delivery, receipt             object // gc's word on the POST and on its receipt
 	single                        object
+	mu                            sync.Mutex // Run reads and listens at once
+	hold                          string     // this request waits for release
+	release                       chan struct{}
 }
 
 func must(t *testing.T, err error) {
@@ -73,7 +83,9 @@ func setup(t *testing.T) *fixture {
 	kh.SetInfo(object{"client_id": "our-app", "tenant": "local", "signed_in": true})
 	client, err := keyholder.New(kh.Socket)
 	must(t, err)
-	f.src = token.New(client, token.Options{Scopes: keyholder.GraphScopes})
+	clock := func() time.Time { return f.now }
+	kh.SetLifetime(time.Hour, clock)
+	f.src = token.New(client, token.Options{Scopes: keyholder.GraphScopes, Now: clock})
 	server := httptest.NewServer(http.HandlerFunc(f.serve))
 	t.Cleanup(server.Close)
 	dir := t.TempDir()
@@ -88,6 +100,8 @@ func setup(t *testing.T) *fixture {
 func (f *fixture) restart() {
 	f.r = New(f.cfg, f.src, slog.New(slog.NewTextHandler(&f.log, nil)))
 	f.r.now = func() time.Time { return f.now }
+	start := f.now
+	f.r.up = func() time.Duration { return f.now.Sub(start) }
 	f.r.keys.endpoint = f.cfg.GraphBase + "/keys"
 }
 func (f *fixture) poll() {
@@ -99,7 +113,15 @@ func (f *fixture) poll() {
 func (f *fixture) serve(w http.ResponseWriter, r *http.Request) {
 	p := r.URL.Path
 	event := r.Method + " " + p
+	f.mu.Lock()
 	f.events = append(f.events, event)
+	f.mu.Unlock()
+	if event == f.hold {
+		<-f.release
+	}
+	if event == f.drop {
+		panic(http.ErrAbortHandler)
+	}
 	send := func(v any) { _ = json.NewEncoder(w).Encode(v) }
 	if event == f.fail {
 		code := f.failCode
@@ -115,6 +137,9 @@ func (f *fixture) serve(w http.ResponseWriter, r *http.Request) {
 				"detail": "not_found: city not found or not running: test",
 			})
 			return
+		}
+		if f.after != "" {
+			w.Header().Set("Retry-After", f.after)
 		}
 		http.Error(w, "private body", code)
 		return
@@ -203,23 +228,41 @@ func (f *fixture) serve(w http.ResponseWriter, r *http.Request) {
 		}
 		send(object{"id": "sub", "expirationDateTime": f.sub["expirationDateTime"]})
 	case "PATCH /v1.0/subscriptions/sub":
+		if f.gone {
+			w.WriteHeader(404)
+			return
+		}
 		var patch object
 		decode(&patch)
 		for key, v := range patch {
 			f.sub[key] = v
 		}
+		if f.grant != 0 {
+			patch["expirationDateTime"] = f.now.Add(f.grant).Format(time.RFC3339)
+		}
 		send(object{"id": "sub", "expirationDateTime": patch["expirationDateTime"]})
 	case "GET /v1.0/me/chats":
-		send(object{"value": []object{{"id": chat}}})
-	case "GET /v1.0/chats/second/members", "GET /v1.0/chats/second/messages":
+		chats := []object{{"id": chat}}
+		if f.began != nil {
+			chats = append(chats, object{"id": "second"})
+		}
+		send(object{"value": chats})
+	case "GET /v1.0/chats/second/members":
 		send(object{"value": []object{}})
+	case "GET /v1.0/chats/second/messages":
+		send(object{"value": append([]object{}, f.began...)})
 	case "GET /v1.0/chats/" + chat + "/members":
 		send(object{"value": f.members})
 	case "GET /v1.0/chats/" + chat + "/messages":
-		if !strings.HasPrefix(r.URL.Query().Get("$filter"), "lastModifiedDateTime gt ") {
+		after, ok := strings.CutPrefix(r.URL.Query().Get("$filter"), "lastModifiedDateTime gt ")
+		cursor, err := time.Parse(time.RFC3339Nano, after)
+		if !ok || err != nil {
 			f.t.Error("missing cursor")
 		}
-		send(object{"value": f.messages})
+		send(object{"value": slices.DeleteFunc(slices.Clone(f.messages), func(m object) bool {
+			at, err := time.Parse(time.RFC3339Nano, m["lastModifiedDateTime"].(string))
+			return err != nil || !at.After(cursor)
+		})})
 	case "GET /v1.0/chats/" + chat + "/messages/42":
 		send(f.single)
 	case "GET /keys":
@@ -239,11 +282,15 @@ func (f *fixture) serve(w http.ResponseWriter, r *http.Request) {
 				http.Error(w, "private body", code)
 			case "old":
 				send(object{"Message": body.Message, "TargetSessionID": "", "TargetAgentName": "", "TranscriptEntry": nil})
-			case "receipt", "pending":
+			case "receipt":
 				send(object{"delivery": object{"status": "pending", "receipt_id": "receipt"}})
 			default:
 				send(object{"delivery": object{"status": f.refusal}})
 			}
+			return
+		}
+		if f.delivery != nil && body.Message["conversation"].(object)["conversation_id"] == chat {
+			send(object{"Message": body.Message, "delivery": f.delivery})
 			return
 		}
 		if f.pending {
@@ -252,15 +299,14 @@ func (f *fixture) serve(w http.ResponseWriter, r *http.Request) {
 		}
 		send(object{"delivery": object{"status": "delivered", "receipt_id": "receipt"}})
 	case "GET /v0/city/test/extmsg/inbound/receipts/receipt":
-		if f.refusal == "receipt" || f.refusal == "pending" {
-			status := "failed"
-			if f.refusal == "pending" {
-				status = "pending"
-			}
-			send(object{"delivery": object{"status": status}})
-			return
+		switch {
+		case f.receipt != nil:
+			send(f.receipt)
+		case f.refusal == "receipt":
+			send(concluded(ended("failed", member1("failed", 0))))
+		default:
+			send(concluded(delivered))
 		}
-		send(object{"delivery": object{"status": "delivered", "receipt_id": "receipt"}})
 	default:
 		f.t.Errorf("unexpected %s", event)
 		w.WriteHeader(404)

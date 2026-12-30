@@ -20,6 +20,7 @@
     "scopes": {
       "bot": [
         "chat:write",
+        "files:write",
         "im:history",
         "mpim:history",
         "reactions:write"

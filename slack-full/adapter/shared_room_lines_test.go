@@ -46,6 +46,31 @@ func gcDeferredBlock(reminders ...string) string {
 	return b.String()
 }
 
+// gcToolContext renders the messages that gc's tool hook gives a session during
+// its turn (ConsumeToolContext).
+func gcToolContext(reminders ...string) string {
+	head := "While you were working, a message arrived. Read it now. If it wants an answer from you, answer before you go on with this turn.\n\n"
+	if len(reminders) > 1 {
+		head = fmt.Sprintf("While you were working, %d messages arrived. Read them now. Where one wants an answer from you, answer before you go on with this turn.\n\n", len(reminders))
+	}
+	return head + strings.Join(reminders, "\n") + "\n"
+}
+
+// toolHookEntry is a transcript row for the text that a tool hook gave the
+// session, as Claude Code 2.1.358 writes it.
+func toolHookEntry(t *testing.T, uuid string, at time.Time, event, text string) json.RawMessage {
+	t.Helper()
+	b, err := json.Marshal(map[string]any{
+		"type": "attachment", "uuid": uuid, "timestamp": at, "isSidechain": false,
+		"attachment": map[string]any{"type": "hook_additional_context", "hookName": event + ":Bash", "hookEvent": event,
+			"toolUseID": "toolu_1", "content": []string{text}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return b
+}
+
 // hookEntry is a transcript row for gc's UserPromptSubmit hook output.
 func hookEntry(t *testing.T, uuid string, at time.Time, content string) json.RawMessage {
 	t.Helper()
@@ -222,6 +247,9 @@ func TestIngestionProofReadsGcDeferredReminderBlock(t *testing.T) {
 		"second of two":      hookEntry(t, "hook-second", landedAt, block),
 		"first of two":       hookEntry(t, "hook-first", landedAt, gcDeferredBlock(mine, other)),
 		"session start hook": hookEventEntry(t, "hook-start", landedAt, "SessionStart", block),
+		"between tool calls": toolHookEntry(t, "tool-1", landedAt, "PostToolUse", gcToolContext(mine)),
+		"behind another one": toolHookEntry(t, "tool-2", landedAt, "PostToolUse", gcToolContext(other, mine)),
+		"at the turn's end":  toolHookEntry(t, "tool-3", landedAt, "Stop", gcToolContext(mine, other)),
 		"user input": func() json.RawMessage {
 			// A runtime that drains the queue into a user turn.
 			b, _ := json.Marshal(map[string]any{"type": "user", "uuid": "u-1", "timestamp": landedAt,
@@ -245,6 +273,10 @@ func TestIngestionProofReadsGcDeferredReminderBlock(t *testing.T) {
 			return b
 		}(),
 		"a hook the model does not see":  hookEventEntry(t, "hook-tool", landedAt, "PostToolUse", block),
+		"a tool hook that is not gc's":   toolHookEntry(t, "tool-4", landedAt, "PostToolUse", mine),
+		"another line between calls":     toolHookEntry(t, "tool-5", landedAt, "PostToolUse", gcToolContext(other)),
+		"a quote between calls":          toolHookEntry(t, "tool-6", landedAt, "PostToolUse", gcToolContext(gcExtmsgReminder("C2", "1700000000.000100", "Someone Else", ingestionSanitize(gcToolContext(mine))))),
+		"a count that is not gc's":       toolHookEntry(t, "tool-7", landedAt, "PostToolUse", strings.Replace(gcToolContext(mine), "a message", "3 messages", 1)),
 		"preview cut inside my item":     hookEventEntry(t, "hook-cut", landedAt, "UserPromptSubmit", preview("- Example Person (human): [delivered late")),
 		"hook with the direct form only": hookEntry(t, "hook-direct", landedAt, mine),
 		"another line only":              hookEntry(t, "hook-other", landedAt, gcDeferredBlock(other)),
@@ -292,7 +324,10 @@ func TestBurstFromSeveralPeopleInOneSecondReachesGcWhole(t *testing.T) {
 	}))
 	t.Cleanup(gcSrv.Close)
 
-	cfg := coalescingTestConfig(gcSrv.URL, 60*time.Millisecond)
+	// An hour-long window: nothing flushes until the test flushes it, so
+	// the asserts below read a journal the flush has finished writing
+	// (gp-ffcs gate r1 NOTE 5; gp-oq5a).
+	cfg := coalescingTestConfig(gcSrv.URL, time.Hour)
 	cfg.inboundJournal = &inboundJournal{dir: t.TempDir()}
 	deliverCfg := cfg
 	cfg.coalescer.deliver = func(channel string, batch []pendingChannelInbound) error {
@@ -318,12 +353,7 @@ func TestBurstFromSeveralPeopleInOneSecondReachesGcWhole(t *testing.T) {
 		send(join, fmt.Sprintf("Ev-join-%d", i))
 		send(ev, fmt.Sprintf("Ev-line-%d", i))
 	}
-	waitFor(t, "the burst's flush", func() bool {
-		mu.Lock()
-		defer mu.Unlock()
-		return len(inbounds) == 1
-	})
-	time.Sleep(150 * time.Millisecond)
+	cfg.coalescer.flushAll()
 	mu.Lock()
 	got := append([]externalInboundMessage(nil), inbounds...)
 	mu.Unlock()

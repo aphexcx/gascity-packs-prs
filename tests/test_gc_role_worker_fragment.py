@@ -36,6 +36,14 @@ def test_claim_section_tolerates_omitted_lifecycle_keys() -> None:
     assert "An absent key is an empty value, never a failed claim." in claim
 
 
+def test_claim_evidence_uses_a_fresh_literal_path_after_lane_checks() -> None:
+    claim = fragment().split("## Claim", 1)[1].split("## Codex gates", 1)[0]
+    capture = "gc bd show ID --json | dcg create-new /abs/literal/claim.json"
+    assert claim.index("prove and pin your lane") < claim.index("mkdir -p /abs/literal") < claim.index(capture)
+    assert "choose a fresh literal filename" in claim
+    assert not re.search(r'gc bd show [^\n]*>\s*"?\$', fragment())
+
+
 def blocked_wait_paragraph() -> str:
     text = fragment()
     assert text.count("BOUNDED WAIT") == 1
@@ -59,12 +67,35 @@ def test_blocked_wait_defaults_to_mayor_only_without_a_named_recipient() -> None
 
 def test_blocked_wait_notification_failure_is_recorded_without_skipping_the_wait() -> None:
     wait = blocked_wait_paragraph()
-    assert "If `gc mail send` fails, pause 5 seconds and retry once to the same recipient" in wait
+    assert "If `gc mail send` fails (not exit 4), pause 5 seconds and retry once to the same recipient" in wait
     assert "If the second attempt fails, record the failed notification (recipient and both errors) in the eventual close reason" in wait
     assert "still run the wait and keep the lease as below" in wait
     assert "Never close on send failure alone or retry again" in wait
     assert "the retry does not restart the clock" in wait
     assert wait.index("If the second attempt fails") < wait.index("then keep the claimed bead open")
+
+
+# gc's exit 4 for a mail: stored, and only the recipient's wake was not queued. A
+# second send would put the same mail in the mailbox twice.
+MAIL_EXIT_4 = (
+    "MAIL EXIT 4: a `gc mail send` or `gc mail reply` with `--notify` that exits 4 has stored "
+    "the mail; only the recipient's wake was not queued. That send did not fail: never send it "
+    "again, and never record or report it as failed. Run the `gc session nudge` command from the "
+    "last line of its standard error once, whatever that command answers, and go on. Wherever "
+    "this prompt speaks of a send that fails, it means an exit that is neither 0 nor 4."
+)
+
+
+def test_a_mail_that_exits_4_is_stored_and_never_sent_again() -> None:
+    body = " ".join(fragment().split())
+    assert body.count(MAIL_EXIT_4) == 1
+    assert body.index(MAIL_EXIT_4) < body.index("BOUNDED WAIT:")
+
+
+def test_every_place_that_speaks_of_a_failed_send_leaves_out_exit_4() -> None:
+    body = " ".join(fragment().split()).replace(MAIL_EXIT_4, "")
+    places = re.findall(r"(?:`gc mail send`|that send|that mail|hand-back message) fails(?: to send)?(.{13})", body)
+    assert places == [" (not exit 4)"] * 5
 
 
 def test_blocked_wait_close_performs_remaining_escalation_without_notifying_twice() -> None:
@@ -298,7 +329,7 @@ def test_staged_hand_back_failure_has_one_path_for_each_disposition() -> None:
     staged = staged_paragraph()
     for disposition, path in FAILURE_PATHS.items():
         assert staged.count(path) == 1, disposition
-    assert (staged.index("If the hand-back message fails to send")
+    assert (staged.index("If the hand-back message fails to send (not exit 4)")
             < staged.index(FAILURE_PATHS["give back"]) < staged.index(FAILURE_PATHS["close"])
             < staged.index("From then on the bead is not yours"))
     # The failure close the close disposition names is the PR handoff's own.
@@ -713,24 +744,31 @@ def test_session_outside_a_lane_creates_no_worktree_and_fails_closed_no_lane() -
         "no conditional workspace paragraph: there is no fallback to condition"
     )
 
-    # ONE paragraph for a session outside a lane, after the primary text.
+    # Check the commands, the comparison and the no-lane rule in order.
     workspace = workspace_section()
     opener = "A session outside a gc-made lane has no lane"
-    no_lane = [para for para in paragraphs(workspace) if para.startswith(opener)]
-    assert len(no_lane) == 1, "exactly one no-lane paragraph"
-    para = " ".join(no_lane[0].split())
+    assert workspace.count(opener) == 1
     assert workspace.index("You never pick, create, or hunt for") < workspace.index(opener)
-    # The three-part boundary test, in order, then the rule that depends on it.
+    para = " ".join(workspace[workspace.index(opener):workspace.index("After the claim, compare")].split())
     probes = (
-        '`git -C "$GC_DIR" rev-parse --show-toplevel` is `$GC_DIR` itself',
-        "that top-level is neither the rig root (`$GC_RIG_ROOT`) nor inside it",
-        '`git -C "$GC_DIR" rev-parse --git-common-dir` is the rig root\'s `.git`',
+        "Prove the lane before you write, with the three-part boundary test.",
+        "git -C /work/lane rev-parse --show-toplevel",
+        "git -C /work/lane rev-parse --git-common-dir",
+        "git -C /work/lane branch --show-current",
+        "resolve relative paths from the lane and all symlinks before checking",
+        "that the first two paths both equal `$GC_DIR`",
+        "which must be neither `$GC_RIG_ROOT` nor inside it",
+        "and the third equals `$GC_RIG_ROOT/.git`",
+        "When any part fails",
+        "`gc.failure_class=no-lane`",
     )
-    positions = [para.index(probe) for probe in probes]
-    assert positions == sorted(positions), para
+    previous = -1
+    for probe in probes:
+        position = para.find(probe)
+        assert position > previous, f"missing or out of order: {probe!r}"
+        previous = position
     for clause in (
         "this role has no `work_dir` in your city",
-        "Prove the lane before you write, with the three-part boundary test",
         "When any part fails (`$GC_DIR` is the rig root, a directory inside it, or a checkout of another repository)",
         "create no worktree and write nothing into the rig checkout: no `switch`, no detach, no branch, no commit there",
         'Read the item by `git -C "$GC_DIR" show <commit>:<path>` and `git -C "$GC_DIR" log -1 <commit>` only',
@@ -741,7 +779,6 @@ def test_session_outside_a_lane_creates_no_worktree_and_fails_closed_no_lane() -
         "A formula step whose own text creates the item's worktree (`do-work/prepare-worktree` in the rig root) runs unchanged",
     ):
         assert clause in para, f"the no-lane paragraph lacks: {clause!r}"
-    assert positions[-1] < para.index("When any part fails") < para.index("`gc.failure_class=no-lane`")
 
     # README, Worker workspaces: the same rule, and no fallback left half-removed.
     readme = " ".join(README.read_text(encoding="utf-8").split())
@@ -1020,7 +1057,7 @@ def test_waits_paragraph_reads_the_route_before_it_clears_the_assignee() -> None
     assert waits.count(keep) == 1
     assert clear < step_d.index(keep) < step_d.index("A failed record does not hold the bead")
     # Nothing fails silently: the escalation mail is retried once, then left on the bead.
-    retry = ("If that mail fails, retry it once; if the retry fails too, add a bead comment "
+    retry = ("If that mail fails (not exit 4), retry it once; if the retry fails too, add a bead comment "
              "naming the error.")
     assert waits.count(retry) == 1
     assert step_d.index(keep) < step_d.index(retry) < step_d.index("A failed record does not hold the bead")
@@ -1081,9 +1118,9 @@ def test_close_says_the_recorder_also_records_waits() -> None:
 # Pin the staged artifact instructions and preserve the other hand-back and wait text.
 UNCHANGED = {
     "`staged` is not one of the five and closes nothing.":
-        ("7c857dcda36a82407b9e220f5786168c7b3905131b8b80bb29abe08784a812be", "\n\n"),
+        ("ef9e06848c9d961d620c3d890dad7a4fbf9e78f5cf067b9126741b710493e59f", "\n\n"),
     "BOUNDED WAIT:":
-        ("d4a017acd025deef98ac950b94dd052db7b71a92256847269f25fc39ec982d3d", "\n\n"),
+        ("78ad8a5fe91ba184af7ed8bdd8b50463c053c7ba0970d69bd8a4d85b351a69d6", "\n\n"),
     "The staged hand-back is the second exception":
         ("788f2df771d75cb2a0e9a8b7102308ccc72ba2aedc664de28275208c7be66ae8", "after a close."),
 }
