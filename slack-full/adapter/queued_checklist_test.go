@@ -23,10 +23,11 @@ type queuedBundle struct {
 	Block    string `json:"block"`
 }
 
-// A person's text can hold lines that begin like an item of gc's bundle. Every
-// line of such a bundle has arrived, and none is told as lost. A line that is not
-// in it is still told, also when a neighbour that did arrive has a checklist or
-// quotes that line as gc would have written it.
+// A person's text can hold lines that begin like an item of gc's bundle. Where
+// they cannot be gc's, every line of the bundle has arrived and none is told as
+// lost. Where they can, the bundle proves nothing. A line that is not in it is told
+// either way, also when a neighbour that did arrive has a checklist or quotes that
+// line as gc would have written it.
 func TestAChecklistInAHandedOverBundleHidesNoLine(t *testing.T) {
 	raw, err := os.ReadFile("testdata/queued_checklist.json")
 	if err != nil {
