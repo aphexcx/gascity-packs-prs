@@ -99,3 +99,9 @@
   subscription and inbox status. The box verifies and decrypts notices,
   frames senders, catches up from chat cursors and records each message
   version before acknowledging its row.
+- New, for the operator's Mac: `ops/gateway-deploy.py` deploys the Teams gateway
+  from the head of main. It takes the gateway's name and a word, plan, live or
+  back, and nothing else. It stops when more than code has changed, looks at the
+  gateway for a minute after the change, and goes back by itself when the look
+  is bad. No part of the key it opens is ever printed.
+  `ops/gateway-deploy.md` has its sentences and the next step for each.

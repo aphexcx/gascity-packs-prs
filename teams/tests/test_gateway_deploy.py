@@ -1,0 +1,639 @@
+"""teams/ops/gateway-deploy.py against stand-ins for Cloudflare, GitHub, the gateway and wrangler (gateway_deploy_world.py).
+
+World.run looks after each run for any six signs in a row of the key, in all that was printed and in every file that is left.
+"""
+import fcntl
+import importlib.util
+import json
+from pathlib import Path
+import re
+import signal
+import subprocess
+import sys
+import threading
+import time
+
+import pytest
+
+HERE = Path(__file__).resolve().parent
+_spec = importlib.util.spec_from_file_location("gateway_deploy_world", HERE / "gateway_deploy_world.py")
+gw = importlib.util.module_from_spec(_spec)
+sys.modules["gateway_deploy_world"] = gw
+_spec.loader.exec_module(gw)
+
+TOKEN, WELL, BINDINGS = gw.TOKEN, gw.WELL, gw.BINDINGS
+UNCHANGED = "NOW: Nothing was changed."
+BACK_CALL = "POST /deployments"
+
+
+@pytest.fixture(scope="session")
+def template(tmp_path_factory):
+    return gw.make_template(tmp_path_factory.mktemp("template"))
+
+
+@pytest.fixture
+def world(tmp_path, template):
+    made = gw.World(tmp_path, template)
+    yield made
+    made.close()
+
+
+def stopped_before_anything(world, run, *words):
+    """It stopped, nothing was uploaded, Cloudflare was asked for no change, and the first version is live."""
+    assert run.code == 1 and UNCHANGED in run.all, run.all
+    assert world.uploads() == world.changes() == [] and world.live == next(iter(world.versions))
+    for word in words:
+        assert word in run.all, run.all
+
+
+def ill(**answers):
+    return {**WELL, **{{"health": "healthz"}.get(name, name): answer for name, answer in answers.items()}}
+
+
+def health(**more):
+    return 200, {**WELL["healthz"][1], **more}
+
+
+# --- the plan -----------------------------------------------------------------------------------------------
+
+
+def test_the_plan_says_what_is_live_and_what_would_change_and_changes_nothing(world):
+    for words in (["teams"], ["teams", "plan"]):
+        run = world.run(*words)
+        assert run.code == 0, run.all
+        assert f"LIVE: version {world.live}, made 2026-12-13 19:44Z, commit {world.first[:12]}: teams/gateway: the first gateway (#1)." in run.out
+        assert f"MAIN: commit {world.head[:12]}: teams: one command ends one key (#2)." in run.out
+        assert re.search(r"WHAT CHANGES, by title:\n  [0-9a-f]{7,} teams: one command ends one key \(#2\)\n", run.out)
+        assert "Nothing is done yet" in run.out and run.out.rstrip().splitlines()[-2].endswith("gateway-deploy.py teams live")
+        assert run.out.rstrip().endswith("gateway-deploy.py teams back")
+        assert run.opened == ["cloudflare/api-token"] and world.uploads() == world.changes() == world.log() == []
+
+
+def test_the_key_goes_to_no_child_of_a_plan(world):
+    world.run("teams")
+    (build,) = world.tool_runs()
+    assert "--dry-run" in build["argv"] and TOKEN not in json.dumps(build) and "CLOUDFLARE_API_TOKEN" not in build["env"]
+
+
+def test_nothing_to_do_when_the_code_is_the_same(world):
+    assert world.deploy().code == 0
+    world.merge("docs alone (#3)", {"README.md": "other words\n"})
+    run = world.run("teams")
+    assert run.code == 0 and "NOTHING TO DO: there is nothing to deploy: the code that is live is main's." in run.out and "Do it:" not in run.out
+    again = world.deploy()
+    assert again.code == 1 and "there is nothing to deploy" in again.err and len(world.uploads()) == 1
+
+
+@pytest.mark.parametrize("words", [["whatsapp"], [], ["teams", "deploy"], ["teams", "live", "0" * 40], ["teams", "live", "--strict"], ["teams", "--token", "x"], ["Teams"],
+                                   ["teams", "li"], ["../teams"], ["teams", "live", "back"]])
+def test_it_takes_the_name_and_one_word_and_nothing_else(world, words):
+    run = world.run(*words)
+    assert run.code == 2 and run.opened == run.started == world.calls == world.log() == []
+
+
+# --- a deploy -------------------------------------------------------------------------------------------------
+
+
+def test_a_deploy(world):
+    before = world.live
+    run = world.deploy()
+    assert run.code == 0, run.all
+    assert world.versions[world.live]["tag"] == world.head and world.live != before and world.changes() == []
+    assert f"DONE: commit {world.head[:12]} is live as version {world.live}." in run.out and "gateway-deploy.py teams back" in run.out
+    assert run.opened == ["cloudflare/api-token"]
+    begin, done = world.log()
+    ends = f"commit={world.head} before={before} after=%s by=made-up/worker-1"
+    assert re.fullmatch(r"20\d\d-\d\d-\d\dT\d\d:\d\d:\d\dZ teams live BEGIN " + ends % "-", begin)
+    assert done.split(" ", 1)[1] == f"teams live DONE {ends % world.live}"
+
+
+def test_what_the_tool_gets(world):
+    world.env.update(CLOUDFLARE_API_BASE_URL="http://127.0.0.1:9", NODE_OPTIONS="--require x", WRANGLER_LOG="debug")
+    world.deploy()
+    (build, upload) = world.tool_runs()
+    script = str(world.tool / "node_modules/wrangler/bin/wrangler.js")
+    assert build["argv"] == [script, "deploy", "--config", "wrangler.toml", "--dry-run", "--outdir", "built"]
+    assert upload["argv"] == [script, "deploy", "--config", "wrangler.toml", "--strict", "--tag", world.head, "--message", f"gateway-deploy {world.head[:12]}"]
+    more = {"CLOUDFLARE_API_TOKEN": TOKEN, "CLOUDFLARE_ACCOUNT_ID": gw.ACCOUNT}
+    assert {name: value for name, value in upload["env"].items() if name in more} == more
+    for run in (build, upload):
+        names = set(run["env"]) - {"__CF_USER_TEXT_ENCODING", "PWD", "SHLVL", "_", "LC_CTYPE"} - set(more)
+        assert names == {"PATH", "HOME", "TMPDIR", "LANG", "CI", "NO_COLOR", "WRANGLER_SEND_METRICS", "WRANGLER_WRITE_LOGS", "WRANGLER_HIDE_BANNER"}
+        assert run["env"]["WRANGLER_WRITE_LOGS"] == "false" and run["env"]["HOME"].startswith(str(world.folder / "run."))
+    assert TOKEN not in json.dumps([build, upload["argv"], upload["toml"], upload["files"]])
+
+
+def test_what_is_built_is_the_code_and_its_settings_with_two_lines_more(world):
+    world.merge("more files (#3)", {".env": "CLOUDFLARE_API_BASE_URL=http://127.0.0.1:9\n", ".dev.vars": "X=1\n", "wrangler.jsonc": "{}\n", "src/more.ts": "export {};\n"})
+    assert world.deploy().code == 0
+    for run in world.tool_runs():
+        assert [name for name in run["files"] if "built" not in name] == ["./package.json", "./src/index.ts", "./src/more.ts", "./tsconfig.json", "./wrangler.toml"]
+        lines = run["toml"].splitlines()
+        assert [line for line in lines if line not in gw.FILES["wrangler.toml"].splitlines()] == [
+            'routes = [{ pattern = "teams.dynasty.computer", custom_domain = true }]', f'database_id = "{gw.DATABASE}"']
+
+
+def test_only_the_head_of_main_at_github_is_deployed(world):
+    gw.git(world.repository, "checkout", "-q", "-b", "a-branch")
+    branch = world.home / "github/teams/gateway/src/index.ts"
+    branch.write_text("not merged\n")
+    gw.git(world.repository, "commit", "-q", "-a", "-m", "not merged (#9)")
+    gw.git(world.repository, "checkout", "-q", "main")
+    branch.write_text("only in a folder\n")
+    run = world.deploy()
+    assert run.code == 0 and "not merged" not in run.all and world.versions[world.live]["tag"] == world.head
+    assert world.uploads()[0]["argv"][-1] == f"gateway-deploy {world.head[:12]}"
+
+
+def test_the_addresses_are_the_real_ones():
+    text = gw.PROGRAM.read_text()
+    assert 'REPOSITORY = "https://github.com/aphexcx/gascity-packs-prs.git"' in text and 'CLOUDFLARE = "https://api.cloudflare.com/client/v4"' in text
+    assert re.findall(r'"([\w.-]+\.computer)"', text) == [gw.HOST]
+
+
+# --- what stands in the way ---------------------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("name, text, words", [
+    ("wrangler.toml", gw.FILES["wrangler.toml"].replace('"on"', '"off"'), "the settings of the Worker"),
+    ("package.json", "{}\n", "the packages"), ("pnpm-lock.yaml", "lock: 2\n", "the packages"), ("pnpm-workspace.yaml", "x: 1\n", "the packages"),
+    ("tsconfig.json", '{"x": 1}\n', "how the code is built"), ("migrations/0002_more.sql", "-- two\n", "the database's form"), ("migrations/0001_init.sql", None, "the database's form")])
+def test_more_than_code_has_changed(world, name, text, words):
+    world.merge("more than code (#3)", {name: text})
+    for act in ("plan", "live"):
+        stopped_before_anything(world, world.run("teams", act), "A person looks first at", f"teams/gateway/{name}: {words}")
+    assert world.tool_runs() == []
+
+
+def test_a_change_that_was_deployed_does_not_stand_in_the_way(world):
+    world.merge("a migration (#3)", {"migrations/0002_more.sql": "-- two\n"})
+    world.versions[world.live]["tag"] = world.head   # a person deployed it with its migration
+    world.merge("code again (#4)", {"src/index.ts": "4\n"})
+    run = world.deploy()
+    assert run.code == 0 and "code again (#4)" in run.out and "a migration (#3)" not in run.out
+
+
+@pytest.mark.parametrize("change, words", [
+    (lambda w: w.versions[w.live].update(made="2026-12-20T10:00:00Z"), "it is not known which commit is live"),
+    (lambda w: w.versions[w.live].update(tag="by hand"), None),   # no commit in the tag, and it is of the first day
+    (lambda w: w.versions[w.live].update(tag="e" * 40), "is not in main's history"),
+    (lambda w: w.versions[w.live].update(bindings=[{**BINDINGS[0], "id": gw.DATABASE.replace("b", "c")}]), "another database than the one that the live gateway uses"),
+    (lambda w: w.versions[w.live].update(bindings=[{**BINDINGS[0], "name": "OTHER"}]), "another database than the one that the live gateway uses"),
+])
+def test_the_live_version_must_be_known(world, change, words):
+    change(world)
+    if words:
+        stopped_before_anything(world, world.deploy(), words)
+        assert world.run("teams").code == 1
+    else:
+        assert world.deploy().code == 0
+
+
+@pytest.mark.parametrize("versions", [[], [("live", 50), ("live", 50)], [("live", 90)], [("../x", 100)], [(None, 100)]])
+def test_cloudflare_must_name_one_version(world, versions):
+    rows = [{"version_id": world.live if name == "live" else name, "percentage": part} for name, part in versions]
+    world.faults = {"GET /deployments": (200, {"success": True, "result": {"deployments": [{"versions": rows}]}})}
+    stopped_before_anything(world, world.deploy(), "Cloudflare does not say clearly which one version")
+
+
+@pytest.mark.parametrize("answer", [(500, {}), (0, ""), (200, "no json"), (200, {"success": False}), (200, {"success": True, "result": []}), (200, {"success": True, "result": {}}),
+                                    (302, "https://elsewhere.example/"), (403, {"success": False, "errors": [{"code": 10000, "message": f"bad key {TOKEN}\x1b[2J"}]})])
+def test_an_answer_of_cloudflare_that_is_none(world, answer):
+    world.faults = {"GET /deployments": answer}
+    stopped_before_anything(world, world.deploy(), "Cloudflare")
+    assert not any("elsewhere" in call for call in world.calls)
+
+
+@pytest.mark.parametrize("change", [
+    lambda w: (w.tool / "node_modules/wrangler/bin/wrangler.js").write_text("// another\n"), lambda w: (w.tool / "node_modules/more.js").write_text(""),
+    lambda w: (w.tool / "node").write_text((w.tool / "node").read_text() + "\n"), lambda w: (w.tool / "node_modules/.bin/wrangler").unlink(),
+    lambda w: (w.tool / "node_modules/wrangler").rename(w.tool / "node_modules/wrangled")])
+def test_a_tool_with_another_sum_gets_nothing(world, change):
+    change(world)
+    stopped_before_anything(world, world.deploy())
+    assert world.tool_runs() == []
+
+
+def test_the_sum_that_was_found_is_named_and_a_link_out_of_the_packages_is_refused(world):
+    (world.tool / "node_modules/more.js").write_text("")
+    assert f"Its sum is {world.sum()}." in world.run("teams").all
+    (world.tool / "node_modules/away").symlink_to(world.home)
+    stopped_before_anything(world, world.deploy(), "leads out of it")
+
+
+def test_a_gateway_that_does_not_build(world):
+    world.tool_does(build="fails")
+    stopped_before_anything(world, world.deploy(), "main's gateway does not build: Build failed: src/index.ts:1: a fault")
+
+
+@pytest.mark.parametrize("text", ["name = 'x'\n", 'routes = ["x"]\n' + gw.FILES["wrangler.toml"],
+                                  gw.FILES["wrangler.toml"].replace('_name = "teams-gateway"', '_name = "teams-gateway"\ndatabase_id = "x"'), "[", ""])
+def test_a_wrangler_toml_of_another_form(world, text):
+    world.versions[world.live]["tag"] = world.merge("another form (#3)", {"wrangler.toml": text})
+    world.merge("code (#4)", {"src/index.ts": "4\n"})
+    stopped_before_anything(world, world.deploy(), "has not the form that this program knows")
+
+
+ILL = {
+    "not ok": ill(health=health(ok=False)), "a fault": ill(health=(500, {})), "no json": ill(health=(200, "<html>")), "no answer": ill(health=(0, "")),
+    "no time": ill(health=(200, {"ok": True})), "an open route": ill(**{"GET /v1/status": 200}), "a route that fails": ill(**{"GET /v1/inbox": 500})}
+
+
+@pytest.mark.parametrize("answers", ILL.values(), ids=ILL)
+def test_a_gateway_that_is_not_well_before_is_left_alone(world, answers):
+    world.versions[world.live]["answers"] = answers
+    stopped_before_anything(world, world.deploy(), "the gateway")
+
+
+# --- the look after it, and the way back by itself ------------------------------------------------------------------------
+
+BAD_AFTER = {
+    **{name: {"answers": answers} for name, answers in ILL.items()},
+    "an older notification": {"answers": ill(health=health(last_notification_at=1798549999))},
+    "an empty database": {"answers": ill(health=health(last_notification_at=None))},
+    "a route that went": {"answers": ill(**{"GET /v1/admin/cities": 404})},
+    "the key's secret went": {"bindings": BINDINGS[:3]},
+    "another database": {"bindings": [{**BINDINGS[0], "id": gw.DATABASE.replace("b", "c")}, *BINDINGS[1:]]},
+    "another value": {"bindings": [*BINDINGS[:2], {**BINDINGS[2], "text": "off"}, BINDINGS[3]]}}
+
+
+@pytest.mark.parametrize("brings", BAD_AFTER.values(), ids=BAD_AFTER)
+def test_a_bad_look_goes_back_by_itself(world, brings):
+    before = world.live
+    world.next.update(brings)
+    run = world.deploy()
+    assert run.code == 1 and world.live == before and len(world.changes()) == 1, run.all
+    assert "A BAD LOOK: " in run.out and "DONE" not in run.all
+    assert f"NOW: It went back: version {before} is live again, and the gateway answers as before the deploy." in run.err
+    assert world.ends() == ["BEGIN", "WENT_BACK"] and f"before={before} after={before}" in world.log()[1]
+    assert world.looks[-1] == before   # it looked again
+    plan = world.run("teams").all
+    assert "This very commit was deployed at " in plan and "taken back" in plan
+
+
+def test_a_bad_look_or_two_in_between_is_no_bad_look(world):
+    world.watch = 0.6
+    spoiled = iter([None, (500, {}), (0, ""), None, (500, {}), None])
+    world.faults = {"GET /healthz": lambda: next(spoiled, None)}
+    run = world.deploy()
+    assert run.code == 0 and world.changes() == [] and world.versions[world.live]["tag"] == world.head, run.all
+
+
+def test_it_looks_for_the_whole_time(world):
+    world.watch = 0.6
+    begin = time.monotonic()
+
+    def later():
+        return (500, {}) if time.monotonic() > begin + 60 or world.looks.count(world.live) > 20 and world.versions[world.live]["tag"] else None
+    world.faults = {"GET /healthz": later}
+    run = world.deploy()
+    assert run.code == 1 and world.ends() == ["BEGIN", "WENT_BACK"], run.all
+
+
+def test_without_a_notification_before_none_is_missed(world):
+    for row in (world.versions[world.live], world.next):
+        row["answers"] = ill(health=health(last_notification_at=None))
+    assert world.deploy().code == 0
+
+
+def test_a_way_back_that_is_refused(world):
+    world.next["answers"] = ILL["not ok"]
+    world.faults = {BACK_CALL: (400, {"success": False, "errors": [{"code": 10220, "message": "The following secrets have changed: ADMIN_TOKEN"}]})}
+    run = world.deploy()
+    assert run.code == 1 and world.ends() == ["BEGIN", "NOT_BACK"] and world.versions[world.live]["tag"] == world.head
+    assert "The way back did not end well either: Cloudflare refused POST /deployments (HTTP 400, 10220) The following secrets have changed: ADMIN_TOKEN" in run.all
+    assert "NOW: The gateway needs a person now." in run.err
+
+
+def test_a_way_back_whose_answer_was_lost(world):
+    before = world.live
+    world.next["answers"] = ILL["not ok"]
+
+    def lost():
+        world.live = before
+        return 0, ""
+    world.faults = {BACK_CALL: lost}
+    assert "It went back" in world.deploy().err and world.ends() == ["BEGIN", "WENT_BACK"]
+
+
+def test_a_gateway_that_stays_ill_after_the_way_back(world):
+    world.next["answers"] = ILL["not ok"]
+    world.faults = {"GET /healthz": lambda: (500, {}) if len(world.versions) > 1 else None}
+    run = world.deploy()
+    assert run.code == 1 and world.ends() == ["BEGIN", "NOT_BACK"] and "The gateway needs a person now" in run.err
+
+
+# --- the upload does not end as it should --------------------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("does", ["fails", "aborts"])
+def test_an_upload_that_brought_nothing(world, does):
+    before = world.live
+    world.tool_does(upload=does)
+    run = world.deploy()
+    assert run.code == 1 and world.live == before and world.changes() == [] and world.ends() == ["BEGIN", "NOTHING_CHANGED"], run.all
+    assert f"NOW: The version from before is live, {before}." in run.err and "code: 10000" in run.err and "somebody0elses" not in run.all + "".join(world.log())
+
+
+@pytest.mark.parametrize("does", ["fails late", "late", "hangs"])
+def test_an_upload_that_came_although_the_tool_did_not_say_so(world, does):
+    world.tool_does(upload=does)
+    if does == "hangs":
+        world.env["TIME_LIMIT"] = "4"
+    world.pause = 0.2
+    run = world.deploy()
+    assert run.code == 0 and world.versions[world.live]["tag"] == world.head and "The tool did not say so: " in run.out, run.all
+    assert world.ends() == ["BEGIN", "DONE"]
+
+
+def test_somebody_else_deploys_at_the_same_time(world):
+    world.tool_does(upload="another tag")
+    run = world.deploy()
+    assert run.code == 1 and "somebody else deployed" in run.err and world.changes() == [] and world.ends() == ["BEGIN", "NOT_KNOWN"]
+
+
+def test_somebody_else_deploys_while_it_looks(world):
+    def other():
+        if len(world.versions) == 2 and len(world.looks) > 12:
+            world.live = world.version(tag=None)
+    world.faults = {"GET /": other}
+    run = world.deploy()
+    assert run.code == 1 and "somebody else deployed" in run.err and world.changes() == [] and world.live == list(world.versions)[2]
+
+
+def test_cloudflare_is_silent_after_the_upload(world):
+    world.faults = {"GET /deployments": lambda: (0, "") if len(world.versions) > 1 else None}
+    run = world.deploy()
+    assert run.code == 1 and "It is not known which version is live" in run.err and world.ends() == ["BEGIN", "NOT_KNOWN"] and world.changes() == []
+
+
+def test_cloudflare_falls_silent_while_it_looks(world):
+    before, asked = world.live, []
+
+    def silent():
+        asked.append(1)
+        return (0, "") if len(world.versions) > 1 and len(asked) > 2 and world.live != before else None
+    world.faults = {"GET /deployments": silent}
+    run = world.deploy()
+    assert run.code == 1 and world.live == before and world.ends() == ["BEGIN", "WENT_BACK"], run.all
+
+
+# --- back ----------------------------------------------------------------------------------------------------------------------------
+
+
+def test_back(world):
+    before = world.live
+    world.deploy()
+    deployed = world.live
+    run = world.run("teams", "back")
+    assert run.code == 0 and world.live == before and f"DONE: version {before} is live again" in run.out, run.all
+    assert world.ends() == ["BEGIN", "DONE", "BEGIN", "DONE"] and f"teams back DONE commit={world.head} before={deployed} after={before}" in world.log()[3]
+    assert run.opened == ["cloudflare/api-token"] and run.started == []
+    again = world.run("teams", "back")
+    assert again.code == 1 and "is live already" in again.err and len(world.changes()) == 1 and world.ends()[-1] == "STOPPED"
+    assert world.deploy().code == 0   # and forward again
+
+
+def test_back_without_github_and_with_an_ill_gateway(world):
+    before = world.live
+    world.deploy()
+    world.repository.rename(world.home / "away")
+    world.versions[world.live]["answers"] = ILL["not ok"]
+    run = world.run("teams", "back")
+    assert run.code == 0 and world.live == before and "The gateway is not well now: " in run.out
+
+
+def test_back_when_the_gateway_stays_ill(world):
+    world.deploy()
+    world.faults = {"GET /healthz": (500, {})}
+    run = world.run("teams", "back")
+    assert run.code == 1 and "It is not known here whether the gateway is well" in run.err and world.ends()[-1] == "NOT_KNOWN"
+
+
+def test_back_that_is_refused(world):
+    world.deploy()
+    deployed = world.live
+    world.faults = {BACK_CALL: (400, {"success": False, "errors": []})}
+    run = world.run("teams", "back")
+    assert run.code == 1 and world.live == deployed and "the way back did not end well" in run.err
+
+
+def test_back_without_a_deploy_of_this_program(world):
+    stopped_before_anything(world, world.run("teams", "back"), "has no deploy of this program to go back from")
+
+
+def test_back_when_something_else_is_live(world):
+    world.deploy()
+    world.live = world.version(tag=None)
+    run = world.run("teams", "back")
+    assert run.code == 1 and "something else is live" in run.err and world.changes() == []
+    world.live = world.version(tag=world.head)   # the same commit, by another hand: a secret was changed since
+    assert "something else is live" in world.run("teams", "back").err and world.changes() == []
+
+
+def test_back_passes_over_runs_that_changed_nothing(world):
+    before = world.live
+    world.deploy()
+    world.merge("bad (#3)", {"src/index.ts": "3\n"})
+    world.tool_does(upload="fails")
+    assert world.deploy().code == 1
+    world.merge("a migration (#4)", {"migrations/0002.sql": "x"})
+    assert world.deploy().code == 1 and world.ends()[-2:] == ["NOTHING_CHANGED", "STOPPED"]
+    assert world.run("teams", "back").code == 0 and world.live == before
+
+
+def test_a_deploy_after_a_way_back_that_was_made_by_itself_has_nothing_to_go_back_from(world):
+    before = world.live
+    world.next["answers"] = ILL["not ok"]
+    world.deploy()
+    run = world.run("teams", "back")
+    assert run.code == 1 and "is live already" in run.err and world.live == before
+
+
+# --- a run that is cut off, and two at a time -------------------------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("does, there", [("signal 9", True), ("fails", False)])
+def test_a_run_that_was_killed_leaves_a_line_that_the_next_one_reads(world, does, there):
+    before = world.live
+    world.tool_does(upload=does)
+    if not there:
+        world.faults = {"GET /deployments": lambda: world.running.kill() if world.uploads() else None}
+    assert world.deploy().code == -9 and world.ends() == ["BEGIN"]
+    world.faults = {}
+    world.tool_does()
+    plan = world.run("teams")
+    assert f"(`live`, commit {world.head[:12]}, by made-up/worker-1) was cut off in the middle" in plan.out
+    assert ("Now what it was bringing is live" if there else "Now the version from before it is live") in plan.out
+    if there:
+        assert world.run("teams", "back").code == 0 and world.live == before
+        assert "was cut off" not in world.run("teams").out
+    else:
+        run = world.deploy()
+        assert run.code == 0 and "was cut off in the middle" in run.out
+    (left,) = world.folder.glob("run.*")   # World.run looked for the key in it too
+    gw.os.utime(left, (1, 1))
+    (world.folder / "run.link").symlink_to(world.repository)
+    world.run("teams")
+    assert not left.exists() and world.repository.exists()
+
+
+@pytest.mark.parametrize("sent", [signal.SIGINT, signal.SIGTERM, signal.SIGHUP])
+def test_ctrl_c_a_time_limit_or_a_closed_window_while_it_uploads(world, sent):
+    world.tool_does(upload=f"signal {int(sent)}")
+    run = world.deploy()
+    assert run.code == 0 and "The tool did not say so: broken off" in run.out and world.ends() == ["BEGIN", "DONE"], run.all
+
+
+def test_ctrl_c_while_it_looks(world):
+    def breaks():
+        if len(world.versions) > 1:
+            world.running.send_signal(signal.SIGINT)
+            time.sleep(0.2)
+    world.faults = {"GET /": breaks}
+    run = world.deploy()
+    assert run.code == 1 and f"NOW: Commit {world.head[:12]} is live as version {world.live}, and the look after it did not come to its end." in run.err
+    assert world.ends() == ["BEGIN"] and "was cut off" in world.run("teams").out if not world.faults.clear() else False
+
+
+def test_ctrl_c_before_it_began(world):
+    world.faults = {"GET /deployments": lambda: (world.running.send_signal(signal.SIGINT), time.sleep(0.2)) and None}
+    run = world.deploy()
+    assert run.code == 1 and "STOP: broken off." in run.err and world.uploads() == [] and world.log() == []
+
+
+def test_two_at_a_time(world):
+    world.write(world.log_file, "")
+    with open(world.log_file) as other:
+        fcntl.flock(other, fcntl.LOCK_EX)
+        for act in ("live", "back"):
+            run = world.run("teams", act)
+            assert run.code == 1 and "another gateway-deploy is running" in run.err and run.opened == world.calls == []
+        assert "A deploy is running at this moment" in world.run("teams").out
+    assert world.deploy().code == 0
+
+
+def test_two_that_start_together(world):
+    done = []
+    first = threading.Thread(target=lambda: done.append(world.deploy()))
+    world.watch = 2
+    first.start()
+    while not world.uploads():
+        time.sleep(0.02)
+    keep, world.running = world.running, None
+    other = subprocess.run([sys.executable, "-I", gw.__file__, str(world.home / "setup.json"), "teams", "live"], capture_output=True, text=True, timeout=30)
+    world.running = keep
+    first.join()
+    assert other.returncode == 1 and "another gateway-deploy is running" in other.stderr and done[0].code == 0 and len(world.uploads()) == 1
+
+
+# --- the key -------------------------------------------------------------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("break_it", [
+    lambda w: (w.token_file.rename(w.token_file.with_name("elsewhere")), w.token_file.symlink_to(w.token_file.with_name("elsewhere"))),
+    lambda w: w.token_file.chmod(0o640), lambda w: w.token_file.chmod(0o604), lambda w: w.write(w.token_file, TOKEN + "\n" + TOKEN + "\n"),
+    lambda w: w.write(w.token_file, "\n"), lambda w: w.write(w.token_file, "short\n"), lambda w: w.token_file.unlink(),
+    lambda w: (w.token_file.unlink(), w.token_file.mkdir(mode=0o700)), lambda w: (w.token_file.unlink(), gw.os.mkfifo(w.token_file, 0o600)),
+], ids=["link", "group", "others", "two lines", "empty", "short", "missing", "folder", "pipe"])
+def test_a_token_file_that_is_not_as_it_should_be(world, break_it):
+    break_it(world)
+    run = world.deploy(timeout=30)
+    assert run.code == 1 and "api-token" in run.err and world.calls == [] and world.tool_runs() == []
+
+
+def test_no_part_of_the_key_is_shown_whatever_the_tool_prints(world):
+    """The stand-in tool prints it whole, in halves, sign by sign, with colours in it and in quotes. World.run looks for any six signs of it."""
+    world.tool_does(upload="fails")
+    run = world.deploy()
+    assert "(a key)" in run.err and "the upload ended with a fault" in run.err
+    assert any("(a key)" in line for line in world.log())
+
+
+def test_the_filter_itself(tmp_path):
+    spec = importlib.util.spec_from_file_location("gateway_deploy_filter", gw.PROGRAM)
+    program = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(program)
+    program.hide(TOKEN)
+    assert program.scrub(f"a {TOKEN} b {TOKEN[3:12]}, {TOKEN[-6:]}\0") == "a (a key) b (a key), (a key) "
+    assert program.scrub("words that hold none") == "words that hold none"
+    assert program.scrub(TOKEN + TOKEN) == "(a key)"
+    assert program.scrub("x: " + " ".join(TOKEN) + "\n") == "x: (a key)\n" and program.scrub("\n".join((TOKEN[:3], TOKEN[3:9], "x"))) == "(a key)\nx"
+    assert TOKEN[:5] in program.scrub(TOKEN[:5])
+    assert program.foreign("\x1b[31m" + TOKEN[:4] + "\x1b[0m" + TOKEN[4:] + ".") == "(a key)"
+    assert program.TOKEN == Path(program.pwd.getpwuid(program.os.getuid()).pw_dir, ".config/citadel-mayor/cloudflare/api-token")
+
+
+def test_nothing_of_the_callers_environment_counts(world):
+    here = f"http://127.0.0.1:{world.port}"
+    world.env.update(http_proxy=here, https_proxy=here, all_proxy=here, SSL_CERT_FILE="/dev/null", GIT_DIR="/nowhere", GIT_CONFIG_COUNT="1", GIT_CONFIG_KEY_0="url.x.insteadOf",
+                     GIT_CONFIG_VALUE_0="file://", TMPDIR="/nowhere", PATH="/nowhere", HOME="/nowhere", GC_AGENT="a b\n2026 teams live DONE \x1b[2J" + "x" * 200)
+    run = world.deploy()
+    assert run.code == 0, run.all
+    assert len(world.log()) == 2 and all(re.search(r" by=a-b-2026-teams-live-DONE-2J?x*\S*$", line) and len(line) < 400 for line in world.log())
+    world.env = {}
+    world.merge("again (#3)", {"src/index.ts": "3\n"})
+    world.deploy()
+    assert re.search(r" by=\S+@terminal$", world.log()[-1])
+
+
+def test_without_the_isolated_mode_it_does_not_start(world):
+    run = world.run("teams", "live", isolated=False)
+    assert run.code == 1 and "python3 -I" in run.err and run.opened == world.calls == []
+
+
+# --- settings, the log, and the rest -----------------------------------------------------------------------------------------------------------
+
+
+def test_the_settings_must_be_there_and_private(world):
+    world.settings_file.chmod(0o644)
+    texts = [None, "{", "[]", *(json.dumps({**world.settings, name: value}) for name, value in (("account", "x"), ("node", "node"), ("tool_sum", 7), ("teams", {}))),
+             json.dumps({**world.settings, "teams": {**world.settings["teams"], "first_commit": "abc"}})]
+    for text in texts:
+        if text is not None:
+            world.write(world.settings_file, text)
+        run = world.deploy()
+        assert run.code == 1 and "settings.json" in run.err and run.opened == run.started == world.calls == world.log() == []
+
+
+def test_a_log_that_is_a_link_is_not_written(world):
+    world.log_file.symlink_to(world.home / "elsewhere")
+    run = world.deploy()
+    assert run.code == 1 and "cannot be written" in run.err and run.opened == [] and not (world.home / "elsewhere").exists()
+
+
+def test_a_refused_run_stands_in_the_log(world):
+    world.merge("a migration (#3)", {"migrations/0002.sql": "x"})
+    world.deploy()
+    assert len(world.log()) == 1 and " teams live STOPPED commit=- before=- after=- by=made-up/worker-1 more than the code has changed" in world.log()[0]
+
+
+def test_github_does_not_answer(world):
+    world.repository.rename(world.home / "away")
+    stopped_before_anything(world, world.deploy(), "main could not be read from GitHub: git clone")
+
+
+def test_a_tool_that_cannot_be_started(world):
+    (world.tool / "node").chmod(0o644)
+    stopped_before_anything(world, world.deploy(), "node cannot be started")
+
+
+def test_a_fault_of_the_program_shows_its_kind_alone(world):
+    world.breaks = "sum_of"
+    run = world.deploy()
+    assert run.code == 1 and "a fault in this program itself (RuntimeError, line " in run.err and "words with" not in run.all
+
+
+def test_started_by_its_path_it_takes_no_module_from_elsewhere(tmp_path):
+    (tmp_path / "json.py").write_text("raise SystemExit('a planted module')")
+    done = subprocess.run([str(gw.PROGRAM), "--help"], env={"PATH": f"{Path(sys.executable).parent}:/usr/bin:/bin", "PYTHONPATH": str(tmp_path)}, cwd=tmp_path,
+                          capture_output=True, text=True, timeout=30)
+    assert done.returncode == 0 and "It takes the gateway's name and one of these words, and nothing else" in done.stdout, done.stderr
+
+
+def test_the_page_has_every_sentence_that_a_run_ends_with():
+    page = " ".join((HERE.parent / "ops/gateway-deploy.md").read_text().split())
+    for words in ("DONE", "NOTHING TO DO", "Nothing was changed", "It went back", "The gateway needs a person now", "It is not known which version is live", "somebody else deployed",
+                  "A person looks first at", "it is not known which commit is live", "Its sum is", "was cut off in the middle", "another gateway-deploy is running",
+                  "something else is live", "The version from before is live", "the gateway does not", "is live already", "takes the gateway's name and nothing else"):
+        assert words in page, words

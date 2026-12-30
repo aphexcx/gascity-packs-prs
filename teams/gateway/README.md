@@ -243,6 +243,12 @@ and the lockfile are `whatsapp/gateway`'s.
 
 ## Deploy (the mayor's hand)
 
+**After the first deploy nobody types `wrangler`.** `../ops/gateway-deploy.py teams` shows what is live
+and what main would change, `teams live` deploys main's head and goes back by itself when the look
+after it is bad, and `teams back` goes back later. `../ops/gateway-deploy.md` has the rest. It deploys
+new code alone: a change of `wrangler.toml`, of the packages or of `migrations/` stops it, and a
+person does that step with the commands below.
+
 Nothing in this bead deployed anything. Everything below happens in the Houmanoids Cloudflare
 account, beside `whatsapp-gateway`.
 
