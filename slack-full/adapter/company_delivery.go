@@ -169,6 +169,8 @@ type companyGateway struct {
 	// the record's id (seat_keeper.go).
 	seatMu    sync.Mutex
 	seatLines map[string]*seatLine
+	// seatEvents counts the events of a line that are being worked on (eventAtWork).
+	seatEvents map[string]int
 
 	// mu guards inflight, the in-process single-flight claim set keyed by
 	// receipt id. Cross-process safety rests on the receipt store's
@@ -756,7 +758,11 @@ func (g *companyGateway) tryHandleEvent(w http.ResponseWriter, r *http.Request, 
 		placeNames(g.cfg, names, ev.TS)
 		cfg := g.cfg
 		cfg.companyGateway = g
-		g.keepSeats(&seatLine{cfg: cfg, origin: origin, ev: ev, company: true, inbound: companyLineInbound(cfg, ev, "", seatNote)})
+		l := &seatLine{cfg: cfg, origin: origin, ev: ev, company: true}
+		g.takeSeatLine(l, func() bool { // it can ask Slack for names, and Slack waits for the answer here
+			l.inbound = companyLineInbound(cfg, ev, "", seatNote)
+			return true
+		})
 	}
 	// Mention-only sessions outside company membership get their copy
 	// from the gateway too (jg-vobf70 round 5): the legacy dispatcher
@@ -2612,7 +2618,7 @@ func (g *companyGateway) sweepOnce() {
 	// (off) pays nothing.
 	for _, r := range slices.Concat(pending, healNeeded) {
 		// An event can be shed after its record was written: its line has no keeper.
-		if r.owesSeats() && mentionOnlyNow().Sub(r.ReceivedAt) > time.Minute {
+		if r.owesSeats() && mentionOnlyNow().Sub(r.ReceivedAt) > time.Minute && !g.hasEventAtWork(r) {
 			g.resumeSeats(r)
 		}
 	}

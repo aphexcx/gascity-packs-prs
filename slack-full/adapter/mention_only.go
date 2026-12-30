@@ -689,10 +689,12 @@ type mentionOnlyTarget struct {
 	earlier MentionOnlyPendingTarget
 	// match, when set, knows the line in every form that a road gave it (a named seat's
 	// copy, seat_look.go). again: an ended session of the seat may have read it.
-	// once: it is never posted again, whatever a look finds.
-	match *lineMatch
-	again bool
-	once  bool
+	// once: it is never posted again, whatever a look finds. inPane: the text may stand in
+	// the input line since an earlier run.
+	match  *lineMatch
+	again  bool
+	once   bool
+	inPane bool
 }
 
 func (t mentionOnlyTarget) claimKey(channel, ts string) string {
@@ -1054,6 +1056,8 @@ type mentionOnlyLane struct {
 	// seat: the copy is a named seat's. onOpen hears every step of it, the lane goes on for
 	// the whole day, and what it cannot post is the keeper's to end (seat_keeper.go).
 	seat bool
+	// stillOwed, when set, is asked before a post: somebody can end the copy meanwhile.
+	stillOwed func() bool
 }
 
 // looksForReading reports a lane whose line is delivered when the session's
@@ -1342,6 +1346,7 @@ func deliverMentionOnlyEach(cfg config, targets []mentionOnlyTarget, inbound ext
 		}
 		if lane.seat {
 			p = p.forSeat(verdict)
+			t.once = t.once || (p.uncertain && verdict == receiptHeld)
 		}
 		if p.uncertain || p.refused || p.over {
 			if !p.over && keepMentionOnlyOpen(cfg, lane, &t, inbound, &p) {

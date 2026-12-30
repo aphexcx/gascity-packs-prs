@@ -39,21 +39,24 @@ type citySession struct {
 func (s citySession) ended() bool { return s.closed || s.archived }
 
 type seatCity struct {
-	mu          sync.Mutex
-	sessions    map[string]citySession
-	rooms       map[string]string // channel to the agent that gc gives it to
-	groups      map[string]string // channel to the names that take part in gc's group for it, by commas
-	defaultSeat string            // gets a room of nobody with the first line there
-	silent      bool              // no answer about a session
-	silentOn    map[string]bool   // no answer about these
-	roomsUnread bool              // no answer about who has a room
-	noStart     bool              // no answer to a start
-	noRecords   bool              // the stored records cannot be read, and the session endpoint answers
-	pending     bool              // a post is answered with "pending"
-	wakes       []string          // the paths and bodies of the starts
-	next        int               // counts the sessions that a start made
-	asked       []string          // whom the adapter asked about, in order
-	onAsk       func(name string) // runs before an answer about a session, without the lock
+	mu            sync.Mutex
+	sessions      map[string]citySession
+	rooms         map[string]string // channel to the agent that gc gives it to
+	groups        map[string]string // channel to the names that take part in gc's group for it, by commas
+	defaultSeat   string            // gets a room of nobody with the first line there
+	silent        bool              // no answer about a session
+	silentOn      map[string]bool   // no answer about these
+	roomsUnread   bool              // no answer about who has a room
+	noStart       bool              // no answer to a start
+	reopens       string            // the closed session that the next start of its seat opens again
+	refusesStarts bool              // no seat of that name is configured
+	onRooms       func()            // runs before an answer about who has a room, without the lock
+	noRecords     bool              // the stored records cannot be read, and the session endpoint answers
+	pending       bool              // a post is answered with "pending"
+	wakes         []string          // the paths and bodies of the starts
+	next          int               // counts the sessions that a start made
+	asked         []string          // whom the adapter asked about, in order
+	onAsk         func(name string) // runs before an answer about a session, without the lock
 	// deaf: the room's own copy lands nowhere. For a city whose base keeps transcripts.
 	deaf    bool
 	inbound []externalInboundMessage // the rooms' own copies
@@ -136,6 +139,11 @@ func (c *seatCity) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	c.mu.Lock()
+	if onRooms := c.onRooms; onRooms != nil && strings.HasSuffix(r.URL.Path, "/extmsg/bindings") {
+		c.mu.Unlock()
+		onRooms()
+		c.mu.Lock()
+	}
 	defer c.mu.Unlock()
 	switch {
 	case r.Method == http.MethodPost && strings.HasSuffix(r.URL.Path, "/extmsg/inbound"):
@@ -168,8 +176,13 @@ func (c *seatCity) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			answer(http.StatusOK, `{"status":"ok","id":%q}`, id)
 			return
 		}
+		if s := c.sessions[c.reopens]; s.closed && s.lasting == name {
+			c.sessions[c.reopens] = citySession{alias: name, name: name + "-desk", lasting: name}
+			answer(http.StatusOK, `{"status":"ok","id":%q}`, c.reopens)
+			return
+		}
 		for _, s := range c.sessions {
-			if s.lasting == name { // the seat is configured: it starts anew
+			if s.lasting == name && !c.refusesStarts { // the seat is configured: it starts anew
 				c.next++
 				id := fmt.Sprintf("ci-started-%d", c.next)
 				c.sessions[id] = citySession{alias: name, name: name, lasting: name}

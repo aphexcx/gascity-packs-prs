@@ -43,7 +43,7 @@ type seatLine struct {
 
 	mu    sync.Mutex
 	roads []*seatRoad
-	kept  map[string]bool // the sessions whose rows have a worker
+	kept  map[string]bool // the sessions whose rows have a worker now
 	ready func() bool
 	wg    sync.WaitGroup
 }
@@ -70,6 +70,9 @@ func (r *seatRoad) end(state int32) {
 	}
 }
 
+// mayHaveLanded reports a copy whose last post has no known end.
+func (t mentionOnlyTarget) mayHaveLanded() bool { return t.open != nil && !t.open.postedAt.IsZero() }
+
 // endRoads says how the listeners' copies of an event ended.
 func endRoads(roads []*seatRoad, o mentionOnlyOutcomes) {
 	ends := func(list []mentionOnlyTarget, state int32) {
@@ -82,7 +85,7 @@ func endRoads(roads []*seatRoad, o mentionOnlyOutcomes) {
 		}
 	}
 	ends(append(o.delivered, o.settled...), roadBrought)
-	ends(o.held, roadMaybe)
+	ends(append(o.held, slices.DeleteFunc(slices.Clone(o.ended), func(t mentionOnlyTarget) bool { return !t.mayHaveLanded() })...), roadMaybe)
 	for _, r := range roads {
 		r.end(roadEnded)
 	}
@@ -177,9 +180,33 @@ func placeNames(cfg config, names []SeatAsk, ts string) {
 
 // ---- the start of the work ----
 
-// keepSeats begins to work on the copies that the line owes. When a keeper has the line
-// already, the roads of this copy of the event are added to its own.
-func (g *companyGateway) keepSeats(l *seatLine) { g.takeSeatLine(l, func() bool { return true }) }
+// eventAtWork says that an event of the line is being worked on until the function it returns
+// is called. The event gives the line to a keeper that knows its other roads, however long
+// its files take to load: till then the sweep leaves the line alone.
+func (g *companyGateway) eventAtWork(cfg config, team string, ev slackMessageEvent) (done func()) {
+	if g == nil {
+		return func() {}
+	}
+	id := receiptID(seatOrigin(cfg, team, ev))
+	count := func(n int) {
+		g.seatMu.Lock()
+		defer g.seatMu.Unlock()
+		if g.seatEvents == nil {
+			g.seatEvents = map[string]int{}
+		}
+		if g.seatEvents[id] += n; g.seatEvents[id] == 0 {
+			delete(g.seatEvents, id)
+		}
+	}
+	count(1)
+	return func() { count(-1) }
+}
+
+func (g *companyGateway) hasEventAtWork(r *IngressReceipt) bool {
+	g.seatMu.Lock()
+	defer g.seatMu.Unlock()
+	return g.seatEvents[receiptID(r.Origin)] > 0
+}
 
 // newRoomSeatLine is the line of an event outside the directory's rooms. Its record was
 // written before Slack had its answer. When that failed the keeper goes on trying.
@@ -208,8 +235,9 @@ func (l *seatLine) begin() []*seatRoad {
 	return roads
 }
 
-// takeSeatLine gives the line to one keeper of this run. ready makes it ready to work, and
-// reports false when nothing is left to do.
+// takeSeatLine gives the line to one keeper of this run. When it has one already, the roads
+// of this copy of the event are added to that one's. ready makes the line ready to work on,
+// and reports false when nothing is left to do.
 func (g *companyGateway) takeSeatLine(l *seatLine, ready func() bool) {
 	id := receiptID(l.origin)
 	g.seatMu.Lock()
@@ -278,7 +306,18 @@ func (l *seatLine) keep(session string) {
 	l.wg.Add(1)
 	go func() {
 		defer l.wg.Done()
-		l.deliver(session)
+		for {
+			l.deliver(session)
+			l.mu.Lock()
+			// The session can have a new row since: gc opened it again, or a later name of
+			// the line is its too.
+			if l.cfg.draining != nil && l.cfg.draining.Load() || l.row(session, SeatAsk{}) == nil {
+				delete(l.kept, session)
+				l.mu.Unlock()
+				return
+			}
+			l.mu.Unlock()
+		}
 	}()
 }
 
@@ -388,8 +427,10 @@ func (l *seatLine) tryWord(names []SeatAsk) (open string) {
 	}
 	meant := l.g.whoIsMeant(answers)
 	if len(meant) == 0 {
-		for _, n := range names {
-			l.cfg.identities.end(n.Record)
+		for i, n := range names {
+			if answers[i].rec.Lasting == "" { // the city can configure a seat again
+				l.cfg.identities.end(n.Record)
+			}
 		}
 		l.endWord(names, seatWhyEnded, "the session has ended, and gc's record of it names no other")
 		return ""
@@ -426,9 +467,18 @@ func (l *seatLine) tryWord(names []SeatAsk) (open string) {
 	if len(wakes) > 0 {
 		l.g.triggerDelivery(l.origin)
 	}
+	heir := "" // has the sign of a record that is not meant
+	if i := slices.IndexFunc(to, func(r gcSessionIdentityRecord) bool { return r.ID != "" }); i >= 0 {
+		heir = to[i].ID
+	}
 	for i, n := range names {
 		if to[i].ID == "" {
 			l.cfg.mentionOnlyOrder.leave(n.Record, l.origin.TS)
+			if heir != "" {
+				mentionOnlyFailures.rename(l.origin.ChannelID, l.origin.TS, n.Record, heir)
+			} else {
+				l.dropSign(n.Record)
+			}
 			continue
 		}
 		log.Printf("named seat: chan=%s ts=%s the name %q is session %s", l.origin.ChannelID, l.origin.TS, n.Name, to[i].ID)
@@ -608,7 +658,7 @@ func (l *seatLine) startRow(session string, rec gcSessionIdentityRecord, row *Se
 // names stand beside it for the logs that a reply is found by.
 func (l *seatLine) target(row SeatRow, rec gcSessionIdentityRecord, cover seatCover) *mentionOnlyTarget {
 	t := &mentionOnlyTarget{binding: mentionOnlyBinding{SessionID: row.Session, SessionName: rec.Alias},
-		reason: mentionOnlyReasonNamed, claimSessionID: "seat|" + row.Session, cameIn: l.since, retried: row.Held == seatRefused, cutBefore: row.BehindCut, again: row.Again, once: row.NoRepost, detail: row.Detail,
+		reason: mentionOnlyReasonNamed, claimSessionID: "seat|" + row.Session, cameIn: l.since, retried: row.Held == seatRefused, cutBefore: row.BehindCut, again: row.Again, once: row.NoRepost, inPane: row.InPane, detail: row.Detail,
 		match: seatLineMatch(l.inbound), earlier: MentionOnlyPendingTarget{TypedAt: row.TypedAt, TypedInto: row.TypedInto, PastQueue: row.PastQueue, Told: row.Told}}
 	if rec.Name != "" {
 		t.binding.Aliases = []string{rec.Name}
@@ -626,7 +676,8 @@ func (l *seatLine) target(row SeatRow, rec gcSessionIdentityRecord, cover seatCo
 // that the copy is to begin again.
 func (l *seatLine) step(session string, t *mentionOnlyTarget) (through, anew bool) {
 	lane := mentionOnlyLane{name: "named seat:", confirm: mentionOnlyConfirmFor(l.cfg), person: true, gateway: l.g, durable: true, seat: true,
-		onOpen: func(t mentionOnlyTarget) { l.note(session, t) }}
+		onOpen:    func(t mentionOnlyTarget) { l.note(session, t) },
+		stillOwed: func() bool { r := l.read(); return r == nil || r.seatRow(session, SeatAsk{}) != nil }}
 	o := deliverMentionOnlyEach(l.cfg, []mentionOnlyTarget{*t}, l.inbound, lane)
 	switch {
 	case len(o.delivered) > 0:
@@ -664,25 +715,32 @@ func (l *seatLine) note(session string, t mentionOnlyTarget) {
 	})
 }
 
-func (l *seatLine) delivered(session, detail string) bool {
+func (l *seatLine) delivered(session, detail string) {
 	now := mentionOnlyNow()
 	l.write(func(cur *IngressReceipt) { cur.endSeatRow(session, SeatAsk{}, seatDelivered, "", detail, now) })
 	l.cfg.mentionOnlyOrder.leave(session, l.origin.TS)
-	if mentionOnlyFailures.recovered(l.origin.ChannelID, l.origin.TS, session) {
+	l.dropSign(session)
+	log.Printf("named seat: chan=%s ts=%s session=%s has the line %s", l.origin.ChannelID, l.origin.TS, session, detail)
+}
+
+// dropSign takes the sign that place put on the line off again.
+func (l *seatLine) dropSign(place string) {
+	if mentionOnlyFailures.recovered(l.origin.ChannelID, l.origin.TS, place) {
 		clearMentionOnlyDispatchFailure(l.cfg.slackBotToken, l.origin.ChannelID, l.origin.TS)
 	}
-	log.Printf("named seat: chan=%s ts=%s session=%s has the line %s", l.origin.ChannelID, l.origin.TS, session, detail)
-	return true
 }
 
 func (l *seatLine) setAside(session, why, detail string, t *mentionOnlyTarget) {
-	now := mentionOnlyNow()
-	if !l.write(func(cur *IngressReceipt) { cur.endSeatRow(session, SeatAsk{}, seatSetAside, why, detail, now) }) {
+	now, ended := mentionOnlyNow(), false
+	if !l.write(func(cur *IngressReceipt) { ended = cur.endSeatRow(session, SeatAsk{}, seatSetAside, why, detail, now) }) {
 		return
 	}
 	l.cfg.mentionOnlyOrder.leave(session, l.origin.TS)
+	if !ended {
+		return // a command did it meanwhile
+	}
 	log.Printf("named seat: chan=%s ts=%s session=%s the copy is set aside: %s, %s", l.origin.ChannelID, l.origin.TS, session, why, detail)
-	posted := t != nil && t.open != nil && !t.open.postedAt.IsZero()
+	posted := t != nil && t.mayHaveLanded()
 	names := []string{session}
 	if t != nil {
 		names = t.binding.logKeys()
@@ -701,19 +759,22 @@ func (l *seatLine) stillThere(session string, t *mentionOnlyTarget) (rec *gcSess
 	case a.unread():
 		return nil, "gc did not say whether session " + session + " is there"
 	}
-	if t != nil && t.open != nil && !t.open.postedAt.IsZero() {
+	if t != nil && t.mayHaveLanded() {
 		if where, _, _ := t.open.look(l.cfg, session, l.inbound, mentionOnlyNow()); where == lineLanded {
 			l.delivered(session, "")
 			return nil, ""
 		}
 	}
-	next := successorOf(l.cfg, a.rec, sessionIdentityAskTimeout, true)
+	next := successorOf(l.cfg, a.rec, time.Now().Add(sessionIdentityAskTimeout), true)
 	switch next.word {
 	case seatSilent:
 		return nil, "session " + session + " has ended, and gc did not say who has the seat now"
 	case seatNobody:
 		l.setAside(session, seatWhyEnded, "the session has ended, and gc's record of it names no other", t)
 		return nil, ""
+	}
+	if next.rec.ID == session {
+		return &next.rec, "" // gc opened it again since the first question
 	}
 	now := mentionOnlyNow()
 	if !l.write(func(cur *IngressReceipt) { cur.handSeatOver(session, next.rec.ID, now) }) {
@@ -738,7 +799,7 @@ func (l *seatLine) cover(session string) (seatCover, string) {
 		return cover, open
 	}
 	// In this order: gc gives a new room to its default seat while it takes the room's copy.
-	through := l.cfg.deliveredIDs == nil || l.cfg.deliveredIDs.seen("", l.origin.ChannelID, l.origin.TS)
+	through := l.cfg.deliveredIDs.seen("", l.origin.ChannelID, l.origin.TS)
 	ids, nobody, whole := roomReaders(l.cfg, l.origin.ChannelID)
 	late := l.age() >= companyLateLineAge // from then on a second copy is better than none
 	switch {

@@ -758,6 +758,9 @@ func TestNamedSeat_ANameThatNobodyCanPlaceEndsInTheOpen(t *testing.T) {
 	ts := s.tell(t, "please ask @ops")
 	s.pass(companyUnreadAge + time.Minute)
 	s.soon(t, "a mail says that it is late", func() bool { return s.told() == 1 })
+	if age := s.clock.now().Sub(s.since(t, ts)); age >= companyLateLineAge {
+		t.Errorf("the mail went out after %s", age)
+	}
 	for range 25 {
 		s.clock.pass(time.Hour)
 		time.Sleep(10 * time.Millisecond)

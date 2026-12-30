@@ -68,7 +68,7 @@ type mentionOnlyOpen struct {
 // run can have posted a replayed one at the latest before this start.
 func openMentionOnly(t *mentionOnlyTarget, ts, reminder string) {
 	now := mentionOnlyNow()
-	o := &mentionOnlyOpen{since: now, reminder: reminder, copied: reminder, retried: t.retried, behindCut: t.cutBefore, earlierSession: t.again, inPane: t.once, match: t.match}
+	o := &mentionOnlyOpen{since: now, reminder: reminder, copied: reminder, retried: t.retried, behindCut: t.cutBefore, earlierSession: t.again, inPane: t.once || t.inPane, match: t.match}
 	if !t.cameIn.IsZero() && t.cameIn.Before(now) {
 		o.since = t.cameIn
 	}
@@ -193,7 +193,7 @@ func stepMentionOnly(cfg config, lane mentionOnlyLane, t *mentionOnlyTarget, inb
 		// Another conversation has begun since the post: the line goes to that
 		// one, once for each (toNextConversation).
 		missed := o.typed() && talk.missed && talk.id != "" // gc left it in its own queue
-		next := (missed || (where == lineOtherSession && talk.id != o.typedInto)) && lane.person && began.Sub(o.since) < lane.triesFor()
+		next := (missed || (where == lineOtherSession && talk.id != o.typedInto)) && lane.person && !t.once && began.Sub(o.since) < lane.triesFor()
 		if !next && (where == lineUnproven || where == lineOtherSession || o.inPane || (where == lineHidden && !lane.person)) {
 			log.Printf("mention-only: session=%s ts=%s still not known whether the line landed: behind_a_cut=%t %v", session, ts, where == lineHidden, err)
 			o.looked = began
@@ -262,6 +262,10 @@ func postMentionOnlyWhenDue(cfg config, lane mentionOnlyLane, t *mentionOnlyTarg
 	o.copied = markLateCopy(ts, o.reminder, o.retried, o.behindCut || o.earlierSession, now)
 	if o.onRecord {
 		lane.keep(*t) // the record of the post before says nothing about this one
+	}
+	if lane.stillOwed != nil && !lane.stillOwed() {
+		o.notPosted()
+		return mentionOnlyPost{over: true, detail: "the copy is not owed any more"}
 	}
 	return postMentionOnlyInjection(cfg, session, o.copied, lane.confirm, inbound)
 }
@@ -492,10 +496,12 @@ func (m *mentionOnlyOrder) leave(session, ts string) {
 	if m == nil {
 		return
 	}
-	m.set(session, ts, false)
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	delete(m.also, session+"\x00"+ts)
+	for _, name := range slices.Clone(m.names(session, ts)) {
+		m.setLocked(name, ts, false)
+		delete(m.also, name+"\x00"+ts)
+	}
 }
 
 // names lists where the line stands. The caller holds m.mu.

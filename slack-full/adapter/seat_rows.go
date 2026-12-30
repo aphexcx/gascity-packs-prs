@@ -64,9 +64,10 @@ type SeatRow struct {
 	Elsewhere bool `json:"elsewhere,omitempty"`
 	Again     bool `json:"again,omitempty"`
 	Own       bool `json:"own,omitempty"`
-	// NoRepost: gc said "pending", or the text may stand in the input line. Such a post is
-	// never made again.
+	// NoRepost: gc said "pending". Such a post is never made again. InPane: the text may
+	// stand in the input line, and goes out again only to the next conversation.
 	NoRepost bool `json:"no_repost,omitempty"`
+	InPane   bool `json:"in_pane,omitempty"`
 	// These are the mention-only road's (MentionOnlyPendingTarget).
 	BehindCut bool      `json:"behind_cut,omitempty"`
 	TypedAt   time.Time `json:"typed_at,omitzero"`
@@ -129,21 +130,25 @@ func (r *IngressReceipt) seatRow(session string, name SeatAsk) *SeatRow {
 // holdSeat turns the row that asks for name into one that is owed to session. Two names of
 // one seat become one row.
 func (r *IngressReceipt) holdSeat(name SeatAsk, session string) {
-	if r.seatRow("", name) == nil {
+	asked := r.seatRow("", name)
+	if asked == nil {
 		return // an earlier try of this write did it
 	}
+	told := asked.Told
 	r.SeatRows = slices.DeleteFunc(slices.Clone(r.SeatRows), func(row SeatRow) bool { return row.is("", name) })
-	r.owe(session, SeatRow{Held: seatNotPosted, Names: []SeatAsk{name}})
+	r.owe(session, SeatRow{Held: seatNotPosted, Names: []SeatAsk{name}, Told: told})
 }
 
 // owe puts row on record for session. A row that the session has already, open or ended,
-// takes the names instead.
+// takes the names instead. One that ended with its session does not count: gc can open that
+// session again.
 func (r *IngressReceipt) owe(session string, row SeatRow) {
 	for _, list := range [][]SeatRow{r.SeatRows, r.SeatRowsDone} {
 		for i := range list {
-			if list[i].Session != session {
+			if list[i].Session != session || list[i].Why == seatWhyHandedOver || list[i].Why == seatWhyEnded {
 				continue
 			}
+			list[i].Told = list[i].Told || row.Told
 			for _, n := range row.Names {
 				if !slices.ContainsFunc(list[i].Names, n.same) {
 					list[i].Names = append(slices.Clone(list[i].Names), n)
@@ -202,6 +207,6 @@ func (row *SeatRow) take(t mentionOnlyTarget) {
 		row.Held = seatNotPosted
 	}
 	row.Own = row.Own || !o.firstPostAt.IsZero()
-	row.Detail, row.BehindCut, row.NoRepost = t.detail, t.behindCut(), row.NoRepost || o.inPane
+	row.Detail, row.BehindCut, row.NoRepost, row.InPane = t.detail, t.behindCut(), row.NoRepost || t.once, o.inPane
 	row.TypedAt, row.TypedInto, row.PastQueue, row.Told = o.typedAtOrZero().UTC(), o.typedInto, o.pastQueue, row.Told || o.told
 }

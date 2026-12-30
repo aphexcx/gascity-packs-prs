@@ -171,6 +171,7 @@ func TestNamedSeat_InADirectoryRoom(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			s := namedRoomRun(t, c.tune)
+			s.h.gw.cfg.companyCityAPIs = map[string]string{"other-city": s.gc.server.URL}
 			s.say(t, "1700000000.009100", c.text)
 			s.h.wait()
 			wakes, rows := s.ends(t, "1700000000.009100")
@@ -700,12 +701,20 @@ func recoverGroupLine(t *testing.T, s *seatGroupRig, text string) {
 // the group says it.
 func TestNamedSeat_AGroupWhoseOwnerNobodyKnowsHoldsTheCopy(t *testing.T) {
 	quickLane(t)
-	for name, member := range map[string]bool{"ollie's app is in it": true, "it is not": false} {
+	for name, c := range map[string]struct {
+		text   string
+		member bool
+		want   []string
+	}{
+		"ollie's app is in it":      {"tell @Quill about it", true, nil},
+		"it is not":                 {"tell @Quill about it", false, []string{"ci-planner"}},
+		"it is not, a name in talk": {"Quill is slow today", false, nil},
+	} {
 		t.Run(name, func(t *testing.T) {
 			s := newSeatGroupRig(t)
 			city := nameSeatsInGroup(t, s, true)
 			probe := newFakeMembership(t)
-			recoverGroupLine(t, s, "tell @Quill about it")
+			recoverGroupLine(t, s, c.text)
 			time.Sleep(200 * time.Millisecond)
 			if to := city.posts(""); len(to) != 0 {
 				t.Fatalf("a copy went to %v while nobody knew whose the group is", to)
@@ -713,16 +722,12 @@ func TestNamedSeat_AGroupWhoseOwnerNobodyKnowsHoldsTheCopy(t *testing.T) {
 			if n := len(probe.callList()); n != 0 {
 				t.Errorf("%d questions to Slack for a name", n)
 			}
-			s.h.gw.noteMpimMember(sbAgentGroup, ollieAppID, member)
+			s.h.gw.noteMpimMember(sbAgentGroup, ollieAppID, c.member)
 			if !awaitWaitGroup(&dispatchInflightWG, 10*time.Second) {
 				t.Fatal("a lane did not end")
 			}
-			want := []string{"ci-planner"}
-			if member {
-				want = nil
-			}
-			if to := city.posts(""); !slices.Equal(to, want) {
-				t.Fatalf("copies went to %v, want %v", to, want)
+			if to := city.posts(""); !slices.Equal(to, c.want) {
+				t.Fatalf("copies went to %v, want %v", to, c.want)
 			}
 		})
 	}

@@ -6,8 +6,10 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"slices"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -44,6 +46,17 @@ func TestSeatRow_GCsPendingIsHeldAndNeverPostedAgain(t *testing.T) {
 	s.pass(20 * time.Minute)
 	if v, to := s.record(t, ts), s.posts(oranges); len(v.Rows) != 1 || v.Rows[0].Held != "posted" || len(v.Done) != 0 || len(to) != 1 {
 		t.Fatalf("posted to %v, and the record has %+v; want one post and the row still held", to, v)
+	}
+	looks := atomic.Int32{}
+	s.gc.mu.Lock()
+	s.gc.onLook = func() { looks.Add(1) }
+	s.gc.mu.Unlock()
+	s.gc.handoff(s.clock.now()) // the text is gc's to hand on, to the next conversation too
+	s.pass(6 * time.Minute)
+	seen := looks.Load()
+	s.soon(t, "the adapter looks into the next conversation", func() bool { return looks.Load() >= seen+3 })
+	if to := s.posts(oranges); len(to) != 1 {
+		t.Fatalf("in the next conversation it was posted again: %v", to)
 	}
 	s.gc.mu.Lock()
 	s.gc.entries["ci-1"] = append(s.gc.entries["ci-1"], pasteEntry{s.clock.now(), s.posted[0][1]})
@@ -354,4 +367,356 @@ func TestSeatRow_ARoomsCopyThatNeverLandedEndsNothing(t *testing.T) {
 	if n, to := s.given("ci-1", oranges), s.posts(oranges); n != 1 || !slices.Equal(to, []string{"ci-1"}) {
 		t.Errorf("the session was given the line %d times, posts to %v; want its own copy, once", n, to)
 	}
+}
+
+// gc opens a seat's closed session again under the id that it had. The debt stays with it. So
+// it does when another session had the seat in between.
+func TestSeatRow_ASessionThatGCOpensAgainHasItsDebt(t *testing.T) {
+	for _, between := range []bool{false, true} {
+		t.Run(fmt.Sprintf("another one in between %v", between), func(t *testing.T) {
+			s := newSeatLane(t, planner(), map[string]string{"ops": "ci-1"})
+			s.roomsUnread, s.reopens = true, "ci-1"
+			ts := s.tell(t, orangesLine)
+			s.soon(t, "the copy is held", s.heldAs(t, ts, "ci-1", "not_posted"))
+			if between {
+				s.set(func(c *seatCity) {
+					c.sessions["ci-1"] = citySession{lasting: "planner", closed: true}
+					c.sessions["ci-2"] = planner()["ci-1"]
+				})
+				s.soon(t, "the other session has the debt", s.heldAs(t, ts, "ci-2", "not_posted"))
+				s.end("ci-2")
+			} else {
+				s.end("ci-1")
+			}
+			s.soon(t, "gc opens the first session again", func() bool { s.mu.Lock(); defer s.mu.Unlock(); return !s.sessions["ci-1"].closed })
+			s.set(func(c *seatCity) { c.roomsUnread = false })
+			s.soon(t, "it has the line", func() bool { return s.given("ci-1", oranges) == 1 && len(s.record(t, ts).Rows) == 0 })
+			if got := s.posts(oranges); !slices.Equal(got, []string{"ci-1"}) {
+				t.Errorf("posted to %v, want ci-1 once", got)
+			}
+			if over := s.record(t, ts).done("set_aside"); (len(over) != 0) != between {
+				t.Errorf("handed over: %+v", over)
+			}
+		})
+	}
+}
+
+// A line has the seat's name twice. The first is settled and the seat has the line while gc is
+// still silent about the second. When that is settled too, the line holds no newer one back.
+func TestSeatRow_ANameTwiceLeavesNoPlaceBehind(t *testing.T) {
+	s := newSeatLane(t, planner(), map[string]string{"ops": "ci-1"})
+	first, held := make(chan struct{}), atomic.Int32{}
+	s.onAsk = func(name string) {
+		if held.Add(1) == 2 {
+			<-first
+			s.set(func(c *seatCity) { c.silentOn[name] = true })
+		}
+	}
+	ts := s.tell(t, "please ask @ops about the oranges, thanks @ops")
+	s.soon(t, "the seat has the line", func() bool { return s.given("ci-1", oranges) == 1 && len(s.record(t, ts).done("delivered")) == 1 })
+	close(first)
+	s.soon(t, "gc was silent about the second name", func() bool { return len(s.record(t, ts).Rows) == 1 && s.record(t, ts).Rows[0].Detail != "" })
+	s.set(func(c *seatCity) { c.silentOn = map[string]bool{} })
+	s.quiet(t)
+	if v := s.record(t, ts); len(v.Rows) != 0 || len(s.posts(oranges)) != 1 {
+		t.Fatalf("the record has %+v, posts %v", v, s.posts(oranges))
+	}
+	for _, name := range []string{"ci-1", "planner", "planner-desk"} {
+		if holds, typed := s.cfg.mentionOnlyOrder.older(name, "9999999999.000001"); holds || len(typed) != 0 {
+			t.Errorf("the finished line still stands before every newer one of %s", name)
+		}
+	}
+	if n := len(s.cfg.mentionOnlyOrder.also); n != 0 {
+		t.Errorf("%d names of the finished line stay in memory", n)
+	}
+}
+
+// Another road posted the line and nobody knows how that ended: the handle's copy with an
+// answer that says nothing, and a listener's that was given up so. The seat's own copy is not
+// posted before a look.
+func TestSeatRow_ARoadWithoutAKnownEndIsLookedAtFirst(t *testing.T) {
+	t.Run("the handle's copy", func(t *testing.T) {
+		s := newSeatLane(t, planner(), map[string]string{"ops": "ci-1"})
+		s.gc.gateway = func(n int) bool { return n == 1 } // it lands, and gc's answer is lost
+		ts := s.tell(t, "@ops: what is new about the oranges")
+		s.soon(t, "the row ends", s.isDelivered(t, ts, "ci-1"))
+		if n := s.given("ci-1", oranges); n != 1 {
+			t.Errorf("the session was given the line %d times", n)
+		}
+	})
+	t.Run("a listener's copy", func(t *testing.T) {
+		s := newSeatLane(t, planner(), map[string]string{"ops": "ci-1"})
+		if err := s.cfg.mentionOnly.Set(seatRoom, mentionOnlyBinding{SessionID: "planner"}); err != nil {
+			t.Fatal(err)
+		}
+		s.gc.mu.Lock()
+		s.gc.silent, s.gc.transcript = func(int) bool { return true }, "unreadable"
+		s.gc.mu.Unlock()
+		ts := s.tell(t, "<@"+testBotUserID+"> "+orangesLine)
+		s.pass(25 * time.Minute)
+		if to := s.posts(oranges); len(to) != 1 {
+			t.Errorf("nobody could look, and the line was posted to %v", to)
+		}
+		s.gc.mu.Lock()
+		s.gc.transcript = ""
+		s.gc.mu.Unlock()
+		s.soon(t, "the look finds the line", s.isDelivered(t, ts, "ci-1"))
+		if n := s.given("ci-1", oranges); n != 1 {
+			t.Errorf("the session was given the line %d times", n)
+		}
+	})
+}
+
+// An event was shed before the room's own copy went out, and the seat reads the room. Nobody
+// posted anything, and the row does not say that gc typed it.
+func TestSeatRow_AShedEventBroughtNoRoomsCopy(t *testing.T) {
+	s := newSeatLane(t, planner(), map[string]string{"ops": "ci-1"})
+	s.rooms[seatRoom] = "planner"
+	ts := fmt.Sprintf("%d.000079", s.clock.now().Unix())
+	s.hist.byChan[seatRoom] = append(s.hist.byChan[seatRoom], histMsg(ts, "U_PERSON", orangesLine))
+	s.cfg.inboundLiveness.channels[seatRoom] = &livenessChannel{Kind: "channel"}
+	s.cfg.companyGateway.admitSeats(s.cfg, inChannel(plainRoomEnvelope(t, "Ev-shed-2", seatRoom, ts, "", orangesLine), "channel"))
+	s.pass(2 * time.Minute)
+	s.cfg.companyGateway.sweepOnce()
+	s.soon(t, "the seat has the line", s.isDelivered(t, ts, "ci-1"))
+	if got := s.posts(oranges); !slices.Equal(got, []string{"ci-1"}) {
+		t.Errorf("posted to %v, want ci-1 once", got)
+	}
+}
+
+// The gateway takes a copy of the adapter's settings when it is made. Whatever a keeper of the
+// next start needs has to be there by then: a field that is set later is empty in the copy.
+func TestMain_TheGatewaysCopyHasWhatAKeeperNeeds(t *testing.T) {
+	raw, err := os.ReadFile("main.go")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, main, _ := strings.Cut(string(raw), "\nfunc main() {")
+	before, after, found := strings.Cut(main, "companyGW := newCompanyGateway(cfg,")
+	if !found {
+		t.Fatal("main makes its gateway in another way")
+	}
+	for _, field := range []string{"channelClaims", "deliveredIDs", "draining", "handleAliases", "identities", "inboundLiveness", "mentionOnly", "mentionOnlyDeliveries", "mentionOnlyOrder", "sessionIdentities", "userNames"} {
+		if set := "\tcfg." + field + " = "; !strings.Contains(before, set) || strings.Contains(after, set) {
+			t.Errorf("cfg.%s is not set before the gateway takes its copy", field)
+		}
+	}
+}
+
+// The event of a line is still at work when the sweep comes by: a file of it takes long to
+// load, or gc is slow. The event has its own keeper later, and the sweep takes nothing up.
+func TestSeatRow_TheSweepLeavesALineWhoseEventIsAtWork(t *testing.T) {
+	s := newSeatLane(t, planner(), map[string]string{"ops": "ci-1"})
+	s.cfg.inboundLiveness.channels[seatRoom] = &livenessChannel{Kind: "channel"}
+	reached, goOn, once := make(chan struct{}), make(chan struct{}), sync.Once{}
+	s.onRooms = func() { once.Do(func() { close(reached); <-goOn }) }
+	done := make(chan string)
+	go func() { done <- s.tell(t, "@ops: what is new about the oranges") }()
+	<-reached
+	s.pass(3 * time.Minute)
+	s.cfg.companyGateway.sweepOnce()
+	s.pass(20 * time.Minute)
+	if to := s.posts(oranges); len(to) != 0 {
+		t.Errorf("the sweep posted to %v while the event was at work", to)
+	}
+	close(goOn)
+	ts := <-done
+	s.soon(t, "the row ends", s.isDelivered(t, ts, "ci-1"))
+	if n := s.given("ci-1", oranges); n != 1 {
+		t.Errorf("the session was given the line %d times", n)
+	}
+}
+
+// Somebody is told that gc is silent about a name. When the copy is late after that too, it is
+// the same line, and there is no second mail.
+func TestSeatRow_ALateNameAndItsLateCopyAreOneMail(t *testing.T) {
+	s := newSeatLane(t, planner(), map[string]string{"ops": "ci-1"})
+	s.silentOn["ci-1"] = true
+	s.gc.refuse = func(int, string, string) string { return refusedHooksRunning }
+	ts := s.tell(t, orangesLine)
+	s.soon(t, "somebody is told", func() bool { return s.told() == 1 })
+	s.set(func(c *seatCity) { c.silentOn = map[string]bool{} })
+	s.soon(t, "the copy is refused", s.heldAs(t, ts, "ci-1", "refused"))
+	s.pass(12 * time.Minute)
+	if n := s.told(); n != 1 {
+		t.Errorf("%d mails about one line for one session", n)
+	}
+}
+
+// Two records have the name, and gc is silent for six minutes: the line has its sign. The
+// record that is not meant takes its sign along.
+func TestSeatRow_TheSignGoesWithTheRecordThatIsNotMeant(t *testing.T) {
+	s := newSeatLane(t, map[string]citySession{"ci-0": {alias: "rig/worker-b", name: "worker-b-ci-0"}, "ci-1": planner()["ci-1"]}, nil)
+	ids, err := newIdentityRegistry("")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, id := range []string{"ci-0", "ci-1"} {
+		if err := ids.Set(id, identityRecord{Username: "Quill"}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	s.cfg.identities, s.silent = ids, true
+	s.start(t)
+	ts := s.tell(t, "please ask Quill about the oranges")
+	signs := func() int {
+		mentionOnlyFailures.mu.Lock()
+		defer mentionOnlyFailures.mu.Unlock()
+		return len(mentionOnlyFailures.m[seatRoom+"|"+ts])
+	}
+	s.soon(t, "the line has its sign", func() bool { return signs() == 1 })
+	s.set(func(c *seatCity) { c.silent = false })
+	s.soon(t, "the seat has the line", s.isDelivered(t, ts, "ci-1"))
+	s.quiet(t)
+	if n := signs(); n != 0 {
+		t.Errorf("%d signs stay on a line that arrived", n)
+	}
+}
+
+// gc starts no session for a seat that it has on record. Every line that names the seat says
+// so, not the first one alone: the city can configure the seat again.
+func TestSeatRow_EveryLineForASeatWithoutASessionIsTold(t *testing.T) {
+	s := newSeatLane(t, map[string]citySession{"ci-old": {lasting: "planner", closed: true}}, nil)
+	ids, err := newIdentityRegistry("")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := ids.Set("ci-old", identityRecord{Username: "Quill"}); err != nil {
+		t.Fatal(err)
+	}
+	s.cfg.identities, s.refusesStarts = ids, true
+	s.start(t)
+	for n := 1; n <= 2; n++ {
+		if _, rows := s.copies(t, "please ask Quill about the oranges"); !slices.Equal(rows, []string{"name ci-old ended"}) || s.told() != n {
+			t.Errorf("line %d: the record says %q, %d mails", n, rows, s.told())
+		}
+	}
+}
+
+// A person ends the copy while its keeper is asking gc about the session. It is not posted
+// after that, and nobody is told.
+func TestSeatRow_ACommandStopsACopyThatIsAboutToGoOut(t *testing.T) {
+	s := newSeatLane(t, planner(), map[string]string{"ops": "ci-1"})
+	s.roomsUnread = true
+	ts := s.tell(t, orangesLine)
+	s.soon(t, "the copy is held", s.heldAs(t, ts, "ci-1", "not_posted"))
+	id, once := s.record(t, ts).ID, sync.Once{}
+	s.set(func(c *seatCity) {
+		c.roomsUnread = false
+		c.onAsk = func(string) {
+			once.Do(func() {
+				w := httptest.NewRecorder()
+				s.cfg.companyGateway.handleSeatCopyEnd(w, httptest.NewRequest(http.MethodPost, "/internal/company/seat-copy", strings.NewReader(fmt.Sprintf(`{"receipt":%q,"session":"ci-1"}`, id))))
+			})
+		}
+	})
+	s.quiet(t)
+	if rows := s.record(t, ts).ends(t); !slices.Equal(rows, []string{"ci-1 by_a_person"}) || len(s.posts(oranges)) != 0 || s.told() != 0 {
+		t.Errorf("the record says %q, posts %v, %d mails", rows, s.posts(oranges), s.told())
+	}
+}
+
+// gc is slow to say whose the name of a line is, and the next line for the same seat comes.
+// The first one has its place since it came in, and goes first.
+func TestSeatRow_ANewerLineDoesNotOvertakeTheQuestion(t *testing.T) {
+	s := newSeatLane(t, planner(), map[string]string{"ops": "ci-1"})
+	goOn, once := make(chan struct{}), sync.Once{}
+	s.onAsk = func(string) {
+		slow := false
+		once.Do(func() { slow = true })
+		if slow {
+			<-goOn
+		}
+	}
+	first := s.tell(t, "please ask @ops about the oranges first")
+	s.clock.pass(2 * time.Second)
+	second := s.tell(t, "please ask @ops about the lemons second")
+	s.soon(t, "the second line waits", s.heldAs(t, second, "ci-1", "not_posted"))
+	s.pass(30 * time.Second)
+	if to := s.posts(""); len(to) != 0 {
+		t.Errorf("%d copies went out before the first line", len(to))
+	}
+	close(goOn)
+	s.quiet(t)
+	s.record(t, first).ends(t)
+	if len(s.posted) != 2 || !strings.Contains(s.posted[0][1], "first") || !strings.Contains(s.posted[1][1], "second") {
+		t.Errorf("the seat read:\n%q", s.posted)
+	}
+}
+
+// The adapter was down for more than a day. The line is out of date: it is set aside at the
+// start with its reason, goes to nobody, and nobody is told.
+func TestSeatRow_ALineOlderThanADayAtAStartIsSetAside(t *testing.T) {
+	s := newSeatLane(t, planner(), map[string]string{"ops": "ci-1"})
+	s.roomsUnread = true
+	ts := s.tell(t, orangesLine)
+	s.soon(t, "the copy is held", s.heldAs(t, ts, "ci-1", "not_posted"))
+	s.stop()
+	s.clock.pass(25 * time.Hour)
+	s.set(func(c *seatCity) { c.roomsUnread = false })
+	s.again(t)
+	s.soon(t, "the row is set aside", func() bool { return len(s.record(t, ts).done("set_aside")) == 1 })
+	s.quiet(t)
+	if rows := s.record(t, ts).ends(t); !slices.Equal(rows, []string{"ci-1 a_day"}) || len(s.posts(oranges)) != 0 || s.told() != 0 {
+		t.Errorf("the record says %q, posts %v, %d mails", rows, s.posts(oranges), s.told())
+	}
+}
+
+// The directory room cannot choose whom it wakes, and so the seat's copy does not know whether
+// the room brings the line. After ten minutes somebody is told.
+func TestSeatRow_ARoomThatDoesNotChooseIsTold(t *testing.T) {
+	s := newSeatRoomRun(t, map[string]citySession{"ci-planner": {alias: "planner", name: "planner-desk", lasting: "planner"}}, map[string]string{"ci-planner": "Quill"}, nil, noAmbient)
+	mails, busy := &noticeSpy{}, s.h.gw.cfg.dispatchSem
+	var ahead atomic.Int64
+	mentionOnlyNow = func() time.Time { return time.Now().Add(time.Duration(ahead.Load())) }
+	t.Cleanup(func() { mentionOnlyNow = time.Now })
+	s.h.gw.sendLateNotice = mails.send
+	for range cap(busy) {
+		busy <- struct{}{}
+	}
+	const ts = "1700000000.009730"
+	s.say(t, ts, "please ask Quill")
+	ahead.Store(int64(companyUnreadAge + time.Minute))
+	time.Sleep(200 * time.Millisecond)
+	if n := len(mails.all()); n != 0 {
+		t.Errorf("%d mails after six minutes", n)
+	}
+	ahead.Store(int64(companyLateLineAge + time.Minute))
+	for deadline := time.Now().Add(5 * time.Second); len(mails.all()) == 0 && time.Now().Before(deadline); {
+		time.Sleep(10 * time.Millisecond)
+	}
+	if n := len(mails.all()); n == 0 {
+		t.Error("nobody was told")
+	}
+	for range cap(busy) {
+		<-busy
+	}
+	s.h.gw.sweepOnce()
+	s.h.wait()
+	wantPosts(t, "please ask Quill", s.counts(), "ci-planner")
+}
+
+// The seat's copy shows people's names, and Slack is asked for those that nobody knows yet.
+// Slack has the answer to its event before that.
+func TestSeatRow_SlacksAnswerDoesNotWaitForAName(t *testing.T) {
+	s := newSeatRoomRun(t, map[string]citySession{"ci-planner": {alias: "planner", name: "planner-desk", lasting: "planner"}}, map[string]string{"ci-planner": "Quill"}, nil, noAmbient)
+	goOn := make(chan struct{})
+	withSlackStub(t, func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasSuffix(r.URL.Path, "/users.info") {
+			<-goOn
+		}
+		_, _ = w.Write([]byte(`{"ok":false,"error":"user_not_found"}`))
+	})
+	s.h.gw.cfg.userNames, s.h.gw.cfg.slackBotToken = newUserNameCache(), "xoxb-example"
+	answered := make(chan struct{})
+	go func() { defer close(answered); s.say(t, "1700000000.009740", "please ask Quill about <@U0STRANGER>") }()
+	select {
+	case <-answered:
+	case <-time.After(3 * time.Second):
+		t.Error("the answer waits for users.info")
+	}
+	close(goOn)
+	<-answered
+	s.h.wait()
+	wantPosts(t, "please ask Quill", s.counts(), "ci-planner")
 }

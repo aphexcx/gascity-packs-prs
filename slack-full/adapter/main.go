@@ -2202,6 +2202,9 @@ func main() {
 	cfg.receiptFollowUps = receiptFollowUpsFor(cfg)
 	cfg.sessionIdentities = newSessionIdentities()
 	cfg.mentionOnlyOrder = &mentionOnlyOrder{}
+	// The next start's keepers of named seats' copies read this in the gateway's cfg: whether
+	// the room's own copy went out in this run (seat_keeper.go).
+	cfg.deliveredIDs = newDeliveredIDs()
 	companyGW := newCompanyGateway(cfg, companyDirStore, companyBindStore, receipts)
 	if rerr != nil {
 		companyGW.setStoreError(rerr)
@@ -2231,7 +2234,6 @@ func main() {
 	log.Printf("delivery policy registry: store=%s channels=%d (read-only; SIGHUP or restart to reload)",
 		cfg.deliveryPolicyPath, deliveryPolicy.Len())
 	cfg.deliveryPolicy = deliveryPolicy
-	cfg.deliveredIDs = newDeliveredIDs()
 	cfg.channelNames = newChannelNameCache()
 	cfg.injectionParents = &injectionParents{}
 	cfg.replyHelp = newOncePerChannel()
@@ -4620,6 +4622,7 @@ func processSlackEvent(cfg config, aliasReg *handleAliasRegistry, threadReg *thr
 	if msg.Type != "message" && msg.Type != "app_mention" {
 		return
 	}
+	defer cfg.companyGateway.eventAtWork(cfg, env.TeamID, msg)()
 	if cfg.minimalInjection() {
 		cfg.injectionParents.invalidateMutation(msg, env.Event)
 	}
@@ -6110,15 +6113,15 @@ func processSlackEvent(cfg config, aliasReg *handleAliasRegistry, threadReg *thr
 				// follow-up's recovery copy re-send these exact bytes.
 				aliasBody := markLateLine(msg.TS, renderAliasDispatch(cfg, inbound, target), time.Now())
 				aliasReceipt, aliasOK := sendAliasDispatch(cfg, aliasedSessionID, target, aliasBody, inbound)
+				if aliasOK || aliasReceipt.unknownEnd {
+					addressRoad.end(roadMaybe)
+				}
 				aliasVerdict := aliasReceipt.verdict(cfg.deliveryReceiptGate)
 				for attempt := 0; aliasOK && aliasVerdict == receiptUnconfirmed && cfg.inboundRecovery == nil && attempt < deliveryReceiptRepostAttempts && receiptRepostAllowed(cfg); attempt++ {
 					log.Printf("alias dispatch: handle=%s ts=%s gc did not vouch for the injection (%s) — re-dispatching in place (attempt %d/%d)",
 						target, inbound.ProviderMessageID, aliasReceipt.logField(aliasVerdict), attempt+1, deliveryReceiptRepostAttempts)
 					aliasReceipt, aliasOK = sendAliasDispatch(cfg, aliasedSessionID, target, aliasBody, inbound)
 					aliasVerdict = aliasReceipt.verdict(cfg.deliveryReceiptGate)
-				}
-				if aliasOK {
-					addressRoad.end(roadMaybe)
 				}
 				aliasHeld := false
 				if aliasOK && cfg.inboundRecovery != nil && (aliasVerdict == receiptHeld || aliasVerdict == receiptUnconfirmed) {
@@ -7874,7 +7877,7 @@ func sendAliasDispatch(cfg config, sessionID, handle, body string, journalMessag
 	if err != nil {
 		observationError = err
 		log.Printf("alias dispatch: POST %s: %v", target, err)
-		return deliveryReceipt{}, false
+		return deliveryReceipt{unknownEnd: !neverSent(err)}, false
 	}
 	defer resp.Body.Close()
 	respBody, readErr := io.ReadAll(io.LimitReader(resp.Body, deliveryReceiptBodyLimit))
@@ -7883,7 +7886,8 @@ func sendAliasDispatch(cfg config, sessionID, handle, body string, journalMessag
 		// sanitized like every other gc string that reaches a log line.
 		observationError = &inboundPostError{Status: resp.StatusCode, Body: string(respBody)}
 		log.Printf("alias dispatch: %s -> %s: %s", target, resp.Status, sanitizeReceiptLogValue(string(respBody), receiptFollowUpLogLimit))
-		return deliveryReceipt{postStatus: resp.StatusCode}, false
+		unknown := (resp.StatusCode >= 500 || resp.StatusCode == http.StatusRequestTimeout) && !gcTookNothing(resp, respBody) && !gcCityIsDown.Match(respBody)
+		return deliveryReceipt{postStatus: resp.StatusCode, unknownEnd: unknown}, false
 	}
 	if readErr != nil {
 		log.Printf("alias dispatch: handle=%s -> session=%s accepted; receipt unreadable: %v", handle, sessionID, readErr)
