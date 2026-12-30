@@ -2,6 +2,18 @@
 
 ## Unreleased
 
+- The opening line of a new chat reaches the agent also when Microsoft sends no
+  notice of it. It can be written a moment before the event that announces the
+  chat, and Microsoft's list of the chat can have it later than that event.
+  Before, the reader then passed it over for good. A chat that is new to the
+  box is now read twice more, about half a minute and five minutes after its
+  first notice, and every reading of a chat begins ten minutes before its
+  newest line. Nothing is handed to gc twice for it. A line that was dropped
+  because Microsoft did not open the new chat's list yet comes with these
+  readings too, and is not counted as dropped any more.
+- The newest line of a quiet chat is not answered again when the reader has
+  taken in 16,384 other messages since. Before, the next daily look brought it
+  a second time.
 - An event of a chat (somebody is added, the chat gets a new name) does not
   reach the agent any more. Before, it came as an empty message from
   `unknown`, because Microsoft gives it the type `unknownFutureValue`. The

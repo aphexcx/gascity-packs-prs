@@ -12,6 +12,7 @@ import (
 	"math/big"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 )
@@ -51,6 +52,19 @@ type state struct {
 	Domain, Company                                            string          // the domain that was last looked up, and its company's id
 	Person                                                     string          // whose state this is: the app and the user
 	Foreign                                                    foreign         // the notices thrown away as another company's
+
+	Trail map[string]trail       // by chat
+	Again map[string][]time.Time // when a new chat is still to be read again
+}
+
+// trail is where the next reading of a chat begins: behind From, some minutes
+// before its newest version, because Microsoft's list can have a line later
+// than one that is younger. Seen is what the box knows from there on. Results
+// does not do for that: it is bounded for all chats together, and a quiet
+// chat's last lines are the first ones that it forgets.
+type trail struct {
+	From time.Time
+	Seen map[string]bool // by delivery key
 }
 
 func writePrivate(path string, data []byte) error {
@@ -157,6 +171,12 @@ func (s *state) resume(now time.Time) {
 	if s.Checked == nil {
 		s.Checked = map[int64]bool{}
 	}
+	if s.Trail == nil {
+		s.Trail = map[string]trail{}
+	}
+	if s.Again == nil {
+		s.Again = map[string][]time.Time{}
+	}
 	for key, result := range s.Results {
 		id, pending := strings.CutPrefix(result, pendingPrefix)
 		if _, ok := s.Waiting[key]; pending && !ok {
@@ -174,6 +194,18 @@ func (r *Reader) save() error {
 }
 
 const maxVersions = 16384
+
+// forget has a version handed to gc again when it is read again.
+func (r *Reader) forget(key string) {
+	delete(r.s.Results, key)
+	r.s.Order = slices.DeleteFunc(r.s.Order, func(k string) bool { return k == key })
+}
+
+// known says that this version of a message was dealt with before.
+func (r *Reader) known(chat, key string) bool {
+	_, ok := r.s.Results[key]
+	return ok || r.s.Trail[chat].Seen[key]
+}
 
 func (r *Reader) remember(key, result string) error {
 	s := &r.s
