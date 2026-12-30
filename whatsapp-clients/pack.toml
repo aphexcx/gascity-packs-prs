@@ -1,7 +1,8 @@
 # The clients' line: a business's own WhatsApp number, whose clients write to
 # it, beside the Dynasty number of the whatsapp pack. It adds one service, which
 # runs the adapter of the whatsapp folder beside this one from its own folder,
-# .gc/services/whatsapp-clients. Import both packs at the same commit.
+# .gc/services/whatsapp-clients, and one session, `clients`, which answers them.
+# Import both packs at the same commit.
 # "A clients' line" in whatsapp/README.md has the steps.
 #
 # The service's name is what makes it a clients' line (whatsapp/adapter/run.sh).
@@ -9,6 +10,14 @@
 name = "whatsapp-clients"
 version = "0.1.0"
 schema = 2
+
+# The session that the line wakes. gc finds a named session by a route, and never
+# an agent alone: without this nobody is woken. It runs only while there is
+# somebody to answer (agents/clients/agent.toml).
+[[named_session]]
+template = "clients"
+scope = "city"
+mode = "on_demand"
 
 [[service]]
 name = "whatsapp-clients"

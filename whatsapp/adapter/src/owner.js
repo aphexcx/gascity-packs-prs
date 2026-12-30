@@ -37,6 +37,7 @@ import { fileURLToPath } from 'node:url';
 
 import { conversationRef, createGcClient } from './gc.js';
 import { requestJSON } from './http.js';
+import { linkedTool } from './linked.js';
 import { accountKey, alone, closes, exampleOf, figureSaid, isTwo, named, sentenceOf, speaksOf, spellings, takesBack, unsaysYes, withCountry } from './owner-words.js';
 import { loadJSON, saveJSON } from './people.js';
 
@@ -79,11 +80,11 @@ class No extends Error {
   constructor(code, message) { super(message); this.code = code; }
 }
 
-// A program's stdout; what it printed is the reason when it fails.
-function run(program, args, input) {
+// A program's stdout; what it printed is the reason when it fails, and exit how it ended.
+export function run(program, args, input, timeout = TOOL_MS) {
   return new Promise((resolve, reject) => {
     const env = Object.fromEntries(Object.entries(process.env).filter(([name]) => !name.startsWith('WHATSAPP_')));
-    const child = execFile(program, args, { timeout: TOOL_MS, maxBuffer: 16 * 1024 * 1024, env }, (err, stdout, stderr) => {
+    const child = execFile(program, args, { timeout, maxBuffer: 16 * 1024 * 1024, env }, (err, stdout, stderr) => {
       if (!err) resolve(stdout);
       else reject(Object.assign(new Error(`${stdout.trim().split('\n').at(-1) || stderr.trim().split('\n').at(-1) || err.message}`.slice(0, 300)), { exit: err.code }));
     });
@@ -201,8 +202,12 @@ export function openDoor(line, { gcAPIBase, city, stopFolder, random = crypto.ra
   // The linked road's tool; its answer is the last line it prints.
   async function tool(...args) {
     let said;
-    const line = state.owner.line ? ['--line', state.owner.line] : []; // a box can have two linked lines
-    try { said = await run('python3', ['-I', state.owner.tool, ...line, ...args]); } catch (err) {
+    let file;
+    const name = state.owner.line ? ['--line', state.owner.line] : []; // a box can have two linked lines
+    try { file = linkedTool(state.owner.tool, line.noTools); } catch (err) {
+      throw Object.assign(new No(3, `the linked road's tool is not run: ${err.message}`), { notSent: true });
+    }
+    try { said = await run('python3', ['-I', file, ...name, ...args]); } catch (err) {
       throw Object.assign(new No(3, `the linked road's tool said: ${err.message}`), { notSent: NOT_TYPED.has(err.exit) });
     }
     try { return JSON.parse(said.trim().split('\n').at(-1)); } catch { throw new No(3, 'the linked road\'s tool gave no answer that can be read'); }
@@ -305,16 +310,23 @@ export function openDoor(line, { gcAPIBase, city, stopFolder, random = crypto.ra
 
   async function publish(text, key, session) {
     let answer;
+    let cut = false; // a first call that ended without an answer may have gone out, whatever becomes of the second
+    const call = () => requestJSON(`${gc.root}/svc/whatsapp/publish`, {
+      method: 'POST', headers: { 'X-GC-Request': 'gc-whatsapp-clients' }, timeoutMs: 50000,
+      // As `gc whatsapp publish` sends: it stands in gc's record of the owner's chat then,
+      // and the assistant sees there what its owner was asked.
+      body: { session_id: session || 'whatsapp-clients', conversation: conversationRef(city, state.owner.conversation_id), text, idempotency_key: key, metadata: { origin: 'cli' } },
+    });
     try {
       // The same key both times: that number never sends one twice.
-      answer = await twice(() => requestJSON(`${gc.root}/svc/whatsapp/publish`, {
-        method: 'POST', headers: { 'X-GC-Request': 'gc-whatsapp-clients' }, timeoutMs: 50000,
-        // As `gc whatsapp publish` sends: it stands in gc's record of the owner's chat then,
-        // and the assistant sees there what its owner was asked.
-        body: { session_id: session || 'whatsapp-clients', conversation: conversationRef(city, state.owner.conversation_id), text, idempotency_key: key, metadata: { origin: 'cli' } },
-      }));
-    } catch (err) { throw Object.assign(new No(3, `the Dynasty number did not answer (${err.message})`), { notSent: err.notSent || err.status < 500 }); }
-    if (!answer.delivered) throw Object.assign(new No(3, String(answer.error)), { notSent: NOT_SENT.has(answer.metadata?.reason) });
+      answer = await call().catch((err) => {
+        if (!err.noAnswer) throw err;
+        cut = !err.notSent;
+        return call();
+      });
+    } catch (err) { throw Object.assign(new No(3, `the Dynasty number did not answer (${err.message})`), { reason: err.json?.metadata?.reason, notSent: !cut && (err.notSent || err.status < 500) }); }
+    const reason = answer.metadata?.reason;
+    if (!answer.delivered) throw Object.assign(new No(3, String(answer.error)), { reason, notSent: !cut && NOT_SENT.has(reason) });
   }
 
   async function question(session) {
@@ -483,15 +495,16 @@ export function openDoor(line, { gcAPIBase, city, stopFolder, random = crypto.ra
   }
   // What gives somebody back to the assistant: their last line waits again, once for
   // each time, also when the gateway did it and its answer got lost: word (back or allow)
-  // is written down until that is known. act answers whether it changed anything. When it
-  // did not, or the gateway refused it, their talk stays as it was.
-  async function release(word, p, act) {
+  // is written down until that is known. at: the second of the owner's line. act answers
+  // whether it changed anything. When it did not, or the gateway refused it, their talk
+  // stays as it was.
+  async function release(word, at, p, act) {
     const before = owing(p);
     const asBefore = () => { if (p.id) people.owing(p.id, before === word ? undefined : before); };
     if (p.id) people.owing(p.id, word);
     try {
       const did = await act();
-      if (!did) asBefore(); else if (p.id) people.owed(p.id);
+      if (!did) asBefore(); else if (p.id) people.owed(p.id, word, at);
       return did;
     } catch (err) {
       if (err.code === 4 || final(err)) asBefore();
@@ -546,7 +559,9 @@ export function openDoor(line, { gcAPIBase, city, stopFolder, random = crypto.ra
     async owner({ to, linked, line: name, lang }) {
       if (Boolean(to) === Boolean(linked)) throw new No(2, 'say one of the two: --to CONVERSATION, or --linked /path/to/wa.py');
       if (!Object.hasOwn(WORDS, String(lang))) throw new No(2, '--lang is the language in which your owner is asked: en, pt or es');
-      if (linked && !(path.isAbsolute(linked) && fs.existsSync(linked))) throw new No(2, '--linked takes the whole path of the linked road\'s wa.py, and there is no such file');
+      if (linked) {
+        try { linkedTool(linked, line.noTools); } catch (err) { throw new No(2, `--linked takes the whole path of the linked road's wa.py, and ${err.message}`); }
+      }
       if (name && (to || typeof name !== 'string' || !/^[^\s-]\S*$/.test(name))) throw new No(2, '--line is the name of one of the linked road\'s lines, and goes with --linked');
       const next = to ? { road: 'dynasty', conversation_id: String(to) } : { road: 'linked', tool: linked, ...(name ? { line: name } : {}) };
       if (JSON.stringify(state.owner) === JSON.stringify(next)) {
@@ -666,7 +681,7 @@ export function openDoor(line, { gcAPIBase, city, stopFolder, random = crypto.ra
       // Also the other spelling of their number, under which they may have been kept before they wrote.
       // Not when somebody else has that number too: it would give theirs back.
       const also = p.number && known.fits(p.number, true).length === 1 && spellings(p.number).length > 1 ? spellings(p.number) : [];
-      await release('back', p, async () => {
+      await release('back', l.at, p, async () => {
         for (const to of new Set([...chat, ...also])) {
           const mark = await ask(() => gateway.chats({ to, whose: 'assistant', since: l.at }));
           if (mark.whose === 'office') throw new No(4, `${name} stays the office's: after your owner's line of ${utc(l.at)} somebody of the office wrote there, or your owner kept it again`);
@@ -682,6 +697,7 @@ export function openDoor(line, { gcAPIBase, city, stopFolder, random = crypto.ra
       const p = read ?? whom(keyOf(who), known, { named: true });
       const name = read ? String(who).trim() : nameOf(p);
       for (const change of p.to ? given(p).map((to) => ({ to })) : [{ key: p.stop.key, ends: p.stop.ends }]) await ask(() => gateway.stops({ ...change, stop: true }));
+      if (p.id) people.stopped(p.id);
       try { await shareNow(); } catch (err) {
         throw new No(3, `${name} said stop, and nothing is sent there on this number any more. But the list of this box's other numbers could not be written yet (${err.message}): it is tried again every minute`);
       }
@@ -704,7 +720,7 @@ export function openDoor(line, { gcAPIBase, city, stopFolder, random = crypto.ra
       const hidden = Boolean(p.id) && !p.number && !p.stop;
       const brokeOff = owing(p) === 'allow'; // the last try
       if (!hidden && !p.stop?.stopped) {
-        if (p.stop && brokeOff) people.owed(p.id);
+        if (p.stop && brokeOff) people.owed(p.id, 'allow', p.stop.off);
         return none;
       }
       const stays = `${name} stays on the list of those who said stop`;
@@ -713,7 +729,14 @@ export function openDoor(line, { gcAPIBase, city, stopFolder, random = crypto.ra
       const freed = (row) => {
         if (row?.stopped) throw new No(4, `${stays}: they said stop at ${utc(row.since)} (${row.by === 'person' ? 'by their own word' : 'put there by the assistant'}), and your owner's line of ${utc(l.at)} is not newer. Never ask your owner to write it again`);
       };
-      const lifted = await release('allow', p, async () => {
+      // The list has no name for somebody whose number Meta hides. Who that was shows in
+      // the gateway's own list of people: the one who is stopped until now, and then not.
+      const freedNow = async () => {
+        const asked = new Map(people.all().map(({ id, said }) => [id, said]));
+        return people.heard((await twice(() => gateway.window())).windows, asked);
+      };
+      const nameless = !p.id && await freedNow().then(() => true, () => false);
+      const lifted = await release('allow', l.at, p, async () => {
         const row = await ask(() => gateway.stops({ ...(p.stop && /^[0-9a-f]{32}$/.test(p.stop.key) ? { key: p.stop.key } : { to: p.stop?.key ?? p.to }), stop: false, since: l.at }));
         try { await shareNow(); } catch (err) {
           throw new No(3, `your owner's line of ${utc(l.at)} was taken on this number, but the list of this box's other numbers could not be written yet (${err.message}): ${name} is not off it there. It is tried again every minute; run this again then`);
@@ -725,6 +748,10 @@ export function openDoor(line, { gcAPIBase, city, stopFolder, random = crypto.ra
         return row.since > 0 && (brokeOff || p.stop?.stopped || known.stopped(row.key));
       });
       if (!lifted) return none;
+      if (nameless) {
+        const [one, ...others] = await freedNow().catch(() => []);
+        if (one && !others.length) people.counts(one, 'allow', l.at);
+      }
       return [`${name} is off the list of those who said stop, by your owner's line of ${utc(l.at)}, on every number of this box. A stop word from then on counts again.${p.id ? ` Next: gc whatsapp read --chat ${name}` : ''}`];
     },
 
@@ -787,6 +814,20 @@ export function openDoor(line, { gcAPIBase, city, stopFolder, random = crypto.ra
     get hour() { return state.hour; },
     get owner() { return state.owner; },
     get lang() { return state.lang; },
+    // Whom gc gives the owner's own chat to, for the doctor: {road, agent}; null when nobody
+    // has said where that chat is. agent is null when the chat has no binding, for then the
+    // city's routes decide; there is none on the linked road, nor when gc does not say.
+    async assistant() {
+      const { road, conversation_id: chat } = state.owner ?? {};
+      if (road !== 'dynasty') return road ? { road } : null;
+      try {
+        const [bound] = (await gc.bindings(chat)).items;
+        const agent = bound ? bound.AgentName || (await gc.session(bound.SessionID)).template : null;
+        return { road, agent };
+      } catch { return { road }; }
+    },
+    // A line of the tool's own into the owner's chat on the Dynasty number (handover.js).
+    publish: (text, key) => publish(text, key),
 
     // Every few seconds: what the owner wrote, and the shared list of stops.
     // Side by side: a long list of stops holds up no close.

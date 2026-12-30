@@ -17,6 +17,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"sort"
 	"strconv"
@@ -83,18 +84,48 @@ func ingestionDigest(text string) string {
 }
 
 // Mirrors gc's promptsafe.SanitizeForSystemReminder for the extmsg envelope: the
-// control characters go, then the reminder tags, so that a tag which one held
-// apart goes too. A future incompatible renderer fails closed as unseen, never
-// as ingested.
+// control characters go, then a reminder tag is cut together with every byte
+// inside it that does not show. A future incompatible renderer fails closed as
+// unseen, never as ingested.
 func ingestionSanitize(text string) string {
 	text = withoutControls(text)
-	for {
-		next := strings.ReplaceAll(strings.ReplaceAll(text, "</system-reminder>", ""), "<system-reminder>", "")
-		if next == text {
-			return text
-		}
-		text = next
+	if !strings.Contains(text, "<") {
+		return text
 	}
+	// One pass: when the text so far ends in a tag, it is cut back to the tag's
+	// first byte, so a tag that forms when an inner copy goes is found as well.
+	out := make([]byte, 0, len(text))
+	for i := 0; i < len(text); i++ {
+		out = append(out, text[i])
+		if text[i] != '>' {
+			continue
+		}
+		for _, tag := range [...]string{"</system-reminder>", "<system-reminder>"} {
+			if start := tagAtEnd(out, tag); start >= 0 {
+				out = out[:start]
+				break
+			}
+		}
+	}
+	return string(out)
+}
+
+// tagAtEnd returns where tag starts when text ends in it, or -1.
+func tagAtEnd(text []byte, tag string) int {
+	left := len(tag)
+	for i := len(text) - 1; i >= 0; i-- {
+		if !showsInText(text[i]) {
+			continue
+		}
+		left--
+		if text[i] != tag[left] {
+			return -1
+		}
+		if left == 0 {
+			return i
+		}
+	}
+	return -1
 }
 
 // withoutControls takes out the control characters that gc takes out of a text
@@ -1660,15 +1691,17 @@ func ingestionMatchesQueued(text string, r inboundJournalRecord) bool {
 		}
 		for _, item := range ingestionQueuedItems(text[offset : offset+end]) {
 			nl := strings.IndexByte(item, '\n')
-			if nl < 0 || !strings.HasSuffix(item[:nl], "] ") {
-				continue
+			if nl < 0 || queuedItemLine.FindString(item[:nl]) != item[:nl] {
+				continue // a text that quotes an item behind its own first words
 			}
 			for _, env := range extmsgEnvelopes {
 				body, ok := strings.CutPrefix(item[nl:], "\n"+env.header(provider, r.Channel))
 				if !ok {
 					continue
 				}
-				if last, ok := ingestionOwnFooter(env, body, r); ok && ingestionPayloadBefore(body, last, r) {
+				// gc's reply line alone follows its footer. Where a list does, a text
+				// goes on: the item has no footer of its own, and this one is quoted.
+				if last, ok := ingestionOwnFooter(env, body, r); ok && !strings.Contains(body[last:], "\n- [") && ingestionPayloadBefore(body, last, r) {
 					return true
 				}
 			}
@@ -1680,14 +1713,21 @@ func ingestionMatchesQueued(text string, r inboundJournalRecord) bool {
 // ingestionQueuedClosing ends gc's queued-reminder block, after its last item.
 const ingestionQueuedClosing = "\nHandle them after this turn.\n"
 
+// queuedItemLine matches a line that can begin an item of gc's queued block, all
+// of it where a chat line follows. gc names an item's source with one word of its
+// own (session, mail), or with the name of a chat's provider. A chat line begins
+// with a line break, so behind a provider's name stands nothing more, or gc's note
+// that this may be a repeat. So "- [ ] call", "- [x] done", "- [link](url)" and
+// "- [two words] more" are somebody's text, and "- [milk] two bottles" can be either.
+var queuedItemLine = regexp.MustCompile(`(?m)^- \[(?:[^\]\s][^\]\n]*\] (?:\[possible repeat: [^\]\n]*\] )*$|[^\]\s]{2,}\] )`)
+
 // ingestionQueuedItems splits a reminder block in gc's queued form into its
-// items, each from its "- [source] " line to the next item's. A sender's text
-// can hold a line that starts "- [" too: a quoted item, or the line after
-// one, reads as one more item start, and there the boundaries are ambiguous.
-// gc's preamble counts the items it wrote, so the block is delimited only
-// when its item starts number exactly that. A block without gc's closing line
-// (cut by a preview) cannot be counted. Either way it yields no item: a line
-// it holds stays unproven and keeps its unseen alarm.
+// items, each from its "- [source] " line to the next item's. One item is the
+// whole block. With several, every item gc wrote begins with a queuedItemLine, and
+// gc's preamble counts them. So when that many lines match, they are the items'
+// own. When more do, a sender's text holds one too, and nobody can say which. A
+// block without gc's closing line (cut by a preview) cannot be counted. Either way
+// it yields no item: a line it holds stays unproven and keeps its unseen alarm.
 func ingestionQueuedItems(block string) []string {
 	n, rest, ok := ingestionQueuedPreamble(block)
 	if !ok {
@@ -1696,30 +1736,20 @@ func ingestionQueuedItems(block string) []string {
 	if rest, ok = strings.CutSuffix(rest, ingestionQueuedClosing); !ok || !strings.HasPrefix(rest, "- [") {
 		return nil
 	}
-	var starts []int
-	for at := 0; at < len(rest); {
-		if strings.HasPrefix(rest[at:], "- [") {
-			if len(starts) == n {
-				return nil
-			}
-			starts = append(starts, at)
-		}
-		nl := strings.IndexByte(rest[at:], '\n')
-		if nl < 0 {
-			break
-		}
-		at += nl + 1
+	if n == 1 {
+		return []string{rest}
 	}
-	if len(starts) != n {
+	starts := queuedItemLine.FindAllStringIndex(rest, -1)
+	if len(starts) != n || starts[0][0] != 0 {
 		return nil
 	}
 	items := make([]string, n)
 	for k, start := range starts {
 		end := len(rest)
 		if k+1 < n {
-			end = starts[k+1]
+			end = starts[k+1][0]
 		}
-		items[k] = rest[start:end]
+		items[k] = rest[start[0]:end]
 	}
 	return items
 }

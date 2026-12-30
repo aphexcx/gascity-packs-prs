@@ -685,6 +685,7 @@ test('a back or an allow whose answer got lost still makes their last line wait,
     r.people.settled(ANA.id);
     r.later(60);
     r.owner(word === 'back' ? 'give back 1234' : 'allow 1234');
+    r.later(60);
     const real = r.line.gateway[call];
     r.line.gateway[call] = async (change) => { const answer = await real(change); if (change) throw Object.assign(new Error('cut off'), { noAnswer: true }); return answer; };
     assert.equal((await r.run(word, { who: 'p-1234' })).code, 3);
@@ -692,9 +693,101 @@ test('a back or an allow whose answer got lost still makes their last line wait,
     r.restart();
     assert.equal((await r.run(word, { who: 'p-1234' })).code, 0);
     assert.equal(r.people.find('p-1234').unread, 1, word);
+    // From when on, for a read tells what stands before it from what is new.
+    assert.deepEqual(r.people.find('p-1234').given, { [word]: 1 }, word);
     r.people.settled(ANA.id);
     await r.run(word, { who: 'p-1234' });
     assert.equal(r.people.find('p-1234').unread, 0, word);
+  }
+});
+
+test('the owner\'s word stands behind the lines that were there when it was written, not when the command ran', async (t) => {
+  const r = await doorRig(t);
+  await r.opened();
+  r.writes(ANA);
+  const stands = {};
+  let lines = 1;
+  for (const [first, word, line] of [['stop', 'allow', 'allow 1234'], ['keep', 'back', 'give back 1234'], ['stop', 'allow', 'allow 1234']]) {
+    await r.run(first, { who: 'p-1234' });
+    r.later(60);
+    r.writes(ANA); // also what came in while they were stopped, or kept
+    lines += 1;
+    r.owner(line);
+    stands[word] = lines;
+    r.later(60);
+    r.writes(ANA);
+    lines += 1;
+    assert.equal((await r.run(word, { who: 'p-1234' })).code, 0);
+    r.people.heard([{ conversation_id: ANA.id, refused: null }], new Map([[ANA.id, r.people.find('p-1234').said]]));
+    assert.deepEqual(r.people.find('p-1234').given, stands, 'the newest of each, and the gateway\'s answer moves none');
+  }
+});
+
+// Two people whose numbers Meta hides, both stopped; the gateway alone knows whose digits are whose.
+async function hiddenStops(t) {
+  const r = await doorRig(t);
+  await r.opened();
+  const OLE = { id: 'US.100000000000cD8y', number: null };
+  for (const [who, name, number] of [[NIL, 'p-aB9z', '15550107777'], [OLE, 'p-cD8y', '15550108888']]) {
+    r.writes(who);
+    r.s.hides[who.id] = number;
+    await r.run('stop', { who: name });
+  }
+  const looks = async () => {
+    const asked = new Map(r.people.all().map(({ id, said }) => [id, said]));
+    return r.people.heard((await r.line.gateway.window()).windows, asked);
+  };
+  await looks();
+  r.later(60);
+  return { r, OLE, looks };
+}
+
+test('allowed by the four digits of a hidden number: the second of the owner\'s line decides, and a wish that is newer stays one', async (t) => {
+  for (const earlier of [false, true]) {
+    const { r, OLE, looks } = await hiddenStops(t);
+    r.writes(NIL); // before the owner's line: that settles it too
+    r.owner('allow 7777');
+    r.later(60);
+    r.writes(NIL); // a wish after it
+    await looks(); // and the gateway still says stopped
+    // Somebody else was allowed by another road a moment ago, and nobody has looked since.
+    if (earlier) await r.line.gateway.stops({ to: OLE.id, stop: false, since: r.now() });
+    assert.match((await r.run('allow', { who: '7777' })).out, /is off the list/);
+    assert.deepEqual([r.people.find('p-aB9z').given, r.people.find('p-aB9z').stopped], [{ allow: 2 }, undefined]);
+    assert.deepEqual([r.people.find('p-cD8y').given, r.people.find('p-cD8y').stopped], earlier ? [{ allow: 1 }, undefined] : [undefined, 1]);
+    await looks();
+    assert.deepEqual(r.people.find('p-aB9z').given, { allow: 2 }, 'the gateway\'s next answer moves nothing');
+  }
+});
+
+test('allowed by four digits, and nobody can tell who that is: the first sight of the stop decides', async (t) => {
+  for (const what of ['another is allowed in the same moment', 'the gateway does not say who', 'the gateway falls silent after it', 'they wrote more than a day ago']) {
+    const { r, OLE, looks } = await hiddenStops(t);
+    r.writes(NIL);
+    await r.run('stop', { who: 'p-aB9z' }); // stopped once more, for the new wish
+    r.later(60);
+    r.owner('allow 7777');
+    r.later(60);
+    const { stops, window } = r.line.gateway;
+    let looked = 0;
+    if (what.startsWith('another')) {
+      r.line.gateway.stops = async (change) => {
+        const answer = await stops(change);
+        if (change?.stop === false) await stops({ to: OLE.id, stop: false, since: change.since });
+        return answer;
+      };
+    } else if (what.startsWith('the gateway')) {
+      r.line.gateway.window = async () => {
+        looked += 1;
+        if (what.endsWith('after it') && looked === 1) return window();
+        throw Object.assign(new Error('no answer'), { noAnswer: true });
+      };
+    }
+    if (what.startsWith('they')) r.line.gateway.window = async () => ({ windows: [] });
+    assert.match((await r.run('allow', { who: '7777' })).out, /is off the list/, what);
+    Object.assign(r.line.gateway, { stops, window });
+    await looks();
+    assert.deepEqual(r.people.find('p-aB9z').given, { allow: 1 }, what);
   }
 });
 

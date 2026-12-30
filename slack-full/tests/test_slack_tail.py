@@ -26,7 +26,8 @@ def tail(tmp_path, messages=MESSAGES, **env):
             if k not in ("ME_ID", "ALLOW", "WITHHOLD", "TOKENS", "GC_CITY_PATH", "ME_HANDLE")}
     result = subprocess.run(
         [sys.executable, str(SCRIPT), "C0EXAMPLE1"], capture_output=True, text=True,
-        env={**base, "PATH": str(tmp_path) + os.pathsep + os.environ["PATH"], **env})
+        env={**base, "PATH": str(tmp_path) + os.pathsep + os.environ["PATH"],
+             "TEST_FAKE_GC": str(fake_gc), **env})
     return result, ran.exists()
 
 

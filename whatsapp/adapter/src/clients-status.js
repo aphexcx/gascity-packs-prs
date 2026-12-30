@@ -16,8 +16,10 @@
 //                   any more
 //   owed        {count, since}: who is owed an answer for more than 15 minutes, in
 //               the hours the owner named; there once line.owed counts them
+//   owner       which road the owner's own chat is on and which agent gc gives it
+//               to (owner.js assistant); null when nobody has said where it is
 //
-// Counts and times, and nothing of a client.
+// Counts, times and an agent's name, and nothing of a client.
 
 const MINUTE = 60;
 const DAY = 24 * 60 * MINUTE;
@@ -58,11 +60,11 @@ export function statusRoutes(line, routes) {
   const { 'GET /status': files, 'GET /people': people } = routes;
   return {
     'GET /status': async () => {
-      const door = await theDoor(line.gateway);
+      const [door, owner] = await Promise.all([theDoor(line.gateway), line.door?.assistant()]);
       const list = door.door_error === 'no_answer' ? null : await people().then(({ json }) => json.people, () => null);
       const { json } = await files(); // last, so that it tells what the two have just learned
       const waiting = list && whoWaits(list, line.people.all(), json.wake, Math.floor(line.clock() / 1000));
-      return { status: 200, json: { ...json, ...door, waiting, ...(line.owed && { owed: line.owed() }) } };
+      return { status: 200, json: { ...json, ...door, waiting, ...(line.owed && { owed: line.owed() }), ...(line.door && { owner }) } };
     },
   };
 }
