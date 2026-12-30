@@ -1662,20 +1662,25 @@ the adapter goes on asking, for a day at most. The room's own copy goes out as a
 
 - After five minutes the line has its ⚠️; after ten while it is on its way to the session
   by another road. A mail goes out with it, and names the lines that wait. There is one
-  mail for one cause while the cause lasts, whatever number of lines it holds. A line
-  that is set aside after that day has its ⚠️ and no second mail.
+  mail for one cause while the cause lasts, whatever number of lines it holds. A session
+  that takes or reads none of its lines is such a cause too. A line that is set aside after
+  that day has its ⚠️ and no second mail. What is older than a day when the adapter starts
+  is set aside with one mail for all.
 - The seat's newer lines wait behind such a line for five minutes at most, in company
-  rooms too, when it can be for the same seat. A copy waits the same way behind an older
-  line that a company room still has for the seat.
+  rooms too, when it can be for the same seat. They wait the same way behind an older copy
+  that did not go out yet, or that the seat's next conversation or next session has to get
+  first. A copy waits like that behind an older line that a company room still has for the
+  seat.
 - When a batch of lines went into a room as one text, only the adapter's own note says
   that a line was in it. A message that quotes a batch proves nothing.
 
 **An edited line is another line.** When the sender changes or deletes the line in Slack,
 a copy that did not go out yet is set aside, and the names of the new text are asked like
-those of a new line. A copy that went out is looked for as before. The adapter reads
-Slack's notice of an edit for a line that still has a word asked or a copy not posted, and
-for no other. When the notice lacks the text or a well formed time of the edit, the line
-is read again from Slack. In a company room the text stays as it was admitted.
+those of a new line. A copy that went out is looked for as before, and is not posted again.
+The adapter reads Slack's notice of an edit for a line that still has a word asked or a
+copy that no session is known to have, and for no other. When the notice lacks the text or
+a well formed time of the edit, the line is read again from Slack. In a company room the
+text stays as it was admitted.
 
 For each notice that it reads, the adapter logs which of the two were there, and never a
 word of the text: `named seat: edit notice chan=<channel> ts=<line> text=<yes or no>
@@ -1685,7 +1690,8 @@ edited_ts=<yes or no>`.
 --thread-current` answer the session's newest line when no conversation is named. A line
 counts as the session's own when gc's record of it, or the adapter's note of the delivery,
 has the session's id. A name counts only when it is the lasting name of the session's seat
-in gc's own record: a handle alias or a worker's alias can be another session's by now.
+in gc's own record (`teams.it` and `teams__it`, as gc runs it, are one name): a handle alias
+or a worker's alias can be another session's by now.
 When the newest line is known by such a name alone, the command sends nothing, not to an
 older line either, and asks for `--conversation-id`. The notes are in memory: after a
 restart of the adapter this lasts until the next line comes.

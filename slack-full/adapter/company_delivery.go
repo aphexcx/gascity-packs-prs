@@ -2498,7 +2498,7 @@ func (g *companyGateway) startRecovery(ctx context.Context) {
 			log.Printf("company: startup recovery complete; admission barrier open")
 			g.replayMentionOnly(replays)
 			for _, r := range owing {
-				if !g.hasEventAtWork(r) { // else the sweep looks again
+				if !g.hasEventAtWork(r.Origin) { // else the sweep looks again
 					g.resumeSeats(r)
 				}
 			}
@@ -2658,7 +2658,7 @@ func (g *companyGateway) sweepOnce() {
 	// (off) pays nothing.
 	for _, r := range slices.Concat(pending, healNeeded) {
 		// An event can be shed after its record was written: its line has no keeper.
-		if r.owesSeats() && mentionOnlyNow().Sub(r.ReceivedAt) > time.Minute && !g.hasEventAtWork(r) {
+		if r.owesSeats() && mentionOnlyNow().Sub(r.ReceivedAt) > time.Minute && !g.hasEventAtWork(r.Origin) {
 			g.resumeSeats(r)
 		}
 	}

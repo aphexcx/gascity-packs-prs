@@ -62,7 +62,7 @@ func (g *companyGateway) noteBatch(channel, newest string, lines []string) {
 		if err == nil && r != nil && r.owesSeats() {
 			err = g.commitReceipt(r, func(cur *IngressReceipt) { cur.SeatBatch = newest })
 		}
-		if err != nil { // the debt stays, and somebody is told
+		if err != nil { // the debt stays, and the line's own warning comes in its time
 			log.Printf("named seat: chan=%s ts=%s the note of its batch could not be written: %v", o.ChannelID, o.TS, err)
 		}
 	}
@@ -106,26 +106,98 @@ func (g *companyGateway) olderOwing(origin ReceiptOrigin) (older []ReceiptOrigin
 
 // olderSeatLine reports whether a line of a named seat has to go to session, by gc's id of
 // it, before the one of origin does. A record that cannot be read, and a word that nobody
-// can place, may be this session's.
+// can place, may be this session's. A copy that is typed goes first when the conversation it
+// was typed into is over without it, and one that is owed to an ended session of the same
+// seat goes on to this one.
 func (g *companyGateway) olderSeatLine(cfg config, origin ReceiptOrigin, session string) bool {
 	store := g.store()
 	if store == nil {
 		return false
 	}
+	typed, others := map[string]openLine{}, []string{}
 	for _, o := range g.olderOwing(origin) {
-		r, err := store.Get(o)
-		if err != nil {
+		r, posting, line, err := g.seatRecord(o, session)
+		if err != nil || posting {
 			return true
 		}
 		if r == nil || !r.owesSeats() {
 			g.forgetOwing(o)
 			continue
 		}
-		if slices.Contains(r.notPosted(), session) || (r.asksSeats() && g.mayName(cfg, r, session)) {
+		for _, row := range r.SeatRows {
+			switch {
+			case row.Session == "" || row.Edited:
+			case row.Session != session:
+				if !slices.Contains(others, row.Session) {
+					others = append(others, row.Session)
+				}
+			case !row.went():
+				return true
+			case !line.typedAt.IsZero():
+				typed[o.TS] = line
+			}
+		}
+		if r.asksSeats() && g.mayName(cfg, r, session) {
+			return true
+		}
+	}
+	return debtGoesTo(cfg, others, session) || typedGoesFirst(cfg, session, typed)
+}
+
+// debtGoesTo reports whether what is owed to one of sessions goes on to the session to: it has
+// ended, and gc's own records give both the same seat (stillThere).
+func debtGoesTo(cfg config, sessions []string, to string) bool {
+	var me sessionIdentityAnswer
+	for _, id := range sessions {
+		a := askGCSessionIdentity(cfg, id, seatSessionLookupTimeout)
+		if a.failed {
+			return true // nobody can tell
+		}
+		if (a.found && a.rec.live()) || a.rec.Lasting == "" {
+			continue
+		}
+		if me.rec.ID == "" {
+			me = askGCSessionIdentity(cfg, to, seatSessionLookupTimeout)
+		}
+		if me.failed || me.rec.Lasting == a.rec.Lasting {
 			return true
 		}
 	}
 	return false
+}
+
+// seatRecord reads the record of a line, and whether gc is working on its copy for session at
+// this moment. The record of such a copy says "posted", and gc can still refuse it. typed says
+// where this run typed the copy, when it can post it again. All are read as one: the line's
+// worker changes them under the same lock.
+func (g *companyGateway) seatRecord(origin ReceiptOrigin, session string) (r *IngressReceipt, posting bool, typed openLine, err error) {
+	g.seatMu.Lock()
+	l := g.seatLines[receiptID(origin)]
+	g.seatMu.Unlock()
+	if l != nil {
+		l.mu.Lock()
+		defer l.mu.Unlock()
+		posting, typed = l.posting[session], l.typed[session]
+	}
+	r, err = g.store().Get(origin)
+	return r, posting, typed, err
+}
+
+// openFor lists the other lines that have an open copy for session, the oldest first.
+func (g *companyGateway) openFor(session string, but ReceiptOrigin) (lines []ReceiptOrigin) {
+	g.order.mu.Lock()
+	for _, o := range g.order.owing {
+		if o != but {
+			lines = append(lines, o)
+		}
+	}
+	g.order.mu.Unlock()
+	lines = slices.DeleteFunc(lines, func(o ReceiptOrigin) bool {
+		r, err := g.store().Get(o)
+		return err != nil || r == nil || r.seatRow(session) == nil
+	})
+	slices.SortFunc(lines, func(a, b ReceiptOrigin) int { return compareSlackTS(a.TS, b.TS) })
+	return lines
 }
 
 // mayName reports whether an open word of the line r may mean session. It makes the same

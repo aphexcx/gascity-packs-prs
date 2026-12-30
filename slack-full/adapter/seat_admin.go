@@ -104,7 +104,7 @@ func (g *companyGateway) handleSeatCopyEnd(w http.ResponseWriter, req *http.Requ
 		writeAdminError(w, http.StatusNotFound, "the line owes no such copy")
 		return
 	}
-	if !g.hasEventAtWork(r) {
+	if !g.hasEventAtWork(r.Origin) {
 		g.resumeSeats(r) // its keeper goes on at once with what the record says now
 	}
 	log.Printf("named seat: record %s: %s by a command: %s", r.ID, done, cmp.Or(body.Session, body.Question))

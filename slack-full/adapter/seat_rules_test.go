@@ -1377,7 +1377,7 @@ func TestSeatRow_NoValueFromSlackLeadsOutOfTheStore(t *testing.T) {
 				if r == nil { // an origin is refused only when a part of it is missing
 					t.Fatal("the line has no record")
 				}
-				l := &seatLine{g: g, cfg: cfg, origin: r.Origin, since: time.Now(), kept: map[string]bool{}, news: make(chan struct{}, 1)}
+				l := &seatLine{g: g, cfg: cfg, origin: r.Origin, since: time.Now(), kept: map[string]bool{}, posting: map[string]bool{}, news: make(chan struct{}, 1)}
 				l.text = l.textOf(ev, externalInboundMessage{})
 				now := time.Now()
 				held := func(session string) SeatRow {

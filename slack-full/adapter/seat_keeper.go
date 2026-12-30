@@ -154,6 +154,14 @@ func (l *seatLine) deliver(session string) {
 			return
 		}
 		row := r.seatRow(session)
+		if row.Edited && !row.went() { // gc refused it, and its text is none any more
+			why := seatLineEdited
+			if r.SeatText == seatTextGone {
+				why = seatLineGone
+			}
+			l.setAside(session, seatWhyPerson, why, t, t != nil && t.mayHaveLanded())
+			return
+		}
 		text, cause, open := l.standing(r)
 		var rec *gcSessionIdentityRecord
 		if text != nil {
@@ -280,10 +288,13 @@ func (g *companyGateway) ownCopyOf(cfg config, origin ReceiptOrigin) func(sessio
 		}
 		for began, step := mentionOnlyNow(), 0; ; step++ {
 			r, err := g.store().Get(origin)
-			if err != nil || r == nil {
+			if err == nil && r == nil {
 				return false, true
 			}
-			if own, known = g.seatHasTheLine(r, session); known || mentionOnlyNow().Sub(began) >= companyUnreadAge {
+			if err == nil {
+				own, known = g.seatHasTheLine(r, session)
+			}
+			if known || mentionOnlyNow().Sub(began) >= companyUnreadAge {
 				return own, true
 			}
 			if !mentionOnlySleep(cfg, retryLadderDelay(companyMentionOnlyRetryBackoff, step, 0)) {
@@ -312,8 +323,11 @@ func (l *seatLine) target(row SeatRow, rec gcSessionIdentityRecord, cover seatCo
 		}
 		return ""
 	}
+	l.mu.Lock()
+	since := l.since
+	l.mu.Unlock()
 	t := &mentionOnlyTarget{binding: mentionOnlyBinding{SessionID: row.Session}, called: slices.DeleteFunc(rec.names(), func(n string) bool { return n == row.Session }),
-		reason: mentionOnlyReasonNamed, claimSessionID: "seat|" + row.Session, cameIn: l.since, retried: row.Held == seatRefused, cutBefore: row.BehindCut, again: row.Again, once: row.NoRepost, inPane: row.InPane, detail: row.Detail,
+		reason: mentionOnlyReasonNamed, claimSessionID: "seat|" + row.Session, cameIn: since, retried: row.Held == seatRefused, cutBefore: row.BehindCut, again: row.Again, once: row.NoRepost, inPane: row.InPane, detail: row.Detail,
 		match: seatLineMatch(text.inbound, batch), earlier: MentionOnlyPendingTarget{TypedAt: row.TypedAt, TypedInto: row.TypedInto, PastQueue: row.PastQueue, Told: row.Told}}
 	switch {
 	case row.went():
@@ -332,9 +346,17 @@ func (l *seatLine) step(session string, t *mentionOnlyTarget, text *seatText) (t
 	held := false // the text or the row was another one by then
 	lane := mentionOnlyLane{name: "named seat:", confirm: mentionOnlyConfirmFor(l.cfg), person: true, gateway: l.g, durable: true, seat: true,
 		onOpen:   func(t mentionOnlyTarget) { l.note(session, t) },
+		tell:     func(f lateLineFacts) bool { return l.tellSession(session, f) },
 		mayPost:  func(t mentionOnlyTarget) bool { held = !l.mayPost(session, t, text); return !held },
 		waitsFor: func() bool { return l.olderFirst(session) }}
 	o := deliverMentionOnlyEach(l.cfg, []mentionOnlyTarget{*t}, text.inbound, lane)
+	l.mu.Lock()
+	delete(l.posting, session) // the record says how it ended, or that nobody knows
+	delete(l.typed, session)
+	if u := o.uncertain; len(u) > 0 && !u[0].lookOnly && u[0].open != nil && u[0].open.typed() {
+		l.typed[session] = openLine{typedAt: u[0].open.typedAt, typedInto: u[0].open.typedInto, atToolCall: u[0].open.atToolCall}
+	}
+	l.mu.Unlock()
 	switch {
 	case len(o.delivered) > 0:
 		l.delivered(session, "")
@@ -382,7 +404,7 @@ func (l *seatLine) note(session string, t mentionOnlyTarget) {
 func (l *seatLine) mayPost(session string, t mentionOnlyTarget, text *seatText) (may bool) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	if l.text != text {
+	if l.text != text || l.unsettled {
 		return false
 	}
 	r, err := l.load()
@@ -395,7 +417,10 @@ func (l *seatLine) mayPost(session string, t mentionOnlyTarget, text *seatText) 
 			row.take(t)
 		}
 	})
-	return may && err == nil
+	if may = may && err == nil; may {
+		l.posting[session] = true
+	}
+	return may
 }
 
 func (l *seatLine) delivered(session, detail string) {

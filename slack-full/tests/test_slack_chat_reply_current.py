@@ -2112,6 +2112,29 @@ def test_thread_current_newer_mention_only_delivery_beats_company_pointer(
     assert "mention-only" in capsys.readouterr().err
 
 
+def test_a_newer_delivery_under_a_moved_name_answers_neither_room(
+        monkeypatch: pytest.MonkeyPatch, tmp_path: pathlib.Path) -> None:
+    """The newest line is a listener's, on record under a name that can be another session's
+    by now. The session answers into that room no more, and the older company turn is not
+    answered in its place (gp-h9smd)."""
+    rc, company_posts, legacy_posts = _company_pointer_and_mention_only(
+        monkeypatch, tmp_path,
+        pointer_delivered_at="2026-09-10T07:00:00Z",
+        delivery_received_at="2026-09-10T08:00:00Z")
+    moved = dict(_mention_only_delivery("C0EXAMPLE2", "2.000", "1.000", "2026-09-10T08:00:00Z"), session_id="lookout")
+    monkeypatch.setattr(rc.common, "mention_only_deliveries_via_adapter", lambda _sid: [moved])
+
+    with pytest.raises(SystemExit) as refused:
+        rc.main(["--session", "ollie-main", "--body", "on it", "--thread-current"])
+    assert "--conversation-id" in str(refused.value)
+    assert company_posts == [] and legacy_posts == []
+
+    # Whoever names the conversation, as the refusal asks, has the answer posted there.
+    monkeypatch.setattr(rc.common, "session_is_mention_only_in", lambda _sid, channel: channel == "C0EXAMPLE2")
+    assert rc.main(["--session", "ollie-main", "--body", "on it", "--conversation-id", "C0EXAMPLE2"]) == 0
+    assert company_posts == [] and [body["conversation"]["conversation_id"] for _url, body in legacy_posts] == ["C0EXAMPLE2"]
+
+
 def test_thread_current_provisional_mention_only_delivery_never_beats_company_pointer(
         monkeypatch: pytest.MonkeyPatch, tmp_path: pathlib.Path) -> None:
     """codex r7 P1: the adapter logs a delivery ahead of the POST and gc

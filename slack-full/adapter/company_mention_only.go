@@ -720,20 +720,28 @@ func (g *companyGateway) replayMentionOnly(replays []mentionOnlyReplay) {
 			// (sessions already reached are skipped). An entry that it does not
 			// select again is finished beside it, in this run. A room with
 			// nobody left to choose from has only the pending entries.
-			left := p.targets
+			left, selected := p.targets, false
+			finish := func() {
+				for _, t := range left {
+					owed.Add(1)
+					go func() {
+						defer owed.Done()
+						g.finishOwedListener(p, t, selected)
+					}()
+				}
+			}
 			ran := open && g.replayMentionOnlyLane(r, ev, func(targets []mentionOnlyTarget) {
 				left = slices.DeleteFunc(slices.Clone(p.targets), func(t mentionOnlyTarget) bool {
 					return slices.ContainsFunc(targets, func(o mentionOnlyTarget) bool { return o.binding.SessionID == t.binding.SessionID })
 				})
 				chosen(append(slices.Clone(targets), left...))
-				for _, t := range left {
-					owed.Add(1)
-					go func() {
-						defer owed.Done()
-						g.finishOwedListener(p, t)
-					}()
-				}
+				selected = true
+				finish()
 			})
+			if ran && !selected { // the selection did not finish: a thread could not be read
+				chosen(left)
+				finish()
+			}
 			if ran || len(left) == 0 {
 				return
 			}
@@ -759,8 +767,9 @@ func (g *companyGateway) endOwedListener(r *IngressReceipt, ev slackMessageEvent
 // select any more: a handle changed meanwhile. One that is owed to an id stays owed to it,
 // whatever its handle is today. One that has a name alone was read anew by that selection,
 // and nothing says any more that the line is for whoever has the name now: it is set aside.
-// The line keeps its place before newer ones for this listener until then.
-func (g *companyGateway) finishOwedListener(p mentionOnlyReplay, t mentionOnlyTarget) {
+// Without a finished selection nobody can tell, and it stays for the next start. The line
+// keeps its place before newer ones for this listener until then.
+func (g *companyGateway) finishOwedListener(p mentionOnlyReplay, t mentionOnlyTarget, selected bool) {
 	defer g.letNewerLinesGo(mentionOnlyReplay{ev: p.ev, held: []string{t.binding.SessionID}}, nil)
 	i := slices.IndexFunc(p.r.MentionOnlyPending, func(pt MentionOnlyPendingTarget) bool { return t.binding.matchesSession(pt.SessionID) })
 	if i < 0 {
@@ -774,7 +783,7 @@ func (g *companyGateway) finishOwedListener(p mentionOnlyReplay, t mentionOnlyTa
 		t.binding.SessionID = pt.SessionID
 		explicit, _ := resolveAddressTarget(g.cfg, g.cfg.handleAliases, g.cfg.subteamAliases, p.ev.Text)
 		g.runMentionOnlyTargets(p.r.Origin, p.ev, explicit, []mentionOnlyTarget{t}, true)
-	default:
+	case selected:
 		g.endOwedListener(p.r, p.ev, mentionOnlyAside{pt: pt, why: asideNameMoved})
 	}
 }

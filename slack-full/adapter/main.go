@@ -4646,12 +4646,6 @@ func processSlackEvent(cfg config, aliasReg *handleAliasRegistry, threadReg *thr
 		maybeDeliverPeerBotMessage(cfg, env, msg)
 		return
 	}
-	// The room hears nothing of an edit. A copy for a seat that did not go out yet is of the
-	// text that was edited away (seat_door.go).
-	if msg.Subtype == "message_changed" {
-		cfg.companyGateway.hearEdit(cfg, env, msg)
-		return
-	}
 	// A deletion of a message still sitting in the coalesce buffer must
 	// deliver as an explicit "deleted by sender" notice, never as a
 	// dangling ts whose text then resolves to nothing (gp-0qw item 3,
@@ -4662,7 +4656,6 @@ func processSlackEvent(cfg config, aliasReg *handleAliasRegistry, threadReg *thr
 	// adapter holds a message where the notice can still replace it.
 	if msg.Subtype == "message_deleted" {
 		if msg.DeletedTS != "" {
-			cfg.companyGateway.hearDeleted(cfg, env, msg)
 			cfg.noticeError(cfg.neverSilent.Forget(neverSilentID(msg.Channel, msg.DeletedTS)))
 			if n := cfg.coalescer.markDeleted(msg.Channel, msg.DeletedTS); n > 0 {
 				log.Printf("inbound: chan=%s ts=%s deleted by sender before delivery — %d buffered cop(y/ies) replaced with a deletion notice",

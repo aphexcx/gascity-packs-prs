@@ -897,6 +897,11 @@ def _asking_session(session_id: str) -> AskingSession:
     return AskingSession(session_id, lasting.strip() if isinstance(lasting, str) else "")
 
 
+def _as_gc_runs_it(name: str) -> str:
+    """gc runs the seat "teams.it" as "teams__it": two spellings of one name (canonicalSessionKey)."""
+    return name.replace(".", "__")
+
+
 def _delivered_to(event: dict[str, Any], me: AskingSession) -> bool:
     """Whether a line was delivered to this session (gp-h9smd).
 
@@ -911,14 +916,9 @@ def _delivered_to(event: dict[str, Any], me: AskingSession) -> bool:
         name = payload.get("registered") or ""
     else:
         name = payload.get("target_session") or payload.get("target_agent") or ""
-    if name and name in (me.id, me.lasting):
+    if name and (name == me.id or _as_gc_runs_it(name) == _as_gc_runs_it(me.lasting)):
         return True
     return not payload.get("mention_only") and _room_copy_agrees(event, me)
-
-
-def mention_only_delivery_is_mine(delivery: dict[str, Any], session_id: str) -> bool:
-    """The same question about one record of the adapter's log."""
-    return _delivered_to(_mention_only_event(delivery, session_id), _asking_session(session_id))
 
 
 # gc writes its record of a line between the moment the adapter posts it and gc's answer.
@@ -963,13 +963,13 @@ def _scan_gc_inbound_events(session_id: str, me: AskingSession | None = None) ->
     if me is not None:
         identities |= {me.id}
     # A room that is bound to a seat has no session on gc's record of a line, and the seat's
-    # name as the agent.
-    agents = identities | ({me.lasting} if me is not None and me.lasting else set())
+    # name as the agent. A room that is bound by that name has it as the session.
+    names = identities | ({me.lasting, _as_gc_runs_it(me.lasting)} if me is not None and me.lasting else set())
 
     def may_be_ours(payload: dict[str, Any]) -> bool:
         if payload.get("target_session"):
-            return payload["target_session"] in identities
-        return bool(payload.get("target_agent")) and payload["target_agent"] in agents
+            return payload["target_session"] in names
+        return bool(payload.get("target_agent")) and payload["target_agent"] in names
 
     for window in _INBOUND_SCAN_WINDOWS:
         url = (

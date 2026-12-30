@@ -380,9 +380,13 @@ func keepMentionOnlyOpen(cfg config, lane mentionOnlyLane, t *mentionOnlyTarget,
 		return true // the mail about the older line speaks for it
 	}
 	f := lateLineFacts{detail: p.detail, unknown: !p.refused, inPane: o.inPane, typed: o.typed(), atSession: o.atSession, lookOnly: t.lookOnly}
-	if !lane.seat {
-		f.behind = cfg.mentionOnlyOrder.behind(session, ts)
+	if lane.tell != nil {
+		if o.told = lane.tell(lane.facts(*t, inbound, f)); o.told {
+			lane.keep(*t)
+		}
+		return true
 	}
+	f.behind = cfg.mentionOnlyOrder.behind(session, ts)
 	if o.told = lane.mail(*t, inbound, f); o.told {
 		cfg.mentionOnlyOrder.speakFor(session, f.behind)
 		lane.keep(*t)
@@ -392,10 +396,15 @@ func keepMentionOnlyOpen(cfg config, lane mentionOnlyLane, t *mentionOnlyTarget,
 
 // mail tells about a line on the mention-only road.
 func (l mentionOnlyLane) mail(t mentionOnlyTarget, inbound externalInboundMessage, f lateLineFacts) bool {
+	return l.gateway.mailLateLine(l.facts(t, inbound, f), mentionOnlyNow())
+}
+
+// facts puts beside f whose line it is.
+func (l mentionOnlyLane) facts(t mentionOnlyTarget, inbound externalInboundMessage, f lateLineFacts) lateLineFacts {
 	f.behindCut, f.bot = t.behindCut(), !l.person
 	f.channel, f.ts, f.thread = inbound.Conversation.ConversationID, inbound.ProviderMessageID, inbound.ReplyToMessageID
 	f.id, f.sessions = f.channel+":"+f.ts, append(t.binding.identifiers(), t.called...)
-	return l.gateway.mailLateLine(f, mentionOnlyNow())
+	return f
 }
 
 // waited reports a copy that waited for another one's claim until the adapter
@@ -550,8 +559,14 @@ func (m *mentionOnlyOrder) older(session, ts string) (holds bool, typed map[stri
 // typed to is over (inItsQueue).
 func olderMentionOnlyFirst(cfg config, session, ts string) bool {
 	holds, typed := cfg.mentionOnlyOrder.older(session, ts)
-	if holds || len(typed) == 0 {
-		return holds
+	return holds || typedGoesFirst(cfg, session, typed)
+}
+
+// typedGoesFirst reports whether one of these typed lines of session, by their time, has to be
+// posted again before a newer one goes out: the conversation it was typed to is over.
+func typedGoesFirst(cfg config, session string, typed map[string]openLine) bool {
+	if len(typed) == 0 {
+		return false
 	}
 	talk, err := conversationNow(cfg.gcAPIBase, cfg.cityName, session, mentionOnlyNow())
 	for other, line := range typed {

@@ -174,6 +174,14 @@ def test_the_seats_lasting_name_counts(rig: Rig) -> None:
     assert rig.room() == "C0MINE"
 
 
+@pytest.mark.parametrize("target, agent", [("teams__it", ""), ("teams.it", ""), ("", "teams__it"), ("", "teams.it")])
+def test_a_seat_with_a_dot_in_its_name(rig: Rig, target: str, agent: str) -> None:
+    # gc runs the seat "teams.it" as "teams__it". A room can be bound by either.
+    rig.session("teams__it", lasting="teams.it", name="teams__it")
+    rig.line(target, "C0MINE", age=60, agent=agent)
+    assert rig.room() == "C0MINE"
+
+
 def test_a_room_that_is_bound_to_the_seat(rig: Rig) -> None:
     # gc's record of such a line has no session and the seat's name as the agent. It is newer
     # than the line that came by the id.

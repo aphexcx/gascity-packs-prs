@@ -300,10 +300,9 @@ def _mention_only_delivery_superseding_company(
     newest = common.select_mention_only_delivery(list(deliveries.values()))
     if not common.mention_only_delivery_supersedes(newest, (turn or {}).get("delivered_at") or ""):
         return None
-    # It is the newest, and it can have gone to another session under a name that moved.
-    # Then the older company turn is not answered in its place either (gp-h9smd).
-    if not common.mention_only_delivery_is_mine(newest, identities[0]):
-        raise SystemExit(common.NAME_THE_CONVERSATION)
+    # Whether it went to this session at all, the ordinary route asks when no conversation is
+    # named (common.find_latest_inbound_for_session). When nobody can tell it sends nothing,
+    # and the older company turn is not answered in its place either (gp-h9smd).
     return newest
 
 

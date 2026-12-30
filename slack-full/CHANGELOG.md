@@ -62,9 +62,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   state) and posts no open copy: run `gc slack seat-copies` before you go back to one.
 - **An edited or deleted line is read anew for the seats it names** (gp-h9smd). The
   adapter now reads Slack's notice of an edit, for a line that still has a word asked or a
-  copy that did not go out, and for no other. A copy of the older text is set aside, and
-  the names of the new text are asked. The rooms' own copies do not change. It needs no
-  new scope and no new event.
+  copy that no session is known to have, and for no other. A copy of the older text is not
+  posted any more, and the names of the new text are asked. The rooms' own copies do not
+  change. It needs no new scope and no new event.
 - **An owed mention-only copy no longer vanishes at a start** (gp-e4bit). The start
   dropped an entry whose registration in the room was gone, or whose session had become
   a member of the room. It now sets the entry aside on the receipt, with a log line and a

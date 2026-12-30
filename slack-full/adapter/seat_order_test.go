@@ -168,6 +168,7 @@ func TestSeatOrder_AnUnreadListIsNotAnEmptyOne(t *testing.T) {
 	for _, c := range []struct {
 		name          string
 		rooms, direct rows
+		directory     rows
 		session       string // of the agent's direct messages, "" for none
 		unread        string
 		to            []string
@@ -177,6 +178,8 @@ func TestSeatOrder_AnUnreadListIsNotAnEmptyOne(t *testing.T) {
 		{name: "the rooms' rows cannot be read", rooms: broken, unread: unreadBindings},
 		{name: "they cannot be read, and the direct messages say it", rooms: broken, session: "desk-dm", to: []string{"desk-dm"}},
 		{name: "the rows for direct messages cannot be read", direct: broken, unread: unreadDMBindings},
+		{name: "the directory cannot be read", directory: broken, session: "desk-dm", unread: unreadDirectory},
+		{name: "there is no directory", directory: missing, session: "desk-dm"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			var dm []DMBinding
@@ -195,8 +198,17 @@ func TestSeatOrder_AnUnreadListIsNotAnEmptyOne(t *testing.T) {
 				g.dmBindStore = &dmBindingsStore{}
 				_ = g.dmBindStore.Load(c.direct(t), g.dirStore.Snapshot())
 			}
+			if c.directory != nil {
+				g.dirStore = &companyDirectoryStore{}
+				_ = g.dirStore.Load(c.directory(t))
+			}
 			cfg := g.cfg
-			cfg.companyGateway = g
+			cfg.companyGateway, cfg.companySelfBotUserID = g, "U0MAINAPP"
+			for _, text := range []string{"desk please check", "<@U0MAINAPP> please check"} { // nobody's name, whatever the lists say
+				if found := readSeats(cfg, g, nil, slackMessageEvent{User: "U_PERSON", Text: text, Channel: seatRoom, TS: "1700000000.000400"}, true); len(found) != 0 {
+					t.Errorf("%q has the words %+v", text, found)
+				}
+			}
 			for text, mentions := range map[string]bool{"@desk please check": false, "<@U0AAAAAA3> please check": true} {
 				var unread string
 				var to []string
@@ -224,6 +236,22 @@ func TestSeatOrder_AnUnreadListIsNotAnEmptyOne(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// What the listing calls a word leads the command back to it, and no command line takes it for
+// an option.
+func TestSeatOrder_ASelectorLeadsBackToItsWord(t *testing.T) {
+	for _, w := range []SeatWord{{At: 0}, {At: 7, Words: 2}, {At: -1, Words: 1}, {At: -12, Words: 1}} {
+		at, not, ok := parseSeatSelector(w.selector())
+		if !ok || at != w.At || not != "" || strings.HasPrefix(w.selector(), "-") {
+			t.Errorf("%+v is called %q, which leads to %d, %q, %v", w, w.selector(), at, not, ok)
+		}
+	}
+	for _, s := range []string{"", "w", "-1", "m0", "x3", "w3:", "3", "w1234567", "m-1"} {
+		if _, _, ok := parseSeatSelector(s); ok {
+			t.Errorf("%q is taken for a word", s)
+		}
 	}
 }
 

@@ -252,6 +252,10 @@ type lateLineFacts struct {
 	behindCut           bool   // see TargetDelivery.BehindCut
 	bot                 bool   // a company bot wrote it
 	again               string // the command that posts it again
+	// also are the other lines that are open for the session, and forAll says that this mail is
+	// the one about all of them (tellSession).
+	also   []ReceiptOrigin
+	forAll bool
 }
 
 // lateTarget gathers the facts about one target of a company line.
@@ -374,6 +378,19 @@ func (f lateLineFacts) body(now time.Time) string {
 	}
 	if len(f.behind) > 0 {
 		fmt.Fprintf(&b, " Newer lines that wait behind it: %d.", len(f.behind))
+	}
+	if f.forAll {
+		b.WriteString(" This is the one mail about the session while this lasts, also for lines that come later. After a day a line is set aside, and keeps its warning sign.")
+	}
+	for i, line := range f.also {
+		if i == 0 {
+			b.WriteString("\n\nThese lines are open for the session too:")
+		}
+		if i == seatCauseMailLines {
+			fmt.Fprintf(&b, "\nand %d more", len(f.also)-i)
+			break
+		}
+		fmt.Fprintf(&b, "\nchannel %s, message %s", line.ChannelID, line.TS)
 	}
 	fmt.Fprintf(&b, "\n\nLook at the session (gc session peek %s) and read the line in Slack before you act on it.\n", f.sessions[0])
 	if f.again != "" {

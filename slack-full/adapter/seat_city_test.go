@@ -397,6 +397,8 @@ type seatLane struct {
 	of      *companyGateway // whose directory and rows the adapter has, nil for none
 	dir     string
 	lines   int
+	// shedding: the queue is full, and an event is dropped once Slack has its answer.
+	shedding bool
 }
 
 // handClock is the lanes' clock. It moves only when a test moves it, so that a test says
@@ -508,6 +510,9 @@ func (s *seatLane) tell(t *testing.T, text string) (ts string) {
 // bring hands an event to the adapter, as the handler does once Slack has its answer.
 func (s *seatLane) bring(env slackEventEnvelope) {
 	s.cfg.companyGateway.admitSeats(s.cfg, env)
+	if s.shedding {
+		return
+	}
 	processSlackEvent(s.cfg, s.cfg.handleAliases, nil, nil, nil, nil, env, func() {})
 }
 

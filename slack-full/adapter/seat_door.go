@@ -39,9 +39,11 @@ type seatLine struct {
 
 	mu    sync.Mutex
 	since time.Time // what the clocks count from
-	// text is the text that stands. nil while nobody can say which one does: no copy goes out
-	// then. unread and unreadWhy say what that waits for.
+	// text is the text that stands. nil while nobody can say which one does, and unsettled
+	// from the moment another one comes in until it is settled which of them stands: no copy
+	// goes out then. unread and unreadWhy say what that waits for.
 	text      *seatText
+	unsettled bool
 	unread    seatCause
 	unreadWhy string
 	// heard are the texts that came in since, reread says that Slack has to be asked, and gone
@@ -54,6 +56,8 @@ type seatLine struct {
 
 	roads    []*seatRoad
 	kept     map[string]bool      // the sessions whose rows have a worker now
+	posting  map[string]bool      // those whose copy gc is working on: the record says "posted" already, and nobody knows yet
+	typed    map[string]openLine  // those whose copy this run typed and can post again
 	roomDue  time.Time            // when the channel's buffer with this line has to go out, zero for a line that never stood there
 	unreadAt map[string]time.Time // the first look into an ended session whose transcript gc did not serve
 	wg       sync.WaitGroup
@@ -141,9 +145,20 @@ func startsSession(cfg config, text string) bool {
 // admitSeats puts the words of such a line on record that can name a seat, before Slack has
 // its answer. The record has none of the line's text. When it cannot be written the room's
 // own copy goes on all the same, and the line's keeper tries again.
+//
+// A notice that such a line was edited or deleted is taken here too: after Slack has its
+// answer an event can be shed, and the older text would go out.
 func (g *companyGateway) admitSeats(cfg config, env slackEventEnvelope) {
 	var ev slackMessageEvent
 	if g == nil || env.Type != "event_callback" || json.Unmarshal(env.Event, &ev) != nil {
+		return
+	}
+	switch ev.Subtype {
+	case "message_changed":
+		g.hearEdit(cfg, env, ev)
+		return
+	case "message_deleted":
+		g.hearDeleted(cfg, env, ev)
 		return
 	}
 	ev.Text = redactInboundText(ev.Text)
@@ -206,10 +221,10 @@ func (g *companyGateway) eventAtWork(cfg config, team string, ev slackMessageEve
 	return func() { count(-1) }
 }
 
-func (g *companyGateway) hasEventAtWork(r *IngressReceipt) bool {
+func (g *companyGateway) hasEventAtWork(origin ReceiptOrigin) bool {
 	g.seatMu.Lock()
 	defer g.seatMu.Unlock()
-	return g.seatEvents[receiptID(r.Origin)] > 0
+	return g.seatEvents[receiptID(origin)] > 0
 }
 
 // newRoomSeatLine is the line of an event outside the directory's rooms: one that names a
@@ -247,7 +262,7 @@ func (g *companyGateway) takeSeatLine(l *seatLine) {
 	if g.seatLines == nil {
 		g.seatLines = map[string]*seatLine{}
 	}
-	l.g, l.kept, l.news = g, map[string]bool{}, make(chan struct{}, 1)
+	l.g, l.kept, l.posting, l.typed, l.news = g, map[string]bool{}, map[string]bool{}, map[string]openLine{}, make(chan struct{}, 1)
 	g.seatLines[id] = l
 	dispatchInflightWG.Add(1)
 	g.deliverWG.Add(1)
@@ -281,7 +296,7 @@ func (l *seatLine) hear(o *seatLine) {
 	l.heard = append(l.heard, o.heard...)
 	l.reread, l.gone = l.reread || o.reread, l.gone || o.gone
 	if o.reread || o.gone || slices.ContainsFunc(o.heard, func(t *seatText) bool { return l.text == nil || t.print != l.text.print }) {
-		l.text = nil
+		l.unsettled = true
 	}
 	l.moved++
 	l.wake()
@@ -489,7 +504,7 @@ func (l *seatLine) pauseOrNews(step int) (news, runs bool) {
 func (l *seatLine) standing(r *IngressReceipt) (t *seatText, cause seatCause, open string) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	if l.text != nil && (l.company || l.text.print == r.SeatText) {
+	if l.text != nil && !l.unsettled && (l.company || l.text.print == r.SeatText) {
 		return l.text, "", ""
 	}
 	return nil, l.unread, cmp.Or(l.unreadWhy, "it is not settled yet which text of the line stands")
@@ -592,10 +607,10 @@ func (l *seatLine) settle(r *IngressReceipt) (t *seatText, cause seatCause, open
 	}
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	if l.moved != moved {
+	if l.text = t; l.moved != moved {
 		return nil, "", "" // the next step settles what came in since
 	}
-	l.text, l.unread, l.unreadWhy = t, "", ""
+	l.unsettled, l.unread, l.unreadWhy = false, "", ""
 	return t, "", ""
 }
 
@@ -619,9 +634,7 @@ func (l *seatLine) settleRecorded(r *IngressReceipt, t *seatText, moved int) (*s
 	}
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	if l.moved == moved || l.text == nil {
-		l.text, l.unread, l.unreadWhy = t, "", ""
-	}
+	l.text, l.unsettled, l.unread, l.unreadWhy = t, l.moved != moved, "", ""
 	return t, "", ""
 }
 
@@ -730,8 +743,10 @@ func (l *seatLine) lineAgain(r *IngressReceipt) (*seatText, error) {
 const slackTombstone = "tombstone"
 
 // hearEdit reads Slack's notice that a line was edited, for a line that still has a word
-// asked or a copy that did not go out, and for no other. Nothing that is missing is trusted:
-// without a text, a sender or a time that Slack writes the line is read again from Slack.
+// asked or a copy that can go out, and for no other (openForAnEdit). Nothing that is missing
+// is trusted: without a text, a sender or a time that Slack writes the line is read again
+// from Slack. One that has the very text of the record says nothing new: Slack sends such a
+// notice for a link's preview.
 //
 // It logs one line for each notice that it reads: which of the two are there. The words of
 // the text are never logged.
@@ -750,20 +765,22 @@ func (g *companyGateway) hearEdit(cfg config, env slackEventEnvelope, notice sla
 	_ = json.Unmarshal(body.Message["edited"], &edited)
 	ts, text, at := str(body.Message["ts"]), str(body.Message["text"]), str(edited["ts"])
 	origin := seatOrigin(cfg, env.TeamID, slackMessageEvent{Channel: notice.Channel, TS: ts})
-	if ts == "" || !g.openForAnEdit(origin) {
+	print, open := g.openForAnEdit(origin)
+	if ts == "" || !open {
 		return
 	}
 	hasText, hasTime := strings.TrimSpace(text) != "", isSlackTime(at)
 	yesNo := map[bool]string{true: "yes", false: "no"}
 	log.Printf("named seat: edit notice chan=%s ts=%s text=%s edited_ts=%s", origin.ChannelID, origin.TS, yesNo[hasText], yesNo[hasTime])
 
-	l := &seatLine{cfg: cfg, origin: origin, resumed: true, since: mentionOnlyNow()}
-	l.g = g
+	l := &seatLine{g: g, cfg: cfg, origin: origin, resumed: !g.hasEventAtWork(origin), since: mentionOnlyNow()}
 	raw, _ := json.Marshal(body.Message)
 	var ev slackMessageEvent
 	switch err := json.Unmarshal(raw, &ev); {
 	case str(body.Message["subtype"]) == slackTombstone:
 		l.gone = true
+	case err == nil && hasText && !hasTime && seatPrint(origin, redactInboundText(ev.Text)) == print:
+		return
 	case err != nil || !hasText || !hasTime || ev.User == "":
 		l.reread = true
 	default:
@@ -777,24 +794,32 @@ func (g *companyGateway) hearEdit(cfg config, env slackEventEnvelope, notice sla
 // hearDeleted does the same when somebody deletes the line: its text is gone.
 func (g *companyGateway) hearDeleted(cfg config, env slackEventEnvelope, notice slackMessageEvent) {
 	origin := seatOrigin(cfg, env.TeamID, slackMessageEvent{Channel: notice.Channel, TS: notice.DeletedTS})
-	if g == nil || notice.DeletedTS == "" || !g.openForAnEdit(origin) {
+	if g == nil || notice.DeletedTS == "" {
 		return
 	}
-	g.takeSeatLine(&seatLine{cfg: cfg, origin: origin, resumed: true, gone: true, since: mentionOnlyNow()})
+	if _, open := g.openForAnEdit(origin); open {
+		g.takeSeatLine(&seatLine{cfg: cfg, origin: origin, resumed: !g.hasEventAtWork(origin), gone: true, since: mentionOnlyNow()})
+	}
 }
 
-// openForAnEdit reports a line outside the directory's rooms that has a word asked or a copy
-// that did not go out. A record that cannot be read may have both.
-func (g *companyGateway) openForAnEdit(origin ReceiptOrigin) bool {
+// openForAnEdit reports a line outside the directory's rooms that has a word asked, or a copy
+// of the text of today that no transcript shows yet. One that is posted or typed is among
+// them: gc can still refuse it, and the conversation that it was typed into can end without
+// reading it. Then the adapter posts it again, and that has to be the text that stands. A
+// record that cannot be read may have both. print is the fingerprint on record.
+func (g *companyGateway) openForAnEdit(origin ReceiptOrigin) (print string, open bool) {
 	store := g.store()
 	if store == nil {
-		return false
+		return "", false
 	}
 	r, err := store.Get(origin)
 	if err != nil {
-		return true
+		return "", true
 	}
-	return r != nil && r.Kind == receiptKindSeats && (r.asksSeats() || len(r.notPosted()) > 0)
+	if r == nil || r.Kind != receiptKindSeats {
+		return "", false
+	}
+	return r.SeatText, r.asksSeats() || slices.ContainsFunc(r.SeatRows, func(row SeatRow) bool { return !row.Edited })
 }
 
 // ---- asked: whose the words are ----
@@ -1088,8 +1113,8 @@ func (l *seatLine) wordEnded(w SeatWord, refs []SeatAsk, why, detail string) {
 
 // ---- the next start ----
 
-// seatRowsAtStart reads what the last run left, and sets aside what is older than a day.
-// Nobody is told about that: the last run did, or the line is out of date. The start calls
+// seatRowsAtStart reads what the last run left, and sets aside what is older than a day: a
+// line that nobody was told about gets its sign, and one mail names them all. The start calls
 // it before any line is posted. It keeps the lines' records in sight, and no name.
 func (g *companyGateway) seatRowsAtStart() (owing []*IngressReceipt, err error) {
 	store := g.store()
@@ -1101,12 +1126,21 @@ func (g *companyGateway) seatRowsAtStart() (owing []*IngressReceipt, err error) 
 		return nil, fmt.Errorf("named seats at the start: %w", err)
 	}
 	now := mentionOnlyNow()
+	var over []seatHeldLine
+	defer func() { g.tellOverAtStart(over) }()
 	for _, r := range receipts {
 		if !r.owesSeats() {
 			continue
 		}
 		if now.Sub(r.seatSince()) >= companyMentionOnlyReplayMaxAge {
 			const detail = "older than a day at a start"
+			line := seatHeldLine{channel: r.Origin.ChannelID, ts: r.Origin.TS, since: r.seatSince(), open: "no seat had the line"}
+			told := !r.asksSeats() || r.toldAsked()
+			for _, row := range r.SeatRows {
+				if told = told && (row.Session == "" || row.Told); row.Session != "" {
+					line.open = "session " + row.Session + " is not known to have it"
+				}
+			}
 			if err := g.commitReceipt(r, func(cur *IngressReceipt) {
 				if cur.olderQuestions() {
 					cur.askWords(cur.SeatText, cur.SeatEdited, []SeatWord{{}})
@@ -1119,6 +1153,8 @@ func (g *companyGateway) seatRowsAtStart() (owing []*IngressReceipt, err error) 
 				}
 			}); err != nil {
 				log.Printf("named seat: record %s could not be written: %v", r.ID, err)
+			} else if !told {
+				over = append(over, line)
 			}
 			continue
 		}
@@ -1137,6 +1173,15 @@ func (g *companyGateway) resumeSeats(r *IngressReceipt) {
 	l := &seatLine{cfg: cfg, origin: r.Origin, company: r.Kind == "", resumed: true, since: r.seatSince()}
 	if r.ThreadRootTS != r.Origin.TS {
 		l.thread = r.ThreadRootTS
+	}
+	// The signs that an earlier run set: this one takes them away when the line is through.
+	if r.toldAsked() {
+		mentionOnlyFailures.failed(r.Origin.ChannelID, r.Origin.TS, placeAsked)
+	}
+	for _, row := range r.SeatRows {
+		if row.Session != "" && row.Told {
+			mentionOnlyFailures.failed(r.Origin.ChannelID, r.Origin.TS, row.Session)
+		}
 	}
 	g.takeSeatLine(l)
 }

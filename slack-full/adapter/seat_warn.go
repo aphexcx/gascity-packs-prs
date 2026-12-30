@@ -161,13 +161,7 @@ func (g *companyGateway) tellCause(cause seatCause) bool {
 	}
 	var b strings.Builder
 	fmt.Fprintf(&b, "%d Slack line(s) that name a seat wait, and their text goes to no seat meanwhile: %s.\n\n", len(order), seatCauseWords[cause])
-	for i, line := range order {
-		if i == seatCauseMailLines {
-			fmt.Fprintf(&b, "and %d more\n", len(order)-i)
-			break
-		}
-		fmt.Fprintf(&b, "channel %s, message %s, since %s: %s\n", line.channel, line.ts, line.since.UTC().Format(time.RFC3339), line.open)
-	}
+	b.WriteString(namedLines(order))
 	b.WriteString("\nThe adapter goes on asking, and each line goes out when it has its answer. A line that is late has a warning sign in Slack. After a day it is set aside, with the sign. " +
 		"This is the one mail about it while it lasts, also for lines that come later.\n\n" +
 		"gc slack seat-copies lists what waits, and gc slack seat-copies --set-aside what was given up.\n")
@@ -237,6 +231,72 @@ func (l *seatLine) late(w seatWait) (told bool) {
 		return l.g.mailWord(l.facts(nil, w.open, false), now)
 	}
 	return l.g.mailLateLine(l.facts(w.sessions, w.open, w.unknown), now)
+}
+
+// tellSession tells about a copy that gc puts nowhere, that the session does not read, or of
+// which nobody knows whether it landed. It is the session's matter and not the line's, so
+// there is one mail while lines of the session are late. It names every line that is open for
+// it. Only a text that may stand in the input line has a mail of its own: that one is never
+// posted again.
+func (l *seatLine) tellSession(session string, f lateLineFacts) bool {
+	now := mentionOnlyNow()
+	if l.g.sendLateNotice == nil || f.inPane {
+		return l.g.mailLateLine(f, now)
+	}
+	cause := seatCause("lines do not reach " + session)
+	l.mu.Lock()
+	since := l.since
+	l.mu.Unlock()
+	l.g.causes.hold(l.g.causes.key(receiptID(l.origin), session), cause, seatHeldLine{channel: l.origin.ChannelID, ts: l.origin.TS, since: since, open: f.detail}, false)
+	at, _, ready := l.g.causes.waiting(cause)
+	if !ready {
+		return at != nil && l.g.causes.isTold(at)
+	}
+	f.also, f.forAll = l.g.openFor(session, l.origin), true
+	told := l.g.mailLateLine(f, now)
+	l.g.causes.mu.Lock()
+	defer l.g.causes.mu.Unlock()
+	at.telling, at.told = false, told
+	return told
+}
+
+// tellOverAtStart tells about lines that a start set aside, because they were older than a
+// day by then.
+func (g *companyGateway) tellOverAtStart(over []seatHeldLine) {
+	if len(over) == 0 {
+		return
+	}
+	slices.SortFunc(over, func(a, b seatHeldLine) int {
+		return cmp.Or(compareSlackTS(a.ts, b.ts), cmp.Compare(a.channel, b.channel))
+	})
+	dispatchInflightWG.Add(1)
+	go func() { // the start waits neither for Slack nor for gc
+		defer dispatchInflightWG.Done()
+		for _, line := range over {
+			markMentionOnlyMiss(g.cfg, line.channel, line.ts, placeAsked)
+		}
+		if g.sendLateNotice == nil {
+			return
+		}
+		n := lateNotice{Key: "slack-seats:a-day:" + over[0].channel + ":" + over[0].ts, Subject: "Slack lines for seats were set aside: older than a day at the adapter's start",
+			Body: fmt.Sprintf("%d Slack line(s) that name a seat were still open when the adapter started, and older than a day. They are set aside and not posted.\n\n", len(over)) + namedLines(over) +
+				"\nIf a seat still needs one of them, send it to the seat yourself. gc slack seat-copies --set-aside lists them.\n"}
+		for try := 1; g.mailReader(n) != nil && try < mentionOnlyMailTries && mentionOnlySleep(g.cfg, time.Minute); try++ {
+		}
+	}()
+}
+
+// namedLines lists lines for a mail, fifty at most.
+func namedLines(lines []seatHeldLine) string {
+	var b strings.Builder
+	for i, line := range lines {
+		if i == seatCauseMailLines {
+			fmt.Fprintf(&b, "and %d more\n", len(lines)-i)
+			break
+		}
+		fmt.Fprintf(&b, "channel %s, message %s, since %s: %s\n", line.channel, line.ts, line.since.UTC().Format(time.RFC3339), line.open)
+	}
+	return b.String()
 }
 
 // waitOver ends a wait without a word to anybody: its sign goes, and it holds no cause open.

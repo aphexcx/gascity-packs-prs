@@ -679,8 +679,9 @@ func TestSeatRow_ALineOlderThanADayAtAStartIsSetAside(t *testing.T) {
 	s.set(func(c *seatCity) { c.roomsUnread = false })
 	s.again(t)
 	s.soon(t, "the row is set aside", func() bool { return len(s.record(t, ts).done("set_aside")) == 1 })
+	s.soon(t, "somebody is told", func() bool { return s.told() > 0 })
 	s.quiet(t)
-	if rows := s.record(t, ts).ends(t); !slices.Equal(rows, []string{"ci-1 a_day"}) || len(s.posts(oranges)) != 0 || s.told() != 0 {
+	if rows := s.record(t, ts).ends(t); !slices.Equal(rows, []string{"ci-1 a_day"}) || len(s.posts(oranges)) != 0 || s.told() != 1 || s.signs(ts) == 0 {
 		t.Errorf("the record says %q, posts %v, %d mails", rows, s.posts(oranges), s.told())
 	}
 }

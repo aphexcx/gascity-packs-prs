@@ -1120,6 +1120,8 @@ type mentionOnlyLane struct {
 	// mayPost, when set, is asked at the last moment before a post, and puts on record that
 	// the copy goes out. Somebody can end the copy meanwhile, or edit the line.
 	mayPost func(t mentionOnlyTarget) bool
+	// tell, when set, tells about a late line in place of the lane's own mail.
+	tell func(f lateLineFacts) bool
 	// waitsFor, when set, reports an older line that goes first, of whichever road.
 	waitsFor func() bool
 }

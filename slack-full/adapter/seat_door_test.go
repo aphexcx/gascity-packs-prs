@@ -894,8 +894,106 @@ func TestSeatDoor_WithoutAnOrderOfTheTextsNobodyGetsOne(t *testing.T) {
 	}
 }
 
+// The line was edited before, so the record has the time of that edit. Slack cannot be read
+// now. Of two texts the times say then which one is the newer, whichever comes first. Without
+// them, or without a text, nobody can tell.
+func TestSeatDoor_TheTimesOfTwoEditsOrderTheTexts(t *testing.T) {
+	const second, third = "please ask @finch about the lemons", "please ask @ops about the limes"
+	at := func(edited string) func(_, m map[string]any) {
+		return func(_, m map[string]any) { m["edited"] = map[string]any{"ts": edited} }
+	}
+	for name, c := range map[string]struct {
+		known   string // the text on record, with its time
+		text    string // of the notice
+		later   bool   // its time is after the one on record, else before
+		tune    func(notice, message map[string]any)
+		restart bool     // the adapter starts again before Slack can be read, and Slack is behind
+		blind   []string // whom a text went to while Slack could not be read
+		to      []string // and after it could
+	}{
+		"the newer one":              {known: second, text: third, later: true, blind: []string{"ci-1"}, to: []string{"ci-1"}},
+		"the older one comes late":   {known: third, text: second, blind: []string{"ci-1"}, to: []string{"ci-1"}},
+		"without a text":             {known: second, text: third, later: true, tune: func(_, m map[string]any) { delete(m, "text") }, to: []string{"ci-1"}},
+		"without a time":             {known: second, text: third, later: true, tune: func(_, m map[string]any) { delete(m, "edited") }, to: []string{"ci-1"}},
+		"Slack is behind the notice": {known: second, text: third, later: true, restart: true, to: []string{"ci-1"}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			s := newSeatLane(t, planners(finch), map[string]string{"ops": "ci-1", "finch": "ci-2"})
+			s.sawLive()
+			s.roomsUnread = true
+			ts := s.tell(t, "please ask @ops about the oranges first")
+			s.soon(t, "the copy is held", s.heldAs(t, ts, "ci-1", "not_posted"))
+			s.clock.pass(time.Minute)
+			s.edit(ts, c.known) // it is read again: the record has no time of an edit yet
+			known := s.clock.now().Unix()
+			s.notice(t, ts, c.known, nil)
+			holder := map[string]string{second: "ci-2", third: "ci-1"}[c.known]
+			s.soon(t, "the record has the edit and its time", func() bool {
+				return s.heldAs(t, ts, holder, "not_posted")() && strings.Contains(s.onDisk(t), fmt.Sprintf(`%d.000000`, known))
+			})
+			slack := s.slackWithout()
+			slack.hide(ts)
+			s.clock.pass(time.Minute)
+			tune := at(fmt.Sprintf("%d.000000", known-30))
+			if c.later {
+				tune = at(fmt.Sprintf("%d.000000", known+30))
+			}
+			s.notice(t, ts, c.text, func(n, m map[string]any) {
+				tune(n, m)
+				if c.tune != nil {
+					c.tune(n, m)
+				}
+			})
+			if c.restart {
+				s.soon(t, "the record has the newer text", s.heldAs(t, ts, "ci-1", "not_posted"))
+				s.stopped(t)
+				slack.hide("")
+				s.again(t)
+			}
+			s.set(func(c *seatCity) { c.roomsUnread = false })
+			s.pass(3 * time.Minute)
+			if len(c.blind) > 0 {
+				s.soon(t, "nothing of the line is open", s.through(t, ts))
+			}
+			if s.goesOut(""); !slices.Equal(s.posts(""), c.blind) {
+				t.Fatalf("while nobody could read Slack %q went to %v, want %v", c.text, s.posts(""), c.blind)
+			}
+			if c.later {
+				s.edit(ts, third)
+			}
+			slack.hide("")
+			s.soon(t, "nothing of the line is open", s.through(t, ts))
+			s.quiet(t)
+			if to := s.posts(""); !slices.Equal(to, c.to) || len(s.posts("limes")) != 1 {
+				t.Errorf("posted to %v, want the limes to %v alone", to, c.to)
+			}
+		})
+	}
+}
+
+// What kind of conversation the line stands in is not known when it comes, and it is a group
+// of people: a name without its sign is not for the seat there.
+func TestSeatDoor_AGroupThatIsKnownLater(t *testing.T) {
+	for text, to := range map[string][]string{"please ask Desk about the oranges": nil, "please ask @Desk about the oranges": {"ci-1"}} {
+		s := newSeatLane(t, planner(), nil)
+		s.identify(t, map[string]string{"ci-1": "Desk"})
+		ts := fmt.Sprintf("%d.000001", s.clock.now().Unix())
+		s.lines = 1
+		s.bring(plainRoomEnvelope(t, "Ev-1", seatRoom, ts, "", text))
+		s.soon(t, "the word is asked", s.asks(t, ts, 1))
+		s.ofKind("mpim")
+		s.soon(t, "nothing of the line is open", s.through(t, ts))
+		s.quiet(t)
+		if got := s.posts(""); !slices.Equal(got, to) || s.told() != 0 {
+			t.Errorf("%q went to %v with %d mails, want %v", text, got, s.told(), to)
+		}
+		s.stop()
+	}
+}
+
 // A line that is through is not worked on again when somebody edits it, and Slack is not asked.
 func TestSeatDoor_AnEditOfAFinishedLineChangesNothing(t *testing.T) {
+	spy := watchLog(t)
 	s := newSeatLane(t, planners(finch), map[string]string{"ops": "ci-1", "finch": "ci-2"})
 	slack := s.slackWithout()
 	ts := s.tell(t, orangesLine)
@@ -907,6 +1005,9 @@ func TestSeatDoor_AnEditOfAFinishedLineChangesNothing(t *testing.T) {
 	s.pass(time.Minute)
 	if to := s.posts("lemons"); len(to) != 0 || slack.reads != 0 {
 		t.Errorf("posted to %v, and Slack was read %d times", to, slack.reads)
+	}
+	if read := spy.with("edit notice"); len(read) != 0 {
+		t.Errorf("the notice was read all the same: %q", read)
 	}
 }
 
@@ -1170,7 +1271,17 @@ func TestSeatDoor_EveryEntryGivesTheSameCopies(t *testing.T) {
 			ts := s.tell(t, orangesLine)
 			s.soon(t, "the word is asked", s.asks(t, ts, 1))
 			s.handle(t, "ops", "ci-2")
+			keeper := func() *seatLine {
+				g := s.cfg.companyGateway
+				g.seatMu.Lock()
+				defer g.seatMu.Unlock()
+				return g.seatLines[receiptID(ReceiptOrigin{TeamID: "T1", ChannelID: seatRoom, TS: ts})]
+			}
+			has := keeper()
 			enter(t, s, ts)
+			if now := keeper(); has == nil || (now != has && name != "the start" && name != "all of them") {
+				t.Errorf("the line has another keeper now, beside the first one")
+			}
 			s.set(func(c *seatCity) { c.silent = false })
 			s.soon(t, "nothing of the line is open", s.through(t, ts))
 			s.quiet(t)
