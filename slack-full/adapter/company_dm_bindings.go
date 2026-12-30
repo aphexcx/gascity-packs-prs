@@ -124,6 +124,18 @@ func (b *DMBindings) BindingFor(agent string) (*DMBinding, bool) {
 type dmBindingsStore struct {
 	mu   sync.RWMutex
 	snap *DMBindings
+	// unread: the file is there and could not be read. No snapshot is not an empty one then.
+	unread bool
+}
+
+// isUnread reports a store whose file could not be read, and that has nothing of before.
+func (s *dmBindingsStore) isUnread() bool {
+	if s == nil {
+		return false
+	}
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return s.unread
 }
 
 // Snapshot returns the current DM bindings snapshot, or nil when none is loaded.
@@ -135,7 +147,7 @@ func (s *dmBindingsStore) Snapshot() *DMBindings {
 
 func (s *dmBindingsStore) set(b *DMBindings) {
 	s.mu.Lock()
-	s.snap = b
+	s.snap, s.unread = b, false
 	s.mu.Unlock()
 }
 
@@ -158,7 +170,9 @@ func (s *dmBindingsStore) Load(path string, dir *CompanyDirectory) error {
 	b, warnings, err := s.parse(path, dir)
 	if err != nil {
 		log.Printf("WARN: dm bindings: load from %q failed: %v; installing nil snapshot", path, err)
-		s.set(nil)
+		s.mu.Lock()
+		s.snap, s.unread = nil, true
+		s.mu.Unlock()
 		return err
 	}
 	for _, w := range warnings {

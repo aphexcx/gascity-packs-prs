@@ -36,12 +36,13 @@ func TestSeatLineMatch_KnowsEveryForm(t *testing.T) {
 		},
 	}
 	const text = "please ask @ops about the oranges, and say when it is done"
+	none, noted := func() string { return "" }, func() string { return newer }
 	for name, form := range forms {
 		for _, thread := range []string{"", root} {
 			body := form(line(ts, thread, text))
 			body = strings.TrimSuffix(strings.TrimPrefix(strings.TrimSpace(body), reminderOpen), reminderClose)
 			whole := reminderOpen + body + "\n" + reminderClose
-			m, another := seatLineMatch(line(ts, thread, text)), seatLineMatch(line("1700000000.000199", thread, text))
+			m, another := seatLineMatch(line(ts, thread, text), noted), seatLineMatch(line("1700000000.000199", thread, text), none)
 			if is, _ := m.in(whole); !is {
 				t.Errorf("%s (thread %q) is not known:\n%s", name, thread, whole)
 			}
@@ -57,7 +58,7 @@ func TestSeatLineMatch_KnowsEveryForm(t *testing.T) {
 		}
 	}
 	quoted := reminderOpen + gcs(extmsgEnvelopeShort)(line(newer, "", "you wrote:\n\nts="+ts+"\n\nis that done?")) + reminderClose
-	if is, _ := seatLineMatch(line(ts, "", text)).in(quoted); is {
+	if is, _ := seatLineMatch(line(ts, "", text), noted).in(quoted); is {
 		t.Error("a newer line that quotes the older one's last line is taken for it")
 	}
 }

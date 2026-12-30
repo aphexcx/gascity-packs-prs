@@ -1758,9 +1758,9 @@ type identityRecord struct {
 	Username  string `json:"username,omitempty"`
 	IconURL   string `json:"icon_url,omitempty"`
 	IconEmoji string `json:"icon_emoji,omitempty"`
-	// Alias and SessionName are gc's names of the session when it was asked last. A seat's
-	// lines take their places by them until gc says whose a name is (seat_keeper.go). No
-	// line is sent by them.
+	// Alias and SessionName are in the file of an adapter that noted gc's names of the
+	// session here. They are left where they are, and nothing reads or writes them: a name can
+	// be another session's by now.
 	Alias       string `json:"alias,omitempty"`
 	SessionName string `json:"session_name,omitempty"`
 }
@@ -2038,9 +2038,7 @@ func main() {
 	takeOverOldStore("identity registry", cfg.oldIdentityStorePath, cfg.identityStorePath, identityReg.takeOver)
 	log.Printf("identity registry: store=%s", cfg.identityStorePath)
 	cfg.identities = identityReg
-	asking := cfg
-	identityReg.onSet = func(session string) { learnSeat(asking, session) }
-	go learnSeats(asking)
+	go dropEndedSeats(cfg)
 
 	aliasReg, err := newHandleAliasRegistry(cfg.handleAliasStorePath)
 	if err != nil {
@@ -4648,6 +4646,12 @@ func processSlackEvent(cfg config, aliasReg *handleAliasRegistry, threadReg *thr
 		maybeDeliverPeerBotMessage(cfg, env, msg)
 		return
 	}
+	// The room hears nothing of an edit. A copy for a seat that did not go out yet is of the
+	// text that was edited away (seat_door.go).
+	if msg.Subtype == "message_changed" {
+		cfg.companyGateway.hearEdit(cfg, env, msg)
+		return
+	}
 	// A deletion of a message still sitting in the coalesce buffer must
 	// deliver as an explicit "deleted by sender" notice, never as a
 	// dangling ts whose text then resolves to nothing (gp-0qw item 3,
@@ -4658,6 +4662,7 @@ func processSlackEvent(cfg config, aliasReg *handleAliasRegistry, threadReg *thr
 	// adapter holds a message where the notice can still replace it.
 	if msg.Subtype == "message_deleted" {
 		if msg.DeletedTS != "" {
+			cfg.companyGateway.hearDeleted(cfg, env, msg)
 			cfg.noticeError(cfg.neverSilent.Forget(neverSilentID(msg.Channel, msg.DeletedTS)))
 			if n := cfg.coalescer.markDeleted(msg.Channel, msg.DeletedTS); n > 0 {
 				log.Printf("inbound: chan=%s ts=%s deleted by sender before delivery — %d buffered cop(y/ies) replaced with a deletion notice",
@@ -5228,17 +5233,20 @@ func processSlackEvent(cfg config, aliasReg *handleAliasRegistry, threadReg *thr
 	// for every reader, and it waits for no answer about a seat. From here on text and
 	// roomTarget are the room's copy's: a display name that opened the line is no target.
 	roomTarget := target
-	var seats *seatLine
-	if names := seatsOfRoomLine(cfg, msg); len(names) > 0 && cfg.companyGateway != nil {
-		seats = newRoomSeatLine(cfg, env, msg, names)
+	var seatCopy externalInboundMessage
+	named := seatsOfRoomLine(cfg, msg)
+	seats := newRoomSeatLine(cfg, env, msg, named)
+	if seats != nil {
 		copied := inbound
 		if copied.Text = seatNote + preamble + whole; cfg.minimalInjection() {
 			copied.Text = minimalReminder(cfg, inbound, seatNote+whole, "", anchor)
 		}
-		seats.inbound = mentionOnlyInbound(copied, msg.Files, filesBlock)
+		seatCopy = mentionOnlyInbound(copied, msg.Files, filesBlock)
 		if aliasedSessionID != "" && !aliasSuppressed {
 			seats.roads = append(seats.roads, addressRoad)
 		}
+	}
+	if names := refsOf(named); len(names) > 0 && seats != nil {
 		if opened && aliasedSessionID == "" && opensWithDisplayName(names) {
 			text, roomTarget = whole, ""
 		}
@@ -5390,7 +5398,7 @@ func processSlackEvent(cfg config, aliasReg *handleAliasRegistry, threadReg *thr
 			}
 			seats.roads = append(seats.roads, listeners...)
 		}
-		seats.begin()
+		seats.begin(msg, seatCopy)
 		if len(targets) == 0 {
 			return
 		}
@@ -7290,7 +7298,6 @@ type identityRegistry struct {
 	mu       sync.RWMutex
 	byID     map[string]identityRecord
 	diskPath string
-	onSet    func(sessionID string) // set once, before the first request
 	// ended holds the sessions without a lasting name that gc called closed or knows no
 	// more. Their records stay, and a line with their name asks about them no more.
 	ended map[string]bool
@@ -7323,14 +7330,9 @@ func (r *identityRegistry) Get(sessionID string) (identityRecord, bool) {
 func (r *identityRegistry) Set(sessionID string, rec identityRecord) error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	if rec.Alias == "" && rec.SessionName == "" {
-		rec.Alias, rec.SessionName = r.byID[sessionID].Alias, r.byID[sessionID].SessionName
-	}
+	rec.Alias, rec.SessionName = r.byID[sessionID].Alias, r.byID[sessionID].SessionName
 	r.byID[sessionID] = rec
 	delete(r.ended, sessionID)
-	if r.onSet != nil {
-		go r.onSet(sessionID)
-	}
 	return r.saveLocked()
 }
 
@@ -7344,32 +7346,8 @@ func (r *identityRegistry) all() map[string]identityRecord {
 	return maps.Clone(r.byID)
 }
 
-// remember puts gc's names of a live session on its record, and takes them off the
-// record of an earlier session of the same seat: that one's display name may be out
-// of date.
-func (r *identityRegistry) remember(rec gcSessionIdentityRecord) {
-	if r == nil {
-		return
-	}
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	own, ok := r.byID[rec.ID]
-	if !ok || (own.Alias == rec.Alias && own.SessionName == rec.Name) {
-		return
-	}
-	for id, other := range r.byID {
-		if id != rec.ID && ((rec.Alias != "" && other.Alias == rec.Alias) || (rec.Name != "" && other.SessionName == rec.Name)) {
-			other.Alias, other.SessionName = "", ""
-			r.byID[id] = other
-		}
-	}
-	own.Alias, own.SessionName = rec.Alias, rec.Name
-	r.byID[rec.ID] = own
-	if err := r.saveLocked(); err != nil {
-		log.Printf("identity store: the names of session %s stay in memory only: %v", rec.ID, err)
-	}
-}
-
+// end notes that a session has ended for good. It is a fact about an id, and holds for this
+// run of the adapter.
 func (r *identityRegistry) end(sessionID string) {
 	if r == nil {
 		return
@@ -7392,30 +7370,6 @@ func (r *identityRegistry) hasEnded(sessionID string) bool {
 	r.mu.RLock()
 	defer r.mu.RUnlock()
 	return r.ended[sessionID]
-}
-
-// sessionCalled finds the record of the session that has one of names.
-func (r *identityRegistry) sessionCalled(names []string) (id string, rec identityRecord, ok bool) {
-	if r == nil {
-		return "", identityRecord{}, false
-	}
-	r.mu.RLock()
-	defer r.mu.RUnlock()
-	for _, name := range names {
-		if name == "" {
-			continue
-		}
-		if rec, ok := r.byID[name]; ok {
-			return name, rec, true
-		}
-		key := canonicalSessionKey(name)
-		for id, rec := range r.byID {
-			if key == canonicalSessionKey(rec.Alias) || key == canonicalSessionKey(rec.SessionName) {
-				return id, rec, true
-			}
-		}
-	}
-	return "", identityRecord{}, false
 }
 
 // Delete removes the identity record for sessionID and persists the
@@ -8088,8 +8042,10 @@ func inboundDeadLetterSink(deliverCfg config) func(string, []pendingChannelInbou
 // see delivery_receipt.go. A receipt-less gc yields the zero receipt
 // (present=false), which every gate treats as the legacy 2xx verdict.
 func postInboundWithReceipt(cfg config, msg externalInboundMessage) (receipt deliveryReceipt, postErr error) {
+	began := time.Now()
 	defer func() {
 		if postErr == nil {
+			cfg.mentionOnlyDeliveries.noteReaders(msg, receipt, began)
 			receipt.submission = captureRecoverySubmission(msg)
 			cfg.inboundJournal.record(cfg, msg, receipt)
 			if cfg.inboundRecovery != nil && receipt.landedUnconfirmed() {

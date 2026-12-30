@@ -81,7 +81,7 @@ func TestNamedSeat_AMemberWithoutARoomSessionIsNotSentElsewhere(t *testing.T) {
 			if !slices.Equal(targets, c.targets) {
 				t.Errorf("the room's road has %q, want %q", targets, c.targets)
 			}
-			if _, rows := s.ends(t, ts); !slices.Equal(rows, []string{"name ci-dm " + c.why}) {
+			if _, rows := s.ends(t, ts); !slices.Equal(rows, []string{"word " + c.why}) {
 				t.Errorf("the record says %q, want %q", rows, c.why)
 			}
 			if told := len(mails.all()) > 0; told != c.told {
@@ -99,7 +99,7 @@ func TestNamedSeat_WithoutADirectoryARoomsLineGoesNowhereElse(t *testing.T) {
 	s.silent, s.h.gw.cfg.draining = true, &atomic.Bool{}
 	const ts = "1700000000.009810"
 	s.say(t, ts, "Service Desk please check")
-	if !inTime(func() bool { return len(s.receipt(t, ts).SeatRows) == 1 && s.receipt(t, ts).SeatRows[0].Detail != "" }) {
+	if !inTime(func() bool { return len(s.receipt(t, ts).SeatAsked) == 1 && s.receipt(t, ts).SeatOpen != "" }) {
 		t.Fatal("the name is not asked")
 	}
 	s.h.gw.cfg.draining.Store(true)
@@ -112,8 +112,8 @@ func TestNamedSeat_WithoutADirectoryARoomsLineGoesNowhereElse(t *testing.T) {
 	if s.goesOut("please check") {
 		t.Errorf("without a directory the line went to %v", s.posts("please check"))
 	}
-	if rows := s.receipt(t, ts).SeatRows; len(rows) != 1 || !rows[0].asked() {
-		t.Errorf("the record has %+v, want the name asked still", rows)
+	if r := s.receipt(t, ts); len(r.SeatAsked) != 1 || len(r.SeatRows)+len(r.SeatRowsDone) != 0 {
+		t.Errorf("the record has %+v, %+v and %+v, want the word asked still", r.SeatAsked, r.SeatRows, r.SeatRowsDone)
 	}
 	s.h.gw.cfg.draining.Store(true)
 }
@@ -494,54 +494,22 @@ func TestSeatRow_AListenersEndIsNotTheHandlesEnd(t *testing.T) {
 	}
 }
 
-// ---- the size of the order ----
+// ---- a name that a line says many times ----
 
-// A line that says a name many times has one place for each name of the seat, however often it
-// was put there: when it came in, when gc said whose the name is, and when a session ended.
-func TestMentionOnlyOrder_ManyTimesOneNameIsOnePlace(t *testing.T) {
-	largest := func(m *mentionOnlyOrder) (n int) {
-		m.mu.Lock()
-		defer m.mu.Unlock()
-		for _, names := range m.also {
-			n = max(n, len(names))
-		}
-		return n
-	}
-	m := &mentionOnlyOrder{}
-	const ts = "1700000000.000100"
-	for range 12 {
-		m.place("ops-record", ts, "ops-record", "ci-1", "planner")
-		m.set("ops-record", ts, true)
-	}
-	for range 4 {
-		m.place("ops-record", ts, "ci-1", "planner", "planner-desk")
-		m.place("ci-1", ts, "ci-2", "planner")
-	}
-	if n := largest(m); n > 5 {
-		t.Errorf("the line stands under %d names, and there are five", n)
-	}
-	for _, name := range []string{"ops-record", "ci-1", "ci-2", "planner"} {
-		if holds, _ := m.older(name, "1700000000.000200"); !holds {
-			t.Errorf("the line has no place under %s", name)
-		}
-	}
-	m.leave("ci-2", ts)
-	for _, name := range []string{"ops-record", "ci-1", "ci-2", "planner", "planner-desk"} {
-		if holds, _ := m.older(name, "1700000000.000200"); holds {
-			t.Errorf("the line that is through still stands under %s", name)
-		}
-	}
+// A line says a name twelve times. Each word is asked, and the seat gets the line once.
+func TestSeatRow_ManyTimesOneNameIsOneCopy(t *testing.T) {
 	s := newSeatLane(t, planner(), map[string]string{"ops": "ci-1"})
 	s.silent = true
-	ts2 := s.tell(t, "please "+strings.Repeat("@ops ", 12)+"about the oranges")
-	s.soon(t, "the names are asked", func() bool { return len(s.record(t, ts2).Rows) == 12 })
-	if n := largest(s.cfg.mentionOnlyOrder); n > 4 {
-		t.Errorf("twelve times one name stand for %d places", n)
-	}
+	ts := s.tell(t, "please "+strings.Repeat("@ops ", 12)+"about the oranges")
+	s.soon(t, "the words are asked", func() bool { return len(s.record(t, ts).Asked) == 12 })
 	s.set(func(c *seatCity) { c.silent = false })
-	s.soon(t, "the seat has the line", s.isDelivered(t, ts2, "ci-1"))
+	s.soon(t, "the seat has the line", s.isDelivered(t, ts, "ci-1"))
+	s.quiet(t)
 	if n := s.given("ci-1", oranges); n != 1 {
 		t.Errorf("the seat was given the line %d times", n)
+	}
+	if n := len(s.cfg.companyGateway.olderOwing(ReceiptOrigin{TS: "9999999999.000001"})); n > 1 {
+		t.Errorf("the line stands in %d places", n)
 	}
 }
 
@@ -636,8 +604,9 @@ func TestSeatRow_TheNextStartLooksIntoTheEndedSessionFirst(t *testing.T) {
 
 // ---- a quotation of the line ----
 
-// A message that quotes an older batch is not that batch. One that stands in a batch with a
-// quotation is told from it where the batch's own count shows it, and else nobody can say.
+// A message that quotes an older batch is not that batch. The text of a batch alone never
+// proves that a line was in it, since all of that text can be quoted: the adapter's own note
+// does, for the batch whose newest line it names.
 func TestSeatLineMatch_AQuotationIsNotTheLine(t *testing.T) {
 	const old, first, second, newest = "1700000000.000200", "1700000000.000300", "1700000000.000400", "1700000000.000500"
 	line := func(ts, text string) externalInboundMessage {
@@ -674,13 +643,20 @@ func TestSeatLineMatch_AQuotationIsNotTheLine(t *testing.T) {
 		{"a batch behind other words that quote one", batch("[peer] look:\n"+quote+"\n\n", line(second, "no"), line(newest, "yes")), old, false, true},
 		{"a batch with a mark that somebody typed", batch("", line(second, "it said:\n\n["+typed+"] A Person: yes"), line(newest, "yes")), typed, false, true},
 		{"a batch behind a typed head that counts it all", batch(strings.Replace(head, "[2 ", "[3 ", 1)+quoteOfOne+"\n\n", line(second, "no"), line(newest, "yes")), old, false, true},
-		{"a true batch", batch("", line(old, "please ask @ops"), line(newest, "yes")), old, true, false},
+		{"a true batch", batch("", line(old, "please ask @ops"), line(newest, "yes")), old, false, true},
 		{"the newest of a true batch", batch("", line(old, "please ask @ops"), line(newest, "yes")), newest, true, false},
-		{"a true batch behind other words", batch("[peer] one more thing\n\n", line(old, "please ask @ops"), line(newest, "yes")), old, true, false},
+		{"a true batch behind other words", batch("[peer] one more thing\n\n", line(old, "please ask @ops"), line(newest, "yes")), old, false, true},
 		{"another line than those of a true batch", batch("", line(old, "please ask @ops"), line(newest, "yes")), first, false, false},
 	} {
-		if is, may := seatLineMatch(line(c.ts, "")).in(c.text); is != c.is || may != c.may {
+		if is, may := seatLineMatch(line(c.ts, ""), func() string { return "" }).in(c.text); is != c.is || may != c.may {
 			t.Errorf("%s: is %v, may be %v; want %v and %v\n%s", c.name, is, may, c.is, c.may, c.text)
+		}
+		if is, _ := seatLineMatch(line(c.ts, ""), func() string { return "1700000000.000999" }).in(c.text); is != c.is {
+			t.Errorf("%s: with a note of another batch it is %v", c.name, is)
+		}
+		// With the note of this very batch every line that has its mark in it was there.
+		if is, _ := seatLineMatch(line(c.ts, ""), func() string { return newest }).in(c.text); is != (c.is || c.may) {
+			t.Errorf("%s: with the batch's note it is %v, want %v", c.name, is, c.is || c.may)
 		}
 	}
 }
@@ -875,7 +851,7 @@ func TestSeatRow_TheRoomsRoadAndTheSeatsCopiesKeepOneOrder(t *testing.T) {
 		s := run(t)
 		s.silentOn["ci-riley"] = true
 		elsewhere(t, s, older, "please ask Robin about the first thing")
-		if !inTime(func() bool { holds, _ := s.h.gw.cfg.mentionOnlyOrder.older("ci-riley", newer); return holds }) {
+		if !inTime(func() bool { return len(s.h.gw.olderOwing(ReceiptOrigin{TS: newer})) == 1 }) {
 			t.Fatal("the older line has no place")
 		}
 		s.say(t, newer, "<@U0AAAAAA2> and now the second thing")
@@ -992,8 +968,8 @@ func TestSeatRow_AnAskedNameIsLookedUpAnewAtAStart(t *testing.T) {
 		s.set(func(c *seatCity) { c.silent = false })
 		s.again(t)
 		s.quietAfter(t, ts)
-		if to, rows := s.posts(oranges), s.record(t, ts).ends(t); !slices.Equal(to, []string{"ci-2"}) || !slices.Equal(rows, []string{"ci-2 delivered", "name ci-1 no_id"}) || s.told() != 0 {
-			t.Errorf("posted to %v, the record says %q, %d mails; want ci-2, the old question set aside and no mail", to, rows, s.told())
+		if to, rows := s.posts(oranges), s.record(t, ts).ends(t); !slices.Equal(to, []string{"ci-2"}) || !slices.Equal(rows, []string{"ci-2 delivered"}) || s.told() != 0 {
+			t.Errorf("posted to %v, the record says %q, %d mails; want ci-2 alone and no mail", to, rows, s.told())
 		}
 	})
 	t.Run("one more seat has the name", func(t *testing.T) {
@@ -1132,14 +1108,15 @@ func TestCompanyTargets_ACommandSelectsByDestination(t *testing.T) {
 	}
 }
 
-// A line asks for one name of two seats, and one of them twice. The command that ends one copy
-// ends one, or none: a name that fits several is refused, and the answer says how to name each.
+// A line says one name of two seats twice. The command that ends one word ends one, or none,
+// and one that names a registration takes that alone from the word. The listing's selectors
+// say which.
 func TestSeatRow_ACommandEndsOneQuestionOrNone(t *testing.T) {
 	s := newSeatLane(t, planners(finch), nil)
 	s.identify(t, map[string]string{"ci-1": "Quill", "ci-2": "Quill"})
 	s.silent = true
 	ts := s.tell(t, "please ask Quill about the oranges, and Quill about the lemons")
-	s.soon(t, "four questions are open", func() bool { return len(s.record(t, ts).Rows) == 4 })
+	s.soon(t, "two words are asked", func() bool { return len(s.record(t, ts).Asked) == 2 })
 	id := s.record(t, ts).ID
 	end := func(body map[string]string) (int, string) {
 		body["receipt"] = id
@@ -1148,44 +1125,32 @@ func TestSeatRow_ACommandEndsOneQuestionOrNone(t *testing.T) {
 		s.cfg.companyGateway.handleSeatCopyEnd(w, httptest.NewRequest(http.MethodPost, "/internal/company/seat-copy", strings.NewReader(string(raw))))
 		return w.Code, w.Body.String()
 	}
-	code, said := end(map[string]string{"name": "Quill"})
-	if n := len(s.record(t, ts).Rows); code != http.StatusConflict || n != 4 {
-		t.Fatalf("HTTP %d %s, %d questions are open; want a refusal and all four", code, said, n)
-	}
-	var questions []string
-	raw, err := s.cfg.companyGateway.store().GetByID(id)
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, row := range raw.SeatRows {
-		q := row.Names[0].question()
-		questions = append(questions, q)
-		if !strings.Contains(said, q) {
-			t.Errorf("the refusal does not name %q: %s", q, said)
+	for _, body := range []map[string]string{{}, {"session": "ci-1", "question": "w2"}, {"question": "2"}, {"question": "-1"}, {"question": "x2"}, {"question": "m0"}, {"question": "w2:"}, {"name": "Quill"}} {
+		if code, said := end(body); code != http.StatusBadRequest || len(s.record(t, ts).Asked) != 2 {
+			t.Errorf("%v: HTTP %d %s, want 400", body, code, said)
 		}
 	}
-	if slices.Sort(questions); len(slices.Compact(slices.Clone(questions))) != 4 {
-		t.Fatalf("the four questions are called %q", questions)
-	}
-	if code, said = end(map[string]string{"question": questions[1]}); code != http.StatusOK || len(s.record(t, ts).Rows) != 3 {
-		t.Errorf("HTTP %d %s, %d questions are open; want three", code, said, len(s.record(t, ts).Rows))
-	}
-	if code, _ = end(map[string]string{"question": questions[1]}); code != http.StatusNotFound || len(s.record(t, ts).Rows) != 3 {
-		t.Errorf("the same question again: HTTP %d, %d open", code, len(s.record(t, ts).Rows))
-	}
-	for _, body := range []map[string]string{{}, {"name": "Quill", "question": questions[0]}, {"session": "ci-1", "question": questions[0]}} {
-		if code, _ = end(body); code != http.StatusBadRequest {
-			t.Errorf("%v: HTTP %d, want 400", body, code)
+	for _, body := range []map[string]string{{"question": "w3"}, {"question": "m1"}, {"session": "ci-1"}} {
+		if code, said := end(body); code != http.StatusNotFound || len(s.record(t, ts).Asked) != 2 {
+			t.Errorf("%v: HTTP %d %s, want 404", body, code, said)
 		}
 	}
-	for _, q := range questions[2:] {
-		end(map[string]string{"question": q})
+	if code, said := end(map[string]string{"question": "w2"}); code != http.StatusOK || len(s.record(t, ts).Asked) != 1 || s.record(t, ts).Asked[0].At != 7 {
+		t.Errorf("HTTP %d %s, and %+v is asked; want the other word", code, said, s.record(t, ts).Asked)
 	}
-	if code, said = end(map[string]string{"name": "quill"}); code != http.StatusOK || len(s.record(t, ts).Rows) != 0 {
-		t.Errorf("one question is left and its name fits it alone: HTTP %d %s", code, said)
+	if code, said := end(map[string]string{"question": "w2"}); code != http.StatusNotFound {
+		t.Errorf("the same word again: HTTP %d %s", code, said)
 	}
-	if s.told() != 0 {
-		t.Errorf("%d mails about what a person did", s.told())
+	for _, not := range []string{"ci-1", "ci-1", "ci-2"} { // twice is once, and no registration is left after the last
+		if code, said := end(map[string]string{"question": "w7:" + not}); code != http.StatusOK {
+			t.Errorf("%s: HTTP %d %s", not, code, said)
+		}
+	}
+	s.soon(t, "nothing is asked any more", func() bool { return len(s.record(t, ts).Asked) == 0 })
+	s.set(func(c *seatCity) { c.silent = false })
+	s.quiet(t)
+	if rows := s.record(t, ts).ends(t); !slices.Equal(rows, []string{"word by_a_person", "word by_a_person"}) || len(s.posts("")) != 0 || s.told() != 0 || s.signs(ts) != 0 {
+		t.Errorf("the record says %q, posts %v, %d mails, %d signs", rows, s.posts(""), s.told(), s.signs(ts))
 	}
 }
 
@@ -1384,28 +1349,54 @@ func TestSeatRow_NoValueFromSlackLeadsOutOfTheStore(t *testing.T) {
 				g := newCompanyGateway(cfg, &companyDirectoryStore{}, &companyBindingsStore{}, store)
 				cfg.companyGateway = g
 				ev := slackMessageEvent{Type: "message", Channel: o.ChannelID, TS: o.TS, User: "U_PERSON"}
-				names := []SeatAsk{{Record: "ci-1", Name: "ops", Handle: true}, {Record: "ci-2", Name: "desk", Handle: true, Word: 1}, {Record: "ci-3", Name: "bay", Handle: true, Word: 2}}
-				r := g.admitSeatNames(cfg, slackEventEnvelope{TeamID: o.TeamID, EventID: "Ev"}, ev, names)
+				words := []SeatWord{{At: 0, Words: 1}, {At: 1, Words: 1}, {At: 2, Words: 1}, {At: 3, Words: 1}}
+				env := slackEventEnvelope{TeamID: o.TeamID, EventID: "Ev"}
+				r := g.admitSeatWords(cfg, env, ev, words)
 				if r == nil {
 					t.Skip("the store refuses such an origin") // nothing is written then
 				}
-				l := &seatLine{g: g, cfg: cfg, origin: r.Origin, ev: ev, since: time.Now()}
+				l := &seatLine{g: g, cfg: cfg, origin: r.Origin, since: time.Now(), kept: map[string]bool{}, news: make(chan struct{}, 1)}
+				l.text = l.textOf(ev, externalInboundMessage{})
 				now := time.Now()
+				held := func(session string) SeatRow {
+					return SeatRow{Held: seatNotPosted, Names: []SeatAsk{{Record: session, Name: "example"}}}
+				}
 				wrote := l.write(func(cur *IngressReceipt) {
-					cur.holdSeat(names[0], "ci-1")
-					cur.holdSeat(names[1], "ci-2")
-				}) && l.claimRow("ci-1", 0, 0) && l.write(func(cur *IngressReceipt) { cur.handSeatOver("ci-1", "ci-9", "example", true, now) })
+					cur.dropWord(words[0])
+					cur.dropWord(words[1])
+					cur.owe("ci-1", held("ci-1"))
+					cur.owe("ci-2", held("ci-2"))
+				}) && l.claimRow("ci-1", 0, 0) && l.mayPost("ci-1", mentionOnlyTarget{open: &mentionOnlyOpen{}}, l.text) &&
+					l.write(func(cur *IngressReceipt) { cur.handSeatOver("ci-1", "ci-9", "example", true, now) })
 				l.delivered("ci-9", "")
-				w := httptest.NewRecorder()
-				g.handleSeatCopyEnd(w, httptest.NewRequest(http.MethodPost, "/internal/company/seat-copy", strings.NewReader(fmt.Sprintf(`{"receipt":%q,"session":"ci-2"}`, r.ID))))
+				l.noteWaiting("ci-2", gcSessionIdentityRecord{ID: "ci-2"}, &SeatRow{Session: "ci-2"}, causeGC, "example", time.Hour, false)
+				l.noteAsked(causeGC, "example")
+				g.noteBatch(o.ChannelID, "1700000000.000999", []string{o.TS})
+				end := func(body string) int {
+					w := httptest.NewRecorder()
+					g.handleSeatCopyEnd(w, httptest.NewRequest(http.MethodPost, "/internal/company/seat-copy", strings.NewReader(fmt.Sprintf(`{"receipt":%q,%s}`, r.ID, body))))
+					return w.Code
+				}
+				g.eventAtWork(cfg, o.TeamID, ev) // so that no keeper comes in between
+				if code := []int{end(`"session":"ci-2"`), end(`"question":"w3:ci-3"`), end(`"question":"w2"`)}; !slices.Equal(code, []int{200, 200, 200}) {
+					t.Errorf("the commands answer %v", code)
+				}
+				cur, err := store.Get(r.Origin)
+				if err != nil || cur == nil || len(cur.SeatNotes) != 1 || cur.SeatBatch == "" {
+					t.Fatalf("the record is %+v (%v)", cur, err)
+				}
+				edited := l.textOf(slackMessageEvent{Type: "message", Channel: o.ChannelID, TS: o.TS, User: "U_PERSON", Text: "another text", Edited: &slackEditStamp{TS: "1700000000.000500"}}, externalInboundMessage{})
+				if !l.take(cur, edited) || !l.write(func(cur *IngressReceipt) { cur.SeatAsked = words[3:] }) {
+					t.Error("an edit could not be written")
+				}
 				if cur, err := store.Get(r.Origin); err == nil && cur != nil {
 					g.setMentionOnlyAside(cur, []MentionOnlyPendingTarget{{SessionID: "gone"}}, "example")
 				}
 				mentionOnlyNow = func() time.Time { return now.Add(25 * time.Hour) }
 				_, serr := g.seatRowsAtStart()
 				mentionOnlyNow = time.Now
-				if cur, err := store.Get(r.Origin); !wrote || w.Code != http.StatusOK || serr != nil || err != nil || cur == nil || len(cur.SeatRows) != 0 || len(cur.SeatRowsDone) != 4 || len(cur.MentionOnlySetAside) != 1 {
-					t.Fatalf("the paths did not all write: %v, HTTP %d %s, %v, %v, %+v", wrote, w.Code, w.Body, serr, err, cur)
+				if cur, err := store.Get(r.Origin); !wrote || serr != nil || err != nil || cur == nil || cur.owesSeats() || len(cur.SeatRowsDone) != 6 || len(cur.MentionOnlySetAside) != 1 {
+					t.Errorf("the paths did not all write: %v, %v, %v, %+v", wrote, serr, err, cur)
 				}
 				if err := filepath.WalkDir(top, func(p string, d os.DirEntry, err error) error {
 					if err != nil || d.IsDir() || strings.HasPrefix(p, receipts+string(filepath.Separator)) {

@@ -18,7 +18,7 @@ import sys
 import urllib.error
 import urllib.parse
 import urllib.request
-from typing import Any
+from typing import Any, NamedTuple
 
 
 CSRF_HEADER = "X-GC-Request"
@@ -193,6 +193,10 @@ _maybe_load_adapter_env()
 
 class GCAPIError(RuntimeError):
     """Raised when a gc API call fails."""
+
+
+class InboundOwnerUnknown(GCAPIError):
+    """The newest line that may be the session's is known only by a name that can move."""
 
 
 class GCAPIResponseLost(GCAPIError):
@@ -825,23 +829,114 @@ def find_latest_inbound_for_session(session_id: str) -> dict[str, Any] | None:
        ``thread_ts``, which gc events do not carry).
 
     Returns the parsed (or synthesized) event dict, or None when neither
-    source has anything.
+    source has anything. The newest one that may be the session's has to be its own by the
+    rule of _delivered_to. Else InboundOwnerUnknown is raised, and an older one is never
+    taken in its place: the session would answer into a room that it did not mean.
     """
-    gc_event = _scan_gc_inbound_events(session_id)
+    me = _asking_session(session_id)
+    gc_event = _scan_gc_inbound_events(session_id, me)
     mo_event = _latest_mention_only_event(session_id)
+    newest = gc_event
+    # A provisional record never outranks an inbound gc delivered.
     if gc_event is None:
-        return mo_event
-    if mo_event is None or (mo_event.get("payload") or {}).get("provisional"):
-        # A provisional record never outranks an inbound gc delivered.
-        return gc_event
-    gc_time = _event_time(gc_event)
-    mo_time = _event_time(mo_event)
-    if gc_time is not None and mo_time is not None and mo_time > gc_time:
-        return mo_event
-    return gc_event
+        newest = mo_event
+    elif mo_event is not None and not mo_event["payload"].get("provisional"):
+        gc_time, mo_time = _event_time(gc_event), _event_time(mo_event)
+        if gc_time is not None and mo_time is not None and mo_time > gc_time:
+            newest = mo_event
+    if newest is None or _delivered_to(newest, me):
+        return newest
+    raise InboundOwnerUnknown(NAME_THE_CONVERSATION)
 
 
-def _scan_gc_inbound_events(session_id: str) -> dict[str, Any] | None:
+NAME_THE_CONVERSATION = (
+    "cannot tell whether the newest line that this session could answer was its own: it is on "
+    "record under a name that can be another session's by now. Nothing is sent, and no older "
+    "line is taken instead. Name the conversation with --conversation-id, as the line's reminder has it")
+
+
+class AskingSession(NamedTuple):
+    """The session that answers: gc's id of it, and the lasting name of its seat.
+
+    A worker has no lasting name, and "" also stands for a gc that does not say it: then no
+    name counts.
+    """
+
+    id: str
+    lasting: str
+
+
+def _asking_session(session_id: str) -> AskingSession:
+    def record(sid: str) -> dict[str, Any] | None:
+        try:
+            bead = gc_get("/bead/" + urllib.parse.quote(sid, safe=""))
+        except GCAPIError:
+            return None
+        is_session = bead.get("issue_type") == "session" or "gc:session" in (bead.get("labels") or [])
+        return bead if is_session and bead.get("id") == sid else None
+
+    bead = record(session_id)
+    if bead is None:  # --session takes a name too: the session that has it now
+        try:
+            for entry in gc_get("/sessions").get("items", []):
+                if session_id in (entry.get("alias"), entry.get("session_name")) and entry.get("id"):
+                    session_id = entry["id"]
+                    bead = record(session_id)
+                    break
+        except GCAPIError:
+            pass
+    lasting = ((bead or {}).get("metadata") or {}).get("configured_named_identity")
+    return AskingSession(session_id, lasting.strip() if isinstance(lasting, str) else "")
+
+
+def _delivered_to(event: dict[str, Any], me: AskingSession) -> bool:
+    """Whether a line was delivered to this session (gp-h9smd).
+
+    By gc's id of it, on gc's record or on the adapter's note. A name counts when a note by
+    the id agrees, or when it is the seat's lasting name: then every holder of the name was a
+    session of that one seat. Any other name, a handle's alias or a worker's, can move.
+    """
+    payload = event.get("payload") or {}
+    if payload.get("mention_only"):
+        if payload.get("delivered_to"):
+            return payload["delivered_to"] == me.id
+        name = payload.get("registered") or ""
+    else:
+        name = payload.get("target_session") or payload.get("target_agent") or ""
+    if name and name in (me.id, me.lasting):
+        return True
+    return not payload.get("mention_only") and _room_copy_agrees(event, me)
+
+
+def mention_only_delivery_is_mine(delivery: dict[str, Any], session_id: str) -> bool:
+    """The same question about one record of the adapter's log."""
+    return _delivered_to(_mention_only_event(delivery, session_id), _asking_session(session_id))
+
+
+# gc writes its record of a line between the moment the adapter posts it and gc's answer.
+_ROOM_COPY_SLACK = datetime.timedelta(seconds=2)
+
+
+def _room_copy_agrees(event: dict[str, Any], me: AskingSession) -> bool:
+    """Whether the adapter noted that this session, by its id, got this copy of a room's line."""
+    at = _event_time(event)
+    channel = (event.get("payload") or {}).get("conversation_id")
+    if at is None or not channel:
+        return False
+    try:
+        res = _adapter_json("GET", "/mention-only/deliveries?" + urllib.parse.urlencode({"session_id": me.id}))
+    except (AdapterError, GCAPIError, OSError, ValueError):
+        return False
+    for note in res.get("room_copies") or []:
+        if not isinstance(note, dict) or note.get("id") != me.id or note.get("channel_id") != channel:
+            continue
+        sent, received = (_event_time({"ts": note.get(field) or ""}) for field in ("sent_at", "received_at"))
+        if sent is not None and received is not None and sent - _ROOM_COPY_SLACK <= at <= received + _ROOM_COPY_SLACK:
+            return True
+    return False
+
+
+def _scan_gc_inbound_events(session_id: str, me: AskingSession | None = None) -> dict[str, Any] | None:
     """gc-events half of find_latest_inbound_for_session.
 
     Queries the gc events stream (HTTP, not SSE — single shot snapshot)
@@ -857,6 +952,17 @@ def _scan_gc_inbound_events(session_id: str) -> dict[str, Any] | None:
     so truncation is never silent.
     """
     identities = session_identity_candidates(session_id)
+    if me is not None:
+        identities |= {me.id}
+    # A room that is bound to a seat has no session on gc's record of a line, and the seat's
+    # name as the agent.
+    agents = identities | ({me.lasting} if me is not None and me.lasting else set())
+
+    def may_be_ours(payload: dict[str, Any]) -> bool:
+        if payload.get("target_session"):
+            return payload["target_session"] in identities
+        return bool(payload.get("target_agent")) and payload["target_agent"] in agents
+
     for window in _INBOUND_SCAN_WINDOWS:
         url = (
             f"{gc_api_base()}/v0/city/{gc_city_name()}/events"
@@ -874,7 +980,7 @@ def _scan_gc_inbound_events(session_id: str) -> dict[str, Any] | None:
         matches = [
             e
             for e in raw
-            if (e.get("payload") or {}).get("target_session") in identities
+            if may_be_ours(e.get("payload") or {})
             and not _is_synthetic_context_event(e)
         ]
         if matches:
@@ -1079,6 +1185,8 @@ def _mention_only_event(delivery: dict[str, Any], session_id: str) -> dict[str, 
             "message_id": delivery["ts"],
             "thread_ts": delivery.get("thread_ts") or "",
             "reason": delivery.get("reason") or "",
+            "registered": delivery.get("session_id") or "",
+            "delivered_to": delivery.get("id") or "",
             "provisional": bool(delivery.get("provisional")),
         },
     }

@@ -6,7 +6,9 @@ import (
 	"fmt"
 	"log"
 	"net/http"
+	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 )
 
@@ -17,32 +19,30 @@ import (
 type seatCopyEndRequest struct {
 	Receipt string `json:"receipt"`
 	Session string `json:"session"` // gc's id, for a copy that is owed
-	// While nobody said yet whose a name is: the name, or the question as the listing has it
-	// (SeatAsk.question). One name can stand for several questions.
-	Name     string `json:"name"`
+	// Question is a word that is asked, as the listing has it: w3 for the word at place 3, m1
+	// for the first mention. w3:SESSION takes away one registration of it, by its session.
 	Question string `json:"question"`
 }
 
-// picks lists the open rows that the request can mean.
-func (body seatCopyEndRequest) picks(r *IngressReceipt) (rows []SeatRow) {
-	for _, row := range r.SeatRows {
-		switch {
-		case body.Session != "":
-			if row.Session != body.Session {
-				continue
-			}
-		case !row.asked() || (body.Question != "" && row.Names[0].question() != body.Question) ||
-			(body.Name != "" && !strings.EqualFold(row.Names[0].Name, body.Name)):
-			continue
-		}
-		rows = append(rows, row)
+var seatSelectorRE = regexp.MustCompile(`^([wm])([0-9]{1,6})(?::(.+))?$`)
+
+// parseSeatSelector reads SeatWord.selector, and what a person adds to it.
+func parseSeatSelector(s string) (at int, not string, ok bool) {
+	m := seatSelectorRE.FindStringSubmatch(s)
+	if m == nil {
+		return 0, "", false
 	}
-	return rows
+	at, _ = strconv.Atoi(m[2])
+	if m[1] == "m" {
+		at = -at
+	}
+	return at, m[3], m[1] == "w" || at < 0
 }
 
-// handleSeatCopyEnd serves POST /internal/company/seat-copy: it sets one copy aside, by a
-// person's command, and never more than one. The adapter does not post it any more. A text
-// that gc has already stays where it is.
+// handleSeatCopyEnd serves POST /internal/company/seat-copy: it sets one copy or one word
+// aside, by a person's command, and never more than one. The adapter does not post it any
+// more. A text that gc has already stays where it is. It can also take one registration from
+// a word that is asked: the word goes on without that one. No command adds a recipient.
 func (g *companyGateway) handleSeatCopyEnd(w http.ResponseWriter, req *http.Request) {
 	var body seatCopyEndRequest
 	if req.Method != http.MethodPost {
@@ -50,9 +50,13 @@ func (g *companyGateway) handleSeatCopyEnd(w http.ResponseWriter, req *http.Requ
 		return
 	}
 	err := json.NewDecoder(http.MaxBytesReader(w, req.Body, 1<<16)).Decode(&body)
-	given := slices.DeleteFunc([]string{body.Session, body.Name, body.Question}, func(s string) bool { return s == "" })
-	if err != nil || body.Receipt == "" || len(given) != 1 {
-		writeAdminError(w, http.StatusBadRequest, "give receipt, and one of session, name and question")
+	if err != nil || body.Receipt == "" || (body.Session == "") == (body.Question == "") {
+		writeAdminError(w, http.StatusBadRequest, "give receipt, and one of session and question")
+		return
+	}
+	at, not, ok := parseSeatSelector(body.Question)
+	if body.Question != "" && !ok {
+		writeAdminError(w, http.StatusBadRequest, "a question is w and a place, or m and a place for a mention, as gc slack seat-copies lists it. A colon and a session behind it take that registration away alone")
 		return
 	}
 	store := g.storeOrNil()
@@ -65,34 +69,46 @@ func (g *companyGateway) handleSeatCopyEnd(w http.ResponseWriter, req *http.Requ
 		writeAdminError(w, http.StatusNotFound, "receipt "+body.Receipt+" not found")
 		return
 	}
-	// The rows can change under the command. It counts them on the record that it writes.
-	var fit []SeatRow
+	if body.Question != "" && (r.SeatAskedAll || r.olderQuestions()) {
+		writeAdminError(w, http.StatusConflict, "nothing was ended: an older adapter wrote this record, and its words have no places before the adapter has read the line again")
+		return
+	}
+	// The record can change under the command. It looks on the record that it writes.
+	done := ""
 	now := mentionOnlyNow()
-	if fit = body.picks(r); len(fit) == 1 {
-		if err := g.commitReceipt(r, func(cur *IngressReceipt) {
-			if fit = body.picks(cur); len(fit) == 1 {
-				cur.endSeatRow(fit[0].Session, fit[0].Names[0], seatSetAside, seatWhyPerson, "by a command", now)
+	if err := g.commitReceipt(r, func(cur *IngressReceipt) {
+		done = ""
+		if body.Session != "" {
+			if cur.endSeatRow(body.Session, seatSetAside, seatWhyPerson, "by a command", now) {
+				done = "set_aside"
 			}
-		}); err != nil {
-			writeAdminError(w, http.StatusInternalServerError, "write the record: "+err.Error())
 			return
 		}
+		i := slices.IndexFunc(cur.SeatAsked, func(word SeatWord) bool { return word.At == at })
+		switch note := (SeatNote{At: at, Not: not}); {
+		case i < 0:
+		case not == "":
+			cur.endWord(cur.SeatAsked[i], seatWhyPerson, "by a command", now)
+			done = "set_aside"
+		default:
+			if !slices.Contains(cur.SeatNotes, note) {
+				cur.SeatNotes = append(slices.Clone(cur.SeatNotes), note)
+			}
+			done = "noted"
+		}
+	}); err != nil {
+		writeAdminError(w, http.StatusInternalServerError, "write the record: "+err.Error())
+		return
 	}
-	switch len(fit) {
-	case 0:
+	if done == "" {
 		writeAdminError(w, http.StatusNotFound, "the line owes no such copy")
 		return
-	case 1:
-	default:
-		var questions []string
-		for _, row := range fit {
-			questions = append(questions, row.Names[0].question())
-		}
-		writeAdminError(w, http.StatusConflict, fmt.Sprintf("nothing was ended: %d questions of the line fit %q. Give one of them with --question: %s", len(fit), given[0], strings.Join(questions, ", ")))
-		return
 	}
-	log.Printf("named seat: record %s: the copy for %s set aside by a command", r.ID, given[0])
-	writeAdminJSON(w, http.StatusOK, map[string]any{"receipt": r.ID, "set_aside": 1})
+	if !g.hasEventAtWork(r) {
+		g.resumeSeats(r) // its keeper goes on at once with what the record says now
+	}
+	log.Printf("named seat: record %s: %s by a command: %s", r.ID, done, cmp.Or(body.Session, body.Question))
+	writeAdminJSON(w, http.StatusOK, map[string]any{"receipt": r.ID, done: 1})
 }
 
 // ---- two targets of one session name ----
@@ -127,11 +143,6 @@ type redriveChoice struct {
 	key  string
 	td   TargetDelivery
 	dest TargetDelivery // its session and city alone; empty for one that no binding names
-}
-
-func (g *companyGateway) destination(r *IngressReceipt, c redriveChoice) string {
-	key, _ := companyTargetIdentity(r.ID, g.farCity(c.dest.City), c.dest.Session)
-	return key
 }
 
 // answersTo reports whether a command's name picks the target: by the session it was recorded
@@ -185,17 +196,20 @@ func (g *companyGateway) ambiguousTargets(choices []redriveChoice, names map[str
 
 // occupied says which of the chosen targets would take the place of another one: of a target
 // that stands at its destination and does not leave it by the same command, or of a second
-// chosen one.
+// chosen one. It goes by the destinations of all of them, whatever key an entry stands under.
 func (g *companyGateway) occupied(r *IngressReceipt, chosen []redriveChoice) (out []string) {
+	stays := map[string]TargetDelivery{}
+	for key, td := range r.Targets {
+		if !slices.ContainsFunc(chosen, func(c redriveChoice) bool { return c.key == key }) {
+			stays[targetKey(r.ID, td, g.farCity)] = td
+		}
+	}
 	taken := map[string]bool{}
 	for _, c := range chosen {
-		key := g.destination(r, c)
-		other, there := r.Targets[key]
-		leaves := slices.ContainsFunc(chosen, func(o redriveChoice) bool { return o.key == key })
-		switch {
-		case taken[key]:
+		key := targetKey(r.ID, c.dest, g.farCity)
+		if other, there := stays[key]; taken[key] {
 			out = append(out, fmt.Sprintf("two targets would go to %s", g.inCity(c.dest)))
-		case there && !leaves:
+		} else if there {
 			out = append(out, fmt.Sprintf("%s has a target of its own there, which is %s", g.inCity(c.dest), other.Status))
 		}
 		taken[key] = true

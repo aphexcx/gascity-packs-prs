@@ -534,9 +534,10 @@ func (g *companyGateway) applyRedrive(r *IngressReceipt, body companyRedriveRequ
 				delete(cur.Targets, c.key)
 			}
 		}
+		placeTargets(cur, g.farCity) // also the ones that nobody selected
 		for _, c := range chosen {
-			key, pt := c.key, c.dest
-			td, ok := leaving[key]
+			pt := c.dest
+			td, ok := leaving[c.key]
 			if !ok {
 				continue
 			}
@@ -549,12 +550,10 @@ func (g *companyGateway) applyRedrive(r *IngressReceipt, body companyRedriveRequ
 				td.Session = pt.Session
 				td.City = pt.City
 				td.forgetSession() // the other session had the copies
-				newKey, idempotencyKey := companyTargetIdentity(cur.ID, g.farCity(pt.City), pt.Session)
-				td.IdempotencyKey = idempotencyKey
+				_, td.IdempotencyKey = companyTargetIdentity(cur.ID, g.farCity(pt.City), pt.Session)
 				// A view frozen for the old session never describes the new one;
 				// the next POST freezes a view of its own.
 				td.View = nil
-				key = newKey
 			} else if td.City != pt.City {
 				// Same session, city qualifier moved. Within this city's names for
 				// itself the key and IdempotencyKey stay (gc dedups a re-post to the
@@ -568,7 +567,7 @@ func (g *companyGateway) applyRedrive(r *IngressReceipt, body companyRedriveRequ
 				}
 				td = g.dropCompanyView(td)
 				if g.farCity(td.City) != g.farCity(pt.City) {
-					key, td.IdempotencyKey = companyTargetIdentity(cur.ID, g.farCity(pt.City), pt.Session)
+					_, td.IdempotencyKey = companyTargetIdentity(cur.ID, g.farCity(pt.City), pt.Session)
 				}
 				td.City = pt.City
 			}
@@ -586,7 +585,7 @@ func (g *companyGateway) applyRedrive(r *IngressReceipt, body companyRedriveRequ
 			td.forgetPost()
 			td.FirstPostAt, td.MayBeInPane, td.Unsure, td.Waited = time.Time{}, false, false, false
 			td.UpdatedAt = now
-			cur.Targets[key] = td
+			cur.Targets[targetKey(cur.ID, td, g.farCity)] = td
 		}
 		cur.Status = ingressStatusRouting
 		cur.Reason = ""

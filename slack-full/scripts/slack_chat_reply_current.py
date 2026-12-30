@@ -148,7 +148,10 @@ def _resolve_conversation(
             "conversation_id": explicit,
             "kind": kind,
         }
-    event = common.find_latest_inbound_for_session(session_id)
+    try:
+        event = common.find_latest_inbound_for_session(session_id)
+    except common.InboundOwnerUnknown as exc:
+        raise SystemExit(str(exc)) from exc
     if event is not None:
         payload = event.get("payload") or {}
         cid = (payload.get("conversation_id") or "").strip()
@@ -297,6 +300,10 @@ def _mention_only_delivery_superseding_company(
     newest = common.select_mention_only_delivery(list(deliveries.values()))
     if not common.mention_only_delivery_supersedes(newest, (turn or {}).get("delivered_at") or ""):
         return None
+    # It is the newest, and it can have gone to another session under a name that moved.
+    # Then the older company turn is not answered in its place either (gp-h9smd).
+    if not common.mention_only_delivery_is_mine(newest, identities[0]):
+        raise SystemExit(common.NAME_THE_CONVERSATION)
     return newest
 
 
@@ -660,7 +667,10 @@ def main(argv: list[str]) -> int:
             thread_root = _resolve_turn_anchor(conv, turn_ts, session_id)
             reply_to = thread_root or turn_ts
         else:
-            match = common.find_latest_inbound_thread_for_session(session_id)
+            try:
+                match = common.find_latest_inbound_thread_for_session(session_id)
+            except common.InboundOwnerUnknown as exc:
+                raise SystemExit(str(exc) + ", and the thread with --reply-to") from exc
             if match is None:
                 raise SystemExit(
                     "no recent inbound transcript entry for this session; "

@@ -603,6 +603,7 @@ func addDMFamilyTarget(r *IngressReceipt, agent *CompanyAgent, dmb *DMBindings, 
 	if r.Targets == nil {
 		r.Targets = make(map[string]TargetDelivery, 1)
 	}
+	placeTargets(r, farCity)
 	binding, bound := dmb.BindingFor(agent.Name)
 	if !bound {
 		key := companyUnboundTargetKeyPrefix + agent.Name
@@ -667,17 +668,26 @@ type mpimMemberEntry struct {
 type mpimApp struct{ id, token string }
 
 // mpimSeatApps lists the apps that could take a group's lines: the registered
-// ones that join a directory agent and hold their bot token.
-func (g *companyGateway) mpimSeatApps(apps *AgentApps) (could []mpimApp) {
-	dir := g.dirStore.Snapshot()
+// ones that join a directory agent and hold their bot token. unread are those
+// that join one and whose token cannot be read: nobody can ask Slack for them.
+// While the directory cannot be read every registered app may join an agent.
+func (g *companyGateway) mpimSeatApps(apps *AgentApps) (could, unread []mpimApp) {
+	dir, noDirectory := g.dirStore.Snapshot(), g.dirStore.isUnread()
 	for _, id := range apps.AppIDs() {
-		if agent, ok := dir.AgentByAppID(id); ok {
-			if token, err := g.ownerTokenFor(agent.Name); err == nil && token != "" {
-				could = append(could, mpimApp{id, token})
+		agent, ok := dir.AgentByAppID(id)
+		if !ok {
+			if noDirectory {
+				unread = append(unread, mpimApp{id: id})
 			}
+			continue
+		}
+		if token, err := g.ownerTokenFor(agent.Name); err == nil && token != "" {
+			could = append(could, mpimApp{id, token})
+		} else {
+			unread = append(unread, mpimApp{id: id})
 		}
 	}
-	return could
+	return could, unread
 }
 
 // mpimSwitchboardVerdict decides the switchboard's copy of a group DM in
@@ -692,7 +702,8 @@ func (g *companyGateway) mpimSwitchboardVerdict(channel string, apps *AgentApps)
 		return mpimGroupNoAgent
 	}
 	var reads []mpimApp
-	for _, app := range g.mpimSeatApps(apps) {
+	could, _ := g.mpimSeatApps(apps)
+	for _, app := range could {
 		member, known := g.mpimMemberKnown(channel, app.id)
 		switch {
 		case known && member:

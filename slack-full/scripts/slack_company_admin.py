@@ -312,10 +312,18 @@ def _seat_names(row: dict[str, Any]) -> list[str]:
     return names
 
 
-def _seat_question(ask: dict[str, Any]) -> str:
-    """What --question takes, as the adapter spells it (SeatAsk.question)."""
-    parts = [str(ask.get("word", 0)), ask.get("record") or ""]
-    return ":".join(parts + ([ask["agent"]] if ask.get("agent") else []))
+def _seat_selector(word: dict[str, Any]) -> str:
+    """What --question takes for a word of the line, as the adapter spells it (SeatWord.selector)."""
+    at = int(word.get("at") or 0)
+    return f"m{-at}" if at < 0 else f"w{at}"
+
+
+def _seat_words(receipt: dict[str, Any]) -> list[str]:
+    """The words that gc has not placed yet. "" stands for every word of a line that an older
+    adapter wrote on record: it has no places before the adapter has read the line again."""
+    if receipt.get("seat_asked_all") or any(not row.get("session") for row in receipt.get("seat_rows") or []):
+        return [""]
+    return [_seat_selector(word) for word in receipt.get("seat_asked") or []]
 
 
 _SEAT_STATES = {
@@ -342,9 +350,10 @@ def _open_lines() -> dict[str, Any]:
             if not receipt.get("targets"):
                 add("company", "", "no session chosen yet")
         for row in receipt.get("seat_rows") or []:
-            state = _SEAT_STATES.get(row.get("held") or "")
-            add("named seat", row.get("session") or "",
-                state or f"gc has not said whose the name {' or '.join(_seat_names(row))} is")
+            if row.get("session"):
+                add("named seat", row["session"], _SEAT_STATES.get(row.get("held") or "", "not posted yet"))
+        for word in _seat_words(receipt):
+            add("named seat", "", f"word {word or '(all)'}: {receipt.get('seat_open') or 'nobody has said yet whose the name is'}")
         if age > _MENTION_ONLY_MAX_AGE_MINUTES:
             continue
         for entry in receipt.get("mention_only_pending") or []:
@@ -434,14 +443,15 @@ def cmd_seat_copies(argv: list[str]) -> int:
                         help="List the copies that were set aside, with the reason, and not the owed ones")
     parser.add_argument("--end", default="", metavar="RECEIPT", help="Set one owed copy of this receipt aside")
     parser.add_argument("--session", default="", help="With --end: the session that the copy is owed to")
-    parser.add_argument("--name", default="", help="With --end: the name that gc has not placed yet, when one question alone has it")
-    parser.add_argument("--question", default="", help="With --end: the question, as the listing has it")
+    parser.add_argument("--question", default="", metavar="WORD[:SESSION]",
+                        help="With --end: a word that is asked, as the listing has it. With a session behind it, "
+                             "that registration alone is taken away from the word")
     args = parser.parse_args(argv)
     if args.end:
-        which = {"session": args.session, "name": args.name.removeprefix("@"), "question": args.question}
+        which = {"session": args.session, "question": args.question}
         which = {field: value for field, value in which.items() if value}
         if len(which) != 1 or args.set_aside:
-            parser.error("--end takes one of --session, --name and --question")
+            parser.error("--end takes one of --session and --question")
         body = {"receipt": args.end, **which}
         status, data = _internal_request("POST", "/internal/company/seat-copy", body)
         if status != 200:
@@ -450,25 +460,30 @@ def cmd_seat_copies(argv: list[str]) -> int:
             return 1
         print(json.dumps(data, indent=2, sort_keys=True))
         return 0
-    if args.session or args.name or args.question:
-        parser.error("--session, --name and --question go with --end")
+    if args.session or args.question:
+        parser.error("--session and --question go with --end")
 
     folder, _, records = _records("seat-copies")
     copies = []
     for receipt_id, receipt, age in records:
-        rows = receipt.get("seat_rows_done" if args.set_aside else "seat_rows") or []
-        for row in rows:
-            if args.set_aside and row.get("end") != "set_aside":
+        origin = receipt.get("origin") or {}
+        line = {"receipt": receipt_id, "channel": origin.get("channel_id", ""), "ts": origin.get("ts", ""), "age_minutes": age}
+        for row in receipt.get("seat_rows_done" if args.set_aside else "seat_rows") or []:
+            if args.set_aside and row.get("end") != "set_aside" or not args.set_aside and not row.get("session"):
                 continue
-            origin = receipt.get("origin") or {}
-            copy = {"receipt": receipt_id, "channel": origin.get("channel_id", ""), "ts": origin.get("ts", ""),
-                    "names": _seat_names(row), "age_minutes": age,
-                    "state": row.get("end") or row.get("held") or "asked"}
+            copy = {**line, "names": _seat_names(row), "state": row.get("end") or row.get("held") or ""}
             for field in ("session", "why", "to", "detail"):
                 if row.get(field):
                     copy[field] = row[field]
-            if copy["state"] == "asked" and row.get("names"):
-                copy["question"] = _seat_question(row["names"][0])
+            if row.get("word"):
+                copy["question"] = _seat_selector(row["word"])
+            copies.append(copy)
+        for word in [] if args.set_aside else _seat_words(receipt):
+            copy = {**line, "state": "asked"}
+            if word:
+                copy["question"] = word
+            if receipt.get("seat_open"):
+                copy["detail"] = receipt["seat_open"]
             copies.append(copy)
     print(json.dumps({"folder": str(folder), "count": len(copies),
                       "copies": sorted(copies, key=lambda c: -c["age_minutes"])}, indent=2))

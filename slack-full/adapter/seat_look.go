@@ -4,7 +4,6 @@ import (
 	"cmp"
 	"regexp"
 	"slices"
-	"strconv"
 	"strings"
 )
 
@@ -42,34 +41,29 @@ var (
 	batchMark = regexp.MustCompile(`\n\n\[(\d+\.\d+)\] `)
 )
 
-// inBatch looks for the line ts in the text of a room's copy whose own last line names
-// newest. gc puts the newest line of a batch there, and nobody can quote that one: a text
-// without its mark is one message, whatever it quotes. The batch itself is proven when it
-// has one head and as many marks as that says, from the oldest line to the newest. With more
-// of either somebody quotes a batch in it, and may is all that can be said.
-func inBatch(text, newest, ts string) (is, may bool) {
-	heads := batchHead.FindAllStringSubmatchIndex(text, -1)
-	if len(heads) == 0 {
-		return false, false
+// inBatch reports whether the line ts can stand in the text of a room's copy whose own last
+// line names newest. gc puts the newest line of a batch there, and nobody can quote that
+// one. Everything else stands inside the words of a message, where anybody can put it by
+// quoting: a head, a count and a mark for each line. So the text alone never proves it. The
+// adapter's own note does, which says that the batch of newest had this line.
+func inBatch(text, newest, ts string) (may bool) {
+	head := batchHead.FindStringIndex(text)
+	if head == nil {
+		return false
 	}
 	var marks []string
-	for _, m := range batchMark.FindAllStringSubmatch(text[heads[0][1]:], -1) {
+	for _, m := range batchMark.FindAllStringSubmatch(text[head[1]:], -1) {
 		marks = append(marks, m[1])
 	}
-	if !slices.Contains(marks, newest) || !slices.Contains(marks, ts) {
-		return false, false
-	}
-	count, _ := strconv.Atoi(text[heads[0][2]:heads[0][3]])
-	proven := len(heads) == 1 && len(marks) == count && marks[count-1] == newest &&
-		slices.IsSortedFunc(marks, compareSlackTS)
-	return proven, !proven
+	return slices.Contains(marks, newest) && slices.Contains(marks, ts)
 }
 
 // roomCopyMatch recognizes the room's own copy of a line in gc's reminder, and the one of a
 // company room, which has the same form: by the message that its last footer names, or as one
-// line of a batch (inBatch). The footer stands behind the text, so a reminder that was cut
-// can be this line.
-func roomCopyMatch(channel, ts string) lineMatch {
+// line of a batch. batch gives the adapter's note of the newest line of the batch that this
+// one went in, "" without a note (inBatch). The footer stands behind the text, so a reminder
+// that was cut can be this line.
+func roomCopyMatch(channel, ts string, batch func() string) lineMatch {
 	channel, ts = neutralizeMarkupBoundaries(channel), neutralizeMarkupBoundaries(ts)
 	mark := "\n[" + ts + "] "
 	footer := regexp.MustCompile("(?:" + regexp.QuoteMeta(extmsgEnvelopeShort.footerLabel()) + "|" + regexp.QuoteMeta(extmsgEnvelopeLong.footerLabel()) + ")" + regexp.QuoteMeta(ts) + "(?:[\n ]|$)")
@@ -89,7 +83,11 @@ func roomCopyMatch(channel, ts string) lineMatch {
 				return true, false
 			}
 			newest := strings.Fields(reminder[end+len(env.footerLabel()):] + " -")[0]
-			return inBatch(reminder[:end], newest, ts)
+			may = inBatch(reminder[:end], newest, ts)
+			if note := batch(); may && note != "" && neutralizeMarkupBoundaries(note) == newest {
+				return true, false
+			}
+			return false, may
 		}
 		return false, false
 	}
@@ -107,10 +105,11 @@ func handleAddressMatch(channel, ts string) lineMatch {
 }
 
 // seatLineMatch recognizes a line in every form that a road gives it: a named seat's own
-// copy and a listener's, the room's, and the handle address's.
-func seatLineMatch(inbound externalInboundMessage) *lineMatch {
+// copy and a listener's, the room's, and the handle address's. batch is the adapter's note
+// of the room's batch that had the line (roomCopyMatch).
+func seatLineMatch(inbound externalInboundMessage, batch func() string) *lineMatch {
 	channel, ts := inbound.Conversation.ConversationID, inbound.ProviderMessageID
-	m := anyLine(mentionOnlyMatch(inbound), roomCopyMatch(channel, ts), handleAddressMatch(channel, ts))
+	m := anyLine(mentionOnlyMatch(inbound), roomCopyMatch(channel, ts, batch), handleAddressMatch(channel, ts))
 	return &m
 }
 
@@ -140,8 +139,9 @@ func groupOf(cfg config, ev slackMessageEvent) groupKind {
 	if kind == kindUnknown {
 		kind = cmp.Or(cfg.inboundLiveness.channelKind(ev.Channel), kindUnknown)
 	}
-	live := ev.Kind == "" && ev.ChannelType == "mpim"
 	member, whole := g.seatAppNoted(ev.Channel)
+	// A live one passed the gateway, which found no seat in it among the apps that it could ask.
+	live := func() bool { return ev.Kind == "" && ev.ChannelType == "mpim" && !g.seatAppUnread() }
 	switch {
 	case kind == "channel" || kind == "group":
 		return noGroup // Slack's own word for a live line, whatever was noted before
@@ -149,7 +149,7 @@ func groupOf(cfg config, ev slackMessageEvent) groupKind {
 		return groupOfSeat
 	case kind != "mpim" && kind != kindUnknown:
 		return noGroup
-	case live || g == nil || whole(): // a live one passed the gateway, which had found no seat in it
+	case g == nil || live() || whole():
 		return groupOfPeople
 	case kind == "mpim" && len(g.agentAppsSnapshot().AppIDs()) == 0:
 		return groupOfPeople
@@ -177,6 +177,22 @@ func (g *companyGateway) seatAppNoted(channel string) (member bool, whole func()
 		if len(answered) == 0 {
 			return false
 		}
-		return !slices.ContainsFunc(g.mpimSeatApps(g.agentAppsSnapshot()), func(app mpimApp) bool { return !answered[app.id] })
+		could, unread := g.mpimSeatApps(g.agentAppsSnapshot())
+		return !slices.ContainsFunc(append(could, unread...), func(app mpimApp) bool { return !answered[app.id] })
 	}
+}
+
+// seatAppUnread reports a registered app that nobody can ask for whether it is in a
+// conversation, because its sign-in cannot be read. That is not the same as an app that is
+// not there.
+func (g *companyGateway) seatAppUnread() bool {
+	if g == nil {
+		return false
+	}
+	apps := g.agentAppsSnapshot()
+	if len(apps.AppIDs()) == 0 {
+		return false
+	}
+	_, unread := g.mpimSeatApps(apps)
+	return len(unread) > 0
 }

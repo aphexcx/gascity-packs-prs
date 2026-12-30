@@ -136,25 +136,16 @@ func (r gcSessionIdentityRecord) names() (names []string) {
 	return names
 }
 
-// learnSeat puts the names gc has for a session beside its display name.
-func learnSeat(cfg config, session string) {
+// dropEndedSeats finds the display names whose sessions have ended for good: gc calls them
+// closed or knows them no more, and no seat has them. A line with such a name asks about it
+// no more. The start does it beside everything else.
+func dropEndedSeats(cfg config) {
 	if cfg.gcAPIBase == "" || cfg.cityName == "" {
 		return
 	}
-	a := askGCSessionIdentity(cfg, session, sessionIdentityAskTimeout)
-	switch {
-	case a.found && a.rec.live():
-		cfg.identities.remember(a.rec)
-	case !a.unread() && a.rec.Lasting == "":
-		cfg.identities.end(session)
-	}
-}
-
-// learnSeats does so for the display names an older version registered.
-func learnSeats(cfg config) {
-	for id, rec := range cfg.identities.all() {
-		if rec.Alias == "" && rec.SessionName == "" {
-			learnSeat(cfg, id)
+	for id := range cfg.identities.all() {
+		if a := askGCSessionIdentity(cfg, id, sessionIdentityAskTimeout); !a.unread() && !(a.found && a.rec.live()) && a.rec.Lasting == "" {
+			cfg.identities.end(id)
 		}
 	}
 }

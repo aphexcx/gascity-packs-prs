@@ -411,10 +411,27 @@ type IngressReceipt struct {
 	// ones that were delivered or set aside, with the reason (seat_rows.go).
 	SeatRows     []SeatRow `json:"seat_rows,omitempty"`
 	SeatRowsDone []SeatRow `json:"seat_rows_done,omitempty"`
-	// SeatEdited is Slack's stamp of the last edit of the line when its text was read, ""
-	// for a line that nobody edited. The next start reads the text again and tells by it
-	// whether it is still the same one.
+	// SeatAsked are the places of the words that gc has not placed yet: which words of the
+	// text of SeatText are still asked, and no name. SeatAskedAll says it of every word, on a
+	// record of an older adapter whose text nobody has read since. SeatSince is since when
+	// they are asked, zero for the line's arrival, and SeatWarned that the line has its
+	// warning. SeatOpen and SeatCause say what it waits for.
+	SeatAsked    []SeatWord `json:"seat_asked,omitempty"`
+	SeatAskedAll bool       `json:"seat_asked_all,omitempty"`
+	SeatSince    time.Time  `json:"seat_since,omitzero"`
+	SeatWarned   bool       `json:"seat_warned,omitempty"`
+	SeatOpen     string     `json:"seat_open,omitempty"`
+	SeatCause    seatCause  `json:"seat_cause,omitempty"`
+	// SeatNotes are what a person took away from a word that is asked.
+	SeatNotes []SeatNote `json:"seat_notes,omitempty"`
+	// SeatText is a fingerprint of the text that the copies are made for (seatPrint), and
+	// SeatEdited Slack's time of the last edit of it, "" for one that nobody edited. No copy
+	// of another text goes out. A directory room's record has the text itself, and neither.
+	SeatText   string `json:"seat_text,omitempty"`
 	SeatEdited string `json:"seat_edited,omitempty"`
+	// SeatBatch is the time of the newest line of the batch that brought this one into the
+	// room, written once gc has taken that batch.
+	SeatBatch string `json:"seat_batch,omitempty"`
 }
 
 // MentionOnlyLaneIntent keeps the delivering identity selection reads and

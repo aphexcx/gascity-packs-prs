@@ -459,7 +459,7 @@ func findInSession(cfg config, l lineLook) (lineWhere, error) {
 		return lineUnproven, fmt.Errorf("%w: %w", errTranscriptUnread, err)
 	case next && l.talk != nil:
 		return lineOtherSession, nil
-	case !covered && (l.talk == nil || talk.id == ""):
+	case !covered && (l.ended || l.talk == nil || talk.id == ""): // of a session that is over no later look can say more
 		return lineUnproven, errors.New("the transcript begins after the post")
 	case !l.ended && !sessionReadItsInput(messages, l.busy, l.now):
 		return lineUnproven, errors.New("the session may still have the line in its input queue")

@@ -166,7 +166,7 @@ func TestNamedSeat_TypedDisplayNameReachesTheSeat(t *testing.T) {
 // name. The other records of "Robin" and "Quill" are never meant.
 func TestNamedSeat_OneRuleForEveryName(t *testing.T) {
 	front, back, planner := []string{"ci-front"}, []string{"ci-back"}, []string{"ci-planner"}
-	robin := []string{"ci-front delivered", "name ci-back not_meant", "name ci-lane not_meant"}
+	robin := []string{"ci-front delivered"}
 	frontOnly, plannerOnly := []string{"ci-front delivered"}, []string{"ci-planner delivered"}
 	bot := "<@" + seatTestBoxesBotUser + ">"
 	noted := func(member bool) func(*testing.T, *seatLane) {
@@ -194,13 +194,12 @@ func TestNamedSeat_OneRuleForEveryName(t *testing.T) {
 		"the name without a sign":                {namedLine{text: "I think Robin knows."}, front, robin},
 		"bold":                                   {namedLine{text: "*@Robin* _look_"}, front, robin},
 		"slanted":                                {namedLine{text: "_@Robin_ look"}, front, robin},
-		"a posts-only seat by its whole name":    {namedLine{text: "@Robin, Back Office Lead look at this"}, back, []string{"ci-back delivered", "name ci-lane not_meant"}},
+		"a posts-only seat by its whole name":    {namedLine{text: "@Robin, Back Office Lead look at this"}, back, []string{"ci-back delivered"}},
 		"two seats": {namedLine{text: "@Robin and @Quill, look at this"}, []string{"ci-front", "ci-planner"},
-			[]string{"ci-front delivered", "ci-planner delivered", "name ci-back not_meant", "name ci-lane not_meant", "name ci-pool-old not_meant"}},
-		"one seat twice": {namedLine{text: "@Quill, City Planner? Quill?"}, planner,
-			[]string{"ci-planner delivered", "name ci-pool-old not_meant", "name ci-pool-old not_meant"}},
+			[]string{"ci-front delivered", "ci-planner delivered"}},
+		"one seat twice":                                 {namedLine{text: "@Quill, City Planner? Quill?"}, planner, plannerOnly},
 		"a handle alias in the middle":                   {namedLine{text: "please ask @ops about it"}, planner, plannerOnly},
-		"the handle of a binding elsewhere":              {namedLine{text: "@mayor look at this", roomAgent: "boxes-intake"}, []string{"ci-mayor"}, []string{"ci-mayor delivered", "name mayor-session not_meant"}},
+		"the handle of a binding elsewhere":              {namedLine{text: "@mayor look at this", roomAgent: "boxes-intake"}, []string{"ci-mayor"}, []string{"ci-mayor delivered"}},
 		"a directory agent's name":                       {namedLine{text: "@boxes-intake look at this"}, front, frontOnly},
 		"a group direct message with a sign":             {namedLine{text: "@Robin look at this", channelType: "mpim"}, front, robin},
 		"a private channel":                              {namedLine{text: "Robin, look at this", channelType: "group"}, front, robin},
@@ -221,7 +220,7 @@ func TestNamedSeat_OneRuleForEveryName(t *testing.T) {
 		"a worker posts under a name of its own": {namedLine{text: "@Robin, Back Office Lead look", tune: func(_ *testing.T, s *seatLane) {
 			_, _ = s.cfg.identities.Delete("ci-back")
 		}}, []string{"ci-lane"}, []string{"ci-lane delivered"}},
-		"a closed worker's name is not the next worker's":                         {namedLine{text: "@Finch look at this"}, nil, []string{"name ci-gone ended", "name ci-lane-old ended"}},
+		"a closed worker's name is not the next worker's":                         {namedLine{text: "@Finch look at this"}, nil, []string{"word ended"}},
 		"a seat without a lasting name":                                           {namedLine{text: "@Wren look at this"}, []string{"ci-adhoc"}, []string{"ci-adhoc delivered"}},
 		"gc gives the room to the mentioned seat and is silent about its session": {namedLine{text: bot + " look at this", roomAgent: "boxes-intake", silentGC: true}, nil, frontOnly},
 		"the seat lives in another city":                                          {namedLine{text: bot + " and @boxes-intake, look at this", dmCity: "other-city"}, nil, nil},
@@ -232,14 +231,14 @@ func TestNamedSeat_OneRuleForEveryName(t *testing.T) {
 		}}, planner, plannerOnly},
 		"a name that two seats share": {namedLine{text: "@Quill look at this", roomAgent: "nobody", tune: func(_ *testing.T, s *seatLane) {
 			_ = s.cfg.identities.Set("ci-mayor", identityRecord{Username: "Quill, City Mayor"})
-		}}, []string{"ci-mayor", "ci-planner"}, []string{"ci-mayor delivered", "ci-planner delivered", "name ci-pool-old not_meant"}},
+		}}, []string{"ci-mayor", "ci-planner"}, []string{"ci-mayor delivered", "ci-planner delivered"}},
 		"this city takes no handles": {namedLine{text: "@ops look at this", tune: func(t *testing.T, s *seatLane) { s.cfg.handlePrefix = ""; s.start(t) }}, nil, nil},
 		// Not guessed from an alias that the adapter remembers: gc knows that session no more.
 		"the seat's session was replaced and gc forgot it": {namedLine{text: "@Quill look at this", tune: func(_ *testing.T, s *seatLane) {
 			_, _ = s.cfg.identities.Delete("ci-planner")
 			_, _ = s.cfg.identities.Delete("ci-pool-old")
 			_ = s.cfg.identities.Set("ci-planner-gone", identityRecord{Username: namedPlanner, Alias: "planner", SessionName: "planner"})
-		}}, nil, []string{"name ci-planner-gone ended"}},
+		}}, nil, []string{"word ended"}},
 		"the seat's session was replaced and has not registered its name": {namedLine{text: "@Robin look at this", tune: func(_ *testing.T, s *seatLane) {
 			for _, id := range []string{"ci-front", "ci-back", "ci-lane"} {
 				_, _ = s.cfg.identities.Delete(id)
@@ -298,48 +297,37 @@ func TestNamedSeat_TwoCopiesOfAMentionWakeItOnce(t *testing.T) {
 // A handle that opens the line has a road of its own; the seat gets no second copy.
 func TestNamedSeat_HandleAddressIsOneCopy(t *testing.T) {
 	to, rows, _ := tellNamed(t, namedLine{text: "@ops: look at this, Quill"})
-	wantNamed(t, "@ops: look at this, Quill", to, []string{"ci-planner"}, rows, []string{"ci-planner delivered", "name ci-pool-old not_meant"})
+	wantNamed(t, "@ops: look at this, Quill", to, []string{"ci-planner"}, rows, []string{"ci-planner delivered"})
 }
 
-// A display name belongs to the seat: gc's names of its session are kept beside it,
-// survive a restart of the adapter, and leave the record of the session before.
-func TestIdentityStore_KeepsTheSeatsNames(t *testing.T) {
+// An adapter before this one kept gc's names of a session beside its display name. They are
+// left where they are, and nobody reads them: a name can be another session's by now.
+func TestIdentityStore_LeavesTheNamesOfBefore(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "identities.json")
 	reg, err := newIdentityRegistry(path)
 	if err != nil {
 		t.Fatal(err)
 	}
-	told := make(chan string, 4)
-	reg.onSet = func(session string) { told <- session }
-	for _, row := range [][2]string{{"ci-1", "Robin, Trainee"}, {"ci-2", namedFrontName}} {
-		id := row[0]
-		if err := reg.Set(id, identityRecord{Username: row[1]}); err != nil {
-			t.Fatal(err)
-		}
-		if got := <-told; got != id {
-			t.Fatalf("onSet got %q, want %q", got, id)
-		}
-		reg.remember(gcSessionIdentityRecord{ID: id, Alias: "boxes-intake", Name: "front-desk"})
+	reg.byID["ci-1"] = identityRecord{Username: "Robin, Trainee", Alias: "desk", SessionName: "front-desk"}
+	if err := reg.Set("ci-2", identityRecord{Username: namedFrontName, IconEmoji: "bell", Alias: "x", SessionName: "y"}); err != nil {
+		t.Fatal(err)
 	}
-	reg.remember(gcSessionIdentityRecord{ID: "ci-2", Alias: "boxes-intake", Name: "front-desk"})
-	reg.remember(gcSessionIdentityRecord{ID: "ci-unknown", Alias: "x", Name: "y"})
-	if err := reg.Set("ci-2", identityRecord{Username: namedFrontName, IconEmoji: "bell"}); err != nil {
+	if err := reg.Set("ci-1", identityRecord{Username: "Robin"}); err != nil {
 		t.Fatal(err)
 	}
 	again, err := newIdentityRegistry(path)
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := map[string]identityRecord{
-		"ci-1": {Username: "Robin, Trainee"},
-		"ci-2": {Username: namedFrontName, IconEmoji: "bell", Alias: "boxes-intake", SessionName: "front-desk"},
-	}
+	want := map[string]identityRecord{"ci-1": {Username: "Robin", Alias: "desk", SessionName: "front-desk"}, "ci-2": {Username: namedFrontName, IconEmoji: "bell"}}
 	if got := again.all(); len(got) != 2 || got["ci-2"] != want["ci-2"] || got["ci-1"] != want["ci-1"] {
 		t.Fatalf("store = %+v, want %+v", got, want)
 	}
-	if id, _, ok := again.sessionCalled([]string{"", "front-desk"}); !ok || id != "ci-2" {
-		t.Fatalf("front-desk is session %q (%v), want ci-2", id, ok)
-	}
+	s := newSeatLane(t, map[string]citySession{"ci-1": {alias: "wren", name: "wren-main"}, "ci-2": {alias: "desk", name: "front-desk"}}, map[string]string{"front": "desk"})
+	s.cfg.identities = again
+	s.start(t)
+	to, rows := s.copies(t, "please ask @front")
+	wantNamed(t, "@front", to, []string{"ci-2"}, rows, []string{"ci-2 delivered"})
 }
 
 // gc is asked once about a session that has ended and has no lasting name, whether gc
@@ -360,7 +348,7 @@ func TestNamedSeat_AnEndedSessionIsAskedAboutOnce(t *testing.T) {
 					time.Sleep(2 * time.Millisecond)
 				}
 			},
-			"the start": func() { learnSeats(s.cfg) },
+			"the start": func() { dropEndedSeats(s.cfg) },
 		}
 		for how, asks := range ask {
 			if err := s.cfg.identities.Set(id, identityRecord{Username: name}); err != nil {
@@ -400,7 +388,7 @@ func TestNamedSeat_ASlowSeatDoesNotHoldTheRoomsCopy(t *testing.T) {
 		}
 		close(gate)
 		s.quiet(t)
-		wantNamed(t, text, s.posts(""), []string{"ci-planner"}, s.record(t, ts).ends(t), []string{"ci-planner delivered", "name ci-pool-old not_meant"})
+		wantNamed(t, text, s.posts(""), []string{"ci-planner"}, s.record(t, ts).ends(t), []string{"ci-planner delivered"})
 	}
 }
 
@@ -421,7 +409,6 @@ func TestNamedSeat_AnAliasThatMovedTakesNoLineAlong(t *testing.T) {
 	moved := map[string]citySession{"ci-a": {alias: "wren", name: "wren-main", lasting: "wren"}, "ci-b": {alias: "desk", name: "finch-main", lasting: "finch"}}
 	s := newSeatLane(t, moved, nil)
 	s.identify(t, map[string]string{"ci-a": "Wren"})
-	s.cfg.identities.remember(gcSessionIdentityRecord{ID: "ci-a", Alias: "desk", Name: "wren-main"})
 	to, rows := s.copies(t, "please ask @Wren")
 	wantNamed(t, "@Wren", to, []string{"ci-a"}, rows, []string{"ci-a delivered"})
 
@@ -438,7 +425,6 @@ func TestNamedSeat_AnAliasThatMovedTakesNoLineAlong(t *testing.T) {
 func TestNamedSeat_AHandleOfAnAliasThatMovedGoesWithIt(t *testing.T) {
 	s := newSeatLane(t, map[string]citySession{"ci-a": {alias: "wren", name: "wren-main"}, "ci-b": {alias: "desk", name: "finch-main"}}, map[string]string{"front": "desk"})
 	s.identify(t, map[string]string{"ci-a": "Wren"})
-	s.cfg.identities.remember(gcSessionIdentityRecord{ID: "ci-a", Alias: "desk", Name: "wren-main"})
 	to, rows := s.copies(t, "please ask @front")
 	wantNamed(t, "@front", to, []string{"ci-b"}, rows, []string{"ci-b delivered"})
 }
@@ -451,7 +437,7 @@ func TestNamedSeat_AnEndedWorkersHandleIsNotTheNextWorkers(t *testing.T) {
 		t.Fatal(err)
 	}
 	to, rows := s.copies(t, "please ask @helper")
-	wantNamed(t, "@helper", to, nil, rows, []string{"name ci-w1 ended"})
+	wantNamed(t, "@helper", to, nil, rows, []string{"word ended"})
 }
 
 // A listener's registration in the room still has the alias that is Finch's now. A mention
@@ -716,15 +702,17 @@ func TestNamedSeat_ACopyThatWaitedHoldsNoLaterLine(t *testing.T) {
 	s.identify(t, map[string]string{"ci-old": "Robin"})
 	s.silent = true
 	ts := s.tell(t, "please ask Robin")
-	order, later := s.cfg.mentionOnlyOrder, fmt.Sprintf("%d.000999", s.clock.now().Unix())
-	holds := func(name string) bool { holds, _ := order.older(name, later); return holds }
-	s.soon(t, "the copy that waits holds a newer line", func() bool { return holds("ci-old") })
+	holds := func(session string) bool {
+		g := s.cfg.companyGateway
+		return g.olderSeatLine(s.cfg, ReceiptOrigin{TeamID: "T1", ChannelID: "C_LATER", TS: fmt.Sprintf("%d.000999", s.clock.now().Unix())}, session)
+	}
+	s.soon(t, "the word that is asked may name anybody", func() bool { return holds("ci-started-1") })
 	s.set(func(c *seatCity) { c.silent = false })
 	s.quiet(t)
 	wantNamed(t, "please ask Robin", s.posts(""), []string{"ci-started-1"}, s.record(t, ts).ends(t), []string{"ci-started-1 delivered"})
-	for _, name := range []string{"ci-old", "ci-started-1", "planner"} {
-		if holds(name) {
-			t.Errorf("the delivered copy still holds newer lines for %s", name)
+	for _, session := range []string{"ci-old", "ci-started-1"} {
+		if holds(session) {
+			t.Errorf("the delivered copy still holds newer lines for %s", session)
 		}
 	}
 }
@@ -736,15 +724,26 @@ func TestNamedSeat_ACopyThatWaitsLongHoldsNobodyUp(t *testing.T) {
 	s.identify(t, map[string]string{"ci-1": "Quill"})
 	s.roomsUnread = true
 	ts := s.tell(t, "please ask Quill")
-	later := fmt.Sprintf("%d.000999", s.clock.now().Unix())
-	holds := func() bool { holds, _ := s.cfg.mentionOnlyOrder.older("quill", later); return holds }
-	s.soon(t, "the copy that waits holds a newer line", holds)
+	s.soon(t, "the copy is held", s.heldAs(t, ts, "ci-1", "not_posted"))
+	g, began := s.cfg.companyGateway, s.clock.now()
+	holds := func() bool { // the question that every newer line for the seat asks before it goes
+		return g.olderSeatCopyFirst(s.cfg, ReceiptOrigin{TeamID: "T1", ChannelID: "C_LATER", TS: "9999999999.000001"}, "quill", nil, s.clock.now())
+	}
+	if !holds() {
+		t.Error("the copy that waits holds no newer line")
+	}
 	s.pass(companyUnreadAge - s.clock.now().Sub(s.since(t, ts)) - 30*time.Second)
 	if s.told() != 0 || !holds() {
 		t.Errorf("before five minutes: %d mails, holds %v", s.told(), holds())
 	}
 	s.pass(90 * time.Second)
-	s.soon(t, "somebody is told, and newer lines go on", func() bool { return s.told() == 1 && !holds() })
+	s.soon(t, "somebody is told", func() bool { return s.told() == 1 })
+	if took := s.clock.now().Sub(began); took < companyUnreadAge {
+		s.pass(companyUnreadAge - took)
+	}
+	if holds() {
+		t.Error("after five minutes the newer line still waits")
+	}
 	s.set(func(c *seatCity) { c.roomsUnread = false })
 	s.quiet(t)
 	wantNamed(t, "please ask Quill", s.posts(""), []string{"ci-1"}, s.record(t, ts).ends(t), []string{"ci-1 delivered"})
@@ -766,8 +765,10 @@ func TestNamedSeat_ANameThatNobodyCanPlaceEndsInTheOpen(t *testing.T) {
 		time.Sleep(10 * time.Millisecond)
 	}
 	s.quiet(t)
-	wantNamed(t, "please ask @ops", s.posts(""), nil, s.record(t, ts).ends(t), []string{"name s1 a_day"})
-	s.soon(t, "a second mail says that it ended", func() bool { return s.told() == 2 })
+	wantNamed(t, "please ask @ops", s.posts(""), nil, s.record(t, ts).ends(t), []string{"word a_day"})
+	if n := s.told(); n != 1 || s.signs(ts) == 0 {
+		t.Errorf("%d mails and %d signs at its end; the one mail about gc said what happens after a day", n, s.signs(ts))
+	}
 }
 
 // The seat's copy waits for the room's own, also when the line mentions the bot. The room's

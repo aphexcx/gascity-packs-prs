@@ -148,7 +148,7 @@ func namedRoomRun(t *testing.T, tune func(*companyDirectoryFile, *companyBinding
 func TestNamedSeat_InADirectoryRoom(t *testing.T) {
 	notEligible := func(df *companyDirectoryFile, _ *companyBindingsFile) { df.Rooms[0].MentionWake = []string{"ollie"} }
 	elsewhere := func(_ *companyDirectoryFile, bf *companyBindingsFile) { bf.Bindings[1].City = "other-city" }
-	const ollie, riley, back = "ci-ollie delivered", "ci-riley delivered", "name ci-back not_meant"
+	const ollie, riley = "ci-ollie delivered", "ci-riley delivered"
 	for name, c := range map[string]struct {
 		text   string
 		tune   func(*companyDirectoryFile, *companyBindingsFile)
@@ -158,10 +158,10 @@ func TestNamedSeat_InADirectoryRoom(t *testing.T) {
 	}{
 		"nobody is named":                     {text: "look at this", wakes: []string{"ollie ambient"}},
 		"a member that hears every line":      {text: "@Ollie, Night Watch look at this", wakes: []string{"ollie targeted"}, rows: []string{ollie}},
-		"a member that hears mentions":        {text: "Robin, look at this", wakes: []string{"ollie ambient", "riley targeted"}, rows: []string{riley, back}},
+		"a member that hears mentions":        {text: "Robin, look at this", wakes: []string{"ollie ambient", "riley targeted"}, rows: []string{riley}},
 		"a member by its directory name":      {text: "@riley look at this", wakes: []string{"ollie ambient", "riley targeted"}},
-		"a member the row keeps from waking":  {text: "@Robin look at this", tune: notEligible, wakes: []string{"ollie ambient"}, rows: []string{back, "name ci-riley not_meant"}},
-		"a mention and a name":                {text: "<@U0AAAAAA1> ask Robin", wakes: []string{"ollie targeted", "riley targeted"}, rows: []string{riley, back}},
+		"a member the row keeps from waking":  {text: "@Robin look at this", tune: notEligible, wakes: []string{"ollie ambient"}, rows: []string{"word not_meant"}},
+		"a mention and a name":                {text: "<@U0AAAAAA1> ask Robin", wakes: []string{"ollie targeted", "riley targeted"}, rows: []string{riley}},
 		"a mention alone":                     {text: "<@U0AAAAAA2> look at this", wakes: []string{"riley targeted"}},
 		"a seat that is no member":            {text: "@Quill, City Planner look at this", wakes: []string{"ollie ambient"}, copies: []string{"ci-planner"}, rows: []string{"ci-planner delivered"}},
 		"a mention, and a seat not a member":  {text: "<@U0AAAAAA2> ask Quill", wakes: []string{"riley targeted"}, copies: []string{"ci-planner"}, rows: []string{"ci-planner delivered"}},
@@ -509,7 +509,7 @@ func TestNamedSeat_AnOwedCopyOutlivesARestart(t *testing.T) {
 			if err := s.h.gw.cfg.handleAliases.Set("ops", ""); err != nil {
 				t.Fatal(err)
 			}
-			want, copies = "name s1 no_id", 0
+			want, copies = "word no_id", 0
 		}
 		s.again(t, nil)
 		if !eventually(func() bool { return !s.receipt(t, ts).owesSeats() }) {
@@ -650,7 +650,7 @@ func TestNamedSeat_WhoGoesFirstIsSettledWhenGCIsBack(t *testing.T) {
 		s.set(func(c *seatCity) { c.silentOn = map[string]bool{} })
 		s.h.wait()
 		wantPosts(t, "please ask Robin", s.counts(), "ollie-main", "ci-riley")
-		if _, rows := s.ends(t, ts); !slices.Equal(rows, []string{"ci-riley delivered", "name ci-back not_meant"}) {
+		if _, rows := s.ends(t, ts); !slices.Equal(rows, []string{"ci-riley delivered"}) {
 			t.Errorf("the record says %q: the back office only posts by riley's app", rows)
 		}
 	}
@@ -722,7 +722,9 @@ func TestNamedSeat_AGroupWhoseOwnerNobodyKnowsHoldsTheCopy(t *testing.T) {
 			if n := len(probe.callList()); n != 0 {
 				t.Errorf("%d questions to Slack for a name", n)
 			}
-			s.h.gw.noteMpimMember(sbAgentGroup, ollieAppID, c.member)
+			for _, app := range s.h.gw.agentAppsSnapshot().AppIDs() { // one that is not there says nothing about the next
+				s.h.gw.noteMpimMember(sbAgentGroup, app, c.member && app == ollieAppID)
+			}
 			if !awaitWaitGroup(&dispatchInflightWG, 10*time.Second) {
 				t.Fatal("a lane did not end")
 			}

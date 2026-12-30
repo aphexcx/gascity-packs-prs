@@ -198,6 +198,7 @@ func (f fakeAuthorResolver) Resolve(botID string) (companyBotInfo, botResolveOut
 // ---- harness ---------------------------------------------------------------
 
 type companyHarness struct {
+	unread     bool // the next start cannot read the directory and the bindings
 	looks      bool // the gateway looks for a typed line, as the service does
 	gw         *companyGateway
 	dirStore   *companyDirectoryStore
@@ -255,11 +256,11 @@ func (h *companyHarness) reopen(t *testing.T, gcURL string, semCap int) {
 		t.Fatalf("NewIngressReceiptStore: %v", err)
 	}
 	dirStore := &companyDirectoryStore{}
-	if err := dirStore.Load(h.dirPath); err != nil {
+	if err := dirStore.Load(h.dirPath); err != nil && !h.unread {
 		t.Fatalf("directory load: %v", err)
 	}
 	bindStore := &companyBindingsStore{}
-	if err := bindStore.Load(h.bindPath, dirStore.Snapshot()); err != nil {
+	if err := bindStore.Load(h.bindPath, dirStore.Snapshot()); err != nil && !h.unread {
 		t.Fatalf("bindings load: %v", err)
 	}
 	cfg := config{

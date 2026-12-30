@@ -207,8 +207,8 @@ func TestSeatRow_ANameStartsASeatWithoutTheLine(t *testing.T) {
 	ts := s.tell(t, orangesLine)
 	s.soon(t, "gc is asked to start the seat", func() bool { s.mu.Lock(); defer s.mu.Unlock(); return len(s.wakes) > 1 })
 	v := s.record(t, ts)
-	if len(v.Rows) != 1 || v.Rows[0].Session != "" || v.Rows[0].Held != "" || len(v.Rows[0].Names) != 1 || v.Rows[0].Names[0].Record != "planner" {
-		t.Fatalf("while gc names no session the record has %+v, want the name asked and nothing held", v)
+	if len(v.Rows) != 1 || v.Rows[0].Session != "" || v.Rows[0].Held != "" || len(v.Asked) != 1 {
+		t.Fatalf("while gc names no session the record has %+v, want the word asked and nothing held", v)
 	}
 	s.set(func(c *seatCity) { c.noStart = false })
 	s.soon(t, "the started session has the line", s.isDelivered(t, ts, "ci-started-1"))

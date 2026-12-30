@@ -8,6 +8,7 @@ import (
 	"slices"
 	"sort"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -523,7 +524,7 @@ func (g *companyGateway) confirmMentionOnlyAsync(requestID, eventCursor string, 
 	}
 	switch res.disposition {
 	case postDelivered:
-		return res.detail, mentionOnlyConfirmDelivered
+		return res.gave, mentionOnlyConfirmDelivered
 	case postRetryable:
 		return res.detail, mentionOnlyConfirmUncertain
 	default:
@@ -591,6 +592,7 @@ type mentionOnlyAside struct {
 
 const (
 	asideNoRegistration = "its registration in the room is gone"
+	asideNameMoved      = "it is owed to a name alone, and the line does not address that listener any more"
 	asideMember         = "its session is a member of the room now, and the room's own road does not have the line for it"
 	asideMemberCovered  = "its session is a member of the room now, and the room's own road has the line for it"
 )
@@ -696,13 +698,7 @@ func (g *companyGateway) replayMentionOnly(replays []mentionOnlyReplay) {
 			g.letNewerLinesGo(p, g.mentionOnlyAlreadyReached(r.Origin, targets))
 		}
 		for _, a := range p.aside {
-			g.setMentionOnlyAside(r, []MentionOnlyPendingTarget{a.pt}, a.why)
-			if a.covered {
-				continue
-			}
-			lane := mentionOnlyLane{name: "company: mention-only replay", person: true, gateway: g}
-			lane.tellEnded(g.cfg, mentionOnlyTarget{binding: mentionOnlyBinding{SessionID: a.pt.SessionID}}, externalInboundMessage{ProviderMessageID: ev.TS,
-				ReplyToMessageID: ev.ThreadTS, Conversation: conversationRef{ConversationID: ev.Channel}}, a.why, !a.pt.NotThere)
+			g.endOwedListener(r, ev, a)
 		}
 		open := r.MentionOnlyLane != nil
 		if !open && len(p.targets) == 0 {
@@ -719,16 +715,87 @@ func (g *companyGateway) replayMentionOnly(replays []mentionOnlyReplay) {
 			// envelope rebuilt from the receipt. A finished selection's pending
 			// write clears the intent; an unfinished one keeps it BESIDE its
 			// pending entries, and this re-run selects those bindings again
-			// (sessions already reached are skipped; an entry it does not
-			// select again stays pending for the startup after). A room with
+			// (sessions already reached are skipped). An entry that it does not
+			// select again is finished beside it, in this run. A room with
 			// nobody left to choose from has only the pending entries.
-			if (open && g.replayMentionOnlyLane(r, ev, chosen)) || len(p.targets) == 0 {
+			left := p.targets
+			ran := open && g.replayMentionOnlyLane(r, ev, func(targets []mentionOnlyTarget) {
+				left = slices.DeleteFunc(slices.Clone(p.targets), func(t mentionOnlyTarget) bool {
+					return slices.ContainsFunc(targets, func(o mentionOnlyTarget) bool { return o.binding.SessionID == t.binding.SessionID })
+				})
+				chosen(append(slices.Clone(targets), left...))
+				g.goMentionOnly(func() { g.finishOwedListeners(p, left) })
+			})
+			if ran || len(left) == 0 {
 				return
 			}
-			chosen(p.targets)
+			chosen(left)
 			explicit, _ := resolveAddressTarget(g.cfg, g.cfg.handleAliases, g.cfg.subteamAliases, ev.Text)
-			g.runMentionOnlyTargets(origin, ev, explicit, p.targets, false)
+			g.runMentionOnlyTargets(origin, ev, explicit, left, false)
 		})
+	}
+}
+
+// endOwedListener sets a listener's owed copy aside in sight: with its reason on the receipt,
+// the sign on the line and a mail, unless the room's own road has the line for that session.
+func (g *companyGateway) endOwedListener(r *IngressReceipt, ev slackMessageEvent, a mentionOnlyAside) {
+	g.setMentionOnlyAside(r, []MentionOnlyPendingTarget{a.pt}, a.why)
+	if a.covered {
+		return
+	}
+	g.tellEnded(g.cfg, a.pt.SessionID, lateLineFacts{id: ev.Channel + ":" + ev.TS, sessions: []string{a.pt.SessionID}, channel: ev.Channel, ts: ev.TS, thread: ev.ThreadTS,
+		detail: a.why, stopped: true, unknown: !a.pt.NotThere || a.pt.BehindCut}, false)
+}
+
+// finishOwedListeners goes on with the copies of the last run whose listeners the line does
+// not select any more: a handle changed meanwhile. One that is owed to an id stays owed to it,
+// whatever its handle is today. One that has a name alone was read anew by that selection,
+// and nothing says any more that the line is for whoever has the name now: it is set aside.
+func (g *companyGateway) finishOwedListeners(p mentionOnlyReplay, left []mentionOnlyTarget) {
+	defer g.letNewerLinesGo(p, nil)
+	var wg sync.WaitGroup
+	for _, t := range left {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			i := slices.IndexFunc(p.r.MentionOnlyPending, func(pt MentionOnlyPendingTarget) bool { return t.binding.matchesSession(pt.SessionID) })
+			if i < 0 {
+				return
+			}
+			pt := p.r.MentionOnlyPending[i]
+			byID, known := g.bearsAnID(p.r, pt.SessionID)
+			switch {
+			case !known: // the adapter stops, or a day is over
+			case byID:
+				t.binding.SessionID = pt.SessionID
+				explicit, _ := resolveAddressTarget(g.cfg, g.cfg.handleAliases, g.cfg.subteamAliases, p.ev.Text)
+				g.runMentionOnlyTargets(p.r.Origin, p.ev, explicit, []mentionOnlyTarget{t}, true)
+			default:
+				g.endOwedListener(p.r, p.ev, mentionOnlyAside{pt: pt, why: asideNameMoved})
+			}
+		}()
+	}
+	wg.Wait()
+}
+
+// bearsAnID reports whether an entry is owed to a session by gc's id of it. While gc does not
+// say so it is asked again, and the line has its warning like every other one that gc holds.
+func (g *companyGateway) bearsAnID(r *IngressReceipt, session string) (is, known bool) {
+	key := g.causes.key(r.ID, "listener "+session)
+	defer g.causes.release(key)
+	for step := 0; ; step++ {
+		if a := askGCSessionIdentity(g.cfg, session, sessionIdentityAskTimeout); !a.failed {
+			return a.found && a.rec.ID == session, true
+		}
+		age := mentionOnlyNow().Sub(r.ReceivedAt)
+		g.causes.hold(key, causeGC, seatHeldLine{channel: r.Origin.ChannelID, ts: r.Origin.TS, since: r.ReceivedAt, open: "gc did not say who a listener of the room is"}, false)
+		if age >= companyUnreadAge {
+			markMentionOnlyMiss(g.cfg, r.Origin.ChannelID, r.Origin.TS, session)
+			g.tellCause(causeGC)
+		}
+		if age >= companyMentionOnlyReplayMaxAge || !mentionOnlySleep(g.cfg, retryLadderDelay(companyMentionOnlyRetryBackoff, step, 0)) {
+			return false, false
+		}
 	}
 }
 

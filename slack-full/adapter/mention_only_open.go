@@ -2,7 +2,6 @@ package main
 
 import (
 	"log"
-	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -255,7 +254,7 @@ func stepMentionOnly(cfg config, lane mentionOnlyLane, t *mentionOnlyTarget, inb
 // postMentionOnlyWhenDue posts the line, unless an older one has to go first.
 func postMentionOnlyWhenDue(cfg config, lane mentionOnlyLane, t *mentionOnlyTarget, inbound externalInboundMessage) mentionOnlyPost {
 	session, ts, o := t.binding.SessionID, inbound.ProviderMessageID, t.open
-	if (lane.person && olderMentionOnlyFirst(cfg, session, ts)) || (lane.waitsFor != nil && lane.waitsFor()) {
+	if lane.olderFirst(cfg, session, inbound) {
 		return mentionOnlyPost{refused: true, detail: companyDetailBehindOlderLine}
 	}
 	now := mentionOnlyNow() // the look can take a minute
@@ -264,14 +263,30 @@ func postMentionOnlyWhenDue(cfg config, lane mentionOnlyLane, t *mentionOnlyTarg
 		o.firstPostAt = now
 	}
 	o.copied = markLateCopy(ts, o.reminder, o.retried, o.behindCut || o.earlierSession, now)
-	if o.onRecord {
+	if lane.mayPost != nil {
+		if !lane.mayPost(*t) {
+			o.notPosted()
+			return mentionOnlyPost{over: true, detail: "the copy is not owed any more"}
+		}
+	} else if o.onRecord {
 		lane.keep(*t) // the record of the post before says nothing about this one
 	}
-	if lane.stillOwed != nil && !lane.stillOwed() {
-		o.notPosted()
-		return mentionOnlyPost{over: true, detail: "the copy is not owed any more"}
-	}
 	return postMentionOnlyInjection(cfg, session, o.copied, lane.confirm, inbound)
+}
+
+// olderFirst reports an older line that has to reach the session before this one: a named
+// seat's copy asks by the session's id (seat_order.go), and a person's line of this road
+// waits for the older ones here, and for a seat's copy that is owed to the same session.
+func (l mentionOnlyLane) olderFirst(cfg config, session string, inbound externalInboundMessage) bool {
+	switch {
+	case l.waitsFor != nil:
+		return l.waitsFor()
+	case !l.person:
+		return false
+	}
+	ts := inbound.ProviderMessageID
+	return olderMentionOnlyFirst(cfg, session, ts) ||
+		l.gateway.olderSeatCopyFirst(cfg, ReceiptOrigin{TeamID: cfg.accountID, ChannelID: inbound.Conversation.ConversationID, TS: ts}, session, nil, mentionOnlyNow())
 }
 
 // triesFor is how long the lane goes on posting a line that does not land: a
@@ -340,8 +355,8 @@ func keepMentionOnlyOpen(cfg config, lane mentionOnlyLane, t *mentionOnlyTarget,
 	if p.refused {
 		giveUp = age >= limit && o.triedEnough(lane, now)
 	}
-	if t.lookOnly {
-		cfg.mentionOnlyOrder.set(session, ts, false) // it goes ahead of nothing any more
+	if lane.seat {
+		// its place is its record (seat_order.go)
 	} else if lane.person && o.typed() && !giveUp {
 		cfg.mentionOnlyOrder.setTyped(session, ts, openLine{typedAt: o.typedAt, typedInto: o.typedInto, atToolCall: o.atToolCall})
 	} else if lane.person {
@@ -361,11 +376,13 @@ func keepMentionOnlyOpen(cfg config, lane mentionOnlyLane, t *mentionOnlyTarget,
 	if o.told {
 		return true
 	}
-	if p.detail == companyDetailBehindOlderLine && (cfg.mentionOnlyOrder.spokenFor(session, ts) || age < companyLateLineAge+lateFollowerGrace) {
+	if p.detail == companyDetailBehindOlderLine && ((!lane.seat && cfg.mentionOnlyOrder.spokenFor(session, ts)) || age < companyLateLineAge+lateFollowerGrace) {
 		return true // the mail about the older line speaks for it
 	}
-	f := lateLineFacts{detail: p.detail, unknown: !p.refused, inPane: o.inPane, behind: cfg.mentionOnlyOrder.behind(session, ts),
-		typed: o.typed(), atSession: o.atSession, lookOnly: t.lookOnly}
+	f := lateLineFacts{detail: p.detail, unknown: !p.refused, inPane: o.inPane, typed: o.typed(), atSession: o.atSession, lookOnly: t.lookOnly}
+	if !lane.seat {
+		f.behind = cfg.mentionOnlyOrder.behind(session, ts)
+	}
 	if o.told = lane.mail(*t, inbound, f); o.told {
 		cfg.mentionOnlyOrder.speakFor(session, f.behind)
 		lane.keep(*t)
@@ -457,15 +474,10 @@ func runMentionOnlyLane(cfg config, lane mentionOnlyLane, targets []mentionOnlyT
 type mentionOnlyOrder struct {
 	mu   sync.Mutex
 	open map[string]map[string]openLine
-	// also lists every name under which a line of a named seat has its place: the names of
-	// the adapter's records until gc says whose they are, and after that what gc calls the
-	// session too. A line of another road finds it under any of them.
-	also map[string][]string
 }
 
 type openLine struct {
 	spoken bool // the mail about an older line spoke for this one
-	seat   bool // a named seat's, which the lines of a directory room wait for too
 	// typedAt: gc typed the line, so it stands before newer ones in the queue of
 	// the conversation typedInto, and holds them only when that one is over. Zero
 	// for a line that is not typed.
@@ -476,80 +488,12 @@ type openLine struct {
 	atToolCall bool
 }
 
-// place gives the line ts, which has its place under was, one under each of names. The
-// first of them is what the lane calls the session from now on.
-func (m *mentionOnlyOrder) place(was, ts string, names ...string) {
-	if m == nil || len(names) == 0 {
-		return
-	}
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	_, open := m.open[was][ts]
-	// Each name once: a line can say one a hundred times, and every time it comes here.
-	var all []string
-	for _, name := range slices.Concat(names, m.names(was, ts), m.names(names[0], ts)) {
-		if !slices.Contains(all, name) {
-			all = append(all, name)
-		}
-	}
-	names = all
-	if m.also == nil {
-		m.also = map[string][]string{}
-	}
-	m.also[names[0]+"\x00"+ts] = names
-	if open {
-		for _, name := range names {
-			m.setLocked(name, ts, true)
-			m.markSeat(name, ts)
-		}
-	}
-}
-
-// markSeat notes that an open line is a named seat's. The caller holds m.mu.
-func (m *mentionOnlyOrder) markSeat(name, ts string) {
-	if line, open := m.open[name][ts]; open {
-		line.seat = true
-		m.open[name][ts] = line
-	}
-}
-
-// leave takes the line off the record under every name.
-func (m *mentionOnlyOrder) leave(session, ts string) {
-	if m == nil {
-		return
-	}
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	for _, name := range slices.Clone(m.names(session, ts)) {
-		m.setLocked(name, ts, false)
-		delete(m.also, name+"\x00"+ts)
-	}
-}
-
-// names lists where the line stands. The caller holds m.mu.
-func (m *mentionOnlyOrder) names(session, ts string) []string {
-	if names := m.also[session+"\x00"+ts]; len(names) > 0 {
-		return names
-	}
-	return []string{session}
-}
-
 func (m *mentionOnlyOrder) set(session, ts string, open bool) {
 	if m == nil {
 		return
 	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	_, seat := m.also[session+"\x00"+ts]
-	for _, name := range m.names(session, ts) {
-		m.setLocked(name, ts, open)
-		if seat {
-			m.markSeat(name, ts)
-		}
-	}
-}
-
-func (m *mentionOnlyOrder) setLocked(session, ts string, open bool) {
 	if !open {
 		delete(m.open[session], ts)
 		if len(m.open[session]) == 0 {
@@ -563,7 +507,7 @@ func (m *mentionOnlyOrder) setLocked(session, ts string, open bool) {
 	if m.open[session] == nil {
 		m.open[session] = map[string]openLine{}
 	}
-	m.open[session][ts] = openLine{spoken: m.open[session][ts].spoken, seat: m.open[session][ts].seat}
+	m.open[session][ts] = openLine{spoken: m.open[session][ts].spoken}
 }
 
 // setTyped puts a typed line on record.
@@ -574,61 +518,29 @@ func (m *mentionOnlyOrder) setTyped(session, ts string, typed openLine) {
 	m.set(session, ts, true)
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	for _, name := range m.names(session, ts) {
-		if line, open := m.open[name][ts]; open {
-			typed.spoken, typed.seat = line.spoken, line.seat
-			m.open[name][ts] = typed
-		}
+	if line, open := m.open[session][ts]; open {
+		typed.spoken = line.spoken
+		m.open[session][ts] = typed
 	}
-}
-
-// namesOf lists the names under which the line stands.
-func (m *mentionOnlyOrder) namesOf(session, ts string) []string {
-	if m == nil {
-		return []string{session}
-	}
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	return slices.Clone(m.names(session, ts))
-}
-
-// seatsBefore lists the names that have a named seat's line open that is older than ts.
-func (m *mentionOnlyOrder) seatsBefore(ts string) (names []string) {
-	if m == nil {
-		return nil
-	}
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	for name, lines := range m.open {
-		for other, line := range lines {
-			if line.seat && compareSlackTS(other, ts) < 0 {
-				names = append(names, name)
-				break
-			}
-		}
-	}
-	return names
 }
 
 // older reports an open line older than ts that is not typed, or lists the
-// older ones that are, by their time. With seats it goes by those of named seats alone.
-func (m *mentionOnlyOrder) older(session, ts string, seats ...bool) (holds bool, typed map[string]openLine) {
+// older ones that are, by their time.
+func (m *mentionOnlyOrder) older(session, ts string) (holds bool, typed map[string]openLine) {
 	if m == nil {
 		return false, nil
 	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	typed = map[string]openLine{}
-	for _, name := range m.names(session, ts) {
-		for other, line := range m.open[name] {
-			if compareSlackTS(other, ts) >= 0 || (len(seats) > 0 && seats[0] && !line.seat) {
-				continue
-			}
-			if line.typedAt.IsZero() {
-				return true, nil
-			}
-			typed[other] = line
+	for other, line := range m.open[session] {
+		if compareSlackTS(other, ts) >= 0 {
+			continue
 		}
+		if line.typedAt.IsZero() {
+			return true, nil
+		}
+		typed[other] = line
 	}
 	return false, typed
 }
@@ -636,8 +548,8 @@ func (m *mentionOnlyOrder) older(session, ts string, seats ...bool) (holds bool,
 // olderMentionOnlyFirst reports an older line that has to reach the session
 // before the one of ts. One that is typed has to when the conversation it was
 // typed to is over (inItsQueue).
-func olderMentionOnlyFirst(cfg config, session, ts string, seats ...bool) bool {
-	holds, typed := cfg.mentionOnlyOrder.older(session, ts, seats...)
+func olderMentionOnlyFirst(cfg config, session, ts string) bool {
+	holds, typed := cfg.mentionOnlyOrder.older(session, ts)
 	if holds || len(typed) == 0 {
 		return holds
 	}

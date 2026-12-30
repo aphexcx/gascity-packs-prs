@@ -3563,6 +3563,9 @@ func deliverCoalescedBatch(cfg config, channel string, batch []pendingChannelInb
 		tss = append(tss, p.inbound.ProviderMessageID)
 	}
 	cfg.deliveredIDs.record("", channel, tss...)
+	if len(batch) > 1 {
+		cfg.companyGateway.noteBatch(channel, env.ProviderMessageID, tss)
+	}
 	cfg.channelReplyGuard.observe(receipt)
 	// The context record: each entry under the view it rendered against;
 	// a multi-entry delivery prints no anchors, so only a quoted parent

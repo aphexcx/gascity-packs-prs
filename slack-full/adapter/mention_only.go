@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"cmp"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -545,6 +546,12 @@ type mentionOnlyDelivery struct {
 	// pick it as the session's latest inbound — the session may still be
 	// answering something else (codex r7 P1).
 	Provisional bool `json:"provisional,omitempty"`
+	// ID is gc's id of the session that it gave the copy to, by its own answer about this
+	// post. SessionID is how the registration spells the session, and a name there can be
+	// another session's by now: an answer goes by the id (slack_intake_common.py).
+	ID string `json:"id,omitempty"`
+	// SentAt is when the room's own copy went to gc, on a note about one of its readers.
+	SentAt time.Time `json:"sent_at,omitzero"`
 }
 
 const mentionOnlyDeliveryLogPerSession = 50
@@ -552,6 +559,43 @@ const mentionOnlyDeliveryLogPerSession = 50
 type mentionOnlyDeliveryLog struct {
 	mu        sync.Mutex
 	bySession map[string][]mentionOnlyDelivery // newest first
+	// byReader are the rooms' own copies, by gc's id of each session that got one: gc's own
+	// record of such a line has the reader by the name that the room is bound to.
+	byReader map[string][]mentionOnlyDelivery
+}
+
+// mentionOnlyReasonRoom is on a note about a reader of the room's own copy.
+const mentionOnlyReasonRoom = "room"
+
+// noteReaders notes who got a room's own copy, by the ids that gc's receipt names. A reader
+// that gc could not reach stands there under a name, and is left out.
+func (l *mentionOnlyDeliveryLog) noteReaders(msg externalInboundMessage, receipt deliveryReceipt, sent time.Time) {
+	if l == nil {
+		return
+	}
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	for _, m := range receipt.members {
+		if m.SessionID == "" || !(receiptStatusPositive(m.Status) || receiptStatusPending(m.Status)) {
+			continue
+		}
+		if l.byReader == nil {
+			l.byReader = map[string][]mentionOnlyDelivery{}
+		}
+		list := append([]mentionOnlyDelivery{{SessionID: m.SessionID, ID: m.SessionID, ChannelID: msg.Conversation.ConversationID, TS: msg.ProviderMessageID,
+			ThreadTS: msg.ReplyToMessageID, Reason: mentionOnlyReasonRoom, SentAt: sent.UTC(), ReceivedAt: time.Now().UTC()}}, l.byReader[m.SessionID]...)
+		l.byReader[m.SessionID] = list[:min(len(list), mentionOnlyDeliveryLogPerSession)]
+	}
+}
+
+// ofReader returns the rooms' own copies that the session got, newest first.
+func (l *mentionOnlyDeliveryLog) ofReader(id string) []mentionOnlyDelivery {
+	if l == nil {
+		return nil
+	}
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return slices.Clone(l.byReader[id])
 }
 
 func newMentionOnlyDeliveryLog() *mentionOnlyDeliveryLog {
@@ -576,8 +620,9 @@ func (l *mentionOnlyDeliveryLog) record(b mentionOnlyBinding, d mentionOnlyDeliv
 }
 
 // confirm clears the provisional mark of the (channel, ts) record once gc
-// concluded the injection delivered.
-func (l *mentionOnlyDeliveryLog) confirm(b mentionOnlyBinding, channel, ts string) {
+// concluded the injection delivered. gave is gc's id of the session that got
+// it, when its answer has one.
+func (l *mentionOnlyDeliveryLog) confirm(b mentionOnlyBinding, channel, ts string, gave ...string) {
 	if l == nil {
 		return
 	}
@@ -588,6 +633,7 @@ func (l *mentionOnlyDeliveryLog) confirm(b mentionOnlyBinding, channel, ts strin
 		for i := range l.bySession[k] {
 			if d := &l.bySession[k][i]; d.ChannelID == channel && d.TS == ts {
 				d.Provisional = false
+				d.ID = cmp.Or(append(gave, d.ID)...)
 			}
 		}
 	}
@@ -878,6 +924,8 @@ const (
 
 // mentionOnlyAsyncConfirm awaits the terminal result of a 202-accepted
 // session.message request.
+// For a delivered one detail is gc's id of the session that got it, when the
+// result names it.
 type mentionOnlyAsyncConfirm func(requestID, eventCursor string, wait time.Duration) (detail string, outcome mentionOnlyConfirmOutcome)
 
 // mentionOnlyAcceptance names an accepted session.message request, so its
@@ -896,6 +944,8 @@ type mentionOnlyPost struct {
 	// asyncConfirmed distinguishes a delivered event from a synchronous
 	// acceptance with an absent or unreadable receipt.
 	asyncConfirmed bool
+	// gave is gc's id of the session that it gave the text to, "" when its answer has none.
+	gave string
 	// landed: a look found the line in the session's transcript.
 	landed bool
 	// uncertain: gc accepted the injection (202) and nobody learned whether
@@ -995,7 +1045,12 @@ func postMentionOnlyInjection(cfg config, sessionID, body string, confirm mentio
 		log.Printf("mention-only dispatch: session=%s accepted; receipt unreadable: %v", sessionID, readErr)
 		return mentionOnlyPost{accepted: true}
 	}
-	return mentionOnlyPost{receipt: parseDeliveryReceipt(respBody), accepted: true}
+	receipt := parseDeliveryReceipt(respBody)
+	gave := ""
+	if ids := receiptHandoffSessions(receipt); len(ids) == 1 {
+		gave = ids[0]
+	}
+	return mentionOnlyPost{receipt: receipt, accepted: true, gave: gave}
 }
 
 // awaitMentionOnlyRequest asks gc for the result of an accepted request.
@@ -1007,7 +1062,7 @@ func awaitMentionOnlyRequest(sessionID string, confirm mentionOnlyAsyncConfirm, 
 		if confirmed != nil {
 			*confirmed = true
 		}
-		return mentionOnlyPost{accepted: true, asyncConfirmed: true}
+		return mentionOnlyPost{accepted: true, asyncConfirmed: true, gave: detail}
 	case mentionOnlyConfirmUncertain:
 		log.Printf("mention-only dispatch: session=%s async request %s: result unknown (%s) — gc accepted it; asking again later, never posting a second copy", sessionID, request.id, detail)
 		return mentionOnlyPost{uncertain: true, request: &request, detail: detail}
@@ -1062,9 +1117,10 @@ type mentionOnlyLane struct {
 	// ownCopy, when set, says whether the session has a copy of its own of the line
 	// (seat_keeper.go). Such a target gets none here.
 	ownCopy func(session string) (own, known bool)
-	// stillOwed, when set, is asked before a post: somebody can end the copy meanwhile.
-	stillOwed func() bool
-	// waitsFor, when set, reports an older line of another road that goes first.
+	// mayPost, when set, is asked at the last moment before a post, and puts on record that
+	// the copy goes out. Somebody can end the copy meanwhile, or edit the line.
+	mayPost func(t mentionOnlyTarget) bool
+	// waitsFor, when set, reports an older line that goes first, of whichever road.
 	waitsFor func() bool
 }
 
@@ -1374,7 +1430,7 @@ func deliverMentionOnlyEach(cfg config, targets []mentionOnlyTarget, inbound ext
 		if p.accepted && !p.landed && (verdict == receiptVouched || verdict == receiptUnsupported) && lane.looksForReading() {
 			// The session may read the line at any moment, and its reply must
 			// find it: for that, gc's word is enough.
-			cfg.mentionOnlyDeliveries.confirm(t.binding, channel, ts)
+			cfg.mentionOnlyDeliveries.confirm(t.binding, channel, ts, p.gave)
 			p = typedMentionOnly(cfg, lane, &t, inbound)
 		}
 		if lane.seat {
@@ -1404,7 +1460,9 @@ func deliverMentionOnlyEach(cfg config, targets []mentionOnlyTarget, inbound ext
 		}
 		t.cutBefore = t.behindCut() // the next try and the end mind it
 		t.open, t.request, t.detail = nil, nil, p.detail
-		cfg.mentionOnlyOrder.set(t.binding.SessionID, ts, false)
+		if !lane.seat {
+			cfg.mentionOnlyOrder.set(t.binding.SessionID, ts, false)
+		}
 		ok, receipt := p.accepted, p.receipt
 		if ok && verdict == receiptUnconfirmed {
 			log.Printf("mention-only: UNDELIVERED session=%s chan=%s ts=%s gc accepted the injection but did not vouch that it reached the session — %s",
@@ -1453,7 +1511,7 @@ func deliverMentionOnlyEach(cfg config, targets []mentionOnlyTarget, inbound ext
 			continue
 		}
 		cfg.channelClaims.commit(key)
-		cfg.mentionOnlyDeliveries.confirm(t.binding, channel, ts)
+		cfg.mentionOnlyDeliveries.confirm(t.binding, channel, ts, p.gave)
 		if mentionOnlyFailures.recovered(channel, ts, t.binding.SessionID) {
 			clearMentionOnlyDispatchFailure(cfg.slackBotToken, channel, ts)
 		}
@@ -1824,6 +1882,6 @@ func handleMentionOnlyDeliveries(logStore *mentionOnlyDeliveryLog) http.HandlerF
 			items = []mentionOnlyDelivery{}
 		}
 		w.Header().Set("Content-Type", "application/json")
-		_ = json.NewEncoder(w).Encode(map[string]any{"items": items})
+		_ = json.NewEncoder(w).Encode(map[string]any{"items": items, "room_copies": append([]mentionOnlyDelivery{}, logStore.ofReader(session)...)})
 	}
 }

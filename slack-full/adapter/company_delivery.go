@@ -177,6 +177,10 @@ type companyGateway struct {
 	seatPlaces atomic.Bool
 	// seatEvents counts the events of a line that are being worked on (eventAtWork).
 	seatEvents map[string]int
+	// order is in which order a seat reads its lines, and causes what the lines wait for that
+	// nobody can place (seat_order.go, seat_warn.go).
+	order  seatOrder
+	causes seatCauses
 
 	// mu guards inflight, the in-process single-flight claim set keyed by
 	// receipt id. Cross-process safety rests on the receipt store's
@@ -723,8 +727,7 @@ func (g *companyGateway) tryHandleEvent(w http.ResponseWriter, r *http.Request, 
 		MentionOnlyLane: g.mentionOnlyAdmissionIntent(env, ev, room),
 	}
 	receipt.NeverSilent = g.neverSilentAdmission(env, ev)
-	names := seatsNamed(g.cfg, g, room, ev, false) // a mention keeps the rules it has here
-	receipt.SeatRows = askedRows(names)
+	receipt.SeatAsked = placesOf(wordsForSeats(g.cfg, g, room, ev, true)) // a mention keeps the rules it has here
 	created, existing, err := store.Admit(receipt)
 	if err != nil {
 		// Receipt-store write failure. 503 WITHOUT x-slack-no-retry so
@@ -751,6 +754,9 @@ func (g *companyGateway) tryHandleEvent(w http.ResponseWriter, r *http.Request, 
 		// Resume owed delivery without treating the duplicate as a new arrival,
 		// including when the first process exited before creating an ack marker.
 		env.replayed = true
+		if existing != nil && existing.owesSeats() {
+			g.resumeSeats(existing)
+		}
 		g.mentionOnlyForCompanyRoom(env, ev, room)
 		return true
 	}
@@ -760,15 +766,11 @@ func (g *companyGateway) tryHandleEvent(w http.ResponseWriter, r *http.Request, 
 	w.WriteHeader(http.StatusOK)
 	g.observeArrival(env, ev, receipt)
 	g.triggerDelivery(origin)
-	if receipt.owesSeats() {
-		placeNames(g.cfg, names, ev.TS)
+	if receipt.owesSeats() { // its keeper can ask Slack for names, and Slack waits for the answer here
+		g.noteOwing(origin)
 		cfg := g.cfg
 		cfg.companyGateway = g
-		l := &seatLine{cfg: cfg, origin: origin, ev: ev, company: true}
-		g.takeSeatLine(l, func() bool { // it can ask Slack for names, and Slack waits for the answer here
-			l.inbound = companyLineInbound(cfg, ev, "", seatNote)
-			return true
-		})
+		g.takeSeatLine(&seatLine{cfg: cfg, origin: origin, thread: ev.ThreadTS, company: true, since: mentionOnlyNow()})
 	}
 	// Mention-only sessions outside company membership get their copy
 	// from the gateway too (jg-vobf70 round 5): the legacy dispatcher
@@ -1073,6 +1075,7 @@ func (g *companyGateway) deliverReceipt(origin ReceiptOrigin) deliverOutcome {
 		if len(withheld) > 0 {
 			logPeerTurnLimit(r, receiptRootTS(r, msg), authorAgent, withheld)
 		}
+		g.tellUnboundMembers(r, room, msg)
 	}
 
 	// Frozen hydration (Phase 2c): fetch the verified root + bounded excerpt
@@ -1392,6 +1395,7 @@ func (g *companyGateway) ensureTargets(r *IngressReceipt, room *CompanyRoom, wak
 	if r.Targets == nil {
 		r.Targets = make(map[string]TargetDelivery, len(wakes))
 	}
+	placeTargets(r, g.farCity)
 	for _, wt := range wakes {
 		var session, targetCity string
 		binding, bound := bindings.BindingFor(room.Name, wt.Agent.Name)
@@ -1647,6 +1651,31 @@ func companyTargetIdentity(receiptID, farCity, session string) (key, idempotency
 		return companyBoundTargetKeyPrefix + session, companyIdempotencyKey(receiptID, session)
 	}
 	return companyFarTargetKeyPrefix + farCity + "\x00" + session, companyIdempotencyKey(receiptID, session) + ":city:" + farCity
+}
+
+// targetKey is the key of a target by its destination, for an entry of an older adapter as
+// for a new one. main keyed every target by its session as the row spells it, whatever its
+// city. "" for one that no session is bound to.
+func targetKey(receiptID string, td TargetDelivery, farCity func(string) string) string {
+	if td.Session == "" {
+		return ""
+	}
+	key, _ := companyTargetIdentity(receiptID, farCity(td.City), td.Session)
+	return key
+}
+
+// placeTargets moves every target to its key. Each keeps the repeat key that it was written
+// with: gc knows an earlier post by that. One whose key another target has already stays.
+func placeTargets(r *IngressReceipt, farCity func(string) string) {
+	for _, key := range slices.Sorted(maps.Keys(r.Targets)) {
+		td := r.Targets[key]
+		want := targetKey(r.ID, td, farCity)
+		if _, there := r.Targets[want]; want == "" || want == key || there {
+			continue
+		}
+		delete(r.Targets, key)
+		r.Targets[want] = td
+	}
 }
 
 // computeReceiptStatus derives the receipt-level status from its targets:

@@ -86,7 +86,10 @@ def main(argv: list[str]) -> int:
         conv_id = args.conversation_id
         msg_id = args.message_id
     else:
-        match = common.find_latest_inbound_message_id_for_session(session_id)
+        try:
+            match = common.find_latest_inbound_message_id_for_session(session_id)
+        except common.InboundOwnerUnknown as exc:
+            raise SystemExit(str(exc) + ", and the message with --message-id") from exc
         if match is None:
             raise SystemExit(
                 "no recent inbound transcript entry for this session; "

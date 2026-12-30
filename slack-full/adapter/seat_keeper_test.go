@@ -124,7 +124,7 @@ func TestSeatRow_OnRecordBeforeSlackHasItsAnswer(t *testing.T) {
 	var atAnswer *recordView
 	spy := answerSpy{ResponseRecorder: httptest.NewRecorder(), onAnswer: func() { v := s.record(t, ts); atAnswer = &v }}
 	handleSlackEvents(s.cfg, s.cfg.handleAliases, nil, nil, nil, nil)(spy, httptest.NewRequest(http.MethodPost, "/slack/events", strings.NewReader(string(body))).WithContext(withTrustedTransport(context.Background(), transportSocketMode)))
-	if atAnswer == nil || len(atAnswer.Rows) != 1 || atAnswer.Rows[0].Names[0].Record != "ci-1" {
+	if atAnswer == nil || len(atAnswer.Rows) != 1 || atAnswer.Rows[0].Session != "" || len(atAnswer.Asked) != 1 || atAnswer.Asked[0].At != 2 {
 		t.Fatalf("when Slack had its answer the record said %+v", atAnswer)
 	}
 	if raw := s.onDisk(t); strings.Contains(raw, "oranges") {
@@ -152,19 +152,19 @@ func TestSeatRow_ACommandSetsACopyAside(t *testing.T) {
 		return w.Code, w.Body.String()
 	}
 	id := s.record(t, ts).ID
-	for _, bad := range []string{`{}`, `{"receipt":"in-nobody-1-2-3"}`, fmt.Sprintf(`{"receipt":%q}`, id), fmt.Sprintf(`{"receipt":%q,"session":"ci-7"}`, id)} {
+	for _, bad := range []string{`{}`, `{"receipt":"in-nobody-1-2-3"}`, fmt.Sprintf(`{"receipt":%q,"question":"4:ci-9"}`, id), fmt.Sprintf(`{"receipt":%q,"question":"w9"}`, id), fmt.Sprintf(`{"receipt":%q}`, id), fmt.Sprintf(`{"receipt":%q,"session":"ci-7"}`, id)} {
 		if code, _ := end(bad); code < 400 {
 			t.Errorf("%s: HTTP %d, want a refusal", bad, code)
 		}
 	}
-	for _, good := range []string{fmt.Sprintf(`{"receipt":%q,"session":"ci-1"}`, id), fmt.Sprintf(`{"receipt":%q,"name":"front"}`, id)} {
+	for _, good := range []string{fmt.Sprintf(`{"receipt":%q,"session":"ci-1"}`, id), fmt.Sprintf(`{"receipt":%q,"question":"w4"}`, id)} {
 		if code, body := end(good); code != http.StatusOK {
 			t.Errorf("%s: HTTP %d %s", good, code, body)
 		}
 	}
 	s.set(func(c *seatCity) { c.roomsUnread, c.silentOn = false, map[string]bool{} })
 	s.quiet(t)
-	if rows := s.record(t, ts).ends(t); !slices.Equal(rows, []string{"ci-1 by_a_person", "name ci-9 by_a_person"}) || len(s.posts(oranges)) != 0 || s.told() != 0 {
+	if rows := s.record(t, ts).ends(t); !slices.Equal(rows, []string{"ci-1 by_a_person", "word by_a_person"}) || len(s.posts(oranges)) != 0 || s.told() != 0 {
 		t.Errorf("the record says %q, posts %v, %d mails", rows, s.posts(oranges), s.told())
 	}
 }
@@ -442,13 +442,9 @@ func TestSeatRow_ANameTwiceLeavesNoPlaceBehind(t *testing.T) {
 	if v := s.record(t, ts); len(v.Rows) != 0 || len(s.posts(oranges)) != 1 {
 		t.Fatalf("the record has %+v, posts %v", v, s.posts(oranges))
 	}
-	for _, name := range []string{"ci-1", "planner", "planner-desk"} {
-		if holds, typed := s.cfg.mentionOnlyOrder.older(name, "9999999999.000001"); holds || len(typed) != 0 {
-			t.Errorf("the finished line still stands before every newer one of %s", name)
-		}
-	}
-	if n := len(s.cfg.mentionOnlyOrder.also); n != 0 {
-		t.Errorf("%d names of the finished line stay in memory", n)
+	later := ReceiptOrigin{TeamID: "T1", ChannelID: "C_LATER", TS: "9999999999.000001"}
+	if g := s.cfg.companyGateway; g.olderSeatLine(s.cfg, later, "ci-1") || len(g.olderOwing(later)) != 0 {
+		t.Error("the finished line still stands before every newer one")
 	}
 	if n := s.signs(ts); n != 0 {
 		t.Errorf("%d signs stay on a line that arrived", n)
@@ -614,7 +610,7 @@ func TestSeatRow_EveryLineForASeatWithoutASessionIsTold(t *testing.T) {
 	s.cfg.identities, s.refusesStarts = ids, true
 	s.start(t)
 	for n := 1; n <= 2; n++ {
-		if _, rows := s.copies(t, "please ask Quill about the oranges"); !slices.Equal(rows, []string{"name ci-old ended"}) || s.told() != n {
+		if _, rows := s.copies(t, "please ask Quill about the oranges"); !slices.Equal(rows, []string{"word ended"}) || s.told() != n {
 			t.Errorf("line %d: the record says %q, %d mails", n, rows, s.told())
 		}
 	}
@@ -877,7 +873,7 @@ func TestSeatRow_AHeldLineKeepsItsPlaceAtTheStop(t *testing.T) {
 	ts := s.tell(t, orangesLine)
 	s.soon(t, "gc refused the copy", s.heldAs(t, ts, "ci-1", "refused"))
 	s.stop()
-	if holds, _ := s.cfg.mentionOnlyOrder.older("ci-1", "9999999999.000001"); !holds {
+	if !s.cfg.companyGateway.olderSeatLine(s.cfg, ReceiptOrigin{TeamID: "T1", ChannelID: "C_LATER", TS: "9999999999.000001"}, "ci-1") {
 		t.Error("the held line gave up its place")
 	}
 }

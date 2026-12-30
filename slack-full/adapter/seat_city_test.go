@@ -342,12 +342,22 @@ type rowView struct {
 }
 
 type recordView struct {
-	ID         string    `json:"id"`
-	Kind       string    `json:"kind"`
-	Generation int64     `json:"generation"`
-	ReceivedAt time.Time `json:"received_at"`
-	Rows       []rowView `json:"seat_rows"`
-	Done       []rowView `json:"seat_rows_done"`
+	ID         string     `json:"id"`
+	Kind       string     `json:"kind"`
+	Generation int64      `json:"generation"`
+	ReceivedAt time.Time  `json:"received_at"`
+	Rows       []rowView  `json:"seat_rows"`
+	Done       []rowView  `json:"seat_rows_done"`
+	Asked      []SeatWord `json:"seat_asked"`
+	Open       string     `json:"seat_open"`
+}
+
+// withAsked puts a row without a session for each word that is asked beside the copies.
+func (v recordView) withAsked() recordView {
+	for range v.Asked {
+		v.Rows = append(v.Rows, rowView{Detail: v.Open})
+	}
+	return v
 }
 
 func (s *seatLane) records(t *testing.T) (all []recordView) {
@@ -358,7 +368,7 @@ func (s *seatLane) records(t *testing.T) (all []recordView) {
 			var v recordView
 			raw, _ := os.ReadFile(files[i])
 			_ = json.Unmarshal(raw, &v)
-			all = append(all, v)
+			all = append(all, v.withAsked())
 		}
 	}
 	return all
@@ -523,7 +533,7 @@ func (s *seatLane) record(t *testing.T, ts string) (v recordView) {
 			Origin ReceiptOrigin `json:"origin"`
 		}
 		if json.Unmarshal(raw, &r) == nil && r.Origin.TS == ts {
-			return r.recordView
+			return r.withAsked()
 		}
 	}
 	return v
@@ -567,7 +577,7 @@ func (s *seatLane) copies(t *testing.T, text string) (to, rows []string) {
 	return to, s.record(t, ts).ends(t)
 }
 
-// ends says how each row of a record ended.
+// ends says how each copy of a record ended, and each word that nobody got the line for.
 func (v recordView) ends(t *testing.T) (rows []string) {
 	t.Helper()
 	if len(v.Rows) > 0 {
@@ -576,7 +586,7 @@ func (v recordView) ends(t *testing.T) (rows []string) {
 	for _, r := range v.Done {
 		who := r.Session
 		if who == "" {
-			who = "name " + r.Names[0].Record
+			who = "word"
 		}
 		rows = append(rows, strings.TrimSpace(who+" "+strings.TrimPrefix(r.End+" "+r.Why, "set_aside ")))
 	}
