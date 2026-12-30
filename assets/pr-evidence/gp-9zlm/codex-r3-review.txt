@@ -1,0 +1,22 @@
+OpenAI Codex v0.170.0
+model: gpt-6.2-astra
+provider: hub
+sandbox: read-only
+reasoning effort: xhigh
+base: origin/main = a67bc49869f5ad119fc3a350b2cc6e19f40ff29c; head: ac771f49bbdc015a0f4f5eae84d052787d826091
+
+The file-backed path avoids putting reply text in curl’s arguments, but inherited shell options can still expose it in child environments or command logs. The size check also runs too late to bound resource use for oversized files.
+
+Full review comments:
+
+- [P1] Disable auto-export before assigning the reply body — [checkout]/slack-mini/commands/post-message.sh:32-33
+  On a Bash-backed `/bin/sh`, including the macOS default, an inherited `SHELLOPTS=allexport` causes the later `body=$(jq ...)` assignment to export `body` again. Both the validating jq process and curl then receive the complete reply in their environments. Disable auto-export before assigning the body and extend the environment-shim test to cover inherited `allexport`. Whether deployed cities inherit this option is unknown; when they do, the [message-privacy rule](REVIEW.md#L13-L15) applies.
+
+- [P1] Keep file-backed replies out of shell traces — [checkout]/slack-mini/commands/post-message.sh:130-132
+  With tracing enabled, the shell prints the expanded `body` assignment and subsequent `printf` arguments to its trace output. I confirmed that a Bash-backed `/bin/sh` inheriting `SHELLOPTS=xtrace` writes the file contents to stderr. A private reply can therefore remain in command logs after the operator removes the file. Disable tracing before reading the reply, or keep the body out of shell variables entirely, and test that a marker does not reach stderr. Deployment exposure depends on tracing; this is covered by the [message-privacy rule](REVIEW.md#L13-L15).
+
+- [P2] Bound the file read before expanding it into code points — [checkout]/slack-mini/commands/post-message.sh:140-144
+  A mistakenly selected large log is read in full by `--rawfile`, serialized into a shell variable, and expanded into a jq array before the 40,000-unit limit is checked. Memory and processing time therefore grow with the entire file, and the command can be killed instead of returning the documented size error. Bound the single read at 120,001 bytes: valid UTF-8 occupies at most three bytes per UTF-16 unit, so anything beyond 120,000 bytes cannot fit.
+
+- [P3] Let the missing-jq test run when jq is already absent — [checkout]/tests/test_slack_mini_post_message_body_file.py:431-431
+  The `tools` fixture skips creating a shim when `shutil.which("jq")` returns `None`. On exactly the host this test models, the unconditional `unlink()` raises `FileNotFoundError` before the wrapper runs. Use `unlink(missing_ok=True)` so the test verifies the exit code and diagnostic whether or not jq is installed.

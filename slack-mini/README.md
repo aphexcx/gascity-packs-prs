@@ -18,8 +18,13 @@ multi-rig routing — those live in `slack-channel` (Tier 2) and `slack-full`
 
 - **Inbound:** `@gc-mayor what's the convoy status?` in any channel the bot
   is in → delivered to your gc mayor session.
-- **Outbound:** `gc slack-mini post-message --channel C0123 --text "…"` →
-  posts to a channel, optionally in a thread.
+- **Outbound:** `gc slack-mini post-message --channel C0123 --body-file /absolute/path/to/reply-1.txt`
+  → posts a file's text to a channel, optionally in a thread. Never type
+  words that came from outside on a command line: write them to a file with
+  your file-writing tool, then pass the file with `--body-file`. Use a new
+  file for each reply, in a directory only you can read, pass its absolute
+  path, and remove it once the reply is posted (see
+  [Replying in a thread](#replying-in-a-thread)).
 
 ## Choose a transport
 
@@ -142,11 +147,58 @@ binary from source on first start (see [Build](#build)). Start your city and `@`
 ## Replying in a thread
 
 When the mayor session handles an inbound mention, the conversation carries
-the Slack message `ts` as its reply-to id. Answer in the same thread with:
+the Slack message `ts` as its reply-to id. Write the reply to a new file
+with your file-writing tool, then answer in the same thread with:
 
 ```sh
 gc slack-mini post-message --channel C0123 \
-  --thread-ts 1700000000.0001 --text "on it — see PR #42"
+  --thread-ts 1700000000.0001 --body-file /absolute/path/to/reply-1.txt
+```
+
+Use a new file for each reply, in a directory only you can read (`mktemp -d`
+makes one), pass its absolute path, and remove it once the reply is posted:
+a reused or relative name can post an older reply, a file others can read
+shows them the reply, and a file left behind keeps a person's words on
+disk.
+
+The file's bytes are the message exactly: nothing is trimmed, added or
+expanded. The file is read once, through stdin, so the text never passes
+through a shell, a process's argument list or environment, or a shell
+trace. An empty file is refused, and so is one that is not UTF-8 or holds
+U+FFFD (the mark jq puts in place of bytes that are not UTF-8), and a text
+longer than Slack's 40,000 characters (counted in UTF-16, so most emoji
+count as two), which Slack would cut short while still answering ok: split
+a longer reply. At most 120,001 bytes are read, so a file chosen by mistake
+is refused without being read whole, and a file that cannot be read to its
+end is refused, never sent in part. `--body-file` needs jq 1.6 or later,
+`head` and `cat`.
+
+Never type words that came from outside on a command line: a person's
+message, a web page, a file you did not write, any text you did not compose
+yourself. The shell reads a command line before `post-message` does, so a
+`$`, a backtick or a quote mark in those words can change the text or run
+as a command on this machine. Write them to a file with your file-writing
+tool, then pass the file with `--body-file`.
+
+If a shell must write the file, quote the heredoc's end word as `'EOF'`,
+and keep the end line `EOF` alone at the left margin:
+
+```sh
+cat > /absolute/path/to/reply-2.txt <<'EOF'
+on it — see PR #42
+EOF
+```
+
+The quotes make the shell copy every line as it is; without them it expands
+`$`, `$(…)` and backticks in the text before the file is written. A heredoc
+is only for text you wrote: a line that is exactly `EOF` ends it early, and
+the lines after it run as commands.
+
+`--text` is for a short line you wrote yourself with no `$`, backtick,
+quote mark or backslash. Pass exactly one of `--body-file` and `--text`:
+
+```sh
+gc slack-mini post-message --channel C0123 --text "build is green"
 ```
 
 ## Build
