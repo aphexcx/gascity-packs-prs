@@ -293,6 +293,19 @@ reader. Paths below are relative to the repository root.
   `azp` and require `https://login.microsoftonline.com/<account-tenant>/v2.0`.
   Reject all other versions. Basic lifecycle notices without tokens
   still require the account tenant and a matching clientState.
+* `<account-tenant>` is an id on the item and on the token, never a domain
+  (seen on a test box, 2026-12-30). The key holder may be set to a domain. The
+  [OpenID Connect page](https://learn.microsoft.com/entra/identity-platform/v2-protocols-oidc)
+  says that `{tenant}` in the configuration document's address "can be the
+  domain name of the Microsoft Entra tenant or the tenant ID in GUID format",
+  and that the document is publicly accessible. Read once by hand on
+  2026-12-30: for a known domain HTTP 200 with
+  `"issuer":"https://login.microsoftonline.com/<id>/v2.0"`, for a domain that
+  no tenant has HTTP 400 with `"error":"invalid_tenant"` (AADSTS90002).
+* Microsoft's example of a
+  [chat's members](https://learn.microsoft.com/graph/api/chat-list-members)
+  lists the calling user, with a `tenantId` (read 2026-12-30). So the account's
+  own company comes with the list that says who a sender is.
 
 ## Starting a chat and adding a person
 
