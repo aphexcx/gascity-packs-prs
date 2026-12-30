@@ -6,7 +6,8 @@
   check      changes nothing in the city: the pin, the lock, the running adapter and its health, GitHub, Go
   build      builds the new commit in gc's cache, where the pin does not point yet; keeps a copy of the old program
   move       moves the pin, lets gc install and reload, starts the new adapter when the old one has ended
-  readback   changes nothing in the city: files, gc's own checks, the adapter, Slack's first event, gc's log since the move
+  readback   changes nothing in the city: files, gc's own checks, the adapter, your test line in Slack, gc's log since the move.
+             It ends good only with --answered: write a line after the move, see the assistant's answer, name that line
   back       the way back to the old commit, also after a move that failed or was cut off. pack.toml, packs.lock and
              city.toml as they were lie beside themselves as *.bak-slack-pin-TIME; `move` and `back` name them
 
@@ -27,7 +28,7 @@ runs, on a machine where no installed one is on PATH.
 
 `move` and `back` may be run again: a second run goes on from what the files and the running adapter show. They end by
 themselves, as a rule within a minute; --minutes bounds the two long waits.
-Every refusal starts with STOP. Exit 0 = good, 1 = a check failed, 2 = STOP, 3 = no event from Slack yet, not finished.
+Every refusal starts with STOP. Exit 0 = good, 1 = a check failed, 2 = STOP, 3 = the test line is not shown yet, not finished.
 """
 import argparse
 import calendar
@@ -172,6 +173,18 @@ def when(text):
         return max(0, calendar.timegm(time.strptime(text or "", "%Y-%m-%dT%H:%M:%SZ")))
     except ValueError:
         return 0
+
+
+def utc(seconds):
+    return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(seconds))
+
+
+def line_time(link):
+    """The second in which a Slack line was written, from its link (Slack: Copy link) or its ts."""
+    m = re.fullmatch(r"(?:https://[^/\s]+/archives/[^/\s]+/p)?(\d{10})\.?\d{6}(?:\?\S*)?", link)
+    if not m:
+        raise Stop("--answered: this is not the link of one line in Slack (Copy link)")
+    return int(m[1])
 
 
 def lock_faults(row, sha):
@@ -712,6 +725,8 @@ class PinMove:
         else:
             say("the pin stands at %s, packs.lock at %s, running: %s" % (pin[:8], ", ".join(c[:8] for c in lock) or "nothing", (
                 "; ".join("%d from %s" % (p, c.split("/")[-4][:8]) for p, (_, c) in self.adapters().items()) or "none")))
+            if rec and to == self.new:  # also when this run fails: what Slack sent before it says nothing of it
+                self.write_record(dict(rec, since=int(time.time())))
         say(ready or self.restore_old())
         self.door = self.door or rec.get("health", {}).get("door")
         if not self.of(to):
@@ -748,7 +763,7 @@ class PinMove:
             raise Stop("gc import check failed")
         done = self.settled(to, rec.get("health"))
         if rec and to == self.new:
-            self.write_record(dict(rec, reload=finished))
+            self.write_record(dict(rec, reload=finished, since=int(time.time())))
         return "%s: %s" % ("MOVED" if to == self.new else "BACK", done)
 
     def move(self):
@@ -764,7 +779,7 @@ class PinMove:
     # --- readback --------------------------------------------------------------------------------------------------
     def readback(self):
         pin, rows = self.files_at()[0], [r for _, r in lock_rows(read(self.lock))]
-        bad, rec, event = [], self.record(), False
+        bad, rec, unfinished = [], self.record(), "the adapter was not asked"
         self.door = rec.get("health", {}).get("door")
 
         def line(ok, name, said):
@@ -796,21 +811,43 @@ class PinMove:
                 continue
             worse = health_faults(page, rec.get("health"))
             line(not worse, "its health", "; ".join(worse) or "ok, socket_mode=%s" % page["mode"])
-            # The adapter keeps the time of its last event on the disk: one from before its start is no sign that it hears.
-            known = max(calendar.timegm(time.strptime(start)), when(rec.get("health", {}).get("last")))
-            event = when(page["last"]) > known
-            print("PASS Slack's first event since the adapter's start came in at %s. It shows that the adapter hears Slack, not that "
-                  "your line reached the assistant: look for its answer there" % page["last"] if event else
-                  "WAIT Slack's first event since the adapter's start: none yet (the last one: %s); write one line where the assistant "
-                  "reads, then run readback again" % (page["last"] or "none"))
+            unfinished = self.line_check(rec, start, page)
         self.read_log(rec, line)
         if bad:
             print("NOT GOOD: %s" % ", ".join(bad))
             return 1
-        if not event:
-            print("NOT FINISHED: no event from Slack yet")
+        if unfinished:
+            print("NOT FINISHED. %s" % unfinished)
             return 3
         return "READ BACK IS GOOD"
+
+    def line_check(self, rec, start, page):
+        """What is shown and what is not; nothing when the test line is shown. The adapter's page gives the time of its last event
+        alone, and a reaction, an older line that Slack sends again and the assistant's own lines are events too. So the line is
+        shown only by the word of the one who wrote it and saw the answer: --answered."""
+        # The adapter keeps the time of its last event on the disk: one from before its start is no sign that it hears.
+        after = max(calendar.timegm(time.strptime(start)), rec.get("since", 0), when(rec.get("health", {}).get("last")))
+        last, line = when(page["last"]), self.a.answered
+        hears = last > after
+        print("%s Slack reaches the adapter: its last event %s, %s after %s (the last move, or the adapter's start)" % (
+            "PASS" if hears else "WAIT", "came in at %s" % utc(last) if last else "is not known", "which is" if hears else "none yet",
+            utc(after)))
+        if line is None:
+            why = "you have not said that the assistant answered one" + (
+                ". The event above may be a reaction, an older line that Slack sent again or a robot's line: this tool reads no "
+                "message" if hears else "")
+        elif line <= after:
+            why = "the one you name was written at %s, not after %s" % (utc(line), utc(after))
+        elif line > last:
+            why = "the one you name was written at %s, and nothing came in since" % utc(line)
+        else:
+            print("PASS your test line: written at %s, and answered by your word (--answered); the tool itself has not seen the "
+                  "answer" % utc(line))
+            return ""
+        print("WAIT your test line: %s. Write one line where the assistant reads, see its answer in Slack, then run readback again "
+              "with --answered 'LINK', the link of your line" % why)
+        return "%s: that the assistant answered a line of yours from after %s" % (
+            "Shown: Slack reaches the adapter. Not shown" if hears else "Not shown: that Slack reaches the adapter. Not shown", utc(after))
 
     def read_log(self, rec, line):
         """gc's log since the move: it must show the reload that `move` saw end, with its whole plan, and every session accepted."""
@@ -848,6 +885,8 @@ def main(argv=None):
     ap.add_argument("--go", help="Go; else the one on PATH")
     ap.add_argument("--log", help="the log of gc's supervisor; else supervisor.log two folders above the cache")
     ap.add_argument("--minutes", type=int, default=15, help="how long to wait for the running adapter's end, and for gc's reload")
+    ap.add_argument("--answered", metavar="LINK", help="for readback, your own word that the assistant answered your test line: the "
+                    "link of that line, as Slack's Copy link gives it, in quotes")
     ap.add_argument("command", choices=["check", "build", "move", "readback", "back"])
     a = ap.parse_args(argv)
     try:
@@ -862,6 +901,7 @@ def main(argv=None):
                 raise Stop("--%s: nothing usable at %s" % (name, path))
             setattr(a, name, path)
         a.log = a.log or os.path.join(os.path.dirname(os.path.dirname(a.cache)), "supervisor.log")
+        a.answered = None if a.answered is None else line_time(a.answered)
         out = getattr(PinMove(a), a.command)()
     except (Stop, OSError, ValueError, KeyError, subprocess.SubprocessError) as e:
         say("STOP: %s" % e)

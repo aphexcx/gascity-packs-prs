@@ -178,10 +178,15 @@ def stop(pid):
             pass
 
 def reload():
-    old = told("pid")
-    start(sha)  # the new one first, then the old one's end, as gc's reload does
-    stop(old)
-    slow = int(told("reload-times-out") or 0)
+    kept = told("keeps-the-process") is not None  # the same pin again: gc has nothing to start
+    if not kept:
+        old = told("pid")
+        start(sha)  # the new one first, then the old one's end, as gc's reload does
+        stop(old)
+    if told("event-meanwhile") is not None:
+        time.sleep(1.1)
+        open(ROOT + "/last", "w").write(datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"))
+    slow =int(told("reload-times-out") or 0)
     if slow:
         open(ROOT + "/reload-times-out", "w").write(str(slow - 1))
         said = "Reload did not finish before timeout; it may still complete later."
@@ -195,7 +200,8 @@ def reload():
         changes = []
     message = "Config reloaded: 1 agents, 0 rigs (rev %s)" % rev[:12]
     soft = "soft reload: accepted config drift on %d session(s)" % len(changes)
-    plan = ["reload plan: 1 service(s), %d session(s)" % len(changes), "  service slack: restart (pack source changed)"]
+    plan = ["reload plan: %d service(s), %d session(s)" % (not kept, len(changes))]
+    plan += [] if kept else ["  service slack: restart (pack source changed)"]
     plan += ["  session %s: %s (%s)" % (c["name"], c["action"], c["reasons"][0]) for c in changes]
     note("supervisor.log", *plan, message, "gc supervisor: " + soft)
     if "--json" in args:
@@ -362,9 +368,16 @@ class City:
         (self.root / name).write_text(text)
 
     def event(self, age=0):
-        """Slack's last event came in age seconds ago. An adapter shows whole seconds, so this waits for the next one."""
+        """Slack's last event came in age seconds ago. An adapter shows whole seconds, so this waits for the next one.
+        The answer is the link that Slack's "Copy link" gives for a line written in that second."""
         time.sleep(1.1)
-        self.tell("last", time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(time.time() - age)))
+        at = int(time.time()) - age
+        self.tell("last", time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(at)))
+        return link(at)
+
+
+def link(at):
+    return "https://made-up.slack.com/archives/C0MADEUP/p%d000100" % at
 
 
 def test_check_build_move_readback_and_back(city):
@@ -382,8 +395,7 @@ def test_check_build_move_readback_and_back(city):
     assert city.text("city/pack.toml") == before.replace(city.old, city.new)
     assert not tool.is_script(city.binary(city.new))
     assert len(list((city.root / "city").glob("*.bak-slack-pin-*"))) == 3
-    city.event()
-    assert "READ BACK IS GOOD" in city.tool("readback")
+    assert "READ BACK IS GOOD" in city.tool("readback", "--answered", city.event())
     assert "STOP" in city.tool("check", want=2)
 
     assert "BACK: one adapter runs" in city.tool("back")
@@ -450,18 +462,74 @@ def test_readback_is_good_only_with_an_event_that_came_in_after_the_adapters_sta
     city.event(age=3600)  # the old adapter had one an hour ago, and the new one shows the same time from the disk
     city.tool("build")
     city.tool("move")
-    assert "WAIT Slack's first event" in city.tool("readback", want=3)
+    assert "WAIT Slack reaches the adapter" in city.tool("readback", want=3)
     for nothing in ("", "soon"):
         city.tell("last", nothing)
-        out = city.tool("readback", want=3)
-        assert "WAIT Slack's first event" in out and "GOOD" not in out
-    city.event()
-    out = city.tool("readback")
-    assert "PASS Slack's first event" in out and "READ BACK IS GOOD" in out
-    assert "not that your line reached the assistant" in out
+        out = city.tool("readback", "--answered", link(time.time() + 1), want=3)
+        assert "WAIT Slack reaches the adapter" in out and "GOOD" not in out
+    line = city.event()
+    out = city.tool("readback", "--answered", line)
+    assert "PASS Slack reaches the adapter" in out and "READ BACK IS GOOD" in out
     time.sleep(1.1)
     city.gc("service", "restart", "slack")  # another start: the time on the disk is again no sign for this process
-    assert "WAIT Slack's first event" in city.tool("readback", want=3)
+    assert "WAIT Slack reaches the adapter" in city.tool("readback", "--answered", line, want=3)
+
+
+def test_a_reaction_alone_does_not_finish_the_line_check(city):
+    """A reaction on an older message is an event too, and the adapter's page shows no more than when the last event came in."""
+    city.tool("build")
+    city.tool("move")
+    city.event()
+    out = city.tool("readback", want=3)
+    assert "GOOD" not in out
+    assert "PASS Slack reaches the adapter" in out and "WAIT your test line" in out
+    assert "NOT FINISHED. Shown: Slack reaches the adapter. Not shown: that the assistant answered a line of yours" in out
+    assert "came in since" in city.tool("readback", "--answered", link(time.time() + 60), want=3)  # a line, and nothing after it
+    out = city.tool("readback", "--answered", city.event())
+    assert "PASS your test line" in out and "by your word" in out and "READ BACK IS GOOD" in out
+
+
+def test_a_line_from_before_the_move_that_slack_sends_again_does_not_finish_the_line_check(city):
+    before = city.event()
+    city.tool("build")
+    city.tool("move")
+    city.event()  # Slack's retry of that line, after the new adapter's start
+    out = city.tool("readback", want=3)
+    assert "PASS Slack reaches the adapter" in out and "WAIT your test line" in out
+    out = city.tool("readback", "--answered", before, want=3)
+    assert "WAIT your test line: the one you name was written at" in out and "GOOD" not in out
+    assert "READ BACK IS GOOD" in city.tool("readback", "--answered", city.event())
+
+
+def test_a_repeated_move_that_keeps_the_process_takes_no_event_from_before_it(city):
+    city.tool("build")
+    city.tool("move")
+    pids = list(city.adapters())
+    before = city.event()
+    city.tell("keeps-the-process")
+    city.tool("move")
+    assert list(city.adapters()) == pids
+    out = city.tool("readback", want=3)
+    assert "WAIT Slack reaches the adapter" in out and "Not shown: that Slack reaches the adapter" in out
+    assert "GOOD" not in city.tool("readback", "--answered", before, want=3)
+    city.tell("event-meanwhile")  # one that comes in while the move still runs
+    city.tool("move")
+    assert "WAIT Slack reaches the adapter" in city.tool("readback", want=3)
+    since = city.event()
+    assert "READ BACK IS GOOD" in city.tool("readback", "--answered", since)
+    city.tell("no-install")  # and a repeated move that fails half way is a move too
+    city.tool("move", want=2)
+    assert list(city.adapters()) == pids
+    assert "WAIT Slack reaches the adapter" in city.tool("readback", "--answered", since, want=3)
+
+
+def test_the_answered_line_is_named_by_its_link_or_its_ts():
+    whole = link(1767225600)
+    for named in (whole, whole + "?thread_ts=1767220000.000200&cid=C0MADEUP", "1767225600.000100"):
+        assert tool.line_time(named) == 1767225600, named
+    for other in ("", "yes", "2026-01-01T00:00:00Z", "1767225600", "https://made-up.slack.com/archives/C0MADEUP", whole + " and more"):
+        with pytest.raises(tool.Stop):
+            tool.line_time(other)
 
 
 def test_readback_names_a_session_that_was_not_accepted(city):
@@ -477,8 +545,7 @@ def test_a_reload_that_planned_no_session_is_told_apart_from_one_the_log_does_no
     city.tool("build")
     city.tell("no-sessions")
     city.tool("move")
-    city.event()
-    assert "0 session lines" in city.tool("readback")
+    assert "0 session lines" in city.tool("readback", "--answered", city.event())
     log = city.text("supervisor.log")
     shown = [l for l in log.split("\n") if "Config reloaded" not in l]
     for other in ("before\nanother line\n",  # nothing of the reload
@@ -491,11 +558,11 @@ def test_a_reload_that_planned_no_session_is_told_apart_from_one_the_log_does_no
 def test_readback_wants_the_whole_lock_row_and_the_commit_gc_resolved(city):
     city.tool("build")
     city.tool("move")
-    city.event()
+    line = city.event()
     city.tell("status-commit", OLD)
-    assert "NOT GOOD: gc import status" in city.tool("readback", want=1)
+    assert "NOT GOOD: gc import status" in city.tool("readback", "--answered", line, want=1)
     (city.root / "status-commit").unlink()
-    city.tool("readback")
+    city.tool("readback", "--answered", line)
     for change in (dict(fetched=None), dict(fetched="yesterday"), dict(fetched="0001-01-01T00:00:00Z"), dict(version="sha:" + OLD),
                    dict(commit=OLD)):
         city.tell("city/packs.lock", row(city.new, **change))
@@ -585,8 +652,7 @@ def test_a_reload_that_timed_out_is_asked_for_again(city):
     city.tell("reload-times-out", "1")
     assert "MOVED" in city.tool("move")
     assert city.text("calls").count("reload") == 2
-    city.event()
-    city.tool("readback")
+    city.tool("readback", "--answered", city.event())
     city.tell("reload-times-out", "99")
     assert "no finished soft reload" in city.tool("move", "--minutes", "0", want=2)
 
