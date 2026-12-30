@@ -33,7 +33,7 @@ func TestABoxThatDoesNotHearStillSends(t *testing.T) {
 		}
 	})
 	b.stop()
-	b.kh.SetInfo(map[string]any{"signed_in": true, "client_id": "example-client", "tenant": "example-tenant",
+	b.kh.SetInfo(map[string]any{"signed_in": true, "client_id": "example-client", "tenant": ours,
 		"subject": map[string]any{"id": "example-user-id", "user_principal_name": "agent@example.com"}})
 	gateway := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {

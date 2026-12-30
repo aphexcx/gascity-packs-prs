@@ -1711,7 +1711,8 @@ describe("Health, logs, the entry point", () => {
     const r = await t.call("GET", "/healthz");
     expect(r.status).toBe(200);
     expect(Object.keys(r.body).sort()).toEqual([
-      "last_late_at", "last_webhook_at", "late_count", "missing_or_future_count", "ok", "pending_total", "worst_lag_seconds",
+      "last_late_at", "last_refused_at", "last_refused_code", "last_webhook_at", "late_count", "missing_or_future_count", "ok",
+      "own_lines_refused", "pending_total", "worst_lag_seconds",
     ]);
     expect(r.body.ok).toBe(true);
     expect(r.body.pending_total).toBeGreaterThanOrEqual(2);

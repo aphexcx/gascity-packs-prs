@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- `gc gchat join --help` and the README say that this command does not open a
+  person's first direct chat. Google's answer to the join there, measured on
+  2026-12-30, is a refusal by the kind of chat, so no permission helps. Such a
+  chat is opened by Accept in Google Chat, as the skill says. Texts and a test
+  only, the command does what it did.
 - The skill has a section of its own on a person's first direct chat, before the
   one on rooms: the sign that it waits for Accept, and the three steps that open it.
   It no longer sends an agent to `gc gchat join` for such a chat: Google refused
@@ -113,9 +118,10 @@
   too. With `--request` or `--yes` there the answer is `no_code_needed`, and
   nothing is minted or used. Every other invitation keeps the owner's code,
   unchanged. No mail domain is read. The join's attempt record and its log
-  line gain `basis` (`owner_yes` or `teammate_direct`). UNPROVEN: that a new
-  direct chat shows the identity invited, that the members read answers an
-  invited identity with domain ids, and that a box knows its own domain id.
+  line gain `basis` (`owner_yes` or `teammate_direct`). Measured since: Google
+  refuses this join in a person's first direct chat; see the entry on
+  `gc gchat join --help`. UNPROVEN: that the members read answers an invited identity with
+  domain ids, and that a box knows its own domain id.
 - The adapter keeps no owner. On a box, where root's directory
   `/run/gchat-owner-claim` exists, owners come from root's owners file alone,
   trusted only because root owns it, and any owner the settings name is

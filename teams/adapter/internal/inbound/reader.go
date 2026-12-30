@@ -40,6 +40,8 @@ type Status struct {
 	Unconfirmed int       `json:"unconfirmed"` // gc cannot say whether they were read
 	Rejected    int       `json:"rejected"`    // not delivered, or a notice that failed a check
 	Stalled     bool      `json:"retrying"`
+	lost        string    // why no message is read, in plain words
+	foreign     foreign
 }
 
 // pause is the longest wait before the next read. A wake can end it sooner.
@@ -55,7 +57,10 @@ type Reader struct {
 	source           *token.Source
 	log              *slog.Logger
 	path, me, bearer string
-	account          token.Account
+	account          token.Account // as the key holder reports it
+	domain, company  string        // the domain it names, if it is one, and the company's id
+	lost             string        // why no message is read, in plain words
+	unanswered       unanswered
 	registered       bool
 	wait             time.Duration // what Microsoft's last refusal asked for
 	now              func() time.Time
@@ -69,6 +74,7 @@ type Reader struct {
 	s                state
 	key              *rsa.PrivateKey
 	keys             keySet
+	signIn           string // the base address of Microsoft's sign-in service
 	mu               sync.Mutex
 	status           Status
 }
@@ -77,8 +83,8 @@ func New(cfg config.Config, source *token.Source, log *slog.Logger) *Reader {
 	start := time.Now()
 	return &Reader{cfg: cfg, source: source, log: log, now: time.Now, up: func() time.Duration { return time.Since(start) },
 		answered: -1, isRoot: ownedByRoot, sync: (*os.File).Sync,
-		path: filepath.Join(filepath.Dir(cfg.StateFile), "inbound.json"), keys: keySet{endpoint: signingKeys},
-		status: Status{Enabled: cfg.GatewayURL != "" && cfg.Credential != "", Gateway: origin(cfg.GatewayURL)}}
+		path: filepath.Join(filepath.Dir(cfg.StateFile), "inbound.json"), keys: keySet{endpoint: signingKeys}, signIn: signInService, lost: unsettled,
+		status: Status{Enabled: cfg.GatewayURL != "" && cfg.Credential != "", Gateway: origin(cfg.GatewayURL), lost: unsettled}}
 }
 
 // Status is worked out when it is asked for, so that a reader at a standstill
@@ -89,7 +95,12 @@ func (r *Reader) Status() Status {
 	st := r.status
 	st.NotHearing, st.Since = "", time.Time{}
 	switch {
+	case st.Enabled && st.lost != "":
+		// Before the enrolment too: such a box could not hear after it.
+		st.NotHearing = st.lost
 	case !st.Enabled || !st.Enrolled:
+	case st.foreign.Count > 0:
+		st.NotHearing, st.Since = st.foreign.String(), st.foreign.Since
 	case st.Confirmed.IsZero():
 		st.NotHearing = "Microsoft has not confirmed a subscription yet; messages may not arrive"
 	case !st.Expires.After(r.now()):
@@ -114,6 +125,7 @@ func (r *Reader) cycle(ctx context.Context) (err error) {
 		st.Confirmed, st.FailedAt, st.Failure = r.s.Confirmed, r.s.RenewalFailed, r.s.RenewalFailure
 		st.LastNotice, st.LastAck, st.Expires = r.s.LastNotice, r.s.LastAck, r.s.Expires
 		st.Waiting, st.Kept, st.Unconfirmed = len(r.s.Waiting), len(r.s.Kept), r.s.Unconfirmed
+		st.lost, st.foreign = r.lost, r.s.Foreign
 		st.Rejected = 0
 		for reason, count := range r.s.Drops {
 			// Nobody lost the box's own answers or Teams' system events.
@@ -147,7 +159,7 @@ func (r *Reader) cycle(ctx context.Context) (err error) {
 	if !validBase(r.cfg.GCBase) || r.cfg.City == "" {
 		return errRemote
 	}
-	if err = r.identify(ctx); err != nil {
+	if err = r.tell(r.identify(ctx)); err != nil {
 		return err
 	}
 	if err = r.maintain(ctx); err != nil {
@@ -190,6 +202,30 @@ func (r *Reader) enrollment(ctx context.Context) string {
 	}
 }
 
+// await waits for the enrolment. Meanwhile it looks for the company, so that
+// the status says before anybody enrols the box that it could not hear. The
+// look never holds the enrolment up: what people write is read from then on.
+func (r *Reader) await(ctx context.Context) {
+	look, stop := context.WithCancel(ctx)
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		for look.Err() == nil {
+			// The account comes with the key holder's first answer.
+			if st := r.source.Status(); st.Tenant != "" || st.State == token.Ready {
+				_ = r.tell(r.findCompany(look, st.Tenant))
+			}
+			select {
+			case <-look.Done():
+			case <-time.After(2 * time.Second):
+			}
+		}
+	}()
+	r.enrollment(ctx)
+	stop()
+	<-done
+}
+
 func (r *Reader) Run(ctx context.Context) {
 	if !r.Status().Enabled {
 		return
@@ -200,7 +236,7 @@ func (r *Reader) Run(ctx context.Context) {
 		err := r.cycle(ctx)
 		if !r.Status().Enrolled {
 			r.log.Info("Teams inbound waits for gc teams enroll")
-			r.enrollment(ctx)
+			r.await(ctx)
 			continue
 		}
 		if err != nil {
