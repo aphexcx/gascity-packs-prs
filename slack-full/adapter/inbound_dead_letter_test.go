@@ -14,6 +14,7 @@ import (
 	"sync"
 	"syscall"
 	"testing"
+	"testing/synctest"
 	"time"
 	"unicode/utf8"
 )
@@ -651,7 +652,12 @@ func waitForCalls(t *testing.T, calls func() []string, want []string) {
 // per member under the channel flush mutex. The untested members and
 // the reactions are restored together, uncharged, and the whole batch
 // retries on the next window.
+// On a fake clock, so that the window cannot end between two enqueues.
 func TestCoalescerIsolationStopsAtFirstTransientError(t *testing.T) {
+	synctest.Test(t, coalescerIsolationStopsAtFirstTransientError)
+}
+
+func coalescerIsolationStopsAtFirstTransientError(t *testing.T) {
 	var mu sync.Mutex
 	transientOnce := true
 	deliver, calls := recordingDeliver(func(batch []pendingChannelInbound) error {
@@ -680,6 +686,7 @@ func TestCoalescerIsolationStopsAtFirstTransientError(t *testing.T) {
 	// Pass 2 (gp-sgu7, codex r1 finding 3): the probes RESUME as singles —
 	// the refused batch is never re-posted as-is.
 	waitForCalls(t, calls, []string{"1.0,2.0,3.0", "1.0", "1.0", "2.0", "3.0"})
+	synctest.Wait() // the last delivery is through
 	if got := calls(); len(got) != 5 {
 		t.Fatalf("unexpected extra deliveries: %v", got)
 	}
