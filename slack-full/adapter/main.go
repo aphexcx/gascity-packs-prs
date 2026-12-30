@@ -840,8 +840,9 @@ type config struct {
 	// disables peer delivery entirely (fail closed).
 	peerAuthors companyAuthorResolver
 	// unlistedBotTagsPerHour is SLACK_UNLISTED_BOT_TAGS_PER_HOUR: how many
-	// native tags of our bot user one bot outside peerBots may deliver an
-	// hour (gp-expz). 0 admits none; every such tag is then held.
+	// native tags of our bot user, and of seats in company rooms, one bot
+	// outside peerBots may deliver an hour (gp-expz). 0 admits none; every
+	// such tag is then held, or withheld from the seat, and alarmed.
 	unlistedBotTagsPerHour int
 	// peerBotTags enforces that cap and alarms every tag of our bot user
 	// that is not delivered at once. Nil admits no unlisted tag.
@@ -2115,7 +2116,7 @@ func main() {
 	cfg.peerAuthors = newBotInfoResolver(cfg.slackBotToken)
 	cfg.peerBotTags = loadPeerBotTags(cfg.peerBotTagStatePath, cfg.unlistedBotTagsPerHour, botTagAlarmMail(cfg), nil)
 	cfg.peerBotTags.resume()
-	log.Printf("peer bots: a bot outside the registry that tags our bot user is delivered at most %d time(s) an hour per bot (SLACK_UNLISTED_BOT_TAGS_PER_HOUR); the rest are held and alarmed; alarm state=%q (SLACK_PEER_BOT_TAG_STATE_PATH; empty: memory only)",
+	log.Printf("peer bots: a bot outside the registry that tags our bot user, or a seat in a company room, is delivered at most %d time(s) an hour per bot (SLACK_UNLISTED_BOT_TAGS_PER_HOUR); the rest are held or withheld, and alarmed; alarm state=%q (SLACK_PEER_BOT_TAG_STATE_PATH; empty: memory only)",
 		cfg.unlistedBotTagsPerHour, cfg.peerBotTagStatePath)
 
 	channelMapReg, err := newChannelMappingRegistry(cfg.channelMappingPath)

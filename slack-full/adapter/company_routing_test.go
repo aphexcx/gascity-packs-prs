@@ -167,8 +167,8 @@ func TestComputeWakeSetMultipleMentionsUnion(t *testing.T) {
 }
 
 // TestComputeWakeSetAcceptanceRule4 — the deliver-nothing cases: textual
-// mentions, unknown bots, webhook posts, self messages, wrong rooms, and
-// non-allowlisted subtypes.
+// mentions, unknown bots and webhook posts without a tag, self messages, wrong
+// rooms, and non-allowlisted subtypes.
 func TestComputeWakeSetAcceptanceRule4(t *testing.T) {
 	dir := routingDirectory(t)
 	tests := []struct {
@@ -179,13 +179,13 @@ func TestComputeWakeSetAcceptanceRule4(t *testing.T) {
 	}{
 		{
 			name:       "unknown bot",
-			msg:        CompanyMessage{TeamID: testTeam, ChannelID: testChannel, BotID: "B999", UserID: "U0OUTSIDER", Text: fmt.Sprintf("<@%s>", botRiley)},
+			msg:        CompanyMessage{TeamID: testTeam, ChannelID: testChannel, BotID: "B999", UserID: "U0OUTSIDER", Text: "<@U0SOMEONE>"},
 			wantRoom:   true,
 			wantReason: wakeReasonUnknownBot,
 		},
 		{
 			name:       "webhook post no user",
-			msg:        CompanyMessage{TeamID: testTeam, ChannelID: testChannel, Subtype: "bot_message", Text: fmt.Sprintf("<@%s>", botRiley)},
+			msg:        CompanyMessage{TeamID: testTeam, ChannelID: testChannel, Subtype: "bot_message", Text: "deployed"},
 			wantRoom:   true,
 			wantReason: wakeReasonUnknownBot,
 		},
@@ -301,7 +301,8 @@ func TestComputeWakeSetAcceptanceRule6(t *testing.T) {
 // `user` equals a registered agent's bot_user_id must NOT be classified as a
 // company bot when authoritative resolution left ResolvedBotUserID empty (a
 // definitive unknown / corroboration mismatch during delivery). It fails closed
-// to an unknown bot, so no peer wake — and thus no keyless pointer — is emitted.
+// to an unknown bot: its tag wakes the seat as any bot's does, never as a
+// member's delegation.
 func TestClassifyAuthorFailsClosedOnRawUser(t *testing.T) {
 	dir := routingDirectory(t)
 	// Raw user is Riley's bot_user_id, but bots.info resolution failed so the
@@ -318,11 +319,8 @@ func TestClassifyAuthorFailsClosedOnRawUser(t *testing.T) {
 		t.Fatalf("classifyAuthor = %v, want AuthorBot (no raw-user fallback to company bot)", got)
 	}
 	dec := ComputeWakeSet(dir, msg, selfSwitchboard)
-	if dec.Author != AuthorBot || dec.Reason != wakeReasonUnknownBot {
-		t.Errorf("decision author=%v reason=%q, want bot/unknown_bot", dec.Author, dec.Reason)
-	}
-	if len(dec.Wakes) != 0 {
-		t.Errorf("fail-open woke %v, want nobody", wakeNames(dec))
+	if got := wakeNames(dec); dec.Author != AuthorBot || len(got) != 1 || got["ollie"] != wakeKindPeerInput {
+		t.Errorf("decision author=%v wakes=%v, want bot, ollie as peer_input", dec.Author, got)
 	}
 	// The corroborated resolution still classifies a company bot.
 	msg.ResolvedBotUserID = botRiley

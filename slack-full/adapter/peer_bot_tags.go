@@ -51,7 +51,11 @@ const unlistedBotLabelMax = 64
 // adapter's mark, then the bot's own name on one line, clipped. A bot picks
 // its name, so a newline or a long name must not forge a reminder line.
 func unlistedBotLabel(msg slackMessageEvent, botID string, info companyBotInfo) string {
-	name := strings.Join(strings.Fields(unknownBotLabel(msg, botID, info)), " ")
+	return markUnlistedBot(unknownBotLabel(msg, botID, info))
+}
+
+func markUnlistedBot(name string) string {
+	name = collapseLabel(name)
 	if r := []rune(name); len(r) > unlistedBotLabelMax {
 		name = string(r[:unlistedBotLabelMax]) + "…"
 	}
@@ -335,6 +339,12 @@ func (t *peerBotTags) recentLocked(botID string) []time.Time {
 func (t *peerBotTags) notDelivered(reason string, msg slackMessageEvent, botID, label string) {
 	log.Printf("peer-bot: tag of our bot user %s chan=%q ts=%q bot_id=%q label=%q",
 		reason, msg.Channel, msg.TS, botID, label)
+	t.alarm(reason, msg.Channel, msg.TS, botID, label)
+}
+
+// alarm is notDelivered without the log line, also for a tag of a seat in a
+// company room (tellBotTagWithheld).
+func (t *peerBotTags) alarm(reason, channel, ts, botID, label string) {
 	if t == nil {
 		return
 	}
@@ -344,7 +354,7 @@ func (t *peerBotTags) notDelivered(reason string, msg slackMessageEvent, botID, 
 		b = &botTagBotState{}
 		t.bots[botID] = b
 	}
-	origin := b.outstandingFor(msg.Channel, msg.TS)
+	origin := b.outstandingFor(channel, ts)
 	if origin != nil && !containsString(origin.Reasons, reason) {
 		origin.Reasons = append(origin.Reasons, reason)
 	}
@@ -362,7 +372,7 @@ func (t *peerBotTags) notDelivered(reason string, msg slackMessageEvent, botID, 
 	if origin != nil {
 		reasons = origin.Reasons
 	}
-	alarm := botTagAlarm{BotID: botID, Label: label, Reason: strings.Join(reasons, "; "), Channel: msg.Channel, TS: msg.TS,
+	alarm := botTagAlarm{BotID: botID, Label: label, Reason: strings.Join(reasons, "; "), Channel: channel, TS: ts,
 		Held: b.held(), Admitted: len(t.recentLocked(botID)), Cap: t.perHour}
 	if p := b.Pending; p != nil && p.Key != "" && p.Channel == alarm.Channel && p.TS == alarm.TS &&
 		p.Held == alarm.Held && p.Reason == alarm.Reason {
@@ -522,13 +532,14 @@ func botTagAlarmSender(mail func(key, subject, body string) error, ladder []time
 func botTagAlarmText(a botTagAlarm) (subject, body string) {
 	subject = fmt.Sprintf("SLACK BOT TAG NOT DELIVERED: %s (bot_id %s)", a.Label, a.BotID)
 	body = strings.Join([]string{
-		"A bot tagged this adapter's bot user, and the line was not delivered at once.",
+		"A bot tagged this adapter's bot user or a seat, and the line was not delivered at once.",
 		fmt.Sprintf("bot_id=%s label=%q", a.BotID, a.Label),
 		fmt.Sprintf("latest: %s chan=%s ts=%s", a.Reason, a.Channel, a.TS),
 		fmt.Sprintf("tags of this bot not delivered at once since its last alarm: %d", a.Held),
 		fmt.Sprintf("tags of this bot admitted in the last hour (unlisted): %d of %d (SLACK_UNLISTED_BOT_TAGS_PER_HOUR)", a.Admitted, a.Cap),
 		"Held lines ride the channel's next delivery; a restart loses them. Every such line is in the adapter log.",
-		"To let this bot through, list it in peer_bots.json and SIGHUP the adapter.",
+		"A line not given to a seat is not held. One over the hourly cap goes to the seat with gc slack company-redrive --origin <team>:<chan>:<ts> when the bot has a place again; in a thread at its limit, a human's line lets the next tag through.",
+		"To let this bot through the hourly cap, list it in peer_bots.json and SIGHUP the adapter.",
 	}, "\n")
 	return subject, body
 }

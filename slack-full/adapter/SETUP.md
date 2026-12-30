@@ -363,6 +363,9 @@ with `SLACK_PEER_BOTS_PATH`) supplies the allowlist and friendly labels:
   below and rides the channel's next delivery without a wake. In a room
   with mention-only sessions it also rides the room's next bot-tag injection
   into them, again without a wake of its own (gp-00be).
+- In a company room the same cap, one count for both, holds for an outside
+  bot's native tags of a seat. The seat gets the line as a `peer_input` turn. See
+  "Tags by outside bots" in [company-rooms.md](../docs/company-rooms.md).
 - A delivered bot tag of the bot user, from a listed peer or not, also
   reaches the room's mention-only sessions by injection, as a person's tag
   does; they are not gc members and never see the channel copy. A thread

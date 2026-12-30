@@ -226,7 +226,9 @@ func TestOutsideBotsReceiptLinkIsNotFollowed(t *testing.T) {
 			logs, restore := captureLog(t)
 			defer restore()
 
-			h.gw.parkUnresolvedAuthor(r, h.dirStore.Snapshot(), decodeCompanyMessage(origin, raw))
+			if lookups, parked := h.gw.parkUnresolvedAuthor(r, h.dirStore.Snapshot(), decodeCompanyMessage(origin, raw)); !parked {
+				h.gw.finalizeNoDelivery(r, wakeReasonUnknownBot, lookups)
+			}
 
 			wantSameTree(t, before, outsideTree(t, base, h.ingressDir))
 			if !strings.Contains(logs(), "read for update") {

@@ -329,10 +329,12 @@ Author classification is fail-closed. A human author has a `user` ID, no
 present) must resolve to exactly one registered agent via the documented
 path — `bot_id` through a cached `bots.info` lookup to its `user_id`
 (switchboard scope `users:read`), with the event's `user` field as
-corroboration when present — and ambiguity delivers nothing. Workspace
-webhooks and unregistered integrations are bot messages that resolve to no
-agent: ignored. The switchboard's own posts are ignored except for
-delegation-intent echo reconciliation.
+corroboration when present. Workspace webhooks, unregistered integrations and
+bots whose identity is ambiguous are outside bots: they resolve to no agent, and
+all they can do is tag a seat (see "Tags by outside bots"). The switchboard's own
+posts are ignored except for delegation-intent echo reconciliation. The adapter
+knows them by `SLACK_SWITCHBOARD_BOT_USER_ID`, by `SLACK_APP_ID` and by the app
+that received the event, also when they stand under another name.
 
 A lookup without a result leaves the post parked (`author_resolution_pending`).
 There are two kinds:
@@ -346,8 +348,10 @@ There are two kinds:
   directory, or whose author an earlier pass has proven, is a seat's and is
   looked up again until Slack shows the bot. Any other post may be an outside
   bot's, about which Slack may never say more: with the sixth refusal, after
-  about half an hour, it ends as `no_delivery` with the reason `unknown_bot`.
-  Lookups of the first kind do not count.
+  about half an hour, it is taken for one. Without a tag of a seat it then ends
+  as `no_delivery` with the reason `unknown_bot`. A post that tags a seat is taken
+  for an outside bot's at the first refusal, unless it has the metadata of a
+  delegation or a result. Lookups of the first kind do not count.
 
 `gc slack company-status` shows the refused lookups of such a receipt as
 `recovery_attempts`; one that has ended names no next lookup. While the receipt
@@ -360,6 +364,38 @@ the channel-bound session receives every message and is prompt-trusted to
 stay silent. All room members may read the Slack transcript; agents that are
 neither configured ambient readers, prior thread participants, nor mentioned
 receive no session turn.
+
+## Tags by outside bots
+
+A native tag of a seat reaches that seat whoever wrote it. The author may be an
+app outside the directory, a webhook, or an agent of the company that is no member
+of this room. The tag follows the rules of a person's tag: it wakes the tagged
+seats that are members and mention-eligible, or else those that Slack has in the
+channel. It wakes them as `peer_input`, and nobody else. Without a tag the post
+ends as `no_delivery` with the reason `unknown_bot` (or `company_bot_not_member`).
+
+Such an author gets no more than that. Metadata on its post starts no delegation
+and settles none, an app outside the directory never becomes a thread reader, and
+a post never wakes the seat it names as its author. The reminder shows an app outside the directory as
+`unlisted bot <name>`, or by its label when `peer_bots.json` lists it. A bot
+chooses its own name; the mark comes from the adapter.
+
+Two limits bring two bots that tag each other to an end:
+
+- **In a thread**: three posts in a row that woke seats as `peer_input`, whoever
+  wrote them, and the next one wakes nobody until a human writes there (reason
+  `peer_turn_limit`, see "Trust and Authority").
+- **Over all threads**: each outside bot has `SLACK_UNLISTED_BOT_TAGS_PER_HOUR`
+  tags an hour (default 6), one count with its tags of the adapter's own bot user.
+  This holds when every post opens a new thread. The next tag ends as
+  `no_delivery` with the reason `bot_tag_cap`. A bot listed in `peer_bots.json`
+  has no such cap.
+
+An outside bot's tag that a limit withholds is told each time in one log line,
+and at most once an hour per bot in a mail to the mayor
+(`SLACK BOT TAG NOT DELIVERED`). After a `bot_tag_cap`,
+`gc slack company-redrive` gives the line to the seat when the bot has a place
+again.
 
 ## Context Hydration
 
@@ -457,7 +493,7 @@ in `gc slack company-status`.
 
 ## Trust and Authority
 
-Trusted peer ingress requires all of the following:
+Trusted peer ingress (a delegation or a result) requires all of the following:
 
 1. The team and channel exactly match an imported company room and the
    switchboard's existing allowlist.
@@ -502,10 +538,12 @@ room wakes it as `peer_input`. A further seat tagged in the body of a delegation
 or a result wakes the same way: only the named target gets `peer_delegation`,
 and only the recorded requester gets `peer_result`. A seat's own post
 never wakes that seat. A tag of an agent the directory does not list, such as
-another city's, wakes nobody in this city.
+another city's, wakes nobody in this city; that agent's own tag of a seat is an
+outside bot's.
 
-After three posts in a row that woke seats as `peer_input` in one thread, the
-next such tag wakes nobody until a human writes in that thread: the post stands
+After three posts in a row that woke seats as `peer_input` in one thread, a
+seat's or an outside bot's, the next such tag wakes nobody until a human writes in
+that thread: the post stands
 in Slack as written, its receipt ends as `no_delivery` with the reason
 `peer_turn_limit`, and the adapter logs one line with the thread, the author and
 the seats it did not wake. Delegations and results always arrive and do not
@@ -647,8 +685,9 @@ the final phase, after room parity.
   `Retry-After` within those attempts. Non-idempotent posts reconcile
   against channel history before any repost.
 - Bot messages without a native target mention never ambient-wake agents;
-  unknown bots, spoofed textual mentions, wrong rooms, unbound targets,
-  replays, and ambiguous identities produce no delivery.
+  unknown bots without one, spoofed textual mentions, wrong rooms, unbound
+  targets, and replays produce no delivery. An unknown or ambiguous bot's native
+  mention delivers as `peer_input`, never as a delegation or a result.
 - Requests, results, and delivery failures remain visible in the human
   root's thread in the company room (`reply_broadcast` is never set, so
   they do not appear in the channel timeline outside the thread). DMs
@@ -691,8 +730,7 @@ switchboard app; add `channels:read`, `groups:read` (Phase 1) and
 `users:read` (Phase 2) to the switchboard manifest and reinstall; invite
 the switchboard bot and member agent bots to each directory room;
 optionally set `SLACK_SWITCHBOARD_BOT_USER_ID` so the switchboard can
-classify its own posts (empty is safe in Phase 1 — self posts are bots
-and bots wake nobody).
+classify its own posts (empty is safe: it also knows them by its app).
 
 The pilot is a three-app proof in a scratch channel: one human ambient
 request, exclusive `@riley` activation, one visible Ollie→Riley delegation
@@ -719,8 +757,8 @@ Automated tests must prove:
 2. A human `@Riley` wakes Riley only, not ambient Ollie.
 3. A trusted Ollie message with a native `@Riley` mention wakes Riley
    exactly once.
-4. Textual mentions, unknown bots, webhook posts, self messages, wrong
-   rooms, unbound targets, replays, ambiguous identities, and
+4. Textual mentions, unknown bots and webhook posts without a native tag of a
+   seat, self messages, wrong rooms, unbound targets, replays, and
    non-allowlisted subtypes (joins, topic changes) deliver nothing.
 5. Riley's threaded result wakes only Ollie and correlates to Ollie's
    delegation record.

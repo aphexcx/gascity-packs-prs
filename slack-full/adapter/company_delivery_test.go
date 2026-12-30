@@ -272,7 +272,8 @@ func TestAcceptance7DormantAgentHydration(t *testing.T) {
 }
 
 // TestRule4UnknownBotNoDelivery — a bot the resolver cannot resolve delivers
-// nothing (unknown_bot).
+// nothing (unknown_bot) when it tags no seat. For its tags see
+// company_outside_bot_test.go.
 func TestRule4UnknownBotNoDelivery(t *testing.T) {
 	gc := newFakeGC(t)
 	df := baseDirectoryFile()
@@ -282,7 +283,7 @@ func TestRule4UnknownBotNoDelivery(t *testing.T) {
 	h.gw.authors = fakeAuthorResolver{} // resolves nothing -> unknown
 	h.openBarrier()
 
-	ev := botEvent("B999", "U0OUTSIDER", "", "1700000000.000800", "", "<@"+botRiley+"> hi", nil)
+	ev := botEvent("B999", "U0OUTSIDER", "", "1700000000.000800", "", "@riley hi", nil)
 	if _, handled := h.admitViaHandler(t, ev, 0); !handled {
 		t.Fatal("admit")
 	}

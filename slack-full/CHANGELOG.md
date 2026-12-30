@@ -90,6 +90,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **A native tag of a seat reaches that seat whoever wrote it** (gp-0p72s). In a
+  company room a tag by an app outside the company directory was dropped with the
+  reason `unknown_bot`, and one by an agent that is no member of the room with
+  `company_bot_not_member`. Both now wake the tagged seat as `peer_input`, and the
+  reminder shows an outside app as `unlisted bot <name>`. Such an author still
+  cannot delegate or answer a delegation, and its untagged posts wake nobody. Two bots that tag each other come to an end in two ways: the
+  limit of three posts in a row without a human in a thread now counts outside
+  bots too, and `SLACK_UNLISTED_BOT_TAGS_PER_HOUR` (default 6) holds for each
+  outside bot's tags of seats, reason `bot_tag_cap`. A tag withheld from a seat
+  writes a log line each time and is in the hourly alarm mail. With the cap set to
+  `0`, such tags are still not delivered.
+- **The switchboard's own posts are known by its app too** (gp-0p72s), so a post
+  under another name, or without `SLACK_SWITCHBOARD_BOT_USER_ID`, ends as
+  `company_self`. It ended as `unknown_bot` and woke nobody either.
 - **The first line ever written in a channel is no longer lost when it is written
   while the adapter is down.** After a start and after a socket reconnect the
   adapter now asks Slack for the rooms the bot is in and reads the ones that have

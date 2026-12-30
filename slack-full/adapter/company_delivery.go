@@ -905,8 +905,9 @@ func (g *companyGateway) deliverReceipt(origin ReceiptOrigin) deliverOutcome {
 		// Author resolution (Phase 2c): a bot author is resolved through
 		// bots.info before routing so ComputeWakeSet sees the authoritative
 		// bot user id. A transient failure parks the receipt for the sweep;
-		// an unknown bot falls through the classifier to unknown_bot.
+		// an unknown bot's post is routed as an outside bot's.
 		var authorAgent *CompanyAgent
+		lookups := r.RecoveryAttempts
 		if isBotAuthored(msg) {
 			res := resolveCompanyAuthor(g.authors, dir, msg)
 			switch res.Outcome {
@@ -914,7 +915,10 @@ func (g *companyGateway) deliverReceipt(origin ReceiptOrigin) deliverOutcome {
 				g.parkWithReason(r, peerParkResolutionPending)
 				return deliverParkedPreclaim
 			case botResolveRefused:
-				return g.parkUnresolvedAuthor(r, dir, msg)
+				var parked bool
+				if lookups, parked = g.parkUnresolvedAuthor(r, dir, msg); parked {
+					return deliverParkedPreclaim
+				}
 			case botResolveOK:
 				msg.ResolvedBotUserID = res.Agent.BotUserID
 				authorAgent = res.Agent
@@ -923,7 +927,8 @@ func (g *companyGateway) deliverReceipt(origin ReceiptOrigin) deliverOutcome {
 			// botResolveUnknown: leave ResolvedBotUserID empty.
 		}
 
-		decision := ComputeWakeSet(dir, msg, g.cfg.companySelfBotUserID)
+		decision := g.wakeSet(dir, r, msg)
+		msg.OutsideBot = decision.Author == AuthorBot
 		if decision.Room == nil {
 			g.parkReceipt(r)
 			return deliverParkedPreclaim
@@ -960,7 +965,7 @@ func (g *companyGateway) deliverReceipt(origin ReceiptOrigin) deliverOutcome {
 			decision.Reason = ""
 		}
 		if len(decision.Wakes) == 0 {
-			return g.finalizeNoDelivery(r, decision.Reason)
+			return g.finalizeNoDelivery(r, decision.Reason, lookups)
 		}
 
 		// Freeze the wake set into (agent, kind, delegation_key) triples. For
@@ -974,8 +979,8 @@ func (g *companyGateway) deliverReceipt(origin ReceiptOrigin) deliverOutcome {
 			return g.parkAdvanceOutcome(r)
 		}
 
-		// Seats may wake each other only so often in a thread before a human
-		// writes there. Held until the claim below has put this post on the count.
+		// Bots may wake seats only so often in a thread before a human writes
+		// there. Held until the claim below has put this post on the count.
 		releaseTurns := g.holdPeerTurns(frozen)
 		defer releaseTurns()
 		frozen, withheld, err := g.limitPeerInput(dir, r, msg, frozen)
@@ -983,11 +988,26 @@ func (g *companyGateway) deliverReceipt(origin ReceiptOrigin) deliverOutcome {
 			log.Printf("company: count peer turns %s: %v", id, err)
 			return deliverError
 		}
+		author, limit := outsideBotKey(msg), wakeReasonPeerTurnLimit
+		if authorAgent != nil {
+			author = authorAgent.Name
+		}
+		// All wakes of an outside bot's post are peer_input: one limit withholds
+		// them all or none.
+		if msg.OutsideBot && len(withheld) == 0 && !g.admitBotTag(msg) {
+			frozen, withheld, limit = nil, frozen, wakeReasonBotTagCap
+		}
 		if len(withheld) > 0 && len(frozen) == 0 {
 			releaseTurns() // a post that wakes nobody adds nothing to the count
-			outcome := g.finalizeNoDelivery(r, wakeReasonPeerTurnLimit)
-			if outcome == deliverTerminal {
-				logPeerTurnLimit(r, receiptRootTS(r, msg), authorAgent, withheld)
+			outcome := g.finalizeNoDelivery(r, limit, lookups)
+			if outcome != deliverTerminal {
+				return outcome
+			}
+			if limit == wakeReasonPeerTurnLimit {
+				logPeerTurnLimit(r, receiptRootTS(r, msg), author, withheld)
+			}
+			if msg.OutsideBot {
+				g.tellBotTagWithheld(r, msg, limit, withheld)
 			}
 			return outcome
 		}
@@ -1035,7 +1055,7 @@ func (g *companyGateway) deliverReceipt(origin ReceiptOrigin) deliverOutcome {
 		}
 		releaseTurns()
 		if len(withheld) > 0 {
-			logPeerTurnLimit(r, receiptRootTS(r, msg), authorAgent, withheld)
+			logPeerTurnLimit(r, receiptRootTS(r, msg), author, withheld)
 		}
 	}
 
@@ -1231,15 +1251,9 @@ func (g *companyGateway) deliverReceipt(origin ReceiptOrigin) deliverOutcome {
 
 // finalizeNoDelivery ends a room receipt that wakes nobody: terminal
 // no_delivery with its machine-readable reason, and the terminal ack (which
-// only takes the 👀 off).
-func (g *companyGateway) finalizeNoDelivery(r *IngressReceipt, reason string) deliverOutcome {
-	return g.finalizeNoDeliveryAfter(r, reason, r.RecoveryAttempts)
-}
-
-// finalizeNoDeliveryAfter is finalizeNoDelivery for a receipt whose counted
-// attempts came to their end with this one. A receipt that is done keeps their
-// number and names no next one.
-func (g *companyGateway) finalizeNoDeliveryAfter(r *IngressReceipt, reason string, attempts int) deliverOutcome {
+// only takes the 👀 off). A receipt that is done keeps the number of its counted
+// attempts, this one included, and names no next one.
+func (g *companyGateway) finalizeNoDelivery(r *IngressReceipt, reason string, attempts int) deliverOutcome {
 	if err := g.commitReceipt(r, func(cur *IngressReceipt) {
 		cur.Status = ingressStatusNoDelivery
 		cur.Reason = reason
@@ -1285,8 +1299,9 @@ type frozenWake struct {
 	AwaitsResult bool
 }
 
-// freezeWakes converts a RouteDecision into frozen wakes. Human decisions map
-// one-to-one. A company-bot decision runs the peer correlation layer, which
+// freezeWakes converts a RouteDecision into frozen wakes. Those of a human and of
+// an outside bot (company_outside_bot.go) map one-to-one. A post by a member
+// agent runs the peer correlation layer, which
 // refines each wake to peer_delegation, peer_result (claiming the record on a
 // metadata-gated result), or keyless peer_input, and can request a fail-closed
 // park (returned as a non-empty reason).
@@ -1298,7 +1313,7 @@ type frozenWake struct {
 // silent drop — mirroring the human legs). A checklist failure here would mean
 // the router and the checklist disagree, so it is logged as a defense signal.
 func (g *companyGateway) freezeWakes(dir *CompanyDirectory, room *CompanyRoom, msg CompanyMessage, decision RouteDecision, authorAgent *CompanyAgent) (frozen []frozenWake, parkReason string) {
-	if decision.Author != AuthorCompanyBot || authorAgent == nil {
+	if decision.Author != AuthorCompanyBot || authorAgent == nil || !dir.IsMember(room, authorAgent.Name) {
 		for _, wt := range decision.Wakes {
 			frozen = append(frozen, frozenWake{Agent: wt.Agent, Kind: wt.Kind, RosterDriftOverlay: wt.Overlay})
 		}
@@ -2149,6 +2164,7 @@ func decodeCompanyMessage(origin ReceiptOrigin, event json.RawMessage) CompanyMe
 		AppID:           ev.AppID,
 		BotProfileAppID: parseBotProfileAppID(ev.BotProfile),
 		BotProfileUser:  parseBotProfile(ev.BotProfile).UserID,
+		BotProfileName:  collapseLabel(parseBotProfile(ev.BotProfile).Name),
 		Metadata:        ev.Metadata,
 		UserID:          ev.User,
 		BotID:           ev.BotID,
@@ -2192,28 +2208,34 @@ func (g *companyGateway) parkWithReason(r *IngressReceipt, reason string) {
 	}
 }
 
-// parkUnresolvedAuthor parks a bot's post whose bot Slack refuses to show. A post
-// that names an app or a bot user of the directory, or whose author was proven
-// by an earlier pass, is a seat's: it keeps the plain every-sweep cadence until
-// Slack answers. Any other post can be an outside bot's, about which Slack may
-// never say more (a bot of a workspace that shares the channel), so its lookups
-// follow the S7 schedule, and with the companyPeerRecoveryMaxAttempts-th refusal
-// it ends as an unknown bot's. A lookup without an answer never comes here: it
-// says nothing about the bot, and counts for nothing.
-func (g *companyGateway) parkUnresolvedAuthor(r *IngressReceipt, dir *CompanyDirectory, msg CompanyMessage) deliverOutcome {
+// parkUnresolvedAuthor parks a bot's post whose bot Slack refuses to show, or
+// reports that it is not parked but taken for an outside bot's, after how many
+// refused lookups. A post that names an app or a bot user of the directory, or
+// whose author was proven by an earlier pass, is a seat's: it keeps the plain
+// every-sweep cadence until Slack answers. Any other post can be an outside
+// bot's, about which Slack may never say more (a bot of a workspace that shares
+// the channel), so its lookups follow the S7 schedule, and the
+// companyPeerRecoveryMaxAttempts-th refusal ends them. One that tags a seat does
+// not wait for that, unless it has the metadata of a delegation or a result: only
+// then would the seat get something else if the author turned out to be a seat. A
+// lookup without an answer never comes here: it says nothing about the bot, and
+// counts for nothing.
+func (g *companyGateway) parkUnresolvedAuthor(r *IngressReceipt, dir *CompanyDirectory, msg CompanyMessage) (lookups int, parked bool) {
 	_, seatUser := dir.AgentByBotUserID(msg.UserID)
 	_, seatProfile := dir.AgentByBotUserID(msg.BotProfileUser)
 	if seatUser || seatProfile || dir.hasAppID(msg.AppID) || dir.hasAppID(msg.BotProfileAppID) || r.ThreadParticipantAgent != "" {
 		g.parkWithReason(r, peerParkResolutionPending)
-		return deliverParkedPreclaim
+		return r.RecoveryAttempts, true
 	}
 	attempts := 1
 	if r.RecoveryReason == peerParkResolutionPending {
 		attempts = r.RecoveryAttempts + 1
 	}
-	if attempts >= companyPeerRecoveryMaxAttempts {
-		log.Printf("company: author unresolved receipt=%s bot_id=%q refused_lookups=%d -> no_delivery reason=%s", r.ID, msg.BotID, attempts, wakeReasonUnknownBot)
-		return g.finalizeNoDeliveryAfter(r, wakeReasonUnknownBot, attempts)
+	meta := parseMessageMetadata(msg.Metadata).EventType
+	ordinary := meta != companyDelegateEventType && meta != companyResultEventType
+	if attempts >= companyPeerRecoveryMaxAttempts || ordinary && len(companyMentionAgents(dir, msg)) > 0 {
+		log.Printf("company: author unresolved receipt=%s bot_id=%q refused_lookups=%d -> routed as an outside bot's post", r.ID, msg.BotID, attempts)
+		return attempts, false
 	}
 	next := g.now().UTC().Add(nextRecoveryDelay(attempts))
 	log.Printf("company: parking receipt %s reason=%s refused_lookups=%d next=%s", r.ID, peerParkResolutionPending, attempts, next.Format(time.RFC3339))
@@ -2226,7 +2248,7 @@ func (g *companyGateway) parkUnresolvedAuthor(r *IngressReceipt, dir *CompanyDir
 	}); err != nil {
 		log.Printf("company: park receipt %s: %v", r.ID, err)
 	}
-	return deliverParkedPreclaim
+	return attempts, true
 }
 
 // isRecoveryReason reports whether a park reason is subject to the S7 bounded

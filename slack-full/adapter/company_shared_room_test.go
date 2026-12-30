@@ -259,9 +259,10 @@ func newBotRoom(t *testing.T, answer string) (*companyHarness, *fakeGC, *botLook
 }
 
 // TestSharedRoomOutsideBotIsNotTriedWithoutEnd — a bot of the other workspace
-// posts in the room and its event names no app id. Whatever Slack answers
-// about it, the lookups are few and the receipt ends in a final state. (For a
-// Slack that says nothing about it, see the kept posts below.)
+// posts in the room, tags nobody, and its event names no app id. Whatever Slack
+// answers about it, the lookups are few and the receipt ends in a final state.
+// (For a Slack that says nothing about it, see the kept posts below; for a post
+// that tags a seat, TestUnprovenOutsideBotIsNotHeldBack.)
 func TestSharedRoomOutsideBotIsNotTriedWithoutEnd(t *testing.T) {
 	const mostTries = 6
 	for _, tc := range []struct {
@@ -276,7 +277,7 @@ func TestSharedRoomOutsideBotIsNotTriedWithoutEnd(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			h, gc, lookups, sweeps := newBotRoom(t, tc.answer)
 			ts := "1700000000.000800"
-			ev := botEvent("B0OUTSIDE", tc.user, "", ts, "", "<@"+botRiley+"> hello", nil)
+			ev := botEvent("B0OUTSIDE", tc.user, "", ts, "", "hello", nil)
 			if _, handled := h.admitViaHandler(t, ev, 0); !handled {
 				t.Fatal("the room did not take the event")
 			}
@@ -353,13 +354,13 @@ const ollieShown = `{"ok":true,"bot":{"id":"B0OLLIE","app_id":"A0AAAAAA1","user_
 func TestSharedRoomUnnamedPostIsKeptWhileSlackIsDown(t *testing.T) {
 	for i, down := range noAnswers {
 		for j, bot := range []struct {
-			name, id, answer, status string
-			wakes                    int
-			most                     int64 // lookups from the first answer on
+			name, id, text, answer, status string
+			wakes                          int
+			most                           int64 // lookups from the first answer on
 		}{
-			{"a seat's bot", "B0OLLIE", ollieShown, ingressStatusDelivered, 1, 1},
-			{"an outside bot", "B0OUTSIDE", `{"ok":false,"error":"bot_not_found"}`, ingressStatusNoDelivery, 0, 1},
-			{"an outside bot that Slack refuses to show", "B0OUTSIDE", `{"ok":false,"error":"access_denied"}`,
+			{"a seat's bot", "B0OLLIE", "<@" + botRiley + "> please review", ollieShown, ingressStatusDelivered, 1, 1},
+			{"an outside bot", "B0OUTSIDE", "hello", `{"ok":false,"error":"bot_not_found"}`, ingressStatusNoDelivery, 0, 1},
+			{"an outside bot that Slack refuses to show", "B0OUTSIDE", "hello", `{"ok":false,"error":"access_denied"}`,
 				ingressStatusNoDelivery, 0, companyPeerRecoveryMaxAttempts},
 		} {
 			if i > 0 && j > 0 {
@@ -370,7 +371,7 @@ func TestSharedRoomUnnamedPostIsKeptWhileSlackIsDown(t *testing.T) {
 				origin := baseOrigin()
 				origin.TS = fmt.Sprintf("1700000000.0009%d%d", i, j)
 				ev := botEvent(bot.id, "", "", origin.TS, humanRootTS,
-					"<@"+botRiley+"> please review", delegationMetadata(fixtureNonce, humanRootTS))
+					bot.text, delegationMetadata(fixtureNonce, humanRootTS))
 				if _, handled := h.admitViaHandler(t, ev, 0); !handled {
 					t.Fatal("the room did not take the event")
 				}
@@ -465,7 +466,8 @@ func TestOwnBotsLookupIsTriedUntilSlackAnswers(t *testing.T) {
 
 // TestEndedLookupsAreToldAsTheyWere — company-status reads a receipt over this
 // listing. A post whose lookups are over says how many were refused and names no
-// next one. The way back is an operator's redrive: it looks the bot up again and
+// next one. This one tagged a seat and found no place under the cap of the outside
+// bots. The way back is an operator's redrive: it looks the bot up again and
 // delivers.
 func TestEndedLookupsAreToldAsTheyWere(t *testing.T) {
 	const refused = `{"ok":false,"error":"access_denied"}`
@@ -479,6 +481,7 @@ func TestEndedLookupsAreToldAsTheyWere(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			h, gc, lookups, sweeps := newBotRoom(t, refused)
+			h.gw.cfg.peerBotTags.perHour = 0
 			origin := baseOrigin()
 			ev := botEvent("B0OLLIE", "", "", origin.TS, humanRootTS,
 				"<@"+botRiley+"> please review", delegationMetadata(fixtureNonce, humanRootTS))
@@ -500,9 +503,9 @@ func TestEndedLookupsAreToldAsTheyWere(t *testing.T) {
 				t.Fatalf("listing = %s, err %v", w.Body, err)
 			}
 			got := listing.Receipts[0]
-			if got.Status != ingressStatusNoDelivery || got.Reason != wakeReasonUnknownBot || got.RecoveryReason != peerParkResolutionPending {
+			if got.Status != ingressStatusNoDelivery || got.Reason != wakeReasonBotTagCap || got.RecoveryReason != peerParkResolutionPending {
 				t.Errorf("receipt = %q (%q, recovery %q), want %q (%q, recovery %q)", got.Status, got.Reason, got.RecoveryReason,
-					ingressStatusNoDelivery, wakeReasonUnknownBot, peerParkResolutionPending)
+					ingressStatusNoDelivery, wakeReasonBotTagCap, peerParkResolutionPending)
 			}
 			if got.RecoveryAttempts != tc.refusals {
 				t.Errorf("recovery_attempts = %d, want the %d refused lookups", got.RecoveryAttempts, tc.refusals)

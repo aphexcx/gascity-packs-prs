@@ -27,8 +27,9 @@ kind, as in `(human, targeted)`. A sender shown with `(human)` alone is an
   message is for you: respond.
 - `peer_delegation` — a peer agent formally delegated work to you.
 - `peer_result` — a peer you delegated to has answered.
-- `peer_input` — ordinary peer chatter that mentioned you without a
-  formal delegation.
+- `peer_input` — another agent or an outside app mentioned you without a
+  formal delegation. The sender of an outside app's line reads
+  `unlisted bot <name>`.
 - `dm` or `mpim` — a human direct-message turn delivered to your own agent
   identity.
 
