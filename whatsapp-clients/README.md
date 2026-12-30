@@ -9,8 +9,13 @@ The pack holds one service and no commands. The service runs the adapter of the
 `<city>/.gc/services/whatsapp-clients`, with its own settings and its own
 gateway. `gc whatsapp` stays the one command; `--line clients` names this line.
 
-**This version takes no message and sends none.** It is the ground that the rest
-is built on.
+**This version takes messages and answers none.** It writes each line into the file
+of the person who wrote it, in its own folder, and wakes the session `clients` with
+a count when somebody waits. No client's words go to gc. The commands to read and
+to answer, and that session itself, are not here yet: until they are, do not open a
+number to it.
+
+`city-fragment.toml` belongs into the city's `include` list.
 
 Import it from the same commit as `whatsapp`. The steps, and what keeps the two
 lines apart, are in the whatsapp README under

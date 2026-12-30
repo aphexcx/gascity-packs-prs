@@ -1,5 +1,18 @@
 # Changelog
 
+## Unreleased (gp-wfr7i)
+
+- The clients' line takes messages from its gateway. Each goes into the file of the
+  person who wrote it, in the line's own folder, and is confirmed only then. No
+  client's words, number or name go to gc. When somebody waits, the session
+  `clients` gets one wake with a count: after a minute, then at most once in five
+  minutes. The line binds its conversation to that session itself, so that a
+  missing route can never give it to the owner's session. What is kept of a person
+  goes 90 days after their last line, and at once by the new command `gc whatsapp
+  forget`. A talk is shown to the session only when the gateway has said, for the
+  newest message in it, that the chat is the assistant's. There is no command yet to
+  read or to answer.
+
 ## Unreleased (gp-w9u8m)
 
 - Two adapters no longer run side by side when the pack's version changes. gc

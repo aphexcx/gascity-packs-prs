@@ -290,6 +290,7 @@ export async function startFakeGateway({ clock } = {}) {
     }
     return send(res, 404, { error: `no route ${route}` });
   });
+  g.server = server;
   const { attachWakeServer } = await import('./wake-server.js');
   g.link = attachWakeServer(server, g, now);
   g.url = await listen(server);
@@ -361,6 +362,9 @@ export async function startFakeGc({ clock, city = CITY } = {}) {
     registrations: [],
     registrationStatus: 200,
     outbound: [],
+    binds: [],
+    bindStatus: 200, // 400: no such agent
+    bindings: new Map(), // conversation_id -> the agent that has it, for good
     callBack: undefined, // (body) -> the answer of the adapter that gc's /svc path names now
     requests: [],
     withheld: [],
@@ -462,7 +466,10 @@ export async function startFakeGc({ clock, city = CITY } = {}) {
       // The empty-membership arm: the same bytes as the suppression arm.
       receipt = newReceipt(pmid, { status: 'no_route', delivered_bytes: 0, expected_bytes: 0 }, 'concluded');
     } else {
-      const sessionId = plan.sessionId ?? 's-mayor';
+      // Whoever has the conversation gets it. One that nobody has goes to the wide
+      // route, which is the owner's session, and gc keeps that.
+      if (!f.bindings.has(conversationId)) f.bindings.set(conversationId, 'mayor');
+      const sessionId = plan.sessionId ?? `s-${f.bindings.get(conversationId)}`;
       if (plan.paste !== false) f.pastes.push({ pmid, text: message.text, session: sessionId, at: now() });
       if (plan.logPaste) f.logPaste(sessionId, { conversationId, text: message.text, pmid, actor: message.actor?.display_name });
       if (plan.panePaste) f.panes.set(sessionId, pasteText({ conversationId, text: message.text, pmid,
@@ -482,8 +489,8 @@ export async function startFakeGc({ clock, city = CITY } = {}) {
       Message: message,
       TranscriptEntry: record,
       Duplicate: duplicate,
-      TargetAgentName: 'mayor',
-      delivery: plan.answersFirst ? { receipt_id: receipt.receipt_id, ...running(plan.sessionId ?? 's-mayor') } : receipt.delivery,
+      TargetAgentName: f.bindings.get(conversationId) ?? 'mayor',
+      delivery: plan.answersFirst ? { receipt_id: receipt.receipt_id, ...running(plan.sessionId ?? `s-${f.bindings.get(conversationId)}`) } : receipt.delivery,
     };
     if (plan.withhold) {
       // gc recorded and pasted, and the answer never reaches the adapter.
@@ -513,6 +520,13 @@ export async function startFakeGc({ clock, city = CITY } = {}) {
 
     if (req.method === 'POST' && p === '/extmsg/inbound') return inbound(req, res, body);
     if (req.method === 'POST' && p === '/extmsg/adapters') { f.registrations.push(body); return send(res, f.registrationStatus, { status: f.registrationStatus === 200 ? 'registered' : 'unavailable' }); }
+    if (req.method === 'POST' && p === '/extmsg/bind') {
+      f.binds.push(body);
+      const { conversation: { conversation_id: id }, agent_name: agent } = body;
+      const status = f.bindStatus === 200 && (f.bindings.get(id) ?? agent) !== agent ? 409 : f.bindStatus;
+      if (status === 200) f.bindings.set(id, agent);
+      return send(res, status, status === 200 ? { Conversation: body.conversation, AgentName: body.agent_name } : { title: 'refused', detail: 'the reason gc gives' });
+    }
     if (req.method === 'POST' && p === '/extmsg/outbound') {
       f.outbound.push(body);
       // gc hands the send to the registered adapter first, under the same key.
@@ -583,6 +597,7 @@ export async function startFakeGc({ clock, city = CITY } = {}) {
     }
     return send(res, 404, { title: `no route ${req.method} ${p}` });
   });
+  f.server = server;
   f.url = await listen(server);
   const port = server.address().port;
   // gc down: the port refuses connections (a connect-phase failure), then up.
