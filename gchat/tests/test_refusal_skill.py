@@ -26,22 +26,42 @@ class RefusalSkillTest(unittest.TestCase):
             self.assertIn(phrase, words)
         self.assertNotIn("google_message", text)
 
-    def test_skill_names_the_sign_and_the_way_through_a_waiting_direct_chat(self):
+    def test_a_first_direct_chat_has_its_own_section_before_the_rooms(self):
+        """An assistant that looks under "Accepting" met the join first, and its --check sent it to ask for a permission."""
         text = (Path(__file__).resolve().parents[1] / "skills/google-chat/SKILL.md").read_text()
-        reply = text.split("## How to reply", 1)[1].split("\n## ", 1)[0]
-        lines = [" ".join(line.split()) for line in reply.split("\n- ")]
-        sign = next(line for line in lines if line.startswith("**A new direct chat that answers `auth`"))
-        for phrase in ("an answer or a reaction", "`join` with `not_available` or a 403", "not a broken sign-in", "waits for your Accept"):
-            self.assertIn(phrase, sign)
-        way = next(line for line in lines if line.startswith("**The way through:**"))
+        head = "## A person's first direct chat"
+        self.assertEqual(text.count(head + "\n"), 1)
+        before, after = text.split(head + "\n", 1)
+        self.assertNotIn("gc gchat join", before)
+        section, rest = after.split("\n## ", 1)
+        self.assertTrue(rest.startswith("Accepting a room invitation\n"))
+        words = " ".join(section.split())
         for phrase in (
+            "waits for your Accept",
+            "their messages reach you, but every answer and reaction fails with `auth` or a 403",
+            "Your sign-in is not broken",
+            "`gc gchat join` does not open it, whatever permission this box has",
+            "`--check` is about rooms",
             "chat.google.com in your own browser, signed in as yourself",
-            "check the person's address and not only the name",
-            "press Accept once",
+            "Check the person's address, not only the name",
+            "A colleague needs no owner's yes",
+            "For a person outside your organization, ask the owner first",
+            "Press Accept once",
             "answer with a new message",
-            "A colleague needs no owner's yes; a room or a person outside your organization does.",
         ):
-            self.assertIn(phrase, way)
+            self.assertIn(phrase, words)
+
+    def test_the_rest_of_the_skill_says_it_no_second_time(self):
+        text = (Path(__file__).resolve().parents[1] / "skills/google-chat/SKILL.md").read_text()
+        words = " ".join(text.split())
+        for once in ("press Accept", "chat.google.com", "waits for your Accept"):
+            self.assertEqual(words.lower().count(once.lower()), 1, once)
+        for gone in ("with no other flag first", "no_code_needed", "same Workspace domain id"):
+            self.assertNotIn(gone, words)
+        rooms = text.split("## Accepting a room invitation", 1)[1].split("\n## ", 1)[0]
+        self.assertNotIn("A direct chat with a person of your own organization", rooms)
+        reply = text.split("## How to reply", 1)[1].split("\n## ", 1)[0]
+        self.assertIn("see \"A person's first direct chat\"", " ".join(reply.split()))
 
 
 if __name__ == "__main__":
