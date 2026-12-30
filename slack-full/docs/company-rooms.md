@@ -331,26 +331,31 @@ live member list (`conversations.members`):
   bot. When the list lacks it, or Slack gives no list, that reply wakes the
   room's other readers without it, and no later attempt brings that reply to it.
   The agent stays a participant.
-- **At a native mention** of the agent, the look is made only when the message
-  tags no agent that the roster lets be woken. The agent is woken only when the
-  list shows its bot.
+- **At a person's native mention** of the agent, the look is made only when the
+  message tags no agent that the roster lets be woken. The agent is woken only
+  when the list shows its bot.
 
 A complete list is kept for five minutes and used again, whether it shows the bot
 or lacks it. When Slack gave no list, nothing is kept, and the next message that
 needs one asks again.
 
-One look can take several requests: one for each part of a long list, 20 at most,
-and one repeat when Slack asks the adapter to wait. All of them together end after
-15 seconds in two places: at the agent's own post, which counts only after the
-look, and at a reply that wakes other readers too, who wait for it. The 15 seconds
-are for the look alone; the delivery comes after it. A mention, or a reply that
-wakes nobody else, has no such limit. There each request may take 15 seconds, and
+One look can take several requests: one for each part of a long list, and one
+repeat when Slack asks the adapter to wait. It makes 20 at most, and a list that
+needs more counts as no list. All the requests of a look end together after 15
+seconds in two places: at the agent's own post, which counts only after the look,
+and at a reply that wakes other readers too, who wait for it. The 15 seconds are
+for the look alone; the delivery comes after it. A mention, or a reply that would
+wake nobody else, has no such limit. There each request may take 15 seconds, and
 the agent gets its turn when the list is complete.
 
-One case is left. In a channel whose list takes longer than 15 seconds, a
-participant that the roster lacks does not get an untagged reply that wakes other
-readers too. A mention of it alone still reaches it, and a directory import that
-puts it on the roster ends the case.
+Two cases are left for an agent that the roster lacks, and a directory import that
+puts it on the roster ends both:
+
+- When the list takes longer than 15 seconds, a participant does not get an
+  untagged reply that wakes other readers too. A person's mention of it alone
+  still reaches it.
+- When the list needs more than 20 requests, neither a reply nor a mention
+  reaches the agent.
 
 Plain text such as `riley` is intentionally not adapter-level addressing. A
 thread participant or configured ambient reader receives that turn and applies

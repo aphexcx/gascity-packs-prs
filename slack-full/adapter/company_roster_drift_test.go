@@ -471,10 +471,10 @@ func TestFetchChannelMembersKeepsOneLimit(t *testing.T) {
 }
 
 // Slack's member list of a large channel can be good and still take longer than
-// the limit above, which is there for a reply's other readers. A tagged agent
-// and a participant alone in its thread hold up nobody else, so they get their
-// turn from the whole list. The requests go through the adapter's own reader of
-// the list, on a test clock.
+// the limit above, which is there for a reply's other readers. A tagged agent,
+// and a participant that a reply would wake alone, get their turn from the whole
+// list. The requests go through the adapter's own reader of the list, on a test
+// clock.
 func TestLongMemberListKeepsTheAgentsTurn(t *testing.T) {
 	const (
 		pages = 20

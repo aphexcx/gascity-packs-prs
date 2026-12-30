@@ -1421,8 +1421,8 @@ func (g *companyGateway) admitRosterDriftWakes(dir *CompanyDirectory, room *Comp
 	ctx := context.Background()
 	if len(decision.Wakes) > 0 {
 		// The message's other readers wait for this look, so it is a short one.
-		// A tagged agent, or participants with no such reader beside them, hold
-		// up nobody else, and a look cut short would end their only turn.
+		// A tagged agent, or participants with no such reader beside them, are
+		// all that the message can wake, and a look cut short would end that.
 		var cancel context.CancelFunc
 		ctx, cancel = context.WithTimeout(ctx, companyChannelMembersMaxWait)
 		defer cancel()
