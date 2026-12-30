@@ -1120,8 +1120,9 @@ type mentionOnlyLane struct {
 	// mayPost, when set, is asked at the last moment before a post, and puts on record that
 	// the copy goes out. Somebody can end the copy meanwhile, or edit the line.
 	mayPost func(t mentionOnlyTarget) bool
-	// tell, when set, tells about a late line in place of the lane's own mail.
-	tell func(f lateLineFacts) bool
+	// tell, when set, hears of a late line at every step, in place of the lane's own mail. told
+	// says that somebody knows already.
+	tell func(f lateLineFacts, told bool) (knows bool)
 	// waitsFor, when set, reports an older line that goes first, of whichever road.
 	waitsFor func() bool
 }
@@ -1712,6 +1713,14 @@ func (f *mentionOnlyFailureMarks) rename(channel, ts, name, session string) {
 		delete(set, name)
 		set[session] = set[session] || doubt
 	}
+}
+
+// has reports a miss that is on record for the session.
+func (f *mentionOnlyFailureMarks) has(channel, ts, sessionID string) bool {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	_, missed := f.m[channel+"|"+ts][sessionID]
+	return missed
 }
 
 // leaveDoubt notes on a session's miss that a copy may stand behind a cut

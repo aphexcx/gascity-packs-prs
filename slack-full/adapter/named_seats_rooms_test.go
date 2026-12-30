@@ -555,7 +555,7 @@ func TestNamedSeat_TheReceiptAloneFindsTheSeat(t *testing.T) {
 	s.say(t, "1700000000.009581", "please ask @planner second")
 	time.Sleep(100 * time.Millisecond)
 	s.set(func(c *seatCity) { c.silentOn = map[string]bool{} })
-	if !eventually(func() bool { return len(s.posts("")) == 2 }) {
+	if !inTime(func() bool { return len(s.posts("")) == 2 }) {
 		t.Fatalf("posts: %q", s.posted)
 	}
 	s.h.wait()

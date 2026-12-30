@@ -1665,7 +1665,7 @@ the adapter goes on asking, for a day at most. The room's own copy goes out as a
   mail for one cause while the cause lasts, whatever number of lines it holds. A session
   that takes or reads none of its lines is such a cause too. A line that is set aside after
   that day has its ⚠️ and no second mail. What is older than a day when the adapter starts
-  is set aside with one mail for all.
+  is set aside, with one mail for all those that nobody was told about.
 - The seat's newer lines wait behind such a line for five minutes at most, in company
   rooms too, when it can be for the same seat. They wait the same way behind an older copy
   that did not go out yet, or that the seat's next conversation or next session has to get

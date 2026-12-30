@@ -88,6 +88,7 @@ type SeatRow struct {
 	TypedInto string    `json:"typed_into,omitempty"`
 	PastQueue string    `json:"past_queue,omitempty"`
 	Told      bool      `json:"told,omitempty"`
+	Signed    bool      `json:"signed,omitempty"` // the line has its warning sign for this copy
 
 	End     string    `json:"end,omitempty"`
 	Why     string    `json:"why,omitempty"`
@@ -179,16 +180,6 @@ func (r *IngressReceipt) seatRow(session string) *SeatRow {
 	return nil
 }
 
-// notPosted lists the sessions whose copies did not go out yet.
-func (r *IngressReceipt) notPosted() (sessions []string) {
-	for _, row := range r.SeatRows {
-		if row.Session != "" && !row.went() {
-			sessions = append(sessions, row.Session)
-		}
-	}
-	return sessions
-}
-
 // dropWord takes a word off the ones that are asked. It reports false when it is not among
 // them any more.
 func (r *IngressReceipt) dropWord(w SeatWord) bool {
@@ -221,7 +212,7 @@ func (r *IngressReceipt) owe(session string, row SeatRow) {
 			if list[i].Session != session || list[i].Why == seatWhyHandedOver || list[i].Why == seatWhyEnded || (list[i].Edited && list[i].End == seatSetAside) {
 				continue
 			}
-			list[i].Told = list[i].Told || row.Told
+			list[i].Told, list[i].Signed = list[i].Told || row.Told, list[i].Signed || row.Signed
 			list[i].Edited = false // the text of today names the session too
 			for _, n := range row.Names {
 				if !slices.ContainsFunc(list[i].Names, n.same) {
@@ -259,7 +250,7 @@ func (r *IngressReceipt) handSeatOver(ended, next, detail string, unsure bool, n
 	if row == nil {
 		return
 	}
-	debt := SeatRow{Names: row.Names, Held: seatNotPosted, Told: row.Told, Elsewhere: row.Elsewhere, Again: row.Again || unsure}
+	debt := SeatRow{Names: row.Names, Held: seatNotPosted, Told: row.Told, Signed: row.Signed, Elsewhere: row.Elsewhere, Again: row.Again || unsure}
 	r.endSeatRow(ended, seatSetAside, seatWhyHandedOver, detail, now)
 	r.SeatRowsDone[len(r.SeatRowsDone)-1].To = next
 	r.owe(next, debt)
@@ -310,7 +301,7 @@ func (r *IngressReceipt) lineEdited(print, at string, words []SeatWord, now time
 	}
 	r.SeatRows = slices.DeleteFunc(slices.Clone(r.SeatRows), func(row SeatRow) bool { return row.Session == "" })
 	r.SeatText, r.SeatEdited, r.SeatAsked = print, at, words
-	r.SeatSince, r.SeatWarned, r.SeatOpen, r.SeatCause, r.SeatNotes = now.UTC(), false, "", "", nil
+	r.SeatSince, r.SeatWarned, r.SeatSigned, r.SeatOpen, r.SeatCause, r.SeatNotes = now.UTC(), false, false, "", "", nil
 	return aside
 }
 
@@ -331,7 +322,9 @@ func (row *SeatRow) take(t mentionOnlyTarget) {
 	default:
 		row.Held = seatNotPosted
 	}
-	row.Cause = ""
+	if !row.Cause.ofSession() {
+		row.Cause = ""
+	}
 	row.Detail, row.BehindCut, row.NoRepost, row.InPane = t.detail, t.behindCut(), row.NoRepost || t.once, o.inPane
 	row.TypedAt, row.TypedInto, row.PastQueue, row.Told = o.typedAtOrZero().UTC(), o.typedInto, o.pastQueue, row.Told || o.told
 }

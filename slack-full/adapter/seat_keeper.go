@@ -132,7 +132,8 @@ const (
 // not the one on it.
 func (l *seatLine) deliver(session string) {
 	var t *mentionOnlyTarget
-	made := "" // the fingerprint of the text that t was made of
+	made := ""      // the fingerprint of the text that t was made of
+	before := false // t went out before this run, or before this worker took it up: it is only looked for
 	letGo := func() {
 		if t != nil { // the next worker for this session takes the claim anew
 			l.cfg.channelClaims.forget(t.claimKey(l.origin.ChannelID, l.origin.TS))
@@ -155,24 +156,22 @@ func (l *seatLine) deliver(session string) {
 		}
 		row := r.seatRow(session)
 		if row.Edited && !row.went() { // gc refused it, and its text is none any more
-			why := seatLineEdited
-			if r.SeatText == seatTextGone {
-				why = seatLineGone
+			if l.dropEdited(session) {
+				return
 			}
-			l.setAside(session, seatWhyPerson, why, t, t != nil && t.mayHaveLanded())
-			return
+			continue // the text of today names the session after all
 		}
 		text, cause, open := l.standing(r)
 		var rec *gcSessionIdentityRecord
 		if text != nil {
-			if t != nil && made != text.print {
-				if row.went() {
-					t.lookOnly = true // the text that it was made of is none any more
-				} else {
+			if t != nil {
+				// A copy of an older text is posted no more (mayPost). While it is out it is
+				// looked for: only that, when the text of today names somebody else.
+				other := made != text.print
+				if t.lookOnly = before || (other && row.Edited); other && !row.went() {
 					letGo()
 				}
 			}
-			made = text.print
 			if !row.went() && !row.Elsewhere && l.mayHaveGoneElsewhere(text) {
 				l.elsewhere(session, false) // so it is looked for before it is posted
 				row.Elsewhere = true
@@ -187,9 +186,12 @@ func (l *seatLine) deliver(session string) {
 			if t, open = l.startRow(r, *rec, row, text); t == nil && open == "" {
 				return
 			}
+			if made = text.print; t != nil {
+				before = t.lookOnly
+			}
 		}
 		if rec != nil && t != nil {
-			through, anew := l.step(session, t, text)
+			through, anew := l.step(session, t, text, made)
 			if through {
 				return
 			}
@@ -342,12 +344,15 @@ func (l *seatLine) target(row SeatRow, rec gcSessionIdentityRecord, cover seatCo
 
 // step takes the next step with the copy. through says that the row has ended, and anew
 // that the copy is to begin again.
-func (l *seatLine) step(session string, t *mentionOnlyTarget, text *seatText) (through, anew bool) {
+func (l *seatLine) step(session string, t *mentionOnlyTarget, text *seatText, made string) (through, anew bool) {
 	held := false // the text or the row was another one by then
 	lane := mentionOnlyLane{name: "named seat:", confirm: mentionOnlyConfirmFor(l.cfg), person: true, gateway: l.g, durable: true, seat: true,
-		onOpen:   func(t mentionOnlyTarget) { l.note(session, t) },
-		tell:     func(f lateLineFacts) bool { return l.tellSession(session, f) },
-		mayPost:  func(t mentionOnlyTarget) bool { held = !l.mayPost(session, t, text); return !held },
+		onOpen: func(t mentionOnlyTarget) { l.note(session, t) },
+		tell:   func(f lateLineFacts, told bool) bool { return l.tellSession(session, f, told) },
+		mayPost: func(t mentionOnlyTarget) bool {
+			held = made != text.print || !l.mayPost(session, t, text)
+			return !held
+		},
 		waitsFor: func() bool { return l.olderFirst(session) }}
 	o := deliverMentionOnlyEach(l.cfg, []mentionOnlyTarget{*t}, text.inbound, lane)
 	l.mu.Lock()
@@ -393,6 +398,7 @@ func (l *seatLine) note(session string, t mentionOnlyTarget) {
 	l.write(func(cur *IngressReceipt) {
 		if row := cur.seatRow(session); row != nil {
 			row.take(t)
+			row.Signed = row.Signed || mentionOnlyFailures.has(l.origin.ChannelID, l.origin.TS, session)
 		}
 	})
 }
@@ -404,7 +410,7 @@ func (l *seatLine) note(session string, t mentionOnlyTarget) {
 func (l *seatLine) mayPost(session string, t mentionOnlyTarget, text *seatText) (may bool) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	if l.text != text || l.unsettled {
+	if l.text != text || l.unsettled || t.lookOnly {
 		return false
 	}
 	r, err := l.load()
@@ -428,6 +434,27 @@ func (l *seatLine) delivered(session, detail string) {
 	l.write(func(cur *IngressReceipt) { cur.endSeatRow(session, seatDelivered, "", detail, now) })
 	l.waitOver(session)
 	log.Printf("named seat: chan=%s ts=%s session=%s has the line %s", l.origin.ChannelID, l.origin.TS, session, detail)
+}
+
+// dropEdited sets a copy aside that did not go out and whose text is none any more. It looks
+// at the row again in its write.
+func (l *seatLine) dropEdited(session string) (dropped bool) {
+	now := mentionOnlyNow()
+	if l.write(func(cur *IngressReceipt) {
+		row := cur.seatRow(session)
+		if dropped = row == nil || (row.Edited && !row.went()); row == nil || !dropped {
+			return
+		}
+		why := seatLineEdited
+		if cur.SeatText == seatTextGone {
+			why = seatLineGone
+		}
+		cur.endSeatRow(session, seatSetAside, seatWhyPerson, why, now)
+	}); dropped {
+		l.waitOver(session)
+		log.Printf("named seat: chan=%s ts=%s session=%s the copy is set aside: another text stands now", l.origin.ChannelID, l.origin.TS, session)
+	}
+	return dropped
 }
 
 // setAside ends a held row with a reason. unknown says that nobody knows whether the line
@@ -886,13 +913,17 @@ func (g *companyGateway) wakeMembers(cur *IngressReceipt, agents []string, now t
 // noteWaiting tells about a held copy that cannot be posted yet, when it is due, and has the
 // record say what it waits for.
 func (l *seatLine) noteWaiting(session string, rec gcSessionIdentityRecord, row *SeatRow, cause seatCause, detail string, limit time.Duration, unknown bool) {
+	if row.Told && row.Cause.ofSession() {
+		cause = row.Cause // one answer that failed does not end what somebody was told about
+	}
 	told := l.late(seatWait{place: session, sessions: rec.names(), told: row.Told, before: row.Cause, limit: limit, cause: cause, open: detail, unknown: unknown})
-	if told == row.Told && detail == row.Detail && cause == row.Cause {
+	signed := row.Signed || mentionOnlyFailures.has(l.origin.ChannelID, l.origin.TS, session)
+	if told == row.Told && signed == row.Signed && detail == row.Detail && cause == row.Cause {
 		return
 	}
 	l.write(func(cur *IngressReceipt) {
 		if at := cur.seatRow(session); at != nil {
-			at.Told, at.Detail, at.Cause = told, detail, cause
+			at.Told, at.Signed, at.Detail, at.Cause = told, signed, detail, cause
 		}
 	})
 }

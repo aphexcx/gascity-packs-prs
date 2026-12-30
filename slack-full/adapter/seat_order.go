@@ -150,7 +150,7 @@ func debtGoesTo(cfg config, sessions []string, to string) bool {
 	var me sessionIdentityAnswer
 	for _, id := range sessions {
 		a := askGCSessionIdentity(cfg, id, seatSessionLookupTimeout)
-		if a.failed {
+		if a.unread() {
 			return true // nobody can tell
 		}
 		if (a.found && a.rec.live()) || a.rec.Lasting == "" {
@@ -159,7 +159,7 @@ func debtGoesTo(cfg config, sessions []string, to string) bool {
 		if me.rec.ID == "" {
 			me = askGCSessionIdentity(cfg, to, seatSessionLookupTimeout)
 		}
-		if me.failed || me.rec.Lasting == a.rec.Lasting {
+		if me.unread() || me.rec.Lasting == a.rec.Lasting {
 			return true
 		}
 	}

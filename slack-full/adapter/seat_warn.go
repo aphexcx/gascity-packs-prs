@@ -23,6 +23,17 @@ import (
 // seatCause is what a line waits for when nobody can tell.
 type seatCause string
 
+// sessionLate begins the cause that lines of one session do not reach it, and sessionLooked
+// the one of copies that are only looked for: those say nothing about the session of today.
+const (
+	sessionLate   = "lines do not reach "
+	sessionLooked = "copies of before are looked for in "
+)
+
+func (c seatCause) ofSession() bool {
+	return strings.HasPrefix(string(c), sessionLate) || strings.HasPrefix(string(c), sessionLooked)
+}
+
 const (
 	causeGC    seatCause = "gc"      // gc does not answer
 	causeSlack seatCause = "slack"   // the line cannot be read again from Slack
@@ -237,27 +248,48 @@ func (l *seatLine) late(w seatWait) (told bool) {
 // which nobody knows whether it landed. It is the session's matter and not the line's, so
 // there is one mail while lines of the session are late. It names every line that is open for
 // it. Only a text that may stand in the input line has a mail of its own: that one is never
-// posted again.
-func (l *seatLine) tellSession(session string, f lateLineFacts) bool {
+// posted again. The line is held for that cause at every step, and the record says which one
+// it was told about: so the cause lasts over a restart, and as long as a line is late.
+func (l *seatLine) tellSession(session string, f lateLineFacts, told bool) (knows bool) {
 	now := mentionOnlyNow()
 	if l.g.sendLateNotice == nil || f.inPane {
-		return l.g.mailLateLine(f, now)
+		return told || l.g.mailLateLine(f, now)
 	}
-	cause := seatCause("lines do not reach " + session)
+	cause := seatCause(sessionLate + session)
+	if f.lookOnly {
+		cause = seatCause(sessionLooked + session)
+	}
+	row := l.row(session)
+	if row == nil {
+		return told
+	}
+	before := row.Cause
+	defer func() {
+		if knows && before != cause {
+			l.write(func(cur *IngressReceipt) {
+				if row := cur.seatRow(session); row != nil {
+					row.Cause = cause
+				}
+			})
+		}
+	}()
 	l.mu.Lock()
 	since := l.since
 	l.mu.Unlock()
-	l.g.causes.hold(l.g.causes.key(receiptID(l.origin), session), cause, seatHeldLine{channel: l.origin.ChannelID, ts: l.origin.TS, since: since, open: f.detail}, false)
+	l.g.causes.hold(l.g.causes.key(receiptID(l.origin), session), cause, seatHeldLine{channel: l.origin.ChannelID, ts: l.origin.TS, since: since, open: f.detail}, told && before == cause)
+	if told {
+		return true
+	}
 	at, _, ready := l.g.causes.waiting(cause)
 	if !ready {
 		return at != nil && l.g.causes.isTold(at)
 	}
 	f.also, f.forAll = l.g.openFor(session, l.origin), true
-	told := l.g.mailLateLine(f, now)
+	knows = l.g.mailLateLine(f, now)
 	l.g.causes.mu.Lock()
 	defer l.g.causes.mu.Unlock()
-	at.telling, at.told = false, told
-	return told
+	at.telling, at.told = false, knows
+	return knows
 }
 
 // tellOverAtStart tells about lines that a start set aside, because they were older than a

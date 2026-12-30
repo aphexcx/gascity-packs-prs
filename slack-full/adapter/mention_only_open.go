@@ -373,18 +373,21 @@ func keepMentionOnlyOpen(cfg config, lane mentionOnlyLane, t *mentionOnlyTarget,
 	if !o.typed() || !o.atSession {
 		markMentionOnlyMiss(cfg, inbound.Conversation.ConversationID, ts, session)
 	}
+	f := lateLineFacts{detail: p.detail, unknown: !p.refused, inPane: o.inPane, typed: o.typed(), atSession: o.atSession, lookOnly: t.lookOnly}
+	if lane.tell != nil {
+		if p.detail != companyDetailBehindOlderLine || age >= companyLateLineAge+lateFollowerGrace {
+			was := o.told
+			if o.told = lane.tell(lane.facts(*t, inbound, f), was); o.told != was {
+				lane.keep(*t)
+			}
+		}
+		return true
+	}
 	if o.told {
 		return true
 	}
-	if p.detail == companyDetailBehindOlderLine && ((!lane.seat && cfg.mentionOnlyOrder.spokenFor(session, ts)) || age < companyLateLineAge+lateFollowerGrace) {
+	if p.detail == companyDetailBehindOlderLine && (cfg.mentionOnlyOrder.spokenFor(session, ts) || age < companyLateLineAge+lateFollowerGrace) {
 		return true // the mail about the older line speaks for it
-	}
-	f := lateLineFacts{detail: p.detail, unknown: !p.refused, inPane: o.inPane, typed: o.typed(), atSession: o.atSession, lookOnly: t.lookOnly}
-	if lane.tell != nil {
-		if o.told = lane.tell(lane.facts(*t, inbound, f)); o.told {
-			lane.keep(*t)
-		}
-		return true
 	}
 	f.behind = cfg.mentionOnlyOrder.behind(session, ts)
 	if o.told = lane.mail(*t, inbound, f); o.told {

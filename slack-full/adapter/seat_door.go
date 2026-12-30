@@ -66,9 +66,9 @@ type seatLine struct {
 // seatText is one text of a line, with what a worker makes of it.
 type seatText struct {
 	ev      slackMessageEvent
-	inbound externalInboundMessage
-	at      string // Slack's time of the edit, "" without one
-	print   string // its fingerprint (seatPrint)
+	inbound externalInboundMessage // made by the keeper for a text that came by a notice (settle)
+	at      string                 // Slack's time of the edit, "" without one
+	print   string                 // its fingerprint (seatPrint)
 }
 
 func (l *seatLine) textOf(ev slackMessageEvent, inbound externalInboundMessage) *seatText {
@@ -218,7 +218,16 @@ func (g *companyGateway) eventAtWork(cfg config, team string, ev slackMessageEve
 		}
 	}
 	count(1)
-	return func() { count(-1) }
+	return func() {
+		count(-1)
+		g.seatMu.Lock()
+		waits := g.seatNotices[id]
+		delete(g.seatNotices, id)
+		g.seatMu.Unlock()
+		for _, l := range waits { // the event gave the line to no keeper
+			g.takeSeatLine(l)
+		}
+	}
 }
 
 func (g *companyGateway) hasEventAtWork(origin ReceiptOrigin) bool {
@@ -264,6 +273,10 @@ func (g *companyGateway) takeSeatLine(l *seatLine) {
 	}
 	l.g, l.kept, l.posting, l.typed, l.news = g, map[string]bool{}, map[string]bool{}, map[string]openLine{}, make(chan struct{}, 1)
 	g.seatLines[id] = l
+	for _, o := range g.seatNotices[id] { // they came while the event was at work
+		l.hear(o)
+	}
+	delete(g.seatNotices, id)
 	dispatchInflightWG.Add(1)
 	g.deliverWG.Add(1)
 	g.mentionOnlyWG.Add(1)
@@ -271,7 +284,11 @@ func (g *companyGateway) takeSeatLine(l *seatLine) {
 		defer dispatchInflightWG.Done()
 		defer g.deliverWG.Done()
 		defer g.mentionOnlyWG.Done()
-		defer g.causes.releaseLine(id)
+		defer func() {
+			if l.cfg.draining == nil || !l.cfg.draining.Load() { // else a line that is at its last step would tell again
+				g.causes.releaseLine(id)
+			}
+		}()
 		run := (g.mentionOnlyLaneStart == nil || g.mentionOnlyLaneStart()) && (!l.company || g.waitForStart()) && l.waitForPlaces()
 		for {
 			run = run && l.work()
@@ -605,6 +622,9 @@ func (l *seatLine) settle(r *IngressReceipt) (t *seatText, cause seatCause, open
 		}
 		t = h
 	}
+	if t.print != seatTextGone && t.inbound.ProviderMessageID == "" {
+		t.inbound = companyLineInbound(l.cfg, t.ev, "", seatNote)
+	}
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	if l.text = t; l.moved != moved {
@@ -773,7 +793,7 @@ func (g *companyGateway) hearEdit(cfg config, env slackEventEnvelope, notice sla
 	yesNo := map[bool]string{true: "yes", false: "no"}
 	log.Printf("named seat: edit notice chan=%s ts=%s text=%s edited_ts=%s", origin.ChannelID, origin.TS, yesNo[hasText], yesNo[hasTime])
 
-	l := &seatLine{g: g, cfg: cfg, origin: origin, resumed: !g.hasEventAtWork(origin), since: mentionOnlyNow()}
+	l := &seatLine{g: g, cfg: cfg, origin: origin, resumed: true, since: mentionOnlyNow()}
 	raw, _ := json.Marshal(body.Message)
 	var ev slackMessageEvent
 	switch err := json.Unmarshal(raw, &ev); {
@@ -786,8 +806,26 @@ func (g *companyGateway) hearEdit(cfg config, env slackEventEnvelope, notice sla
 	default:
 		ev.Type, ev.Channel, ev.ChannelType, ev.Text = "message", notice.Channel, notice.ChannelType, redactInboundText(ev.Text)
 		l.thread = ev.ThreadTS
-		l.heard = []*seatText{l.textOf(ev, companyLineInbound(cfg, ev, "", seatNote))}
+		// Slack waits for its answer here, and the names in the text can take a question to it.
+		l.heard = []*seatText{l.textOf(ev, externalInboundMessage{})}
 	}
+	g.takeNotice(l)
+}
+
+// takeNotice gives a notice's line to its keeper. While the line's own event is still at work
+// and has none, the notice waits for it: the event knows which other roads the line has.
+func (g *companyGateway) takeNotice(l *seatLine) {
+	id := receiptID(l.origin)
+	g.seatMu.Lock()
+	if g.seatLines[id] == nil && g.seatEvents[id] > 0 {
+		if g.seatNotices == nil {
+			g.seatNotices = map[string][]*seatLine{}
+		}
+		g.seatNotices[id] = append(g.seatNotices[id], l)
+		g.seatMu.Unlock()
+		return
+	}
+	g.seatMu.Unlock()
 	g.takeSeatLine(l)
 }
 
@@ -798,7 +836,7 @@ func (g *companyGateway) hearDeleted(cfg config, env slackEventEnvelope, notice 
 		return
 	}
 	if _, open := g.openForAnEdit(origin); open {
-		g.takeSeatLine(&seatLine{cfg: cfg, origin: origin, resumed: !g.hasEventAtWork(origin), gone: true, since: mentionOnlyNow()})
+		g.takeNotice(&seatLine{cfg: cfg, origin: origin, resumed: true, gone: true, since: mentionOnlyNow()})
 	}
 }
 
@@ -992,7 +1030,7 @@ func (l *seatLine) askWord(r *IngressReceipt, t *seatText, w SeatWord, hits []se
 			cur.dropWord(w)
 		}
 		for _, h := range to {
-			cur.owe(h.rec.ID, SeatRow{Held: seatNotPosted, Names: []SeatAsk{h.name}, Told: cur.SeatWarned})
+			cur.owe(h.rec.ID, SeatRow{Held: seatNotPosted, Names: []SeatAsk{h.name}, Told: cur.SeatWarned, Signed: cur.SeatSigned})
 		}
 		if len(cur.Targets) > 0 || isTerminalStatus(cur.Status) { // else the room chooses by the names itself
 			l.g.wakeMembers(cur, members, l.g.now().UTC())
@@ -1010,7 +1048,7 @@ func (l *seatLine) askWord(r *IngressReceipt, t *seatText, w SeatWord, hits []se
 	}
 	for _, h := range to {
 		log.Printf("named seat: chan=%s ts=%s the name %q is session %s", l.origin.ChannelID, l.origin.TS, h.name.Name, h.rec.ID)
-		if r.SeatWarned { // the line keeps its sign until the copy is there
+		if r.SeatSigned { // the line keeps its sign until the copy is there
 			markMentionOnlyMiss(l.cfg, l.origin.ChannelID, l.origin.TS, h.rec.ID)
 		}
 		l.keep(h.rec.ID)
@@ -1063,12 +1101,13 @@ func (l *seatLine) noteAsked(cause seatCause, open string) {
 		return // a record that changed meanwhile: the next step reads it anew
 	}
 	told := l.late(seatWait{place: placeAsked, told: r.toldAsked(), before: r.SeatCause, limit: companyUnreadAge, cause: cause, open: open})
-	if told == r.SeatWarned && open == r.SeatOpen && cause == r.SeatCause {
+	signed := mentionOnlyFailures.has(l.origin.ChannelID, l.origin.TS, placeAsked)
+	if told == r.SeatWarned && signed == r.SeatSigned && open == r.SeatOpen && cause == r.SeatCause {
 		return
 	}
 	l.write(func(cur *IngressReceipt) {
 		if cur.asksSeats() && cur.SeatText == r.SeatText {
-			cur.SeatWarned, cur.SeatOpen, cur.SeatCause = told, open, cause
+			cur.SeatWarned, cur.SeatSigned, cur.SeatOpen, cur.SeatCause = told, signed, open, cause
 		}
 	})
 }
@@ -1175,12 +1214,22 @@ func (g *companyGateway) resumeSeats(r *IngressReceipt) {
 		l.thread = r.ThreadRootTS
 	}
 	// The signs that an earlier run set: this one takes them away when the line is through.
-	if r.toldAsked() {
+	if r.SeatSigned || (r.olderQuestions() && r.toldAsked()) {
 		mentionOnlyFailures.failed(r.Origin.ChannelID, r.Origin.TS, placeAsked)
 	}
+	// And what somebody was told about lasts: a line that is late a moment after the start is
+	// under the same mail.
+	line := seatHeldLine{channel: r.Origin.ChannelID, ts: r.Origin.TS, since: r.seatSince(), open: r.SeatOpen}
+	if r.SeatWarned && r.SeatCause != "" && r.asksSeats() {
+		g.causes.hold(g.causes.key(receiptID(r.Origin), placeAsked), r.SeatCause, line, true)
+	}
 	for _, row := range r.SeatRows {
-		if row.Session != "" && row.Told {
+		if row.Session != "" && row.Signed {
 			mentionOnlyFailures.failed(r.Origin.ChannelID, r.Origin.TS, row.Session)
+		}
+		if row.Session != "" && row.Told && row.Cause != "" {
+			line.open = row.Detail
+			g.causes.hold(g.causes.key(receiptID(r.Origin), row.Session), row.Cause, line, true)
 		}
 	}
 	g.takeSeatLine(l)

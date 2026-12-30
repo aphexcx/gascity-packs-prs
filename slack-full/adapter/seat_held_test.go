@@ -7,6 +7,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -179,25 +180,37 @@ func TestSeatHeld_APreviewIsNoEdit(t *testing.T) {
 	}
 }
 
-// A notice comes while the line's own event still loads its files. It is this run's line: what
-// the notice starts does not look for a copy of an earlier run first.
-func TestSeatHeld_ANoticeBesideItsEventIsOfThisRun(t *testing.T) {
-	for _, atWork := range []bool{true, false} {
-		s := newSeatLane(t, planner(), map[string]string{"ops": "ci-1"})
-		s.silent = true
+// A notice comes while the line's own event still loads its files. It waits for the event, which
+// knows what other roads the line has, and asks Slack nothing. The event's keeper hears it then.
+// When the event gives the line to no keeper, the notice does.
+func TestSeatHeld_ANoticeWaitsForItsEvent(t *testing.T) {
+	for _, begins := range []bool{true, false} {
+		s := newSeatLane(t, planners(finch), map[string]string{"ops": "ci-1", "finch": "ci-2"})
+		s.sawLive()
 		g, ts := s.cfg.companyGateway, fmt.Sprintf("%d.000001", s.clock.now().Unix())
+		s.hist.byChan[seatRoom] = append(s.hist.byChan[seatRoom], histMsg(ts, "U_PERSON", orangesLine))
+		s.lines = 1
 		env := inChannel(plainRoomEnvelope(t, "Ev-1", seatRoom, ts, "", orangesLine), "channel")
 		g.admitSeats(s.cfg, env)
-		ev := slackMessageEvent{Type: "message", Channel: seatRoom, TS: ts}
-		if atWork {
-			t.Cleanup(g.eventAtWork(s.cfg, "T1", ev))
-		}
-		s.notice(t, ts, "please ask @ops about the lemons", nil)
+		done := g.eventAtWork(s.cfg, "T1", slackMessageEvent{Type: "message", Channel: seatRoom, TS: ts})
+		const then = "please ask @finch about the lemons"
+		s.clock.pass(10 * time.Second)
+		s.edit(ts, then)
+		s.notice(t, ts, then, nil)
 		g.seatMu.Lock()
-		l := g.seatLines[receiptID(ReceiptOrigin{TeamID: "T1", ChannelID: seatRoom, TS: ts})]
+		waits, has := g.seatNotices[receiptID(ReceiptOrigin{TeamID: "T1", ChannelID: seatRoom, TS: ts})], len(g.seatLines)
 		g.seatMu.Unlock()
-		if l == nil || l.resumed == atWork {
-			t.Errorf("the event is at work %v, and the notice's keeper is %+v", atWork, l)
+		if len(waits) != 1 || has != 0 || waits[0].heard[0].inbound.ProviderMessageID != "" {
+			t.Fatalf("the event is at work: %d notices wait, %d keepers", len(waits), has)
+		}
+		if begins {
+			s.bring(env)
+		}
+		done()
+		s.soon(t, "nothing of the line is open", s.through(t, ts))
+		s.quiet(t)
+		if to := s.posts(""); !slices.Equal(to, []string{"ci-2"}) || len(s.posts("lemons")) != 1 || len(g.seatNotices) != 0 {
+			t.Errorf("the event begins %v: posted to %v, %d notices are left", begins, to, len(g.seatNotices))
 		}
 		s.stop()
 	}
@@ -291,6 +304,10 @@ func TestSeatHeld_TheDebtOfAnEndedSessionGoesFirst(t *testing.T) {
 	}
 	if holds("ci-2") {
 		t.Error("the debt of an ended session of another seat holds the line back")
+	}
+	s.set(func(c *seatCity) { c.noRecords = true }) // the session endpoint says "closed", and nobody can say of which seat
+	if !holds("ci-2") {
+		t.Error("gc's record of the ended session cannot be read, and the newer line goes")
 	}
 }
 
@@ -397,7 +414,7 @@ func TestSeatHeld_ASignOfTheLastRunGoesWithTheLine(t *testing.T) {
 	s.silent = true
 	ts := s.tell(t, orangesLine)
 	s.pass(6 * time.Minute)
-	s.soon(t, "the line has its sign, and the record says so", func() bool { return s.signs(ts) > 0 && strings.Contains(s.onDisk(t), "seat_warned") })
+	s.soon(t, "the line has its sign, and the record says so", func() bool { return s.signs(ts) > 0 && strings.Contains(s.onDisk(t), "seat_signed") })
 	s.stopped(t)
 	mentionOnlyFailures.mu.Lock()
 	mentionOnlyFailures.m = map[string]map[string]bool{} // what a restart forgets
@@ -406,14 +423,7 @@ func TestSeatHeld_ASignOfTheLastRunGoesWithTheLine(t *testing.T) {
 	s.again(t)
 	s.soon(t, "the seat has the line", s.isDelivered(t, ts, "ci-1"))
 	s.quiet(t)
-	added, removed := 0, 0
-	reactions.mu.Lock()
-	defer reactions.mu.Unlock()
-	for _, r := range reactions.calls {
-		if r.timestamp == ts && r.name == "warning" {
-			added, removed = added+map[bool]int{true: 1}[r.op == "add"], removed+map[bool]int{true: 1}[r.op == "remove"]
-		}
-	}
+	added, removed := warnings(reactions, ts)
 	if added != 1 || removed != 1 {
 		t.Errorf("the sign was set %d times and taken away %d times", added, removed)
 	}
@@ -457,32 +467,210 @@ func TestSeatHeld_AnUnreadRecordDoesNotSayThatThereIsNoCopy(t *testing.T) {
 }
 
 // A thread cannot be read at a start, so nobody can say whom the line of the last run is for.
-// A copy that is owed to an id is finished all the same, and one that bears a name alone stays
-// for the next start.
+// A copy that is owed to an id is finished all the same. One that bears a name alone stays for
+// the next start, with its sign and a mail, also when the line addresses another listener.
 func TestSeatHeld_AnUnreadThreadHoldsOnlyWhatRestsOnAName(t *testing.T) {
-	for session, to := range map[string][]string{"ci-ear": {"ci-ear"}, "ear": nil} {
-		t.Run(session, func(t *testing.T) {
-			s := newSeatRoomRun(t, map[string]citySession{"ci-ear": {alias: "ear", name: "ear-main", lasting: "ear"}}, nil, nil, noAmbient)
+	for _, c := range []struct {
+		name, session, text string
+		to                  []string
+		stays               bool
+	}{
+		{"an id", "ci-ear", "look at this", []string{"ci-ear"}, false},
+		{"a name", "ear", "look at this", nil, true},
+		{"a name, beside another listener", "ear", "@other look at this", nil, true},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			s := newSeatRoomRun(t, map[string]citySession{"ci-ear": {alias: "ear", name: "ear-main", lasting: "ear"}, "ci-other": {alias: "other", name: "other-main", lasting: "other"}}, nil, nil, noAmbient)
 			mails := &noticeSpy{}
 			s.h.gw.sendLateNotice, s.h.gw.cfg.slackAppID = mails.send, "A0MAINAPP"
 			const ts = "1700000000.009940"
-			s.say(t, ts, "look at this")
+			s.say(t, ts, c.text)
 			s.h.wait()
-			if err := s.h.gw.cfg.mentionOnly.Set(testChannelID, mentionOnlyBinding{SessionID: session, Handle: "lookout"}); err != nil {
-				t.Fatal(err)
+			for _, b := range []mentionOnlyBinding{{SessionID: c.session, Handle: "lookout"}, {SessionID: "other", Handle: "other"}} {
+				if err := s.h.gw.cfg.mentionOnly.Set(testChannelID, b); err != nil {
+					t.Fatal(err)
+				}
 			}
 			if err := s.h.gw.commitReceipt(s.receipt(t, ts), func(cur *IngressReceipt) {
-				cur.MentionOnlyPending = []MentionOnlyPendingTarget{{SessionID: session, Reason: mentionOnlyReasonHandle, NotThere: true}}
+				cur.MentionOnlyPending = []MentionOnlyPendingTarget{{SessionID: c.session, Reason: mentionOnlyReasonHandle, NotThere: true}}
 				cur.MentionOnlyLane = &MentionOnlyLaneIntent{AppID: "A0PERSONA"} // whose copy cannot see a mention of the main app
 			}); err != nil {
 				t.Fatal(err)
 			}
+			s.h.gw.cfg.draining = &atomic.Bool{}
 			s.h.gw.replayMentionOnlyPending()
+			inTime(func() bool {
+				return len(s.posts("look at this")) == len(c.to) && (len(mails.all()) > 0) == c.stays
+			})
+			s.h.gw.cfg.draining.Store(true) // the other listener's copy is still looked for
 			s.h.wait()
 			dispatchInflightWG.Wait()
 			r := s.receipt(t, ts)
-			if got := s.posts("look at this"); !slices.Equal(got, to) || len(r.MentionOnlyPending) != 1-len(to) || len(r.MentionOnlySetAside) != 0 || len(mails.all()) != 0 {
-				t.Errorf("posted to %v, want %v; pending %+v, set aside %+v, %d mails", got, to, r.MentionOnlyPending, r.MentionOnlySetAside, len(mails.all()))
+			ours := slices.ContainsFunc(r.MentionOnlyPending, func(pt MentionOnlyPendingTarget) bool { return pt.SessionID == c.session })
+			if got := s.posts("look at this"); !slices.Equal(got, c.to) || ours != c.stays || len(r.MentionOnlySetAside) != 0 {
+				t.Errorf("posted to %v, want %v; pending %+v, set aside %+v", got, c.to, r.MentionOnlyPending, r.MentionOnlySetAside)
+			}
+			if told := len(mails.all()) > 0 && signedLines(testChannelID, ts) > 0; told != c.stays {
+				t.Errorf("%d mails and %d signs; want them: %v", len(mails.all()), signedLines(testChannelID, ts), c.stays)
+			}
+		})
+	}
+}
+
+// warnings counts how often the line got its warning sign in Slack, and how often it went.
+func warnings(reactions *reactionRecorder, ts string) (added, removed int) {
+	reactions.mu.Lock()
+	defer reactions.mu.Unlock()
+	for _, r := range reactions.calls {
+		if r.timestamp == ts && r.name == "warning" && r.op == "add" {
+			added++
+		} else if r.timestamp == ts && r.name == "warning" {
+			removed++
+		}
+	}
+	return added, removed
+}
+
+// The copy waits in the queue of a live session. Somebody is told, and the line has no sign: it
+// is on its way. The sweep comes by. When the day is over without a turn that read it, the line
+// gets its sign.
+func TestSeatHeld_ASignIsNotTakenForSet(t *testing.T) {
+	s := newSeatLane(t, planner(), map[string]string{"ops": "ci-1"})
+	slackStub, reactions := newReactionRecordingSlackStub(t)
+	withSlackAPIStub(t, slackStub)
+	s.gc.typedAway(1)
+	ts := s.tell(t, orangesLine)
+	s.soon(t, "the copy is typed", s.heldAs(t, ts, "ci-1", "typed"))
+	s.pass(8 * time.Minute)
+	s.soon(t, "somebody is told, and the record says so", func() bool { return s.told() == 1 && strings.Contains(s.onDisk(t), `"told"`) })
+	if added, _ := warnings(reactions, ts); added != 0 {
+		t.Fatalf("the line waits in a live session, and has its sign %d times; the test needs none", added)
+	}
+	s.cfg.companyGateway.sweepOnce()
+	for range 26 {
+		s.clock.pass(time.Hour)
+		time.Sleep(10 * time.Millisecond)
+	}
+	s.soon(t, "the copy is set aside", s.through(t, ts))
+	s.quiet(t)
+	if added, removed := warnings(reactions, ts); added != 1 || removed != 0 {
+		t.Errorf("the line was set aside; its sign was set %d times and taken away %d times", added, removed)
+	}
+}
+
+// A copy of the last run is only looked for, a day at most. That says nothing about the session
+// of today: when it stops taking lines hours later, somebody is told.
+func TestSeatHeld_ACopyOfBeforeSilencesNoLaterMail(t *testing.T) {
+	s := newSeatLane(t, planner(), map[string]string{"ops": "ci-1"})
+	s.sawLive()
+	s.gc.typedAway(1)
+	first := s.tell(t, orangesLine)
+	s.soon(t, "the copy is typed", s.heldAs(t, first, "ci-1", "typed"))
+	s.stopped(t)
+	s.gc.handoff(s.clock.now())
+	s.again(t)
+	s.pass(8 * time.Minute)
+	s.soon(t, "somebody is told about the old copy", func() bool { return s.told() == 1 })
+	second := s.tell(t, "please ask @ops about the lemons")
+	s.soon(t, "the session takes other lines", s.isDelivered(t, second, "ci-1"))
+	s.refuses(refusedHooksRunning)
+	s.tell(t, "please ask @ops about the limes")
+	s.pass(8 * time.Minute)
+	s.soon(t, "somebody is told that the session takes nothing", func() bool { return s.told() == 2 })
+	s.pass(20 * time.Minute)
+	if n := s.told(); n != 2 {
+		t.Errorf("%d mails, want one about the old copy and one about the session", n)
+	}
+}
+
+// The one mail about a session that takes nothing stands for a line that comes after the next
+// start too, and for one after a moment in which gc did not answer. After the day there is no
+// mail for each line either.
+func TestSeatHeld_TheOneMailLastsOverARestart(t *testing.T) {
+	s := newSeatLane(t, planner(), map[string]string{"ops": "ci-1"})
+	s.sawLive()
+	s.refuses(refusedHooksRunning)
+	lines := []string{s.tell(t, orangesLine), s.tell(t, "please ask @ops about the lemons")}
+	s.pass(12 * time.Minute)
+	s.soon(t, "somebody is told, and both records say so", func() bool { return s.told() == 1 && strings.Count(s.onDisk(t), sessionLate) == 2 })
+	s.set(func(c *seatCity) { c.silentOn["ci-1"] = true })
+	s.pass(2 * time.Minute)
+	s.set(func(c *seatCity) { c.silentOn = map[string]bool{} })
+	s.pass(2 * time.Minute)
+	lines = append(lines, s.tell(t, "please ask @ops about the limes"))
+	s.pass(15 * time.Minute)
+	s.soon(t, "the later line counts as told", func() bool { return strings.Count(s.onDisk(t), sessionLate) == 3 })
+	s.stopped(t)
+	s.again(t)
+	s.pass(5 * time.Minute)
+	lines = append(lines, s.tell(t, "please ask @ops about the plums"))
+	s.pass(15 * time.Minute)
+	s.soon(t, "the line after the start counts as told", func() bool { return strings.Count(s.onDisk(t), sessionLate) == 4 })
+	if n := s.told(); n != 1 {
+		t.Errorf("%d mails about one session that takes nothing: %+v", n, s.mails.all())
+	}
+	for range 26 {
+		s.clock.pass(time.Hour)
+		time.Sleep(10 * time.Millisecond)
+	}
+	s.soon(t, "all are set aside", func() bool {
+		return !slices.ContainsFunc(lines, func(ts string) bool { return !s.through(t, ts)() })
+	})
+	s.quiet(t)
+	for _, ts := range lines {
+		if s.signs(ts) == 0 {
+			t.Errorf("the line %s has no sign", ts)
+		}
+	}
+	if n := s.told(); n != 1 {
+		t.Errorf("%d mails at the end of the day, want the one that said how it ends", n)
+	}
+}
+
+// The sender changes the words, and the line still names the seat. gc has the older copy, and
+// says late that it put it nowhere; or it typed it, and the conversation ends without reading
+// it. The seat gets the words of today, and the older ones go out no more.
+func TestSeatHeld_TheSeatGetsTheWordsOfToday(t *testing.T) {
+	const then = "please ask @ops about the lemons"
+	for _, typed := range []bool{false, true} {
+		t.Run(fmt.Sprintf("the older copy was typed %v", typed), func(t *testing.T) {
+			s := newSeatLane(t, planner(), map[string]string{"ops": "ci-1"})
+			s.sawLive()
+			var late sync.Mutex
+			waits := true // gc does not say yet how the first post ended
+			held := "posted"
+			if typed {
+				held = "typed"
+				s.gc.typedAway(1)
+			} else {
+				s.gc.mu.Lock()
+				s.gc.silent = func(n int) bool { late.Lock(); defer late.Unlock(); return n == 1 && waits }
+				s.gc.failed["req-1"] = refusedHooksRunning
+				s.gc.refuse = func(n int, _, _ string) string {
+					if n == 1 {
+						return refusedHooksRunning
+					}
+					return ""
+				}
+				s.gc.mu.Unlock()
+			}
+			ts := s.tell(t, orangesLine)
+			s.soon(t, "the older copy is out", s.heldAs(t, ts, "ci-1", held))
+			s.clock.pass(time.Minute)
+			s.edit(ts, then)
+			s.notice(t, ts, then, nil)
+			s.soon(t, "the new words are gc's to place, and it has", func() bool { return strings.Contains(s.onDisk(t), "seat_edited") && s.asks(t, ts, 0)() })
+			s.pass(time.Minute)
+			if typed {
+				s.gc.handoff(s.clock.now())
+			}
+			late.Lock()
+			waits = false
+			late.Unlock()
+			s.soon(t, "nothing of the line is open", s.through(t, ts))
+			s.quiet(t)
+			if _, _, done := s.owes(t, ts); !slices.Equal(done, []string{"ci-1 delivered"}) || len(s.posts(oranges)) != 1 || len(s.posts("lemons")) != 1 {
+				t.Errorf("the record says %v; the older words were posted %d times and the newer ones %d times", done, len(s.posts(oranges)), len(s.posts("lemons")))
 			}
 		})
 	}

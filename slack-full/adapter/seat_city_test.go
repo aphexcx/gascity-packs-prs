@@ -620,7 +620,7 @@ func (s *seatLane) onDisk(t *testing.T) string {
 		if errors.Is(err, os.ErrNotExist) { // a write that is going on: its new file has its name by now
 			return nil
 		}
-		if err != nil || d.IsDir() {
+		if err != nil || d.IsDir() || strings.HasSuffix(path, ".tmp") {
 			return err
 		}
 		raw, err := os.ReadFile(path)

@@ -95,10 +95,10 @@ func (g *companyGateway) mentionOnlyForCompanyRoom(env slackEventEnvelope, ev sl
 	for _, b := range outsiders {
 		line.held = append(line.held, b.SessionID)
 	}
-	var chosen func([]mentionOnlyTarget)
+	var chosen func([]mentionOnlyTarget, bool)
 	if g.enterStartQueue(line) {
 		origin := ReceiptOrigin{TeamID: env.TeamID, ChannelID: ev.Channel, TS: ev.TS}
-		chosen = func(targets []mentionOnlyTarget) {
+		chosen = func(targets []mentionOnlyTarget, _ bool) {
 			g.letNewerLinesGo(line, g.mentionOnlyAlreadyReached(origin, targets))
 		}
 	}
@@ -730,18 +730,14 @@ func (g *companyGateway) replayMentionOnly(replays []mentionOnlyReplay) {
 					}()
 				}
 			}
-			ran := open && g.replayMentionOnlyLane(r, ev, func(targets []mentionOnlyTarget) {
+			ran := open && g.replayMentionOnlyLane(r, ev, func(targets []mentionOnlyTarget, finished bool) {
 				left = slices.DeleteFunc(slices.Clone(p.targets), func(t mentionOnlyTarget) bool {
 					return slices.ContainsFunc(targets, func(o mentionOnlyTarget) bool { return o.binding.SessionID == t.binding.SessionID })
 				})
 				chosen(append(slices.Clone(targets), left...))
-				selected = true
+				selected = finished
 				finish()
 			})
-			if ran && !selected { // the selection did not finish: a thread could not be read
-				chosen(left)
-				finish()
-			}
 			if ran || len(left) == 0 {
 				return
 			}
@@ -767,8 +763,8 @@ func (g *companyGateway) endOwedListener(r *IngressReceipt, ev slackMessageEvent
 // select any more: a handle changed meanwhile. One that is owed to an id stays owed to it,
 // whatever its handle is today. One that has a name alone was read anew by that selection,
 // and nothing says any more that the line is for whoever has the name now: it is set aside.
-// Without a finished selection nobody can tell, and it stays for the next start. The line
-// keeps its place before newer ones for this listener until then.
+// Without a finished selection nobody can tell: it stays for the next start, with its sign and
+// a mail. The line keeps its place before newer ones for this listener until then.
 func (g *companyGateway) finishOwedListener(p mentionOnlyReplay, t mentionOnlyTarget, selected bool) {
 	defer g.letNewerLinesGo(mentionOnlyReplay{ev: p.ev, held: []string{t.binding.SessionID}}, nil)
 	i := slices.IndexFunc(p.r.MentionOnlyPending, func(pt MentionOnlyPendingTarget) bool { return t.binding.matchesSession(pt.SessionID) })
@@ -785,6 +781,9 @@ func (g *companyGateway) finishOwedListener(p mentionOnlyReplay, t mentionOnlyTa
 		g.runMentionOnlyTargets(p.r.Origin, p.ev, explicit, []mentionOnlyTarget{t}, true)
 	case selected:
 		g.endOwedListener(p.r, p.ev, mentionOnlyAside{pt: pt, why: asideNameMoved})
+	default:
+		g.tellEnded(g.cfg, pt.SessionID, lateLineFacts{id: p.ev.Channel + ":" + p.ev.TS, sessions: []string{pt.SessionID}, channel: p.ev.Channel, ts: p.ev.TS, thread: p.ev.ThreadTS,
+			detail: "nobody can say whether the line is for this listener: who takes part in its thread cannot be read", stopped: true, untilRestart: true}, false)
 	}
 }
 
@@ -827,7 +826,7 @@ func (g *companyGateway) letNewerLinesGo(p mentionOnlyReplay, targets []mentionO
 // admission intent was never settled. The envelope carries what selection
 // reads: the team, the delivering app, and that app's bot user. It reports false
 // when the room has nobody left to choose from.
-func (g *companyGateway) replayMentionOnlyLane(r *IngressReceipt, ev slackMessageEvent, chosen func([]mentionOnlyTarget)) (ran bool) {
+func (g *companyGateway) replayMentionOnlyLane(r *IngressReceipt, ev slackMessageEvent, chosen func(targets []mentionOnlyTarget, finished bool)) (ran bool) {
 	var outsiders []mentionOnlyBinding
 	if room, ok := g.dirStore.Snapshot().RoomByChannel(r.Origin.TeamID, ev.Channel); ok {
 		outsiders = g.mentionOnlyOutsiders(ev, room, true)
@@ -930,7 +929,10 @@ func isCompanyMemberBinding(b mentionOnlyBinding, members map[string]bool) bool 
 // deliverMentionOnlyForCompanyRoom is the lane body: selection, then the
 // shared injection path (deliverMentionOnly). Runs in its own goroutine.
 // chosen, when set, hears the selection before anything is posted.
-func (g *companyGateway) deliverMentionOnlyForCompanyRoom(env slackEventEnvelope, ev slackMessageEvent, bindings []mentionOnlyBinding, chosen func([]mentionOnlyTarget)) {
+func (g *companyGateway) deliverMentionOnlyForCompanyRoom(env slackEventEnvelope, ev slackMessageEvent, bindings []mentionOnlyBinding, chosen func(targets []mentionOnlyTarget, finished bool)) {
+	if chosen == nil {
+		chosen = func([]mentionOnlyTarget, bool) {}
+	}
 	cfg := g.cfg
 	isThreadReply := ev.ThreadTS != "" && ev.ThreadTS != ev.TS
 	// The legacy dispatcher's address resolution (`@handle:` prefix, labeled
@@ -989,10 +991,12 @@ func (g *companyGateway) deliverMentionOnlyForCompanyRoom(env slackEventEnvelope
 			ev.Channel, ev.TS, ev.ThreadTS)
 		g.noteNothingPosted(origin, bindings)
 		if len(targets) == 0 {
+			chosen(nil, false)
 			return
 		}
 	}
 	if blindCopy && len(targets) == 0 {
+		chosen(nil, false)
 		return
 	}
 	if len(targets) > 0 && cfg.arrival != nil {
@@ -1014,9 +1018,7 @@ func (g *companyGateway) deliverMentionOnlyForCompanyRoom(env slackEventEnvelope
 		}
 		observeSlackArrival(cfg, env, ev, true, nil)
 	}
-	if chosen != nil {
-		chosen(targets)
-	}
+	chosen(targets, !scanFailed && !blindCopy)
 	g.runMentionOnlyTargets(origin, ev, target, targets, scanFailed || blindCopy)
 }
 

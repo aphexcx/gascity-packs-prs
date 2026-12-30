@@ -439,7 +439,7 @@ func TestSeatDoor_ALineNobodyCanReadHoldsFiveMinutes(t *testing.T) {
 		t.Errorf("after less than five minutes the newer line went to %v", s.posts("second"))
 	}
 	s.soonIn(t, "the newer line is through", s.isDelivered(t, second, "ci-2"), 500*time.Millisecond)
-	if took := s.clock.now().Sub(began); took > 12*time.Minute {
+	if took := s.clock.now().Sub(began); took > time.Hour { // the exact limit: TestSeatOrder_AWaitEndsAfterFiveMinutes
 		t.Errorf("it waited %s", took)
 	}
 }
@@ -692,7 +692,7 @@ func TestSeatDoor_ARefusedLineHoldsFiveMinutes(t *testing.T) {
 	}
 	s.pass(4 * time.Minute)
 	s.soonIn(t, "the newer line is through", s.isDelivered(t, second, "ci-1"), 500*time.Millisecond)
-	if took := s.clock.now().Sub(began); took > 12*time.Minute {
+	if took := s.clock.now().Sub(began); took > time.Hour { // the exact limit: TestSeatOrder_AWaitEndsAfterFiveMinutes
 		t.Errorf("the newer line waited %s", took)
 	}
 	if held, _, _ := s.owes(t, first); !slices.Equal(held, []string{"ci-1 refused"}) {
@@ -1122,8 +1122,9 @@ func TestSeatDoor_OneMailForOneCause(t *testing.T) {
 	s.silent = true
 	var lines []string
 	for i := range 3 {
-		lines = append(lines, s.tell(t, fmt.Sprintf("please ask @ops about the oranges, part %d", i)))
-		s.clock.pass(40 * time.Second)
+		ts := s.tell(t, fmt.Sprintf("please ask @ops about the oranges, part %d", i))
+		lines = append(lines, ts)
+		s.soonIn(t, "the line waits for gc", func() bool { return s.record(t, ts).Open != "" }, 100*time.Millisecond)
 	}
 	s.pass(9 * time.Minute)
 	s.soon(t, "every line has its sign", func() bool { return s.signs(lines[0]) > 0 && s.signs(lines[1]) > 0 && s.signs(lines[2]) > 0 })

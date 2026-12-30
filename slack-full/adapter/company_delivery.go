@@ -181,6 +181,9 @@ type companyGateway struct {
 	// nobody can place (seat_order.go, seat_warn.go).
 	order  seatOrder
 	causes seatCauses
+	// seatNotices are Slack's notices about lines whose own event is still at work, by the
+	// line's id. seatMu guards them (takeNotice).
+	seatNotices map[string][]*seatLine
 
 	// mu guards inflight, the in-process single-flight claim set keyed by
 	// receipt id. Cross-process safety rests on the receipt store's

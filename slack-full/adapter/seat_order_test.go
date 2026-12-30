@@ -324,7 +324,7 @@ func TestSeatOrder_AnOlderQuestionIsAskedFromNothing(t *testing.T) {
 			if to := s.posts(""); len(to) != 0 {
 				t.Errorf("before the line was read again it went to %v", to)
 			}
-			s.soon(t, "the line has its sign", func() bool { return s.signs(ts) > 0 })
+			s.soon(t, "the line has its sign, and the record says that somebody was told", func() bool { return s.signs(ts) > 0 && strings.Contains(s.onDisk(t), "seat_warned") })
 			slack.hide("")
 			s.soon(t, "the word has its place, and no name", func() bool {
 				raw := s.onDisk(t)
@@ -506,7 +506,13 @@ func TestSeatOrder_AListenersLineWaitsForAnOlderCopy(t *testing.T) {
 				if r == nil {
 					return nil
 				}
-				return r.notPosted()
+				var held []string
+				for _, row := range r.SeatRows {
+					if !row.went() {
+						held = append(held, row.Session)
+					}
+				}
+				return held
 			}
 			if !inTime(func() bool { return slices.Equal(owed(), []string{"ci-planner"}) }) {
 				t.Fatal("the older copy is not held")

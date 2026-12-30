@@ -414,10 +414,12 @@ type IngressReceipt struct {
 	// SeatAsked are the places of the words that gc has not placed yet: which words of the
 	// text of SeatText are still asked, and no name (olderQuestions for a record of an older
 	// adapter). SeatSince is since when they are asked, zero for the line's arrival, and
-	// SeatWarned that the line has its warning. SeatOpen and SeatCause say what it waits for.
+	// SeatWarned that somebody was told, SeatSigned that the line has its warning sign.
+	// SeatOpen and SeatCause say what it waits for.
 	SeatAsked  []SeatWord `json:"seat_asked,omitempty"`
 	SeatSince  time.Time  `json:"seat_since,omitzero"`
 	SeatWarned bool       `json:"seat_warned,omitempty"`
+	SeatSigned bool       `json:"seat_signed,omitempty"`
 	SeatOpen   string     `json:"seat_open,omitempty"`
 	SeatCause  seatCause  `json:"seat_cause,omitempty"`
 	// SeatNotes are what a person took away from a word that is asked.
