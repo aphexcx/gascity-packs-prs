@@ -1,5 +1,5 @@
 #!/bin/sh
-# gc whatsapp status
+# gc whatsapp status [--line clients]
 #
 # Enrolled or not, the last poll, the entries in flight, the keeper's last
 # good window read (and the error while it fails), the window per bound
@@ -13,17 +13,46 @@ WA_VERB=status
 wa_require curl
 wa_require jq
 
+if [ "${1:-}" = --line ]; then wa_line "${2:-}"; shift 2; fi
+
 json=false
 case "${1:-}" in
-  -h|--help) printf '%s\n' 'Usage: gc whatsapp status [--json]'; exit 0 ;;
+  -h|--help) printf '%s\n' 'Usage: gc whatsapp status [--line clients] [--json]'; exit 0 ;;
   --json) json=true; shift ;;
   '') ;;
-  *) wa_die 'Usage: gc whatsapp status [--json]' ;;
+  *) wa_die 'Usage: gc whatsapp status [--line clients] [--json]' ;;
 esac
-[ "$#" -eq 0 ] || wa_die 'Usage: gc whatsapp status [--json]'
+[ "$#" -eq 0 ] || wa_die 'Usage: gc whatsapp status [--line clients] [--json]'
 
 wa_call GET /status
+if [ "$WA_SERVICE" = whatsapp-clients ] && [ "$json" = false ]; then
+  # The doctor's own judge, a line for each of its rows. It judges the city's
+  # part also when the line's process does not answer.
+  [ "$WA_STATUS" = 200 ] || WA_BODY=''
+  printf '%s' "$WA_BODY" | node "$(dirname "$0")/../doctor/clients.mjs" status
+  [ "$WA_STATUS" = 200 ] || exit 1
+  exit
+fi
 [ "$WA_STATUS" = 200 ] || wa_die "adapter answered HTTP $WA_STATUS to /status"
+if [ "$WA_SERVICE" = whatsapp-clients ]; then
+  # Only what is named here is printed, for a gateway can send more than we know: 0
+  # is one value. What the process does not tell stays away, and is not null.
+  printf '%s' "$WA_BODY" | jq '
+    def only($named):
+      if $named == 0 then (if type == "object" or type == "array" then null else . end)
+      elif type != "object" then null
+      else with_entries(select(.key | in($named)) | .key as $key | .value |= only($named[$key])) end;
+    only({
+      line: 0, health: {ok: 0, line: 0, city: 0, gateway_auth: 0}, taking: 0, took: 0, stuck: 0,
+      people: 0, unread: 0, since: 0, wake: {form: 0, last: 0, tried: 0, count: 0},
+      door: {state: 0, opened_at: 0, changed_at: 0, joined_at: 0, why: 0, words: 0, dropped: 0, answers_last_day: 0,
+        figures: {lines: 0, day: 0, quiet_days: 0}, no_training: 0,
+        health: {checked_at: 0, fault: 0, mark: 0, card_missing: 0, last_notice_at: 0}},
+      door_error: 0, waiting: {count: 0, since: 0, spent: 0, unwoken: 0, missed: 0}, owed: {count: 0, since: 0},
+      owner: {road: 0, agent: 0}
+    }) // {}'
+  exit
+fi
 if [ "$json" = true ]; then
   printf '%s\n' "$WA_BODY" | jq '
     def last4: tostring | gsub("[^0-9A-Za-z]"; "") | .[-4:];
@@ -41,7 +70,7 @@ printf '%s' "$WA_BODY" | jq -r '
   ((.inbound.link // {}) as $l | "Gateway link:  \($l.mode // "poll") (\($l.state // "unavailable")\(if ($l.reason // "") != "" then "; \($l.reason)" else "" end)); since \($l.since | t); last wake \($l.last_wake_at | t); wakes \($l.wakes // 0); reconnects \($l.reconnects // 0)"),
   "Last poll:     \(.inbound.last_poll_at | t)\(if (.inbound.last_poll_error // "") != "" then " (error: \(.inbound.last_poll_error))" else "" end)",
   "Entries:       \(.inbound.entries | to_entries | map("\(.key) \(.value)") | join(", ") | if . == "" then "none" else . end); acks owed \(.inbound.acks_owed)\(if (.inbound.binds_owed // 0) > 0 then " (\(.inbound.binds_owed) held for a keeper bind)" else "" end)",
-  "Dead letters:  \(.inbound.dead_letters)",
+  "Dead letters:  \(.inbound.dead_letters)\(if .inbound.dead_letters_newest_at then ", the newest given up \(.inbound.dead_letters_newest_at | t) (gc whatsapp inbound show)" else "" end)",
   "Never silent:  \(.never_silent.enabled // false); health \(.never_silent.health.state // "unknown") age \(.never_silent.health.age_seconds // "-")s \(.never_silent.health.reason // ""); owner lines \(.never_silent.owner_lines_seven_days // 0) (7 d)",
   (.never_silent.outages[]? | "  \(.cause) since \(.start), \(.conversations) conversations, \(.messages) messages; owners told \(.owners_told // 0); mail sent \(.mail_sent)"),
   "Terminal holds: \(.inbound.held | length)",
