@@ -137,27 +137,78 @@ def test_order_scope_regression_runs_with_installed_gc() -> None:
 GC_MODULE = "github.com/gastownhall/gascity"
 
 
+def _gc_steps() -> tuple[dict, dict, dict]:
+    """The steps that name the gc release, restore the kept gc and install it."""
+    workflow = yaml.safe_load((REPO_ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8"))
+    steps = {step.get("name"): step for step in workflow["jobs"]["check"]["steps"]}
+    return tuple(steps[name] for name in STEPS_OF_PART["gc"][:3])
+
+
 def test_the_gc_of_the_check_is_an_exact_release() -> None:
     """With @latest, a release upstream turned every open pull request red at once."""
-    workflow = yaml.safe_load((REPO_ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8"))
-    steps = workflow["jobs"]["check"]["steps"]
-    release = next(s for s in steps if s.get("id") == "gc-release")
+    release, restore, install = _gc_steps()
     assert re.fullmatch(r"v\d+\.\d+\.\d+", release["env"]["GC_VERSION"])
+    # The kept gc is looked up by the key that names the release, and installed by that release.
+    assert restore["with"] == {"path": "~/go/bin/gc", "key": "${{ steps.gc-release.outputs.key }}"}
+    assert install["env"] == {
+        "GC_VERSION": "${{ steps.gc-release.outputs.version }}",
+        "GC_RESTORED": "${{ steps.gc-cache.outputs.cache-hit }}",
+    }
+    # This reads the text only: it finds a second install that writes the module's
+    # name and an @, and not one that takes the name from a variable.
+    workflow = yaml.safe_load((REPO_ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8"))
+    naming = [step.get("name") for job in workflow["jobs"].values() for step in job["steps"]
+              if any(re.search(rf"{GC_MODULE}[\w./-]*@", line)
+                     for line in step.get("run", "").splitlines() if not line.lstrip().startswith("#"))]
+    assert naming == ["Install gc"]
 
-    install = next(s for s in steps if s.get("name") == "Install gc")
-    assert install["env"]["GC_VERSION"] == "${{ steps.gc-release.outputs.version }}"
-    # Every place in the workflow that names a version of the module names that one.
-    runs = [s.get("run", "") for job in workflow["jobs"].values() for s in job["steps"]]
-    asked = [v for run in runs for v in re.findall(rf"{GC_MODULE}[\w./-]*@([^\s\"']+)", run)]
-    assert asked == ["$GC_VERSION"]
+
+@pytest.mark.parametrize(("restored", "binary_says", "installs", "green"), [
+    pytest.param("", "v1.2.3", True, True, id="no kept gc"),
+    pytest.param("true", "v1.2.3", False, True, id="a kept gc"),
+    pytest.param("true", "v1.2.4", False, False, id="a kept gc of another release"),
+    pytest.param("", "v1.2.4", True, False, id="another release installed"),
+])
+def test_the_install_step_takes_the_named_release(
+    tmp_path: Path, restored: str, binary_says: str, installs: bool, green: bool,
+) -> None:
+    """The step runs as it stands, with a stand-in for go that writes down what it is asked."""
+    install = _gc_steps()[2]
+    calls = tmp_path / "calls"
+    go = tmp_path / "go"
+    go.write_text(
+        '#!/bin/sh\nprintf "%s\\n" "$*" >> "$GO_CALLS"\n'
+        'case "$1" in\n  env) echo /go ;;\n'
+        f'  version) printf "\\tmod\\t{GC_MODULE}\\t%s\\th1:x=\\n" "$BINARY_SAYS" ;;\nesac\n')
+    go.chmod(0o755)
+    env = {"PATH": f"{tmp_path}{os.pathsep}{os.environ['PATH']}", "GO_CALLS": str(calls),
+           "BINARY_SAYS": binary_says, "GC_VERSION": "v1.2.3", "GC_RESTORED": restored}
+    ran = subprocess.run(["bash", "-e", "-c", install["run"]], cwd=tmp_path, env=env,
+                         capture_output=True, text=True)
+    asked = [call for call in calls.read_text().splitlines() if call.split()[0] not in ("env", "version")]
+    assert asked == ([f"install {GC_MODULE}/cmd/gc@v1.2.3"] if installs else [])
+    assert (ran.returncode == 0) is green, ran.stdout + ran.stderr
+
+
+def test_a_pull_request_meets_one_gc_release_in_every_workflow() -> None:
+    """The release compatibility check runs on pull requests too, and names its release itself."""
+    workflow = yaml.safe_load(
+        (REPO_ROOT / ".github/workflows/pack-release-compatibility.yml").read_text(encoding="utf-8"))
+    ref = next(step["env"]["GASCITY_REF"] for job in workflow["jobs"].values() for step in job["steps"]
+               if step.get("name") == "Install Gas City")
+    release = _gc_steps()[0]["env"]["GC_VERSION"]
+    assert f"((github.event_name == 'pull_request' || github.event_name == 'push') && '{release}')" in ref
 
 
 @pytest.mark.parametrize("gowork_set", [
     pytest.param(False, id="go.mod names another go"),
     pytest.param(True, id="GOWORK names a go.work with another go"),
 ])
-def test_the_checkout_does_not_choose_the_go_in_the_key(tmp_path: Path, gowork_set: bool) -> None:
-    """The step that names the gc release runs as it stands, in a checkout that would steer go."""
+def test_the_root_module_and_workspace_do_not_redirect_the_installed_go_lookup(
+    tmp_path: Path, gowork_set: bool,
+) -> None:
+    """The step that names the gc release runs as it stands, beside a root module and a workspace
+    that name another go. Which go is installed still comes from slack-full/adapter/go.mod."""
     workflow = yaml.safe_load((REPO_ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8"))
     step = next(s for s in workflow["jobs"]["check"]["steps"] if s.get("id") == "gc-release")
 

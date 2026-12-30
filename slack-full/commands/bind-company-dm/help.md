@@ -14,7 +14,7 @@ unknown agent name is rejected non-zero. The binding is written to
 <cityPath>/.gc/slack/dm_bindings.json (override with
 $SLACK_COMPANY_DM_BINDINGS_PATH) via an atomic temp-file + rename.
 
-`--city` city-qualifies the binding when the session lives in a different
+`--session-city` city-qualifies the binding when the session lives in a different
 gc city on the same host (the adapter needs a matching
 $SLACK_COMPANY_CITY_APIS entry); empty means the adapter's own city. A
 (session, city) pair may DM-bind only one agent.
@@ -37,6 +37,6 @@ Cross-city binding:
   gc slack bind-company-dm \
       --agent ollie \
       --session ollie-main \
-      --city orchestration
+      --session-city orchestration
 
 Routes to: scripts/slack_company_directory.py bind-company-dm

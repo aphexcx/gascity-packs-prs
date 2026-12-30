@@ -29,7 +29,8 @@ def dispatch_arguments(argv: list[str], parser) -> tuple[list[str], list[str]]:
     """Consume the pack dispatch prefix; preserve explicit scope on every call.
 
     PackRuntimeEnv pins GC_CITY/GC_CITY_PATH, but post-leaf scope flags belong
-    to us and GC_RIG may still name the caller's rig. Forward flags explicitly
+    to us and GC_RIG may still name the caller's rig. gc hands a scope flag in
+    front of the binding to us as well. Forward flags explicitly
     rather than relying on that ambient context. Stop at the subcommand so its
     values (including scope-looking refs) remain untouched.
     """

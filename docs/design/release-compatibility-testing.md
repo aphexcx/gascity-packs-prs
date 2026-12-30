@@ -139,7 +139,9 @@ or promoting a release:
 
 Pack release PRs should keep `registry.toml` updated with the release version,
 commit, and content hash. The compatibility workflow then verifies the proposed
-latest release against `gc@latest`.
+latest release against the exact gc release that `GC_VERSION` in
+`.github/workflows/ci.yml` names. The nightly schedule verifies against
+`gc@latest`.
 
 `.github/workflows/gascity-pack-inference.yml` is the dispatchable
 model-backed behavior gate for all first-class supported packs. It installs
