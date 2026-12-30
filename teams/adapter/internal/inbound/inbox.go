@@ -436,6 +436,7 @@ func (r *Reader) catchUp(ctx context.Context, chat string, live []message) error
 	query := url.Values{"$filter": {filter}, "$orderby": {"lastModifiedDateTime desc"}, "$top": {strconv.Itoa(50)}}
 	path := "chats/" + url.PathEscape(chat) + "/messages?" + query.Encode()
 	var all []message
+	events := map[string]bool{} // by id, as the list has them
 	reason, err := readResource(ctx, func() error {
 		all = slices.Clone(live) // sorted below, and the caller still reads live
 		return pages(ctx, r, path, func(m message) error {
@@ -443,11 +444,20 @@ func (r *Reader) catchUp(ctx context.Context, chat string, live []message) error
 				return errRemote
 			}
 			all = append(all, m)
+			events[m.ID] = events[m.ID] || m.event()
 			return nil
 		})
 	})
 	if err != nil {
 		return err
+	}
+	// A notice can leave out what the list says, also a list that was refused
+	// after its first page.
+	named := func(m message) message {
+		if events[m.ID] && !m.event() {
+			m.MessageType = "systemEventMessage"
+		}
+		return m
 	}
 	if reason != "" {
 		// Leave the cursor in place. Do not accidentally advance it past
@@ -456,9 +466,11 @@ func (r *Reader) catchUp(ctx context.Context, chat string, live []message) error
 			r.log.Warn("Teams chat unavailable", "reason", reason)
 		}
 		for _, m := range live {
+			m = named(m)
 			key := m.deliveryKey()
-			if _, recorded := r.s.Results[key]; recorded {
+			if _, recorded := r.s.Results[key]; recorded || m.event() {
 				// A saved receipt can still be pending. Resume it before ack.
+				// An event of the chat is no lost message.
 				if err := r.deliver(ctx, m); err != nil {
 					return err
 				}
@@ -475,7 +487,7 @@ func (r *Reader) catchUp(ctx context.Context, chat string, live []message) error
 	// sealed change (which names its change type) over the list snapshot.
 	slices.SortStableFunc(all, func(a, b message) int { return a.LastModifiedDateTime.Compare(b.LastModifiedDateTime) })
 	for _, m := range all {
-		if err := r.deliver(ctx, m); err != nil {
+		if err := r.deliver(ctx, named(m)); err != nil {
 			return err
 		}
 		if m.LastModifiedDateTime.After(cursor) {
