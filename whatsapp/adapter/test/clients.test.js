@@ -105,8 +105,10 @@ async function twoLines(t, { clientsSettings = {}, settings = (own) => own } = {
   return { dir, clock, dynasty, clients, gc, start, root, gcCalls: () => (fs.existsSync(mailed) ? fs.readFileSync(mailed, 'utf8') : '') };
 }
 
-test('side by side: the owner reaches the mayor as before; a client\'s message stays at its gateway and nothing of it goes to gc', async (t) => {
-  const city = await twoLines(t);
+test('side by side: the owner reaches the mayor as before; a client\'s message goes into the line\'s own folder, and gc hears only that somebody waits', async (t) => {
+  const city = await twoLines(t, { clientsSettings: { WHATSAPP_POLL_MS: '20' } });
+  const plain = city.clients.windowFor;
+  city.clients.windowFor = (id) => ({ ...plain(id), whose: 'assistant', refused: null });
   const waiting = city.clients.addText(CLIENT, 'wamid.client-1', 'What does it cost?');
   const heard = city.dynasty.addText(OWNER, 'wamid.owner-1', 'Good morning');
   const owners = city.start('whatsapp');
@@ -122,13 +124,19 @@ test('side by side: the owner reaches the mayor as before; a client\'s message s
   const folder = filesUnder(path.join(city.dir, '.gc', 'whatsapp'));
   assert.ok(Object.keys(folder).length, 'the owners\' line keeps files');
   const asked = [city.dynasty.requests.length, city.gc.requests.length];
-  await stays(() => city.dynasty.requests.length === asked[0] && city.gc.requests.length === asked[1], { what: 'silence at the Dynasty gateway and at gc' });
+  await waitFor(() => !city.clients.held(waiting), { what: 'the client\'s message to be confirmed' });
+  assert.match(Object.values(filesUnder(path.join(city.root('whatsapp-clients'), 'data', 'talk'))).join(), /What does it cost\?/);
+  await stays(() => city.dynasty.requests.length === asked[0] && city.gc.requests.length === asked[1], { what: 'silence at the Dynasty gateway and, for a minute, at gc' });
+  city.clock.advance(60 * 1000);
+  await waitFor(() => city.gc.posts.length === 2, { what: 'the wake' });
+  assert.deepEqual(city.gc.posts[1].message.conversation, conversationRef(CITY, 'people-wait', 'clients'));
+  assert.equal(city.dynasty.requests.length, asked[0]);
   assert.deepEqual(filesUnder(path.join(city.dir, '.gc', 'whatsapp')), folder);
-  assert.ok(city.clients.held(waiting), 'the client\'s message waits at its gateway');
+  assert.deepEqual(city.gc.pastes.map((p) => p.session), ['s-mayor', 's-clients'], 'the owner\'s message to the owner\'s session, the wake to the clients\' own');
   // The stand-in for gc keeps each message with its text, as the owner's shows.
-  const told = JSON.stringify([city.gc.posts, city.gc.outbound, city.gc.requests]);
+  const told = JSON.stringify([city.gc.posts, city.gc.outbound, city.gc.requests, city.gc.binds]);
   assert.ok(told.includes('Good morning'), told);
-  for (const theirs of ['What does it cost?', 'wamid.client-1', CLIENT]) assert.ok(!told.includes(theirs), told);
+  for (const theirs of ['What does it cost?', 'wamid.client-1', CLIENT]) assert.ok(!told.includes(theirs) && !clients.log().includes(theirs), theirs);
   assert.equal(owners.log().includes(CLIENTS_CREDENTIAL) || clients.log().includes(CREDENTIAL), false);
 });
 
@@ -143,7 +151,7 @@ test('a box with one line gets no file and no folder of a clients\' line', async
 
 test('no owners\' keeper and no never-silent on a clients\' line, whatever its settings and files say', async (t) => {
   const city = await twoLines(t, {
-    clientsSettings: { NEVER_SILENT: 'on', WHATSAPP_KEEPER_UPDATE_HOUR: '10', WHATSAPP_ROUTE_AGENT: 'mayor', WHATSAPP_TICK_MS: '10', WHATSAPP_POLL_MS: '0' },
+    clientsSettings: { NEVER_SILENT: 'on', WHATSAPP_KEEPER_UPDATE_HOUR: '10', WHATSAPP_ROUTE_AGENT: 'mayor', WHATSAPP_TICK_MS: '10', WHATSAPP_POLL_MS: '20' },
   });
   // An owner who asked for the daily update, in both folders, and a mayor who is down.
   const row = { consent: true, consent_at: '2026-11-01T00:00:00.000Z', last_inbound_at: '2026-11-04T14:00:00.000Z', window_closes_at: '2026-11-05T13:58:00.000Z' };
@@ -156,8 +164,13 @@ test('no owners\' keeper and no never-silent on a clients\' line, whatever its s
   const clients = city.start('whatsapp-clients');
   await clients.up();
   for (let hour = 0; hour < 26; hour += 1) { city.clock.advance(60 * 60 * 1000); await sleep(40); }
+  // It takes what came in, and does nothing else at the gateway. (This stand-in
+  // does not say that anybody may be answered, so nobody waits.)
+  const TAKES = new Set(['GET /v1/inbox', 'POST /v1/inbox/ack', 'GET /v1/window']);
+  const more = () => city.clients.requests.filter((r) => !TAKES.has(r.route));
+  assert.ok(city.clients.requests.length > 20);
   assert.deepEqual(city.gc.requests, []);
-  assert.deepEqual(city.clients.requests, []);
+  assert.deepEqual(more(), []);
   assert.equal(city.gcCalls(), '');
   // Nor can anybody ask for it, or send by the owners' roads.
   for (const [route, body] of [
@@ -167,15 +180,19 @@ test('no owners\' keeper and no never-silent on a clients\' line, whatever its s
     ['/react', { session_id: 's-1', conversation: { conversation_id: CLIENT }, message_id: 'wamid.client-2', emoji: '👍' }],
     ['/inbound/resolve', { rid: 'wamid.client-2', as: 'dead' }], ['/inbound/clear-gap', { conversation_id: CLIENT }],
   ]) assert.equal((await clients.ask('POST', route, body)).status, 404, route);
-  assert.deepEqual(city.clients.requests, []);
+  assert.deepEqual(more(), []);
 });
 
-test('the clients\' line says who it is, that it has a credential, and that it takes nothing yet', async (t) => {
+test('the clients\' line says who it is, that its gateway knows it, and since when it takes messages', async (t) => {
   const city = await twoLines(t);
   const clients = city.start('whatsapp-clients');
-  assert.deepEqual(await clients.up(), { ok: true, line: 'clients', city: CITY, gateway_auth: 'not tried' });
-  assert.deepEqual((await clients.ask('GET', '/status')).json, {
-    line: 'clients', health: { ok: true, line: 'clients', city: CITY, gateway_auth: 'not tried' }, taking: false,
+  const { gateway_auth: auth, ...who } = await clients.up();
+  assert.deepEqual([who, ['not tried', 'ok'].includes(auth)], [{ ok: true, line: 'clients', city: CITY }, true]);
+  const status = async () => (await clients.ask('GET', '/status')).json;
+  await waitFor(async () => (await status()).took, { what: 'the first look at the gateway' });
+  assert.deepEqual(await status(), {
+    line: 'clients', health: { ok: true, line: 'clients', city: CITY, gateway_auth: 'ok' }, taking: true, took: Math.floor(city.clock.now() / 1000),
+    stuck: 0, people: 0, unread: 0, since: null, wake: { form: 1, last: 0, count: 0, tried: 0 },
   });
   const { code } = await clients.stop();
   assert.equal(code, 0);
@@ -200,6 +217,30 @@ test('a second stop signal changes nothing: the request that is being answered s
   assert.equal(clients.log().split('SIGTERM: stopping').length, 2, clients.log());
 });
 
+test('what a command has just learned of a chat outlives a stop before the next turn: the office\'s stays shut after a day, one given back stays open', async (t) => {
+  for (const words of [['office_chat'], ['office_chat', null]]) {
+    const city = await twoLines(t, { clientsSettings: { WHATSAPP_POLL_MS: '600000' } }); // one turn at the start, and no other
+    const plain = city.clients.windowFor;
+    let refused;
+    city.clients.windowFor = (id) => ({ ...plain(id), refused });
+    const message = city.clients.addText(CLIENT, 'wamid.client-1', 'What does it cost?');
+    const talk = async (line) => { const { json } = await line.ask('POST', '/talk', { chat: 'p-0002' }); return [json.refused, json.lines.length]; };
+    for (const word of words) {
+      refused = word;
+      const clients = city.start('whatsapp-clients');
+      await clients.up();
+      await waitFor(() => !city.clients.held(message), { what: 'the client\'s message to be confirmed' });
+      assert.deepEqual(await talk(clients), [word, word ? 0 : 1]);
+      assert.equal((await clients.stop()).code, 0);
+    }
+    city.clock.advance(24 * 60 * 60 * 1000);
+    city.clients.bound.delete(CLIENT); // the gateway lists nobody after a day
+    const later = city.start('whatsapp-clients');
+    await later.up();
+    assert.deepEqual(await talk(later), words.at(-1) ? ['office_chat', 0] : ['window_closed', 1]);
+  }
+});
+
 test('a clients\' line without a credential of its own is not enrolled, though the environment holds the Dynasty number\'s', async (t) => {
   const city = await twoLines(t, { settings: ({ WHATSAPP_GATEWAY_CREDENTIAL, ...rest }) => rest });
   const clients = city.start('whatsapp-clients');
@@ -208,6 +249,7 @@ test('a clients\' line without a credential of its own is not enrolled, though t
 
 test('a clients\' line does not start without its settings, nor at the Dynasty number\'s gateway', async (t) => {
   for (const [wrong, words] of [
+    [{ GC_CITY_PATH: '' }, 'GC_CITY_PATH'],
     [{ WHATSAPP_GATEWAY_URL: '' }, 'WHATSAPP_GATEWAY_URL'],
     [{ GC_CITY_NAME: '' }, 'GC_CITY_NAME'],
     [{ GC_API_BASE_URL: '' }, 'GC_API_BASE_URL'],
