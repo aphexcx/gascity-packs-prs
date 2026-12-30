@@ -426,7 +426,7 @@ func TestHarnessWaitsForTheNotices(t *testing.T) {
 		if _, handled := h.admitViaHandler(t, humanMessage(origin.TS, "order twelve more"), 0); !handled {
 			t.Fatal("the line was not admitted")
 		}
-		waitFor(t, "the line's end", func() bool { return h.status(t, origin) == ingressStatusFailed })
+		within(t, func() bool { return h.status(t, origin) == ingressStatusFailed }) // the line's end
 	})
 	if !told.Load() {
 		t.Error("the test was over while the notice was still under way")

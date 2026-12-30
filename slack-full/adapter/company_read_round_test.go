@@ -318,7 +318,9 @@ func TestMentionOnlyMovedLineOverARestart(t *testing.T) {
 	l.gw.cfg.channelClaims, l.gw.cfg.mentionOnlyOrder = newEventDedupCache(time.Minute), &mentionOnlyOrder{}
 	again := l.clock.now()
 	l.gw.replayMentionOnlyPending()
-	within(t, func() bool { return l.clock.now().Sub(again) > 5*time.Minute })
+	// Five minutes, or until the lane is done with the line: then nothing waits, and
+	// the clock stands still.
+	within(t, func() bool { return l.clock.now().Sub(again) > 5*time.Minute || pending().SessionID == "" })
 	if got := typed(); got != 2 {
 		t.Errorf("five minutes after the restart the line was typed %d times, want 2", got)
 	}
