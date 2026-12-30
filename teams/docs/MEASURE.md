@@ -307,6 +307,17 @@ reader. Paths below are relative to the repository root.
   lists the calling user, with a `tenantId` (read 2026-12-30). So the account's
   own company comes with the list that says who a sender is.
 
+* The [chatMessage page](https://learn.microsoft.com/graph/api/resources/chatmessage)
+  (updated 2026-08-05, read 2026-12-30) gives `messageType` the values
+  `message`, `chatEvent`, `typing`, `unknownFutureValue` and
+  `systemEventMessage`, the last one only for a request with
+  `Prefer: include-unknown-enum-members`. In both answers on the page
+  [List messages in a chat](https://learn.microsoft.com/graph/api/chat-list-messages)
+  a renamed chat has `"from":null`, the body `<systemEventMessage/>` and an
+  `eventDetail`, and a person's message has `"eventDetail":null`. So the reader
+  goes by `eventDetail` and sends no header. `unknownFutureValue` without it can
+  be a kind of message that Microsoft adds later: it is handed on.
+
 ## Starting a chat and adding a person
 
 Read on 2026-12-25 on learn.microsoft.com, under `/en-us/graph/api/`:
