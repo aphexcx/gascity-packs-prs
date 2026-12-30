@@ -327,7 +327,7 @@ def test_a_name_with_a_live_key_is_refused(world, row):
     run = world.enrol()
     assert run.code == 1 and world.codes == {} and len(world.kept()) == 1
     assert f"{BOX} is enrolled already: on the gateway's list {row['id']}, named {row['name'].strip()}, since 20" in run.all
-    assert "wait two minutes and run this again" in run.all and "five minutes" not in run.all and "Revoke a city's credential" in run.all and NO_CODE in run.all
+    assert "wait two minutes and run this again" in run.all and "five minutes" not in run.all and f"end {BOX} --id {row['id']}" in run.all and NO_CODE in run.all
 
 
 def test_every_live_enrolment_of_a_name_is_named_by_its_id(world):
@@ -704,6 +704,295 @@ def test_help_opens_nothing(world):
     assert run.code == 0 and run.opened == run.started == world.calls == []
 
 
+# --- the end of a key ---------------------------------------------------------------------------------------------------
+
+END = "POST /v1/admin/end-credentials"
+NONE_ENDED = "This run ended no key."
+ENDED = "not enrolled (its key was ended)"
+
+
+def ended_nothing(world, run, *words):
+    assert run.code == 1, run.all
+    assert END not in world.calls, world.calls
+    assert ENDED not in run.out and NONE_ENDED in run.all, run.all
+    for word in words:
+        assert word in run.all, run.all
+
+
+def test_the_plan_of_an_end_shows_the_row_and_changes_nothing(world):
+    world.cities += [tw.city(BOX, last_received_at=1798550000), tw.city("quiet-shop"), tw.city(BOX, credentials=0)]
+    row = world.cities[0]
+    run = world.run("end", BOX)
+    assert run.code == 0, run.all
+    assert world.calls == [CITIES] and run.opened == ["teams/ADMIN_TOKEN"] and run.started == world.log() == world.kept() == []
+    assert "Nothing is done yet" in run.out and f"{BOX} is a customer's box" in run.all
+    assert re.search(rf"{row['id']}, named {BOX}, since 20\d\d-\d\d-\d\d \d\d:\d\d \S+, last notification 20\d\d", run.all)
+    assert [other["id"] in run.all for other in world.cities] == [True, False, False]
+    assert "cannot be undone" in run.all and "takes in no message from Teams" in run.all and "`gc teams status`" in run.all
+    assert run.out.rstrip().endswith(f"end {BOX} --customer --live --id {row['id']}") and "--owner-yes" in run.out
+    assert ENDED not in run.all
+
+
+def test_the_command_of_the_plan_ends_that_one_row_once_it_has_the_reason(world):
+    world.cities += [tw.city(OURS), tw.city(BOX)]
+    for name, more in ((OURS, []), (BOX, ["--owner-yes", "the owner's word; it's over"])):
+        command = tw.shlex.split(world.run("end", name, *more).out.rstrip().splitlines()[-1].partition(": ")[2])
+        assert command[0].endswith("teams-code.py")
+        run = world.run(*command[1:])
+        assert run.code == 0 and ENDED in run.out, run.all
+    assert world.live() == []
+
+
+def test_an_end(world):
+    world.cities += [tw.city("quiet-shop"), tw.city(BOX), tw.city(BOX, credentials=0), tw.city(BOX + "-2")]
+    row = world.cities[1]
+    run = world.end_key()
+    assert run.code == 0, run.all
+    assert world.calls == [CITIES, END, CITIES] and run.opened == ["teams/ADMIN_TOKEN"] and run.started == world.kept() == []
+    assert run.out.startswith(f"DONE: {BOX}, {row['id']}: {ENDED}, by the gateway's list.")
+    assert world.live() == ["quiet-shop", BOX + "-2"]
+    assert "could not close" not in run.all
+    assert len(world.log()) == 1 and world.log()[0].endswith(f" {BOX} end done: {row['id']}, on the word: she said yes on the phone")
+
+
+def test_a_second_end_finds_no_live_key_and_says_so(world):
+    world.cities.append(tw.city(BOX))
+    row = world.cities[0]
+    assert world.end_key().code == 0
+    for more in ([], ["--id", row["id"]]):
+        world.calls.clear()
+        for run in (world.run("end", BOX, *more), world.end_key(*more)):
+            assert run.code == 1 and END not in world.calls and NONE_ENDED in run.all
+            assert (f"{row['id']}: {ENDED}" if more else f"the gateway has no live key for {BOX}") in run.all
+
+
+def test_no_live_key_of_that_name_ends_it(world):
+    world.cities += [tw.city(BOX + "-2"), tw.city("x" + BOX), tw.city(BOX, credentials=0)]
+    for ends in (lambda: world.run("end", BOX), world.end_key):
+        run = ends()
+        assert run.code == 1 and world.calls == [CITIES] and f"the gateway has no live key for {BOX}" in run.all
+        assert run.all.endswith("teams-code.py list")
+        world.calls.clear()
+
+
+@pytest.mark.parametrize("row", [tw.city(BOX, box_name="x"), tw.city("x", box_name=BOX), tw.city(" Corner-Bakery ", box_name="x")])
+def test_an_end_finds_the_rows_that_an_enrolment_stops_at(world, row):
+    world.cities.append(dict(row))
+    run = world.end_key()
+    assert run.code == 0 and ENDED in run.out and world.live() == []
+    world.cities.append(dict(row))
+    assert f"(the box says: {row['box_name']})" in world.run("end", BOX).all
+
+
+def test_of_two_live_rows_the_id_says_which(world):
+    world.cities += [tw.city(BOX), tw.city("asked-as", box_name=BOX, last_received_at=1798550000), tw.city(BOX, credentials=0)]
+    first, second, dead = world.cities
+    for run in (world.run("end", BOX), world.end_key()):
+        ended_nothing(world, run, f"{BOX} has 2 live enrolments", f"{first['id']}, named {BOX}, since 20", f"{second['id']}, named asked-as (the box says: {BOX}), since 20", "--id")
+        assert dead["id"] not in run.all
+    run = world.end_key("--id", second["id"])
+    assert run.code == 0 and f"{second['id']}: {ENDED}" in run.out and first["credentials"] == 1 and second["credentials"] == 0
+    assert f"This name has another live enrolment: {first['id']}, named {BOX}" in run.all
+
+
+def test_an_id_that_is_not_of_this_name_is_refused(world):
+    world.cities += [tw.city(BOX), tw.city("quiet-shop")]
+    for wanted in (world.cities[1]["id"], "city_" + "0" * 24, BOX, "", "city_"):
+        ended_nothing(world, world.end_key("--id", wanted), f"no enrolment of {BOX} has the id")
+    assert world.live() == [BOX, "quiet-shop"]
+
+
+# whose box it is, and the word for it
+
+
+@pytest.mark.parametrize("live", [[], ["--live"]])
+@pytest.mark.parametrize("name, whose, words", [(BOX, "--ours", "is a customer's box"), (OURS, "--customer", "is one of our own boxes")])
+def test_an_end_needs_the_word_that_fits_the_lists(world, live, name, whose, words):
+    refused_before_the_key(world, world.run("end", name, whose, *live), words, f"the call says {whose}", NONE_ENDED)
+
+
+def test_an_end_wants_the_callers_word(world):
+    refused_before_the_key(world, world.end_key(whose=None), "the call does not say whose box it is", f"end {BOX}")
+    refused_before_the_key(world, world.end_key(name="Corner-Bakery"), "no box has exactly this name")
+
+
+@pytest.mark.parametrize("yes", [None, "", " \t"])
+def test_a_customers_key_ends_only_with_a_reason(world, yes):
+    world.cities += [tw.city(BOX), tw.city(OURS)]
+    refused_before_the_key(world, world.end_key(yes=yes), "--owner-yes", NONE_ENDED)
+    assert world.end_key(name=OURS, whose="--ours", yes=yes).code == 0
+    assert world.live() == [BOX] and world.log()[-1].endswith(f" {OURS} end done: {world.cities[1]['id']}")
+
+
+def test_the_reason_stands_in_the_log_on_one_line_and_without_a_key(world):
+    world.cities.append(tw.city(BOX))
+    assert world.end_key(yes=f"yes,\nshe said\x1b[2J {TOKEN}" + " and more" * 60).code == 0
+    assert len(world.log()) == 1 and "on the word: yes, she said [2J (a key) and more" in world.log()[0] and len(world.log()[0]) < 400
+
+
+@pytest.mark.parametrize("whose", ["--customer", "--ours"])
+def test_the_key_of_a_box_that_is_gone_from_the_lists_can_be_ended(world, whose):
+    world.cities.append(tw.city("left-long-ago"))
+    plan = world.run("end", "left-long-ago")
+    assert plan.code == 0 and "left-long-ago is not on the city's lists any more" in plan.all and "--customer or --ours" in plan.all
+    assert plan.out.rstrip().endswith(f"end left-long-ago --live --id {world.cities[0]['id']}")
+    world.calls.clear()
+    refused_before_the_key(world, world.end_key(name="left-long-ago", whose=whose, yes=None), "--owner-yes")
+    assert world.end_key(name="left-long-ago", whose=whose).code == 0 and world.live() == []
+
+
+def test_rows_without_an_id_are_not_taken_for_a_box_that_is_gone(world):
+    world.boxes += [{"name": "one", "customer": True}, {"name": "two", "customer": True}]
+    world.ours.append({"name": "three"})
+    world.lists()
+    world.cities.append(tw.city("left-long-ago"))
+    assert world.end_key(name="left-long-ago").code == 0 and world.live() == []
+
+
+def test_a_gone_box_that_our_own_list_still_has_is_ours(world):
+    world.ours.append({"name": "old-try", "id": "made0up007"})
+    world.lists()
+    world.cities.append(tw.city("old-try"))
+    refused_before_the_key(world, world.end_key(name="old-try"), "old-try is one of our own boxes, and the call says --customer")
+    assert world.end_key(name="old-try", whose="--ours").code == 0
+
+
+def test_an_enrolment_still_wants_a_box_on_the_list(world):
+    for live in ([], ["--live"]):
+        refused_before_the_key(world, world.run("enrol", "left-long-ago", "--customer", *live), "no box has exactly this name")
+
+
+# the gateway's answers
+
+
+@pytest.mark.parametrize("status, error", [(400, "bad_request"), (401, "unauthorized"), (404, "not_found"), (404, "unknown_city"), (405, "method_not_allowed")])
+def test_a_refusal_of_the_gateway_ends_no_key(world, status, error):
+    world.cities.append(tw.city(BOX))
+    world.faults = {END: (status, {"error": error})}
+    run = world.end_key()
+    assert run.code == 1 and f"HTTP {status}, {error}" in run.all and NONE_ENDED in run.all and world.live() == [BOX]
+    assert ("does not have this command yet" in run.all) == (error in ("not_found", "method_not_allowed"))
+    assert run.all.endswith(f"end {BOX} --id {world.cities[0]['id']}")
+
+
+@pytest.mark.parametrize("answer", [(500, {"error": "internal"}), (503, "<html>busy</html>"), (0, ""), (200, "no json"), (200, {}), (200, {"ended": "1", "sockets_closed": True}),
+                                    (200, {"ended": 1}), (200, {"ended": True, "sockets_closed": True})])
+def test_without_a_clear_answer_it_is_not_known(world, answer):
+    world.cities.append(tw.city(BOX))
+    row = world.cities[0]
+    world.faults = {END: answer}
+    run = world.end_key()
+    assert run.code == 1 and ENDED not in run.all and world.calls == [CITIES, END, CITIES]
+    assert f"It is not known whether the key of {BOX} was ended" in run.all and "still shows it as live" in run.all
+    assert run.all.endswith(f"end {BOX} --id {row['id']}")
+    assert "It is not known whether" in world.log()[0]
+    row["credentials"] = 0   # the gateway came to it a little later: the next command says so
+    assert f"{row['id']}: {ENDED}" in world.run("end", BOX, "--id", row["id"]).all
+
+
+def test_an_answer_that_was_lost_after_the_end_is_made_good_by_the_list(world):
+    world.cities.append(tw.city(BOX))
+    world.faults = {END: world.end_and_lose_the_answer}
+    run = world.end_key()
+    assert run.code == 0 and f"{world.cities[0]['id']}: {ENDED}, by the gateway's list" in run.out
+    assert "its answer was lost" in run.all and "may still be open" in run.all
+    assert " end done: " in world.log()[0]
+
+
+@pytest.mark.parametrize("lost", [False, True])
+@pytest.mark.parametrize("second", [(500, {"error": "internal"}), (0, ""), (200, "[]"), (200, {"cities": []})])
+def test_the_list_after_the_end_does_not_say_it(world, lost, second):
+    world.cities.append(tw.city(BOX))
+    row = world.cities[0]
+    looks = iter([None, second])
+    world.faults = {CITIES: lambda _: next(looks), **({END: world.end_and_lose_the_answer} if lost else {})}
+    run = world.end_key()
+    assert run.code == 1 and ENDED not in run.all and f"It is not known whether the key of {BOX} was ended" in run.all
+    assert run.all.endswith(f"end {BOX} --id {row['id']}")
+
+
+def test_the_gateway_says_yes_and_its_list_says_no(world):
+    world.cities.append(tw.city(BOX))
+    world.faults = {END: (200, {"ended": 1, "sockets_closed": True})}
+    run = world.end_key()
+    assert run.code == 1 and ENDED not in run.all and "still shows it as live" in run.all and "It is not known whether" in run.all
+
+
+def test_somebody_else_ended_it_in_between(world):
+    world.cities.append(tw.city(BOX))
+    world.faults = {END: lambda body: world.end(body) and None}
+    run = world.end_key()
+    assert run.code == 0 and ENDED in run.out
+
+
+def test_open_connections_that_could_not_be_closed_are_named(world):
+    world.cities.append(tw.city(BOX))
+    world.sockets_close = False
+    run = world.end_key()
+    assert run.code == 0 and ENDED in run.out and "may still be open" in run.all
+
+
+def test_a_row_without_a_proper_id_is_no_list(world):
+    world.cities.append(tw.city(BOX, id="x; reboot"))
+    for run in (world.run("end", BOX), world.end_key()):
+        assert run.code == 1 and END not in world.calls and "gave no list as it should be" in run.all and "reboot" not in run.all
+
+
+@pytest.mark.parametrize("sent", [signal.SIGINT, signal.SIGTERM, signal.SIGHUP])
+@pytest.mark.parametrize("done", [False, True])
+def test_an_end_that_is_broken_off_asks_the_list(world, sent, done):
+    world.cities.append(tw.city(BOX))
+
+    def breaks(body):
+        if done:
+            world.end(body)
+        world.running.send_signal(sent)
+        tw.time.sleep(0.2)
+        return 0, ""
+    world.faults = {END: breaks}
+    run = world.end_key()
+    assert (run.code == 0 and ENDED in run.out) if done else (run.code == 1 and "broken off" in run.all and "It is not known whether" in run.all)
+    assert len(world.log()) == 1
+
+
+def test_an_end_that_is_broken_off_while_it_asks_the_list(world):
+    world.cities.append(tw.city(BOX))
+    looks = iter([lambda: None, world.ctrl_c])
+    world.faults = {CITIES: lambda _: next(looks)()}
+    run = world.end_key()
+    assert run.code == 1 and "broken off" in run.all and NONE_ENDED not in run.all and f"It is not known whether the key of {BOX} was ended" in run.all
+    assert ENDED not in run.all and f"end {BOX} --id {world.cities[0]['id']}" in run.all and "It is not known" in world.log()[0]
+
+
+def test_an_end_that_is_broken_off_before_it_began(world):
+    world.cities.append(tw.city(BOX))
+    world.faults = {CITIES: world.ctrl_c}
+    for run in (world.run("end", BOX), world.end_key()):
+        ended_nothing(world, run, "broken off")
+    assert len(world.log()) == 1 and "broken off. " + NONE_ENDED in world.log()[0]
+
+
+def test_an_end_waits_for_no_other_run_and_begins_without_no_log(world):
+    world.write(world.log_file, "an earlier line\n")
+    with open(world.log_file) as other:
+        fcntl.flock(other, fcntl.LOCK_EX)
+        refused_before_the_key(world, world.end_key(), "another teams-code is running", NONE_ENDED)
+    world.log_file.unlink()
+    world.log_file.mkdir()
+    refused_before_the_key(world, world.end_key(), "the log", NONE_ENDED)
+
+
+def test_after_an_end_the_box_enrols_again_once_its_old_key_is_gone(world):
+    world.cities.append(tw.city(BOX))
+    world.box_says(enabled=True, enrolled=True, gateway=GATEWAY)
+    assert world.end_key().code == 0
+    held = world.enrol()   # the dead key still lies on the box
+    assert held.code == 1 and "holds a key to a Teams gateway already" in held.all and world.codes == {}
+    world.box_says(enabled=True, enrolled=False, gateway=GATEWAY)
+    run = world.enrol()
+    assert run.code == 0 and world.live() == [BOX] and world.cities[0]["credentials"] == 0 and world.cities[0]["id"] != world.cities[1]["id"]
+
+
 # --- the page beside it --------------------------------------------------------------------------------------------------------------
 
 
@@ -711,5 +1000,7 @@ def test_the_page_has_every_sentence_that_a_run_ends_with():
     page = " ".join((HERE.parent / "ops/teams-code.md").read_text().split())
     for words in ("DONE", "is not ready for a code", "holds a key to a Teams gateway already", "is enrolled already", "No code was made, and the box got no key",
                   "It is not known whether the gateway made a code", "is NOT enrolled", "but the box did not say that it keeps its key", "last notification", "five minutes", "wait two minutes", "default_route", "can still lie in `/tmp`", "speaks to another gateway",
-                  "It is not known here whether", "nothing was sent to the box", "more than one box", "do not agree whose box", "another teams-code is running"):
+                  "It is not known here whether", "nothing was sent to the box", "more than one box", "do not agree whose box", "another teams-code is running",
+                  "not enrolled (its key was ended)", "has no live key for", "live enrolments", "It is not known whether the key of", "may still be open", "does not have this command yet",
+                  "This run ended no key", "has the id", "ends only with a reason"):
         assert words in page, words

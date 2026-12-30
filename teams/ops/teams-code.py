@@ -1,9 +1,11 @@
 #!/usr/bin/env -S python3 -I
-"""teams-code.py: connect one named box to our Teams gateway. It gets the one-use code from the gateway and hands it to
-that box in the same run.
+"""teams-code.py: connect one named box to our Teams gateway, or end its key there. To connect, it gets the one-use code
+from the gateway and hands it to that box in the same run.
 
   teams-code.py enrol BOX                     the plan; it opens no key, calls nobody and changes nothing
   teams-code.py enrol BOX --customer --live   does it once, for a customer's box (for one of our own: --ours)
+  teams-code.py end BOX                       the plan: which enrolment it is. It asks the gateway, and changes nothing
+  teams-code.py end BOX --customer --live --owner-yes WORDS   ends its key, once (for one of our own: --ours alone)
   teams-code.py list                          the gateway's boxes: name, enrolled or not, when the last notification came
 
 THE KEY THIS PROGRAM OPENS, the only one: ~/.config/citadel-mayor/teams/ADMIN_TOKEN, once in a run. It goes to
@@ -38,16 +40,18 @@ SETTINGS = ("box_runner", "box_preamble", "boxes", "our_boxes")
 WHOSE = {"customer": "a customer's box", "ours": "one of our own boxes"}
 LETTERS = "0123456789ABCDEFGHJKMNPQRSTVWXYZ"   # those of a code
 NO_CODE = "No code was made, and the box got no key"
+NONE_ENDED = "This run ended no key"
+ENDED = "not enrolled (its key was ended)"   # said only when the gateway's list says it
 PAUSE = 5   # seconds between two looks at the gateway's list
 ME = shlex.quote(os.path.abspath(sys.argv[0]))   # so that a command on the screen can be copied
 
-Box = namedtuple("Box", "name number whose again owner_yes")
+Box = namedtuple("Box", "name number whose act owner_yes")   # number is None when the box left the lists
 
 
 class Stop(Exception):
-    """The act ends here. `stands` is what is so now, `then` the one next command. No key and no code is in any of them."""
+    """The act ends here. `stands` is what is so now (without it: nothing was done), `then` the one next command. No key and no code is in any of them."""
 
-    def __init__(self, words, stands=NO_CODE, then=""):
+    def __init__(self, words, stands="", then=""):
         super().__init__(words)
         self.stands, self.then = stands, then
 
@@ -151,9 +155,12 @@ class Gateway:
             raise Stop("the gateway gave no list as it should be")
         return rows
 
+    def named(self, name):
+        """The enrolments of this name. One that was ended stays on the list for good, with no key."""
+        return [row for row in self.rows() if name in (row["name"].strip().lower(), row["box_name"].strip().lower())]
+
     def live(self, name):
-        """The enrolments of this name that hold a key. One that was ended stays on the list for good, with no key."""
-        return [row for row in self.rows() if row["credentials"] > 0 and name in (row["name"].strip().lower(), row["box_name"].strip().lower())]
+        return [row for row in self.named(name) if row["credentials"] > 0]
 
     def code(self, name):
         answer = self.ask("POST", "/v1/admin/enroll-codes", {"city_name": name})
@@ -162,6 +169,18 @@ class Gateway:
             raise Stop("the gateway gave no code as it should be")
         hide(code)
         return hide(code.replace("-", ""))
+
+    def end(self, enrolment):
+        """Ends the key of one enrolment, by its id. True: the box's open connections are closed too."""
+        try:
+            answer = self.ask("POST", "/v1/admin/end-credentials", {"city_id": enrolment})
+        except Refused as no:
+            if re.search("not_found|method_not_allowed", str(no)):
+                raise Refused(f"{no}: the gateway that runs does not have this command yet") from None
+            raise
+        if type(answer.get("ended")) is not int or type(answer.get("sockets_closed")) is not bool:
+            raise Stop("the gateway gave no answer as it should be")
+        return answer["sockets_closed"]
 
 
 # -- settings, and whose box it is ---------------------------------------------------------------------------
@@ -192,19 +211,22 @@ def rows_of(path):
 
 
 def the_box(settings, args):
-    """The one box of exactly this name, and whose it is by both lists: the word on the command line must say the same."""
+    """The one box of exactly this name, and whose it is by both lists: the word on the command line must say the same.
+    A box that was deleted is on no list, and its key lives on. So `end` takes such a name too, on the caller's word."""
     name = args.box
     boxes, ours = rows_of(settings["boxes"]), rows_of(settings["our_boxes"])
     found = [row for row in boxes if row.get("name") == name]
-    if not found or not re.fullmatch(r"[a-z0-9][a-z0-9-]{0,60}", name):
+    if not re.fullmatch(r"[a-z0-9][a-z0-9-]{0,60}", name) or not (found or args.act == "end"):
         raise Stop(f"no box has exactly this name: {on_one_line(name)[:100] or '(none)'}")
-    number, customer = found[0].get("instance"), found[0].get("customer")
-    if not isinstance(number, str) or not re.fullmatch(r"[a-z0-9]{6,20}", number):
+    number, customer = (found[0].get("instance"), found[0].get("customer")) if found else (None, None)
+    if found and (not isinstance(number, str) or not re.fullmatch(r"[a-z0-9]{6,20}", number)):
         raise Stop(f"{name} has no id in the list of boxes")
-    if len([row for row in boxes if row.get("name") == name or row.get("instance") == number]) > 1:
+    if found and len([row for row in boxes if row.get("name") == name or row.get("instance") == number]) > 1:
         raise Stop(f"the list has more than one box with the name {name} or its id")
-    own = [(row.get("name"), row.get("id")) for row in ours if row.get("name") == name or row.get("id") == number]
-    if own == [(name, number)] and customer is False:
+    own = [(row.get("name"), row.get("id")) for row in ours if row.get("name") == name or found and row.get("id") == number]
+    if not found:
+        whose = "ours" if own else args.whose
+    elif own == [(name, number)] and customer is False:
         whose = "ours"
     elif not own and customer is True:
         whose = "customer"
@@ -213,9 +235,12 @@ def the_box(settings, args):
     if args.whose and args.whose != whose:
         raise Stop(f"{name} is {WHOSE[whose]}, and the call says --{args.whose}")
     if args.live and not args.whose:
-        raise Stop(f"the call does not say whose box it is, --customer or --ours. The plan says it: {ME} enrol {name}")
-    yes = ["--owner-yes", args.owner_yes] if args.owner_yes else []
-    return Box(name, number, whose, shlex.join(["enrol", name, f"--{whose}", "--live", *yes]), yes)
+        raise Stop(f"the call does not say whose box it is, --customer or --ours. The plan says it: {ME} {args.act} {name}")
+    return Box(name, number, whose, args.act, ["--owner-yes", args.owner_yes] if args.owner_yes else [])
+
+
+def live_command(box, *more):
+    return f"{ME} {shlex.join([box.act, box.name, *([f'--{box.whose}'] if box.whose else []), '--live', *more, *box.owner_yes])}"
 
 
 # -- the box ------------------------------------------------------------------------------------------------------
@@ -338,7 +363,7 @@ def plan(box):
 4. The gateway's list says whether the box is enrolled. That is not yet that messages arrive: the box also needs a route for Teams (teams-code.md).
 When the run breaks off between the code and the box: nobody has that code, and it dies by itself after 72 hours. Nothing has to wait for that: the gateway
 makes a code each time it is asked, so a second run gets a new one at once.
-Do it: {ME} {box.again}""")
+Do it: {live_command(box)}""")
 
 
 def live(settings, box):
@@ -347,7 +372,8 @@ def live(settings, box):
     if there := gateway.live(box.name):
         rows = " and ".join(f"{on_one_line(row.get('id'))}, named {on_one_line(row['name'])}, since {clock(row.get('created_at'))}" for row in there)
         raise Stop(f"{box.name} is enrolled already: on the gateway's list {rows}. The box says that it holds no key. It may still be at an enrolment: wait two minutes "
-                   "and run this again. The same words again: that enrolment has to be ended first, by its id (teams/gateway/README.md, \"Revoke a city's credential\")")
+                   f"and run this again. The same words again: that enrolment has to be ended first, with {ME} end {box.name} --id {shlex.quote(on_one_line(there[0].get('id')))} "
+                   "(teams-code.md, \"Ending a box's key\")")
     folder, mask = a_mask(settings, box)
     code = fault = None
     try:
@@ -378,13 +404,121 @@ def live(settings, box):
         raise Stop(fault, f"The gateway shows {box.name} as enrolled, but the box did not say that it keeps its key. The next run looks at the box and says it, and makes no second enrolment")
 
 
+def called(row):
+    return row["name"] if row["name"] == row["box_name"] else f"{row['name']} (the box says: {row['box_name']})"
+
+
+def last_heard(row):
+    return f"last notification {clock(row['last_received_at'])}" if row.get("last_received_at") else "no notification yet"
+
+
+def in_words(row):
+    return f"{row['id']}, named {on_one_line(called(row))}, since {clock(row.get('created_at'))}, {last_heard(row)}"
+
+
+def meant(gateway, box, wanted):
+    """The one live enrolment that is meant, and the other live ones of this name."""
+    rows = gateway.named(box.name)
+    if not all(isinstance(row.get("id"), str) and re.fullmatch("city_[0-9a-f]{24}", row["id"]) for row in rows):
+        raise Stop("the gateway gave no list as it should be")
+    live = [row for row in rows if row["credentials"] > 0]
+    if wanted is not None:
+        chosen = [row for row in rows if row["id"] == wanted]
+        if not chosen:
+            raise Stop(f"no enrolment of {box.name} has the id {on_one_line(wanted)[:100] or '(none)'}")
+        if chosen[0] not in live:
+            raise Stop(f"{box.name}, {wanted}: {ENDED}", then=f"{ME} list")
+    elif not live:
+        raise Stop(f"the gateway has no live key for {box.name}", then=f"{ME} list")
+    elif len(live) > 1:
+        raise Stop(f"{box.name} has {len(live)} live enrolments: {'; '.join(map(in_words, live))}. Say with --id which one is meant", then=f"{ME} end {box.name} --id ID")
+    else:
+        chosen = live
+    return chosen[0], [row for row in live if row is not chosen[0]]
+
+
+def plan_of_the_end(box, row):
+    whose = (f"{box.name} is {WHOSE[box.whose]}, by the city's lists." if box.number else
+             f"{box.name} is not on the city's lists any more, so say whose box it was: --customer or --ours.")
+    reason = "" if box.owner_yes or not wants_a_reason(box) else """
+Add --owner-yes and the reason in your words to the command: the owner's answer, or the ticket of a customer who leaves. It goes into the log here and nowhere else."""
+    say(f"""THE PLAN for {box.name}. Nothing is done yet.
+{whose}
+The enrolment: {in_words(row)}.
+1. The gateway ends the key of this one enrolment, by its id. That cannot be undone: the way back is a new enrolment.
+2. The gateway's list is read again. It says whether the key was ended.
+What the box notices: from then on it takes in no message from Teams. It can still write there. Nobody is told: `gc teams status` on the box goes on to say
+enrolled, with "retrying", because the old key still lies there. Nothing on the box is touched.
+What Microsoft still sends for it is kept unread at the gateway for 72 hours and then deleted (teams-code.md, "Ending a box's key").{reason}
+Do it: {live_command(box, "--id", row["id"])}""")
+
+
+def wants_a_reason(box):
+    return box.whose != "ours" or box.number is None
+
+
+def end_it(gateway, box, row):
+    """What counts is the gateway's list, read after the call. Gives back whether open connections are closed, and what went wrong on the way."""
+    fault, closed, unknown = "", False, f"It is not known whether the key of {box.name} was ended"
+    try:
+        try:
+            closed = gateway.end(row["id"])
+        except Refused:
+            raise
+        except (Stop, KeyboardInterrupt) as broken:
+            fault = str(broken) or "broken off"
+        before = fault or "the gateway says that it ended the key"
+        try:
+            now = [other for other in gateway.rows() if other.get("id") == row["id"]]
+        except Stop as broken:
+            raise Stop(f"{before}. Then the look at its list failed: {broken}", unknown) from None
+    except KeyboardInterrupt:
+        raise Stop("broken off", unknown) from None
+    if len(now) != 1:
+        raise Stop(f"{before}. Then its list did not have {row['id']}", unknown)
+    if now[0]["credentials"]:
+        raise Stop(before, f"{unknown}: the gateway's list still shows it as live")
+    return closed, fault
+
+
+def end(args, settings):
+    if not args.live:
+        box = the_box(settings, args)
+        plan_of_the_end(box, meant(Gateway(), box, args.id)[0])
+        return
+    with logged(args) as done:
+        box = the_box(settings, args)
+        again = f"{ME} end {box.name}"
+        try:
+            if wants_a_reason(box) and not (args.owner_yes or "").strip():
+                raise Stop("the key of a customer's box, or of one that left the lists, ends only with a reason: --owner-yes WORDS, the owner's answer or the ticket of a customer who leaves")
+            gateway = Gateway()
+            row, others = meant(gateway, box, args.id)
+            again += f" --id {row['id']}"
+            closed, fault = end_it(gateway, box, row)
+        except Stop as stop:
+            stop.then = stop.then or again
+            raise
+        reason = on_one_line(args.owner_yes or "")[:200]
+        done.append(f": {row['id']}" + (f", on the word: {reason}" if reason else ""))
+    say(f"DONE: {box.name}, {row['id']}: {ENDED}, by the gateway's list.")
+    if fault:
+        say(f"The gateway did it, and its answer was lost: {fault}.")
+    if not closed:
+        say("A connection of the box to the gateway may still be open. It carries no message, and it closes when the next notification comes for this enrolment.")
+    if others:
+        say(f"This name has another live enrolment: {'; '.join(map(in_words, others))}.")
+    say("NEXT: nothing. When the box is to hear Teams again, teams-code.md, \"Ending a box's key\", says what comes before a new enrol.")
+
+
 def add_line(file, line):
     os.write(file, line.encode())
 
 
 @contextmanager
-def logged(name):
-    """One line for each live run: time, box, outcome. The file is there before anything begins, and holds a second run off."""
+def logged(args):
+    """One line for each live run: time, box, the act when it is not enrol, outcome. The file is there before anything begins, and holds a second run off.
+    What the run puts into the list it gets here stands behind "done"."""
     path = FOLDER / "log"
     try:
         file = os.open(path, os.O_WRONLY | os.O_APPEND | os.O_CREAT | os.O_NOFOLLOW, 0o600)   # the end of the program closes it
@@ -394,18 +528,18 @@ def logged(name):
         fcntl.flock(file, fcntl.LOCK_EX | fcntl.LOCK_NB)
     except BlockingIOError:
         raise Stop("another teams-code is running: wait for its end") from None
-    outcome = "STOP: a fault in the program"
+    outcome, done = "STOP: a fault in the program", []
     try:
-        yield
-        outcome = "done"
+        yield done
+        outcome = "done" + "".join(done)
     except Stop as stop:
-        outcome = f"STOP: {stop}. {stop.stands}."
+        outcome = f"STOP: {stop}. {stop.stands or args.nothing}."
         raise
     except KeyboardInterrupt:
-        outcome = f"STOP: broken off. {NO_CODE}."
+        outcome = f"STOP: broken off. {args.nothing}."
         raise
     finally:
-        line = scrub(f"{datetime.now(timezone.utc):%Y-%m-%dT%H:%M:%SZ} {on_one_line(name)[:100] or '(none)'} {outcome}\n")
+        line = scrub(f"{datetime.now(timezone.utc):%Y-%m-%dT%H:%M:%SZ} {on_one_line(args.box)[:100] or '(none)'} {'' if args.act == 'enrol' else args.act + ' '}{outcome}\n")
         try:
             add_line(file, line)
         except OSError:
@@ -416,21 +550,19 @@ def enrol(args, settings):
     if not args.live:
         plan(the_box(settings, args))
         return
-    with logged(args.box):
+    with logged(args):
         box = the_box(settings, args)
         try:
             live(settings, box)
         except Stop as stop:
-            stop.then = stop.then or f"{ME} {box.again}"
+            stop.then = stop.then or live_command(box)
             raise
     say(f"DONE: {box.name} is enrolled. It spent its code and keeps its key, and the gateway shows it.\n"
         "NEXT: write one line to the assistant in Teams. Its answer says that messages arrive.")
 
 
 def show(args, settings):
-    rows = [(row["name"] if row["name"] == row["box_name"] else f"{row['name']} (the box says: {row['box_name']})",
-             "enrolled" if row["credentials"] > 0 else "not enrolled (its key was ended)",
-             f"last notification {clock(row['last_received_at'])}" if row.get("last_received_at") else "no notification yet") for row in Gateway().rows()]
+    rows = [(called(row), "enrolled" if row["credentials"] > 0 else ENDED, last_heard(row)) for row in Gateway().rows()]
     if not rows:
         say("No box is enrolled.")
     rows = [[on_one_line(word) for word in row] for row in rows]
@@ -445,15 +577,20 @@ def show(args, settings):
 def words():
     parser = argparse.ArgumentParser(prog="teams-code.py", description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     acts = parser.add_subparsers(required=True, metavar="ACT")
-    one = acts.add_parser("enrol", help="connect one box; without --live it prints the plan")
-    one.add_argument("box", metavar="BOX", help="the box's exact name in the city's list of boxes")
-    one.add_argument("--live", action="store_true", help="do it, once")
-    whose = one.add_mutually_exclusive_group()
-    whose.add_argument("--customer", dest="whose", action="store_const", const="customer", help="you say that it is a customer's box")
-    whose.add_argument("--ours", dest="whose", action="store_const", const="ours", help="you say that it is one of our own boxes")
-    one.add_argument("--owner-yes", metavar="WORDS", help="passed to the box runner, for a box whose owner is asked first")
-    one.set_defaults(does=enrol)
-    acts.add_parser("list", help="the gateway's boxes").set_defaults(does=show)
+    for act, does, nothing, what, yes in (
+            ("enrol", enrol, NO_CODE, "connect one box; without --live it prints the plan", "passed to the box runner, for a box whose owner is asked first"),
+            ("end", end, NONE_ENDED, "end one box's key; without --live it prints the plan",
+             "why this key may be ended: the owner's answer, or the ticket of a customer who leaves. A customer's box needs it. It goes into the log here alone")):
+        one = acts.add_parser(act, help=what)
+        one.add_argument("box", metavar="BOX", help="the box's exact name in the city's list of boxes")
+        one.add_argument("--live", action="store_true", help="do it, once")
+        whose = one.add_mutually_exclusive_group()
+        whose.add_argument("--customer", dest="whose", action="store_const", const="customer", help="you say that it is a customer's box")
+        whose.add_argument("--ours", dest="whose", action="store_const", const="ours", help="you say that it is one of our own boxes")
+        one.add_argument("--owner-yes", metavar="WORDS", help=yes)
+        one.set_defaults(does=does, act=act, nothing=nothing)
+    one.add_argument("--id", metavar="ID", help="which enrolment, when the gateway has more than one of this name; the plan shows it")
+    acts.add_parser("list", help="the gateway's boxes").set_defaults(does=show, nothing="")
     return parser
 
 
@@ -468,12 +605,12 @@ def main(argv=None):
         return 0
     except Stop as stop:
         say(f"STOP: {stop}.", sys.stderr)
-        if args.does is enrol:
-            say(f"NOW: {stop.stands}.", sys.stderr)
+        if args.nothing:
+            say(f"NOW: {stop.stands or args.nothing}.", sys.stderr)
         if stop.then:
             say(f"NEXT: {stop.then}", sys.stderr)
     except KeyboardInterrupt:
-        say("STOP: broken off." + (f"\nNOW: {NO_CODE}." if args.does is enrol else ""), sys.stderr)
+        say("STOP: broken off." + (f"\nNOW: {args.nothing}." if args.nothing else ""), sys.stderr)
     except Exception as fault:   # its words may hold anything, so only its kind and place are shown
         place = fault.__traceback__
         while place.tb_next:

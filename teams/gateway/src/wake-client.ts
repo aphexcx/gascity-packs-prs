@@ -2,7 +2,8 @@
  * The wake's client, adapted from whatsapp/gateway/src/wake-client.ts at 9aed2533. createWake,
  * closeCity and the bounded dispatch are the same. One thing differs: a Graph POST lands in
  * exactly one city (its address names it), so wakeCity hints that one city, and the gateway runs
- * it after its answer to Graph (Deps.defer), never before.
+ * it after its answer to Graph (Deps.defer), never before. It also says whether the hint arrived,
+ * for the operator who ends a credential: that hint closes the city's sockets.
  */
 import type { CityWake } from "./wake.js";
 import type { Deps } from "./gateway.js";
@@ -29,10 +30,13 @@ export function createWake(namespace?: DurableObjectNamespace<CityWake>, mode?: 
   };
 }
 
-/** A hint after a stored notification: failures never escape, and never touch the stored row. */
-export async function wakeCity(deps: Deps, city: string): Promise<void> {
-  if (!deps.wake) return;
-  await dispatchHints(deps, async () => {
+/**
+ * A hint to one city: its live sockets get "wake", and those of an ended credential are closed.
+ * Failures never escape, and never touch what was stored; false says that there was one.
+ */
+export async function wakeCity(deps: Deps, city: string): Promise<boolean> {
+  if (!deps.wake) return true;
+  return dispatchHints(deps, async () => {
     const rows = await deps.db.prepare(
       `SELECT c.id AS city_id, k.token_sha256
        FROM cities c LEFT JOIN credentials k ON k.city_id = c.id AND k.revoked_at IS NULL
@@ -50,7 +54,7 @@ export async function closeCity(deps: Deps, city: string): Promise<void> {
 
 type Target = { city_id: string; token_sha256: string | null };
 
-async function dispatchHints(deps: Deps, targets: () => Promise<Target[]>): Promise<void> {
+async function dispatchHints(deps: Deps, targets: () => Promise<Target[]>): Promise<boolean> {
   const deadline = performance.now() + 2000;
   let expired = false;
   let outstanding = 0;
@@ -95,4 +99,5 @@ async function dispatchHints(deps: Deps, targets: () => Promise<Target[]>): Prom
     } catch { /* The notification already committed; accounting must not change it. */ }
     finally { if (timer !== undefined) clearTimeout(timer); }
   }
+  return failed === 0;
 }

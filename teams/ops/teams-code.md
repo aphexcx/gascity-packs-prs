@@ -1,8 +1,9 @@
-# teams-code: connect a box to our Teams gateway
+# teams-code: connect a box to our Teams gateway, or end its key
 
 A box takes in Teams messages only after it has traded a one-use code of our
 gateway (`teams/gateway/`) for a key of its own. `teams-code.py` gets that code and
-hands it to one named box in the same run. Nobody sees the code.
+hands it to one named box in the same run. Nobody sees the code. It also ends such a key:
+"Ending a box's key", below.
 
 The mayor runs it, on the operator's Mac and on no box, once for each box that is to
 hear Teams. It opens a key, so it is run only as an installed program: the bytes that
@@ -69,7 +70,56 @@ answer.
 For a box whose owner is asked first, `--owner-yes WORDS` hands the owner's answer to
 the box runner, in the runner's own form.
 
+## Ending a box's key
+
+For a customer who leaves, a box that is rebuilt, a key that leaked, or a rehearsal that is
+wound back. **It cannot be undone:** the way back is a new key, below.
+
+1. **`teams-code.py end BOX`** prints the plan. It opens the admin key, reads the
+   gateway's list and changes nothing. It shows the one enrolment that it would end: its
+   id, since when it stands, and when its last notification came.
+2. **The last line of the plan** does it, once. For a customer's box it also wants
+   `--owner-yes WORDS`, the reason in your words: the owner's answer, or the ticket of a
+   customer who leaves. The words go into the log on this Mac and nowhere else.
+
+The city's lists say whose box it is, as for `enrol`. A box that was deleted is on no list,
+and its key lives on. `end` takes such a name too: it goes by your word, `--customer` or
+`--ours`, and always wants the reason.
+
+**What the box notices.** Nothing on it is touched. It takes in no message from Teams any
+more, and it can still write there. `gc teams status` on it goes on to say `enrolled`, with
+`retrying`, because the old key still lies there. It turns to `not-hearing` only when the
+service is started again, 45 minutes later. So nobody on the box is told: tell the owner.
+
+**What Microsoft does.** It is not told either. What it still sends for the box is kept
+unread at the gateway for 72 hours and then deleted. `teams/gateway/README.md`, "End a
+box's credential", says when that ends.
+
+| The words | What stands | What to do |
+|---|---|---|
+| `DONE` ... "not enrolled (its key was ended), by the gateway's list" | the key is dead: from now on the gateway refuses it | nothing. A second live enrolment of the same name is named below it, when there is one |
+| "may still be open" | the key is dead, and a connection of the box could not be closed at once. It carries no message | nothing: it closes at the next notification that comes for the box |
+| "This run ended no key" | everything is as it was | what the line before it says |
+| "not enrolled (its key was ended)" behind a `STOP` | an earlier run, or somebody else, ended this key | nothing |
+| "has no live key for" | no key of this name is live | `list` shows each name |
+| "live enrolments" | the name has more than one, and each stands there with its id and its time | the plan once more, with `--id` and the id that is meant |
+| "has the id" | no enrolment of this name has the id you gave | the plan without `--id` |
+| "ends only with a reason" | the same; no key was opened | the command again, with `--owner-yes` |
+| "does not have this command yet" | the gateway that runs is older than this program | ask the boxes desk to have it deployed |
+| "It is not known whether the key of BOX was ended" | the gateway's answer was lost or unclear, and its list did not show the end | the `NEXT` command, the plan for this one id: it says "its key was ended", or shows it as live |
+
+**A new key for the same box.** `enrol` stops at a box that still holds a key, dead or not.
+So first delete the file that `TEAMS_GATEWAY_CREDENTIAL` names on the box. Then the wait
+counts. The box's adapter keeps the subscription it had, and that one sends to the old
+address until it ends, at most 23 hours after the file is gone. With a new key before that,
+the box says `enrolled`, looks well and hears nothing. So **wait a whole day**, then `enrol`:
+the adapter makes a new subscription and reads what was written in between. An adapter that
+does not need the day is not released yet. Ask the boxes desk when a day is too long.
+
 ## What it says, and what comes next
+
+These are the sentences of `enrol`.
+
 
 A run that ends in a `STOP` says what stopped it, what stands `NOW`, and, when there is
 one, the `NEXT` command. `NEXT` is always safe: a box that holds a key, and a name that the

@@ -125,6 +125,18 @@ route here but enrollment.
 - **`GET /v1/admin/cities`** answers `200 {cities: [{id, name, box_name, created_at,
   last_received_at, dropped, last_dropped_at, held, held_bytes, credentials, client_states}], stats}`:
   counts only. It never shows a hook or a credential.
+- **`POST /v1/admin/end-credentials {city_id}`** ends every live credential of that one city and
+  answers `200 {ended, sockets_closed}`.
+  - It takes the id and never a name: two cities can have one name. An id that no city has is
+    `404 unknown_city`, and anything but a string `400 bad_request`.
+  - `ended` counts them. A second call ends none and answers 0; that is no error.
+  - From the answer on, each new call with the old credential gets `401`.
+  - The city's open sockets are closed before the answer, with `4401` (with `WAKE=off`, `4503`).
+    `sockets_closed: false` says that this failed. A socket that is still open, or that was being
+    opened in the same moment, carries only the word `wake`. It closes at the city's next stored
+    notification or at a second call.
+  - Nothing is deleted: the city, its addresses, its clientState hashes and its held
+    notifications stay.
 
 ## Rule A: a POST must carry a clientState the box registered
 
@@ -279,6 +291,22 @@ The admin key is opened by `teams-code.py` alone.
   Without `--live` it prints the plan and changes nothing. It mints the code and hands it to the box
   in the same run, and shows it to nobody. `../ops/teams-code.md` has its sentences and the next step
   for each.
+- **End a box's credential**, when a customer leaves, a box is rebuilt or a credential leaks:
+
+  ```sh
+  teams-code.py end <box name>   # the plan; its last line is the command that does it
+  ```
+
+  It takes the place of the two SQL commands of "Revoke a city's credential" below: nobody types
+  them any more. `../ops/teams-code.md`, "Ending a box's key", has its sentences.
+
+  Microsoft is not told. Its subscription goes on posting to the old addresses, and the Worker
+  answers as before: it stores what carries a registered clientState, nobody can fetch it, and the
+  cron deletes it after 72 hours. The box asks Microsoft for 23 hours at a time, so the subscription
+  ends by itself at most 23 hours after its last renewal. But a box whose Teams service still runs
+  goes on renewing it about every half hour, for that call goes to Microsoft and not through this
+  Worker. It stops when that service starts again, or when the file that `TEAMS_GATEWAY_CREDENTIAL`
+  names is deleted on the box.
 - **Read the cities:** `teams-code.py list`: each name, enrolled or not, and when the last
   notification came.
 - **Revoke a city's credential** (the box gets 401 on its next call, and its sockets close with
