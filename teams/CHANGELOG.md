@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+- `gc teams status --json` names the gateway that the running service speaks
+  to: `inbound.gateway`, its scheme and host alone. `ops/teams-code.py` gives
+  a box no code when that is another gateway, or when the adapter is older
+  and does not say it.
+- New, for the operator's Mac: `ops/teams-code.py` connects one named box to
+  the Teams gateway. It looks whether the box is ready, gets the one-use code
+  and hands it to the box in the same run, and says "done" only when the box
+  and the gateway both do. The code and the admin key are shown nowhere.
+  `ops/teams-code.md` has its sentences and the next step for each.
 - The reader confirms its subscription with Microsoft at the latest every 30
   minutes, and whenever the key holder has served a newer token. Before, it
   sent the first renewal 21 hours after the start. Microsoft pauses delivery

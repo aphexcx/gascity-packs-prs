@@ -86,7 +86,9 @@ dynasty.computer zone (step 7).
    Its token is a system user token that never expires, with the WhatsApp
    permissions, and the gateway sends with it. Check: [Business settings](https://business.facebook.com/latest/settings) >
    **System users** shows dynastywhatsapp with the app among its assets.
-   Generate no second token: the gateway needs only this one. An Admin
+   Generate no second token: the gateway needs only this one. (The one
+   exception is its change, step by step in [`ops/wa-token.md`](../ops/wa-token.md).
+   Never press **Revoke tokens** there: it ends the live one too.) An Admin
    system user has full access to every WhatsApp account and Messaging
    account in the portfolio, the real line's included; an Employee one
    needs **both** accounts assigned by hand ("The panel does not

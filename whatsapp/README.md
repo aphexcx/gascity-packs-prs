@@ -94,7 +94,8 @@ points at all of them.
 | `doctor/` | nine rows: env, dependencies, runtime, gateway, deadletters, held, restore, probes, keeper |
 | `tests/test_pack.py` | discovery, every doctor row failing closed, the verbs against a fake adapter |
 | `gateway/` | the Cloudflare Worker that holds the Meta keys (bead A's; not part of this pack's box side) |
-| `ops/` | `wa-line.py`, the operator's program for the gateway of one customer's own number: make, enroll, mark, ticket, status, close, open, roll, remove. It runs on no box. [`ops/INSTALL.md`](ops/INSTALL.md) says how it is installed and what each act does |
+| `ops/wa-token.py` | the operator's program for a new Meta token on that gateway and the end of an old one. It runs on no box. [`ops/wa-token.md`](ops/wa-token.md) says how |
+| `ops/wa-line.py` | the operator's program for the gateway of one customer's own number: make, enroll, mark, ticket, status, close, open, roll, remove. It runs on no box. [`ops/INSTALL.md`](ops/INSTALL.md) says how it is installed and what each act does |
 
 The box talks ONLY to the gateway at `whatsapp.dynasty.computer`, over HTTPS
 with the per-city credential `gc whatsapp enroll` writes. It never holds a
@@ -431,7 +432,8 @@ handle; the gateway also durably deduplicates uploads, covering a crash
 before the box records that handle. A retry with the same file, caption and
 key resumes without repeating either successful operation. A changed file
 conflicts. A failed upload sends nothing; an uncertain Meta outcome stays
-spent under that key and requires an operator check before any new key.
+spent under that key, and the assistant asks the person whether the file came
+before it sends it again with a new key.
 The transcript names the file and its byte count/SHA256, never its bytes.
 File recovery records remain in the journal for 30 days after their last
 update, covering the gateway's idempotency horizon; text's seven-day/1,024

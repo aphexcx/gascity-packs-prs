@@ -41,6 +41,8 @@ enabled = true
 invocation_logs = false
 
 [vars]
+# LINE_MODE is not set here: this is the Dynasty number's gateway. The gateway of a customer's own
+# number has LINE_MODE = "clients" (README.md, "The clients' mode"); any other value answers 503.
 LATE_SECONDS = "300"
 WAKE = "on"
 PUBLIC_URL = "https://whatsapp.dynasty.computer"

@@ -8,6 +8,39 @@
   within the last 31 days, that the box's AI account does not train on what it
   reads. Nothing changes on a box or at the Dynasty number's gateway.
 
+## Unreleased (gp-qet27)
+
+- The gateway has a second mode, for a customer's own WhatsApp number: people
+  nobody invited write first, and the customer's assistant answers them. It is
+  off unless the var `LINE_MODE` is `clients`. A door that the owner opens and
+  closes decides whether anybody is taken, and every rule that holds back an
+  answer is checked in the gateway: only after a person's own line, only within
+  24 hours, no templates, not in a chat the office has, three answers after a
+  person's last line, and a daily figure of the owner's. The gateway README has
+  the routes and the refusals ("The clients' mode").
+
+The Dynasty number's gateway does nothing differently. Its store gets two tables
+that it never reads and two indexes (`0007_clients.sql`). No box changes.
+
+## Unreleased (gp-yk8ny)
+
+- `ops/wa-token.py`, a program for the operator's Mac: it gives the Dynasty
+  number's own gateway a new Meta token, checked before it is set, with the way
+  back named, and ends one old token by Meta's own call once a person has seen an
+  answer. Nothing changes on a box or in the gateway's program.
+
+## Unreleased (fewer questions back)
+
+- The WhatsApp skill sends the assistant to nobody for leave. When it is not
+  sure that a file went out, it asks the person whether it came. A file whose
+  path the adapter cannot verify is copied into the city directory and sent from
+  there. A file that helps the owner is sent to the owner without asking.
+  Anybody else gets only a file about their own part of the work that shows
+  nothing the owner would keep inside the business, such as costs, margins, pay
+  or another person's matters; or one the owner wants them to have.
+- The rule for the update template stays: only for an actual update. The skill
+  and the prompt fragment no longer name a founder for it.
+
 ## Unreleased (gp-s2kf)
 
 The gateway keeps the original inbound send time after acknowledgment.
