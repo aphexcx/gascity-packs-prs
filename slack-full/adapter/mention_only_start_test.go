@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"slices"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -18,26 +19,72 @@ type restartedLane struct {
 	clock *laneClock
 }
 
+// laneWait is a line that waits for a moment of the lane's clock.
+type laneWait struct {
+	until time.Time
+	order *mentionOnlyOrder
+	over  chan struct{}
+}
+
+// lines counts the lines on record, once for each session that is to get them.
+func (m *mentionOnlyOrder) lines() (n int) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	for _, open := range m.open {
+		n += len(open)
+	}
+	return n
+}
+
 func newRestartedLane(t *testing.T, refuse func(n int, session, body string) string) *restartedLane {
 	t.Helper()
 	gc, srv := newPasteGC(t, refuse)
 	clock := virtualLaneClock(t)
-	// Several lines wait side by side, so no wait moves the clock. It runs by
-	// itself, a second in three milliseconds, and stands still while gc works and
-	// while a line that woke up takes its next step: until it waits again, or for
-	// a quarter of a second when that step was its last one.
-	var awake atomic.Int32
-	var woke atomic.Int64
+	// Several lines wait side by side, so no wait moves the clock. It moves when gc
+	// has nothing to answer and every line on record waits, and then to the first
+	// moment that one of them waits for. That line is at work from then on, and the
+	// clock stands still until it waits again or is off the record, however slow
+	// the machine is. A line that waits off the record, as one past its ten minutes
+	// does, would let the clock move beside one at work: a test that has such a line
+	// keeps gc busy meanwhile.
+	var mu sync.Mutex
+	waits := map[*laneWait]bool{}
 	mentionOnlySleep = func(cfg config, d time.Duration) bool {
-		if awake.Add(-1) < 0 {
-			awake.Store(0)
+		w := &laneWait{until: clock.now().Add(d), order: cfg.mentionOnlyOrder, over: make(chan struct{})}
+		mu.Lock()
+		waits[w] = true
+		mu.Unlock()
+		for !cfg.draining.Load() {
+			select {
+			case <-w.over:
+				return !cfg.draining.Load()
+			case <-time.After(time.Millisecond):
+			}
 		}
-		for wake := clock.now().Add(d); clock.now().Before(wake) && !cfg.draining.Load(); {
-			time.Sleep(time.Millisecond)
+		mu.Lock()
+		delete(waits, w)
+		mu.Unlock()
+		return false
+	}
+	move := func() {
+		mu.Lock()
+		defer mu.Unlock()
+		var first *laneWait
+		for w := range waits {
+			if first == nil || w.until.Before(first.until) {
+				first = w
+			}
 		}
-		woke.Store(time.Now().UnixNano())
-		awake.Add(1)
-		return !cfg.draining.Load()
+		if first == nil || gc.open.Load() > 0 || len(waits) < first.order.lines() {
+			return
+		}
+		clock.sleep(config{}, max(0, first.until.Sub(clock.now())))
+		for w := range waits {
+			if !w.until.After(clock.now()) {
+				delete(waits, w)
+				close(w.over)
+			}
+		}
 	}
 	stop := make(chan struct{})
 	t.Cleanup(func() { close(stop) })
@@ -46,13 +93,8 @@ func newRestartedLane(t *testing.T, refuse func(n int, session, body string) str
 			select {
 			case <-stop:
 				return
-			case <-time.After(3 * time.Millisecond):
-				if awake.Load() > 0 && time.Since(time.Unix(0, woke.Load())) > 250*time.Millisecond {
-					awake.Store(0)
-				}
-				if gc.open.Load() == 0 && awake.Load() == 0 {
-					clock.sleep(config{}, time.Second)
-				}
+			case <-time.After(time.Millisecond):
+				move()
 			}
 		}
 	}()
@@ -91,7 +133,7 @@ func (l *restartedLane) start(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	t.Cleanup(func() { cancel(); l.gw.cfg.draining.Store(true); l.wait() })
 	l.gw.startRecovery(ctx)
-	waitUntil(t, l.gw.barrier.Load)
+	within(t, l.gw.barrier.Load)
 }
 
 // replayMentionOnlyPending does what a start does for the mention-only road.
@@ -105,7 +147,7 @@ func (g *companyGateway) replayMentionOnlyPending() {
 
 // landedLines waits until n lines stand in the session and names them.
 func (l *restartedLane) landedLines(n int) (lines []string) {
-	for deadline := time.Now().Add(15 * time.Second); time.Now().Before(deadline); time.Sleep(10 * time.Millisecond) {
+	for deadline := time.Now().Add(time.Minute); time.Now().Before(deadline); time.Sleep(10 * time.Millisecond) {
 		l.gc.mu.Lock()
 		entries := slices.Clone(l.gc.entries["outsider-session"])
 		l.gc.mu.Unlock()
@@ -120,7 +162,7 @@ func (l *restartedLane) landedLines(n int) (lines []string) {
 			return lines
 		}
 	}
-	return []string{"nothing in 15 seconds"}
+	return []string{"nothing in a minute"}
 }
 
 // The lines that wait on the mention-only road keep their order over a restart:
@@ -374,16 +416,23 @@ func TestWaitingMentionLetsASessionGoThatHasIt(t *testing.T) {
 func TestMentionOnlyLateLineKeepsItsAgeOverARestart(t *testing.T) {
 	refused := strings.ReplaceAll(refusedHooksRunning, "ollie-main", "outsider-session")
 	l := newRestartedLane(t, func(int, string, string) string { return refused })
-	mails := &noticeSpy{}
-	l.gw.sendLateNotice = mails.send
+	mailed := make(chan time.Time, 1) // when the first mail went out, by the lane's clock
+	l.gw.sendLateNotice = func(context.Context, lateNotice) error {
+		select {
+		case mailed <- l.clock.now():
+		default:
+		}
+		return nil
+	}
 	came := l.left(t, "line one", pendingEntry(true))
 	l.clock.sleep(l.gw.cfg, 4*time.Minute)
 	l.start(t)
-	for len(mails.all()) == 0 && l.clock.now().Sub(came) < 30*time.Minute {
-		time.Sleep(time.Millisecond)
+	within(t, func() bool { return len(mailed) > 0 || l.clock.now().Sub(came) > 30*time.Minute })
+	if len(mailed) == 0 {
+		t.Fatal("nobody was told in half an hour")
 	}
 	// Begun again at the start, they would end after nine.
-	if told := l.clock.now().Sub(came); told < companyUnreadAge || told > 8*time.Minute+30*time.Second {
+	if told := (<-mailed).Sub(came); told < companyUnreadAge || told > 8*time.Minute+30*time.Second {
 		t.Fatalf("told after %s, want five minutes", told)
 	}
 }
