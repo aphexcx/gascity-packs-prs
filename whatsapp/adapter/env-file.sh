@@ -3,7 +3,11 @@
 # Pack commands get the city path; the supervisor supplies its secrets directory.
 # An explicit service path must never fall through to another city's file,
 # even when the selected file does not exist yet.
-if [ -n "${GC_WHATSAPP_ADAPTER_ENV:-}" ]; then
+# A clients' line has one file, in its own service's folder: the variables below
+# can name the Dynasty number's, so none of them is read for it.
+if [ "${GC_SERVICE_NAME:-}" = whatsapp-clients ]; then
+  env_file="${GC_CITY_PATH:?GC_CITY_PATH is not set}/.gc/services/whatsapp-clients/secrets/env"
+elif [ -n "${GC_WHATSAPP_ADAPTER_ENV:-}" ]; then
   env_file="$GC_WHATSAPP_ADAPTER_ENV"
 elif [ -n "${GC_SERVICE_SECRETS_DIR:-}" ]; then
   env_file="$GC_SERVICE_SECRETS_DIR/env"

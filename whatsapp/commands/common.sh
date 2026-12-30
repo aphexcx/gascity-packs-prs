@@ -6,6 +6,9 @@
 # proxy (the adapter's Unix socket), as wecom's publish.sh does;
 # WHATSAPP_ADAPTER_URL overrides the base for local testing.
 
+# The gc service a command talks to: the Dynasty number's, or the clients' line's.
+WA_SERVICE=whatsapp
+
 wa_die() {
   echo "gc whatsapp ${WA_VERB:-}: $*" >&2
   exit "${WA_EXIT:-1}"
@@ -19,6 +22,15 @@ wa_require() {
   command -v "$1" >/dev/null 2>&1 || wa_die "$1 is required"
 }
 
+# wa_line NAME: the value of --line, which a command takes as its first words.
+# A command that only the clients' line has calls `wa_line clients` itself.
+wa_line() {
+  [ "$1" = clients ] || wa_usage_error "--line takes clients (without it the command is for the Dynasty number)"
+  WA_SERVICE=whatsapp-clients
+  # In this environment it is the address of the Dynasty number's adapter.
+  unset WHATSAPP_ADAPTER_URL
+}
+
 wa_adapter_base() {
   api_base="${GC_API_BASE_URL:-http://127.0.0.1:9443}"
   api_base="${api_base%/}"
@@ -26,7 +38,7 @@ wa_adapter_base() {
   if [ -z "${WHATSAPP_ADAPTER_URL:-}" ] && [ -z "$city" ]; then
     wa_die "GC_CITY_NAME is not set"
   fi
-  printf '%s' "${WHATSAPP_ADAPTER_URL:-${api_base}/v0/city/${city}/svc/whatsapp}"
+  printf '%s' "${WHATSAPP_ADAPTER_URL:-${api_base}/v0/city/${city}/svc/${WA_SERVICE}}"
 }
 
 # wa_call METHOD PATH [JSON]: sets WA_STATUS and WA_BODY; never exits on a
@@ -48,7 +60,7 @@ wa_call() {
     response=$(curl -sS --max-time "${WA_MAX_TIME:-120}" -X "$method" "$url" -H 'X-GC-Request: gc-whatsapp' -w '\n%{http_code}') || rc=$?
   fi
   if [ "$rc" -ne 0 ]; then
-    wa_die "transport failure (curl exit $rc): is the whatsapp service running? (gc service list)"
+    wa_die "transport failure (curl exit $rc): is the ${WA_SERVICE} service running? (gc service list)"
   fi
   WA_STATUS=$(printf '%s' "$response" | tail -n 1)
   WA_BODY=$(printf '%s' "$response" | sed '$d')
@@ -60,5 +72,5 @@ wa_error_of() {
 
 # Use the same resolver as startup and diagnostics; never source the env here.
 wa_env_file() {
-  sh "$(dirname "$0")/../adapter/env-file.sh"
+  GC_SERVICE_NAME="$WA_SERVICE" sh "$(dirname "$0")/../adapter/env-file.sh"
 }

@@ -505,7 +505,9 @@ Operator mail contains only city, adapter, cause, times, aggregate counts and ag
 | `gc whatsapp consent <conversation_id> --off\|--on` | the keeper's consent; `--off` on the owner's word, at once |
 | `gc whatsapp hours <conversation_id> --hours "..." --tz <zone>` \| `--clear` | the keeper's business hours; `--clear` removes them |
 | `gc whatsapp enroll --code <code> --name <city>` | enroll once; writes the credential 0600, prints nothing secret |
+| `gc whatsapp enroll --line clients --gateway <url> --code <code> --name <city>` | the same for the clients' line, at its own gateway |
 | `gc whatsapp status` | enrollment, polls, entries, windows, keeper, holds, gaps, dead letters and when the newest was given up |
+| `gc whatsapp status --line clients` | the clients' line: enrolled or not, and whether it takes messages |
 | `gc whatsapp inbound show [<ref>...]` | the messages the adapter gave up on: the list, or each with its text and the reply command |
 | `gc whatsapp inbound resolve <rid> --delivered\|--dead` | the operator's way out of a terminal hold |
 | `gc whatsapp inbound clear-gap <conversation_id>` | clear a restore gap and rebase the watermark |
@@ -537,6 +539,52 @@ Operator mail contains only city, adapter, cause, times, aggregate counts and ag
 5. `gc whatsapp invite --proactive-consent --hours "..." --tz <zone>` and tell
    the owner the two printed lines. `gc whatsapp status` and the doctor rows
    show the door.
+
+## A clients' line
+
+A business's own WhatsApp number, to which its clients write, beside the
+Dynasty number that the owner writes to. It is a second service, run by the same
+adapter: the pack [whatsapp-clients](../whatsapp-clients), imported at the same
+commit as this one. A city that does not import it is not changed.
+
+**This version is the line's ground, not yet the line.** The service runs, has
+its own folder, settings and commands, and takes no message from its gateway:
+they stay there. Nothing it does reaches gc or a person.
+
+| | The Dynasty number | The clients' line |
+| --- | --- | --- |
+| service, and the address of its commands | `whatsapp` | `whatsapp-clients` |
+| account in gc | `dynasty` | `clients` |
+| settings | `.gc/services/whatsapp/secrets/env` | `.gc/services/whatsapp-clients/secrets/env` |
+| state | `.gc/whatsapp`, `.gc/whatsapp-media` | `.gc/services/whatsapp-clients/data` (nothing is kept there yet) |
+| process | `adapter/src/index.js` | `adapter/src/clients.js` |
+
+- **The service's name makes it a clients' line**, and gc sets that name. No
+  setting changes it. The window-keeper, never-silent, arrival reactions, voice
+  notes and the mail about given-up messages are not in its process at all.
+- **Neither line reads the other's files.** Before `run.sh` reads the clients'
+  line's own file it drops what the supervisor's environment holds for the
+  Dynasty number: every `WHATSAPP_*`, `NEVER_SILENT*`, `ACK_*` and `JEV_*` value,
+  `ELEVENLABS_API_KEY` and `GC_WHATSAPP_ADAPTER_ENV`. `WHATSAPP_STATE_DIR` and
+  `WHATSAPP_MEDIA_DIR` have no meaning on this line.
+- **It has a gateway of its own.** There is no default, and the Dynasty number's
+  address is refused at the enrollment and at the start.
+- **`--line clients`, as a command's first words, names it:** `gc whatsapp
+  status --line clients`, `gc whatsapp enroll --line clients`. Without it a
+  command is for the Dynasty number. The commands for owners (`publish`,
+  `react`, `invite`, `consent`, `hours`, `inbound`, `stopwatch`) refuse it.
+- **Its route has to stand before anything is posted to gc for it.**
+  `city-fragment.toml` gives every account of `whatsapp` to `mayor`, and gc
+  keeps the first route that a conversation got, also when a better one comes
+  later. A route with `account_id = "clients"` wins over the wide one, wherever
+  it stands; while its agent is not there, the post goes to nobody.
+
+Set-up:
+
+1. `gc import add` the pack `whatsapp-clients` from the same commit.
+2. `gc whatsapp enroll --line clients --gateway <this line's gateway> --code
+   <code> --name "<city name>"`. It writes the whole settings file, 0600.
+3. `gc service restart whatsapp-clients`; `gc whatsapp status --line clients`.
 
 ## Tests
 

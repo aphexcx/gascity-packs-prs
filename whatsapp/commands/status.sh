@@ -1,5 +1,5 @@
 #!/bin/sh
-# gc whatsapp status
+# gc whatsapp status [--line clients]
 #
 # Enrolled or not, the last poll, the entries in flight, the keeper's last
 # good window read (and the error while it fails), the window per bound
@@ -13,17 +13,27 @@ WA_VERB=status
 wa_require curl
 wa_require jq
 
+if [ "${1:-}" = --line ]; then wa_line "${2:-}"; shift 2; fi
+
 json=false
 case "${1:-}" in
-  -h|--help) printf '%s\n' 'Usage: gc whatsapp status [--json]'; exit 0 ;;
+  -h|--help) printf '%s\n' 'Usage: gc whatsapp status [--line clients] [--json]'; exit 0 ;;
   --json) json=true; shift ;;
   '') ;;
-  *) wa_die 'Usage: gc whatsapp status [--json]' ;;
+  *) wa_die 'Usage: gc whatsapp status [--line clients] [--json]' ;;
 esac
-[ "$#" -eq 0 ] || wa_die 'Usage: gc whatsapp status [--json]'
+[ "$#" -eq 0 ] || wa_die 'Usage: gc whatsapp status [--line clients] [--json]'
 
 wa_call GET /status
 [ "$WA_STATUS" = 200 ] || wa_die "adapter answered HTTP $WA_STATUS to /status"
+if [ "$WA_SERVICE" = whatsapp-clients ]; then
+  if [ "$json" = true ]; then printf '%s' "$WA_BODY" | jq .; exit; fi
+  printf '%s' "$WA_BODY" | jq -r '
+    {"ok": "yes", "not tried": "yes (its gateway was not asked yet)", "not enrolled": "no"} as $said |
+    "Line:          \(.line)", "Enrolled:      \(.health.gateway_auth | $said[.] // .)",
+    "Messages:      \(if .taking then "taken from the gateway" else "stay at the gateway (this version takes none)" end)"'
+  exit
+fi
 if [ "$json" = true ]; then
   printf '%s\n' "$WA_BODY" | jq '
     def last4: tostring | gsub("[^0-9A-Za-z]"; "") | .[-4:];

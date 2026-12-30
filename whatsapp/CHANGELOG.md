@@ -1,5 +1,17 @@
 # Changelog
 
+## Unreleased (gp-3th9g)
+
+- A box can carry a second line of this adapter, for a business's own number to
+  which its clients write: the new pack `whatsapp-clients`, one service with its
+  own folder, settings and gateway. This version is only the ground for it: the
+  line takes no message yet and sends none. `gc whatsapp enroll` and `gc
+  whatsapp status` take `--line clients`. A box that does not import the new
+  pack is not changed.
+- `gc whatsapp enroll`, for either line, makes the new settings file ready before
+  it sends the code, which is good once. Settings that cannot be read are no
+  longer replaced by a file without them.
+
 ## Unreleased (gp-pbb1b)
 
 - `ops/wa-line.py`, a program for the operator's Mac: it makes, rolls, closes and
