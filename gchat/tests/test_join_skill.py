@@ -23,5 +23,6 @@ def test_the_help_and_the_readme_say_that_accept_opens_a_first_direct_chat():
             "By the answer above, Google would refuse that join too.",
         ):
             assert words.count(phrase) == 1, (name, phrase)
-        for gone in ("UNPROVEN: that Google shows a new direct chat", "UNPROVEN: that a teammate's new direct chat", "A teammate's direct chat needs no code."):
+        for gone in ("UNPROVEN: that Google shows a new direct chat", "UNPROVEN: that a teammate's new direct chat", "A teammate's direct chat needs no code.",
+                     "joins a direct chat with a person of this organization", "joins such a chat too", "or a teammate's direct chat as described below"):
             assert gone not in words, (name, gone)

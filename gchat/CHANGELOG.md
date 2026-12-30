@@ -119,8 +119,8 @@
   nothing is minted or used. Every other invitation keeps the owner's code,
   unchanged. No mail domain is read. The join's attempt record and its log
   line gain `basis` (`owner_yes` or `teammate_direct`). Measured since: Google
-  refuses this join in a person's first direct chat; see this section's first
-  entry. UNPROVEN: that the members read answers an invited identity with
+  refuses this join in a person's first direct chat; see the entry on
+  `gc gchat join --help`. UNPROVEN: that the members read answers an invited identity with
   domain ids, and that a box knows its own domain id.
 - The adapter keeps no owner. On a box, where root's directory
   `/run/gchat-owner-claim` exists, owners come from root's owners file alone,

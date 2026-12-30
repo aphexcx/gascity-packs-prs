@@ -174,9 +174,10 @@ To enable accepting room invitations, add one permission only when this
 feature is needed. This box cannot accept invitations yet. A Workspace super administrator must open Google Admin console > Security > Access and data control > API controls > Manage Domain Wide Delegation, edit this client's entry, add https://www.googleapis.com/auth/chat.memberships beside the existing permissions, and click Authorize; changes can take up to 24 hours.
 Google describes this permission as "View, add, update, and remove members
 from conversations in Chat." The adapter uses it only to join one invited
-conversation, a room after the owner's yes. Do not add it because a person's
-first direct chat stays closed: it does not open one, as described below. The
-box's key holder must also hand out that permission. If it refuses the scope:
+conversation: a room after the owner's yes, or, by the rule described below, a
+teammate's direct chat that Google shows as an invitation, with no owner's yes.
+A person's first direct chat that stays closed is no reason to add it: this
+permission does not open one. The box's key holder must also hand out that permission. If it refuses the scope:
 "This box is not set up to hand out that permission yet. Whoever runs the box updates it or turns the permission
 on; the admin's step alone will not help." Only `delegation_not_authorized`
 means the admin's step above. Other permanent refusals name their code in
