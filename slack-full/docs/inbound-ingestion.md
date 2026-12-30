@@ -30,14 +30,17 @@ original quoted-context windows.
 
 What gc had queued for a session arrives as one block of items, and a line
 counts by its own item. gc begins each item with a source in brackets
-(`- [session] `) and writes how many there are on top. A checkbox (`- [ ] `,
-`- [x] `), a link (`- [name](url)`) and brackets with more than one word in them
-are somebody's text and begin no item. One word in brackets with a space behind it
-can be either: `- [urgent] call`, a sender whose name begins with `[Ops] `, a
-quoted item. A block of one item is read all the same. In a block of several
-nobody can then say where the items end, so no chat line counts by that block, and
-those lines are reported as unseen unless something else shows them. Alias and
-mention-only reminders are not affected: they are matched as complete reminders.
+(`- [session] `) and writes how many there are on top. `- [ ] call`, `- [x] done`,
+`- [name](url)` and `- [two words] more` are somebody's text and begin no item. One
+word in brackets with a space behind it can be either: `- [urgent] call`, a sender
+whose name begins with `[Ops] `, a quoted item. So can `- [x] ` and
+`- [two words] ` when nothing follows on the line. A block of one item is read all
+the same. In a block of several nobody can then say where the items end, so no chat
+line counts by that block, and those lines are reported as unseen unless something
+else shows them.
+Alias and mention-only reminders are matched as complete reminders, by a rule of
+their own: one that stands before another item and has a line that begins with `- [`
+behind an empty line is reported as unseen too.
 
 ## What counts as seen
 

@@ -229,11 +229,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   brackets (`- [session] `). A line that began with `- [` in somebody's text, as
   in `- [ ] call the plumber`, was taken for one more item, and the whole block
   proved nothing: thirty minutes later the session was told that lines were lost
-  although it had them. A checkbox, a link and brackets with more than one word in
-  them no longer count as an item's beginning, and a block of one item is never
-  split. Beside other items, one word in brackets (`- [urgent] call`, or a sender
-  whose name begins with one) can still be gc's own, and so can a quoted item: the
-  chat lines of such a block are still reported, as before.
+  although it had them. `- [ ] call`, `- [x] done`, `- [name](url)` and
+  `- [two words] more` no longer count as an item's beginning, and a block of one
+  item is never split. Beside other items, one word in brackets (`- [urgent] call`,
+  or a sender whose name begins with one) can still be gc's own, and so can a quoted
+  item: the chat lines of such a block are still reported, as before.
 - **A line the session has is no longer called unseen for its bytes.** The
   ingestion observer compares the text the adapter sent with the text the
   session recorded. A terminal paste does not keep every byte, so some thread

@@ -1713,12 +1713,13 @@ func ingestionMatchesQueued(text string, r inboundJournalRecord) bool {
 // ingestionQueuedClosing ends gc's queued-reminder block, after its last item.
 const ingestionQueuedClosing = "\nHandle them after this turn.\n"
 
-// queuedItemLine matches a line that can begin an item of gc's queued block. gc
-// names an item's source with one word of its own (session, mail), or with the
-// name of a chat's provider, and behind such a name the line ends. So "- [ ] call",
-// "- [x] done", "- [link](url)" and "- [two words] more" are somebody's text, and
-// "- [milk] two bottles" can be either.
-var queuedItemLine = regexp.MustCompile(`(?m)^- \[(?:[^\]\s]{2,}\] |[^\]\s][^\]\n]*\] $)`)
+// queuedItemLine matches a line that can begin an item of gc's queued block, all
+// of it where a chat line follows. gc names an item's source with one word of its
+// own (session, mail), or with the name of a chat's provider. A chat line begins
+// with a line break, so behind a provider's name stands nothing more, or gc's note
+// that this may be a repeat. So "- [ ] call", "- [x] done", "- [link](url)" and
+// "- [two words] more" are somebody's text, and "- [milk] two bottles" can be either.
+var queuedItemLine = regexp.MustCompile(`(?m)^- \[(?:[^\]\s][^\]\n]*\] (?:\[possible repeat: [^\]\n]*\] )*$|[^\]\s]{2,}\] )`)
 
 // ingestionQueuedItems splits a reminder block in gc's queued form into its
 // items, each from its "- [source] " line to the next item's. One item is the
