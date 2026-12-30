@@ -79,11 +79,11 @@ class No extends Error {
   constructor(code, message) { super(message); this.code = code; }
 }
 
-// A program's stdout; what it printed is the reason when it fails.
-function run(program, args, input) {
+// A program's stdout; what it printed is the reason when it fails, and exit how it ended.
+export function run(program, args, input, timeout = TOOL_MS) {
   return new Promise((resolve, reject) => {
     const env = Object.fromEntries(Object.entries(process.env).filter(([name]) => !name.startsWith('WHATSAPP_')));
-    const child = execFile(program, args, { timeout: TOOL_MS, maxBuffer: 16 * 1024 * 1024, env }, (err, stdout, stderr) => {
+    const child = execFile(program, args, { timeout, maxBuffer: 16 * 1024 * 1024, env }, (err, stdout, stderr) => {
       if (!err) resolve(stdout);
       else reject(Object.assign(new Error(`${stdout.trim().split('\n').at(-1) || stderr.trim().split('\n').at(-1) || err.message}`.slice(0, 300)), { exit: err.code }));
     });
@@ -305,16 +305,23 @@ export function openDoor(line, { gcAPIBase, city, stopFolder, random = crypto.ra
 
   async function publish(text, key, session) {
     let answer;
+    let cut = false; // a first call that ended without an answer may have gone out, whatever becomes of the second
+    const call = () => requestJSON(`${gc.root}/svc/whatsapp/publish`, {
+      method: 'POST', headers: { 'X-GC-Request': 'gc-whatsapp-clients' }, timeoutMs: 50000,
+      // As `gc whatsapp publish` sends: it stands in gc's record of the owner's chat then,
+      // and the assistant sees there what its owner was asked.
+      body: { session_id: session || 'whatsapp-clients', conversation: conversationRef(city, state.owner.conversation_id), text, idempotency_key: key, metadata: { origin: 'cli' } },
+    });
     try {
       // The same key both times: that number never sends one twice.
-      answer = await twice(() => requestJSON(`${gc.root}/svc/whatsapp/publish`, {
-        method: 'POST', headers: { 'X-GC-Request': 'gc-whatsapp-clients' }, timeoutMs: 50000,
-        // As `gc whatsapp publish` sends: it stands in gc's record of the owner's chat then,
-        // and the assistant sees there what its owner was asked.
-        body: { session_id: session || 'whatsapp-clients', conversation: conversationRef(city, state.owner.conversation_id), text, idempotency_key: key, metadata: { origin: 'cli' } },
-      }));
-    } catch (err) { throw Object.assign(new No(3, `the Dynasty number did not answer (${err.message})`), { notSent: err.notSent || err.status < 500 }); }
-    if (!answer.delivered) throw Object.assign(new No(3, String(answer.error)), { notSent: NOT_SENT.has(answer.metadata?.reason) });
+      answer = await call().catch((err) => {
+        if (!err.noAnswer) throw err;
+        cut = !err.notSent;
+        return call();
+      });
+    } catch (err) { throw Object.assign(new No(3, `the Dynasty number did not answer (${err.message})`), { reason: err.json?.metadata?.reason, notSent: !cut && (err.notSent || err.status < 500) }); }
+    const reason = answer.metadata?.reason;
+    if (!answer.delivered) throw Object.assign(new No(3, String(answer.error)), { reason, notSent: !cut && NOT_SENT.has(reason) });
   }
 
   async function question(session) {
@@ -787,6 +794,8 @@ export function openDoor(line, { gcAPIBase, city, stopFolder, random = crypto.ra
     get hour() { return state.hour; },
     get owner() { return state.owner; },
     get lang() { return state.lang; },
+    // A line of the tool's own into the owner's chat on the Dynasty number (handover.js).
+    publish: (text, key) => publish(text, key),
 
     // Every few seconds: what the owner wrote, and the shared list of stops.
     // Side by side: a long list of stops holds up no close.

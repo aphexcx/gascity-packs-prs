@@ -210,8 +210,9 @@ const notYet = (dest) => `UNSURE: the gateway gave no answer, so nobody can say 
 const unsure = (dest, slip) => `UNSURE: WhatsApp did not say whether it took the ${slip ? 'line' : 'reaction'}, and nobody can find out from here: it may stand on their phone. ${slip
   ? 'The same command does not send it again; with --again it goes once more, where the rules let it, and they may get it twice' : 'The same command once more does no harm'}; ${dest}`;
 
-// The end of a command before its act: its exit code and its one line.
-const stop = (exit, out) => Object.assign(new Error(out), { exit, out });
+// The end of a command before its act: its exit code, its one line, and a word for
+// the reason (the gateway's code, or unread, passed, asked, cut, twice) for the hand-over.
+export const stop = (exit, out, why) => Object.assign(new Error(out), { exit, out, why });
 
 // line: clients.js createLine's. routes: its routes, of which two are asked here.
 // files: the one folder that a file may come from.
@@ -323,7 +324,7 @@ export function createDoor(line, { routes, files }) {
 
   // Whom a command means by a name. What was written for the one whom a read showed
   // under it goes to nobody else who has that name now.
-  const passed = (name) => stop(4, `ERR ${name} is somebody else now, not whom a read under that name showed you: run gc whatsapp people, and read first (nothing sent); dest=${name}`);
+  const passed = (name) => stop(4, `ERR ${name} is somebody else now, not whom a read under that name showed you: run gc whatsapp people, and read first (nothing sent); dest=${name}`, 'passed');
   function whom(name) {
     const who = people.find(name);
     if (people.all().some((p) => p.id !== who.id && p.names?.includes(name))) throw passed(name);
@@ -343,16 +344,16 @@ export function createDoor(line, { routes, files }) {
     const who = people.find(name ?? people.nameOf(id));
     if (who.id !== id) throw passed(name);
     const { refused } = await ask(() => line.standing(id));
-    const no = (why) => { throw stop(4, `ERR ${why} (nothing sent); dest=${who.chat}`); };
+    const no = (code, why) => { throw stop(4, `ERR ${why} (nothing sent); dest=${who.chat}`, code); };
     // The gateway says why in its own words. A line to be read comes first only
     // where a read shows it and an answer can still follow today.
     const why = refused && await ask(() => refusal(who.id));
-    if (why && !(who.unread && NOT_NOW[why.error] && why.error !== 'window_closed')) throw stop(4, why.words);
+    if (why && !(who.unread && NOT_NOW[why.error] && why.error !== 'window_closed')) throw stop(4, why.words, why.error);
     const first = `run gc whatsapp read --chat ${name ?? who.chat} first`;
-    if (who.unread) no(`they wrote something that no read has shown you: ${first}`);
-    if (name && !who.names?.includes(name)) no(`no read has shown you this chat as ${name}: ${first}`);
+    if (who.unread) no('unread', `they wrote something that no read has shown you: ${first}`);
+    if (name && !who.names?.includes(name)) no('unread', `no read has shown you this chat as ${name}: ${first}`);
     const talk = people.talk(who.id);
-    if (talk.some((l) => l.n > who.seen && changes(l))) no(`they changed or deleted a line after your read: ${first}`);
+    if (talk.some((l) => l.n > who.seen && changes(l))) no('unread', `they changed or deleted a line after your read: ${first}`);
     // Behind which of their lines each of ours went out, whenever that was known.
     // One that nobody knows the end of may stand on their phone and counts too.
     const ours = [...talk.filter((l) => l.by === 'us').map((l) => l.after ?? l.n),
@@ -360,7 +361,7 @@ export function createDoor(line, { routes, files }) {
     const before = Math.max(0, ...ours.filter((n) => n < who.in));
     if (ours.some((n) => n >= who.in) && talk.some((l) => l.by === 'them' && l.n > before && l.n <= who.in && asksWho(l.text))) {
       const stands = talk.some((l) => l.by === 'us' && (l.after ?? l.n) >= who.in) ? 'stands' : 'may stand';
-      no(`they asked who this is, and one line of yours ${stands} after that: nothing more until they write again`);
+      no('asked', `they asked who this is, and one line of yours ${stands} after that: nothing more until they write again`);
     }
     return who;
   }
@@ -385,12 +386,12 @@ export function createDoor(line, { routes, files }) {
     const cut = [...sends.values()].find((s) => s.to === me && s !== before && (s.state === 'open' || s.unheard));
     if (cut) {
       throw stop(4, cut.unheard ? `ERR what you sent them at ${when(cut.at)} did go out: run gc whatsapp read --chat ${known.chat} first (nothing sent); ${dest}`
-        : `ERR what you sent them at ${when(cut.at)} was cut off, and nobody can say yet whether it went out: run this again in a minute (nothing sent); ${dest}`);
+        : `ERR what you sent them at ${when(cut.at)} was cut off, and nobody can say yet whether it went out: run this again in a minute (nothing sent); ${dest}`, 'cut');
     }
     if (what.slip && !again) {
       if (before?.state === 'unknown') throw stop(5, unsure(dest, what.slip));
       if (before?.state === 'sent' && now() - before.at < TWICE) {
-        throw stop(2, `ERR this same ${what.slip} went to this chat ${now() - before.at} seconds ago. Read the chat first; if it really must go once more, add --again as the last word (nothing sent); ${dest}`);
+        throw stop(2, `ERR this same ${what.slip} went to this chat ${now() - before.at} seconds ago. Read the chat first; if it really must go once more, add --again as the last word (nothing sent); ${dest}`, 'twice');
       }
     }
     let who = await look(known);
@@ -417,7 +418,7 @@ export function createDoor(line, { routes, files }) {
       const end = ended(mine, err, true);
       if (end === 'unknown') throw stop(5, unsure(dest, what.slip));
       if (end === 'open') throw stop(5, notYet(dest));
-      throw stop(err.noAnswer || err.auth ? 3 : 4, err.json?.words ?? `ERR ${whyOf(err)} (nothing sent); ${dest}`);
+      throw stop(err.noAnswer || err.auth ? 3 : 4, err.json?.words ?? `ERR ${whyOf(err)} (nothing sent); ${dest}`, err.json?.error);
     }
   }
   const sentLine = ({ at, again, quoted, chat, key }, replyTo) => ({ told: key, out: [`sent ${iso(at).slice(11, 19)}Z dest=${chat}`
@@ -576,18 +577,21 @@ export function createDoor(line, { routes, files }) {
   const sending = (run) => verb('sent', ({ chat, ...body }) => { const who = whom(chat); return inTurn(() => run(who, body)); });
 
   return {
+    verb,
     // For a command that names somebody and does more than send: whom it means, or
     // an error with `exit` and `out`. To be asked before the command waits for anything.
     whom,
     // For the hand-over: one line of the tool's own by the same rules, to the person
     // who has this name when it is called. It gives the line to print, or throws one
-    // with `exit` and `out`.
+    // with `exit`, `out` and `why`.
     say: async (chat, text, how) => {
       const { id, chat: called } = people.find(chat);
       const { told, out } = await inTurn(() => sendText({ id, chat: called }, text, how));
       heard((s) => s === sends.get(told));
       return out[0];
     },
+    // Why the gateway would let no line go to them now: {error, words}, or null.
+    refusal,
     // For the loop: on a quiet line no send does it.
     tidy: async () => { if (over().length) await inTurn(note); },
     routes: {
