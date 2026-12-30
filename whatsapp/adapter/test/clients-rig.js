@@ -34,7 +34,7 @@ export async function clientsLine(t) {
   gw.windowFor = (id) => ({ ...plain(id), whose: refused.get(id) === 'office_chat' ? 'office' : 'assistant', refused: refused.get(id) ?? null });
   const inDay = () => { for (const [id, at] of gw.lastInbound) if (at <= clock.now() - DAY) gw.bound.delete(id); };
   const logs = [];
-  const cfg = { city: CITY, gcAPIBase: gc.url, dir: path.join(dir, 'data'), gatewayURL: gw.url, credential: CREDENTIAL };
+  const cfg = { city: CITY, gcAPIBase: gc.url, dir: path.join(dir, 'data'), files: path.join(dir, '.wa-media'), gatewayURL: gw.url, credential: CREDENTIAL };
   const open = (more) => createLine({ cfg: { ...cfg, ...more }, clock: clock.now, log: (...args) => logs.push(args.join(' ')) });
   const begun = clock.now();
   let k = 0;
