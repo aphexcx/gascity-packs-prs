@@ -25,6 +25,8 @@ type retiring struct {
 type state struct {
 	Key, Certificate                                           []byte
 	ClientState, Subscription, Account                         string
+	Enrolment                                                  string // digest of the gateway key the subscription was made with
+	Ending                                                     string // the subscription of an earlier key, until there is a new one
 	Retiring                                                   []retiring
 	Expires, Started, LastRead, LastDaily, LastAck, LastNotice time.Time
 	Gap                                                        bool

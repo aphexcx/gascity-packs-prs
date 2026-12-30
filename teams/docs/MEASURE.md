@@ -277,6 +277,19 @@ reader. Paths below are relative to the repository root.
   would give 409. Keep the retiring clientState hash for the four-hour
   retry period. Retiring an old hook after a box moves is an operator
   action at the ingress.
+* A second key of the ingress means other addresses. A `PATCH` can change
+  `notificationUrl`, but [its page](https://learn.microsoft.com/graph/api/subscription-update)
+  does not name `lifecycleNotificationUrl`, so the subscription is made anew.
+  The new one cannot stand beside the old one: “Duplicate subscriptions aren't
+  allowed. When a subscription request contains the same values for changeType
+  and resource that an existing subscription contains, the request fails with
+  an HTTP error code 409 Conflict”
+  ([create](https://learn.microsoft.com/graph/api/subscription-post-subscriptions),
+  read 2026-12-29). So the reader ends the old one right before it makes the
+  new one. That order loses nothing: the old one sends to a city that the box
+  can no longer read. The chats are read from their cursors afterwards, and
+  Microsoft lists each message there once, in its newest form. Not tried against
+  Microsoft itself.
 * The [lifetime table](https://learn.microsoft.com/graph/change-notifications-overview)
   gives chatMessage three days but caps subscriptions with resource data
   at 1,440 minutes. Request 23 hours. The [user chat example](https://learn.microsoft.com/graph/teams-changenotifications-chatmessage)

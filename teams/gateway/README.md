@@ -282,30 +282,47 @@ The admin key is opened by `teams-code.py` alone.
 - **Read the cities:** `teams-code.py list`: each name, enrolled or not, and when the last
   notification came.
 - **Revoke a city's credential** (the box gets 401 on its next call, and its sockets close with
-  4401 at the next wake). Two cities can have one name, so look first, and end the one id:
+  4401 at the next wake). When `teams-code.py` refuses a box, it names the city's id. Without it,
+  look for the name, in any capitals. Two cities can have one name, so end the one id:
 
   ```sh
   $PNPM exec wrangler d1 execute teams-gateway --remote \
-    --command "SELECT id, name, box_name, datetime(created_at, 'unixepoch') AS enrolled FROM cities WHERE '<box name>' IN (name, box_name)"
+    --command "SELECT id, name, box_name, datetime(created_at, 'unixepoch') AS enrolled FROM cities WHERE lower('<box name>') IN (lower(name), lower(box_name))"
   $PNPM exec wrangler d1 execute teams-gateway --remote \
-    --command "UPDATE credentials SET revoked_at = unixepoch() WHERE city_id = '<city id>'"
+    --command "UPDATE credentials SET revoked_at = unixepoch() WHERE city_id = '<city id>' AND revoked_at IS NULL"
   ```
 
-- **Re-key a rebuilt box.** Mint a code and let the box enroll, which mints a new city with new
-  addresses. Move the old city's held rows to it and revoke the old credential, in one
-  `wrangler d1 execute --remote --command`:
+- **A second key**, for a rebuilt box and for a leaked address alike, in this order:
+  1. On the box, look at `gc teams status`. Go on when it says `enrolled` without `retrying`,
+     `held 0`, `0 waiting at gc` and `0 chats behind a draft`. Until then wait, or tell the owner
+     what will be missing: a message that still waits and was edited or deleted meanwhile comes in
+     its newest form alone. Even when all three are zero, a message that is edited in the minute
+     before the old key ends may arrive in its newest form alone. Leave `unconfirmed` out: it counts
+     messages that are done with, and it never goes down.
+  2. End the old enrolment by its id, as above.
+  3. On the box, delete the file that `TEAMS_GATEWAY_CREDENTIAL` names, if there is one. Wait two minutes.
+  4. Run `teams-code.py enrol`, as above.
 
-  ```sql
-  UPDATE notifications SET city_id = '<new>' WHERE city_id = '<old>';
-  UPDATE credentials SET revoked_at = unixepoch() WHERE city_id = '<old>' AND revoked_at IS NULL
-  ```
+  Two cases begin at step 2. For a leaked address the key ends at once, and an edit in between may
+  be lost. A box that says `not enrolled` shows no counts, so the same holds there.
 
-  The rebuilt box then subscribes with its new addresses. What the old subscription posts after
-  the move stays with the old city until the cron deletes it, so the box's catch-up covers the
-  gap between the move and its new subscription.
-  A box that has had messages needs its subscription made anew after a new key; ask the boxes desk.
+  The box then has a new city with new addresses. Its adapter ends the old subscription, makes one
+  for the new addresses, and reads in the chats what was written in between, each message in its
+  newest form. When the reader rests, that begins within a minute. A long read of the chats ends
+  first. A box that was just updated from an older adapter moves at its next renewal, at most half
+  an hour later, unless Microsoft has asked the box to wait. Move no held rows: an older form of a
+  message would come after the newer one. The cron deletes them.
+
+  An older adapter, from before "A box that enrolls with the ingress a second time hears again" in
+  `../CHANGELOG.md`, needs five minutes in step 3, and it keeps the old subscription: ask the boxes
+  desk first.
+
+  A box that was rebuilt without its `inbound.json` does not know its old subscription. As long as
+  that one stands, up to 23 hours, Microsoft refuses a new one, and `gc teams status` on the box
+  shows `HTTP 409`. Without that file nothing from before is read: the box begins with what is
+  written after its new start. So keep that file.
 - **A leaked address.** Rule A already keeps a stranger's POSTs out. To retire an address anyway,
-  re-key the box as above.
+  give the box a second key as above, from step 2.
 
 ## Data, retention, logs
 

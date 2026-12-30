@@ -58,6 +58,7 @@ type Reader struct {
 	account          token.Account
 	registered       bool
 	wait             time.Duration // what Microsoft's last refusal asked for
+	sends            string        // the address that Microsoft's last good answer named
 	now              func() time.Time
 	up               func() time.Duration // how long this process has run, whatever the clock says
 	mark             atomic.Int64         // up at the last good POST or PATCH
@@ -210,8 +211,9 @@ func (r *Reader) Run(ctx context.Context) {
 	}
 }
 
-// rest waits for the next cycle: a wake, the pause, or a renewal that is due.
-// One that has failed waits for the pause.
+// rest waits for the next cycle: a wake, the pause, a renewal that is due, or
+// a key file that went or changed. A renewal that has failed waits for the
+// pause.
 func (r *Reader) rest(ctx context.Context, wake <-chan struct{}) {
 	pause := time.After(r.Status().pause())
 	ticker := time.NewTicker(look)
@@ -225,7 +227,7 @@ func (r *Reader) rest(ctx context.Context, wake <-chan struct{}) {
 		case <-pause:
 			return
 		case <-ticker.C:
-			if !r.Status().Stalled && r.due() {
+			if now, _ := credential(r.cfg); now != r.bearer || (!r.Status().Stalled && r.due()) {
 				return
 			}
 		}
@@ -270,7 +272,9 @@ func (r *Reader) socket(ctx context.Context, cred string, wake chan<- struct{}) 
 		ticker := time.NewTicker(25 * time.Second)
 		defer ticker.Stop()
 		for {
-			if conn.Write(ctx, websocket.MessageText, []byte("ping")) != nil {
+			// The ingress closes the socket of an ended key when something comes
+			// for that key's city. After a second enrolment nothing does.
+			if now, _ := credential(r.cfg); now != cred || conn.Write(ctx, websocket.MessageText, []byte("ping")) != nil {
 				stop()
 				return
 			}
