@@ -1108,10 +1108,12 @@ func (g *companyGateway) deliverReceipt(origin ReceiptOrigin) deliverOutcome {
 			results[key] = td
 			continue
 		}
-		if td.Attempts == 0 && td.RequestID == "" && g.farCity(td.City) == "" && g.seatHasTheLine(r, td.Session) {
-			td.Status, td.Detail, td.UpdatedAt = companyTargetDelivered, "the session has its own copy (seat_rows)", now
-			results[key] = td
-			continue
+		if td.Attempts == 0 && td.RequestID == "" && g.farCity(td.City) == "" {
+			if has, _ := g.seatHasTheLine(r, td.Session); has {
+				td.Status, td.Detail, td.UpdatedAt = companyTargetDelivered, "the session has its own copy (seat_rows)", now
+				results[key] = td
+				continue
+			}
 		}
 		// A prior pass already crossed gc's asynchronous acceptance boundary.
 		// Queue only the correlated event wait: never rerun guards, pointers, or

@@ -61,7 +61,7 @@ type SeatRow struct {
 	// Elsewhere: another road had the line for this session, so it is looked for before it
 	// is posted. Again: an ended session of the seat may have read it.
 	// Own: this row's own copy goes out, and a road that comes later leaves the session to it
-	// (claimRow, withoutOwnCopies).
+	// (claimRow, ownCopyOf).
 	Elsewhere bool `json:"elsewhere,omitempty"`
 	Again     bool `json:"again,omitempty"`
 	Own       bool `json:"own,omitempty"`

@@ -1056,6 +1056,9 @@ type mentionOnlyLane struct {
 	// seat: the copy is a named seat's. onOpen hears every step of it, the lane goes on for
 	// the whole day, and what it cannot post is the keeper's to end (seat_keeper.go).
 	seat bool
+	// ownCopy, when set, says whether the session has a copy of its own of the line
+	// (seat_keeper.go). Such a target gets none here.
+	ownCopy func(session string) (own, known bool)
 	// stillOwed, when set, is asked before a post: somebody can end the copy meanwhile.
 	stillOwed func() bool
 }
@@ -1105,6 +1108,9 @@ type mentionOnlyOutcomes struct {
 	// settled: skipped on a COMMITTED claim — another copy of the origin
 	// in this process saw gc deliver it.
 	settled []mentionOnlyTarget
+	// own: not posted here, because the session has a copy of its own of the
+	// line (mentionOnlyLane.ownCopy).
+	own []mentionOnlyTarget
 	// held: gc answered "pending". The claim is committed (a twin must not
 	// post a second copy), the record stays provisional, and the receipt
 	// follow-up settles it (gp-00be item 1).
@@ -1123,6 +1129,7 @@ func (o *mentionOnlyOutcomes) add(r mentionOnlyOutcomes) {
 	o.delivered = append(o.delivered, r.delivered...)
 	o.failed = append(o.failed, r.failed...)
 	o.settled = append(o.settled, r.settled...)
+	o.own = append(o.own, r.own...)
 	o.held = append(o.held, r.held...)
 	o.ended = append(o.ended, r.ended...)
 	o.uncertain = append(o.uncertain, r.uncertain...)
@@ -1284,6 +1291,17 @@ func deliverMentionOnlyEach(cfg config, targets []mentionOnlyTarget, inbound ext
 	for _, t := range targets {
 		key := t.claimKey(channel, ts)
 		body := formatMentionOnlyReminder(cfg, inbound, t.reason, t.binding.Handle)
+		if t.open == nil && lane.ownCopy != nil {
+			if own, known := lane.ownCopy(t.binding.SessionID); own || !known {
+				if own {
+					log.Printf("mention-only: session=%s chan=%s ts=%s has its own copy, as a seat that the line names", t.binding.SessionID, channel, ts)
+					out.own = append(out.own, t)
+				} else { // the adapter stops
+					out.failed = append(out.failed, t)
+				}
+				continue
+			}
+		}
 		if t.open == nil {
 			proceed, wait := cfg.channelClaims.begin(key)
 			skipped, waited := false, false

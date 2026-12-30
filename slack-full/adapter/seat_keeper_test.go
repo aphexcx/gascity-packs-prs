@@ -263,9 +263,11 @@ func TestSeatRow_ListenersThatNobodyChoseHoldOnlyThemselves(t *testing.T) {
 			if r := s.receipt(t, ts); r.MentionOnlyLane == nil {
 				t.Fatal("the room's choice is not open")
 			}
-			time.Sleep(200 * time.Millisecond)
-			if n := s.counts()["ci-planner"]; (n == 0) != listens {
-				t.Errorf("%d copies at once", n)
+			for wait := time.Now().Add(10 * time.Second); !listens && s.counts()["ci-planner"] == 0 && time.Now().Before(wait); {
+				time.Sleep(10 * time.Millisecond)
+			}
+			if time.Sleep(200 * time.Millisecond); (s.counts()["ci-planner"] == 0) != listens {
+				t.Errorf("%d copies at once", s.counts()["ci-planner"])
 			}
 			ahead.Store(int64(companyLateLineAge + time.Minute))
 			s.h.wait()
@@ -370,7 +372,7 @@ func TestSeatRow_ARoomsCopyThatNeverLandedEndsNothing(t *testing.T) {
 }
 
 // gc opens a seat's closed session again under the id that it had. The debt stays with it. So
-// it does when another session had the seat in between, also after a try that gc refused.
+// it does when another session had the seat in between.
 func TestSeatRow_ASessionThatGCOpensAgainHasItsDebt(t *testing.T) {
 	for _, between := range []bool{false, true} {
 		t.Run(fmt.Sprintf("another one in between %v", between), func(t *testing.T) {
@@ -765,7 +767,13 @@ func TestSeatRow_AListenerThatIsChosenLaterAddsNoCopy(t *testing.T) {
 			s.bring(env)
 			if out {
 				s.soon(t, "the seat has its copy", s.isDelivered(t, ts, "ci-1"))
+				s.set(func(c *seatCity) { c.silentOn["planner"] = true }) // no answer is no "no"
 				s.bring(again(env))
+				s.pass(time.Minute)
+				if to := s.posts(oranges); len(to) != 1 {
+					t.Errorf("while gc does not say whose the listener's name is, the line was posted to %v", to)
+				}
+				s.set(func(c *seatCity) { c.silentOn = map[string]bool{} })
 			} else {
 				<-reached
 				s.bring(again(env))
@@ -834,4 +842,37 @@ func TestSeatRow_TheStartLeavesALineWhoseEventIsAtWork(t *testing.T) {
 	done()
 	s.cfg.companyGateway.sweepOnce()
 	s.soon(t, "the seat has the line", s.isDelivered(t, ts, "ci-1"))
+}
+
+// gc calls the listener's copy "pending", and nobody can look. That road has told nobody, so
+// the row's own mail goes out.
+func TestSeatRow_APendingListenersCopyIsToldAbout(t *testing.T) {
+	s := newSeatLane(t, planner(), map[string]string{"ops": "ci-1"})
+	s.cfg.deliveryReceiptGate, s.pending = true, true
+	s.start(t)
+	if err := s.cfg.mentionOnly.Set(seatRoom, mentionOnlyBinding{SessionID: "planner"}); err != nil {
+		t.Fatal(err)
+	}
+	s.gc.mu.Lock()
+	s.gc.transcript = "unreadable"
+	s.gc.mu.Unlock()
+	s.tell(t, "<@"+testBotUserID+"> "+orangesLine)
+	s.soon(t, "somebody is told", func() bool { return s.told() == 1 })
+	s.pass(25 * time.Minute)
+	if n, to := s.told(), s.posts(oranges); n != 1 || len(to) != 1 {
+		t.Errorf("%d mails, posted to %v", n, to)
+	}
+}
+
+// The adapter stops while a copy is held. The line keeps its place, so that no newer one of
+// the seat goes out before it in the last moment.
+func TestSeatRow_AHeldLineKeepsItsPlaceAtTheStop(t *testing.T) {
+	s := newSeatLane(t, planner(), map[string]string{"ops": "ci-1"})
+	s.gc.refuse = func(int, string, string) string { return refusedHooksRunning }
+	ts := s.tell(t, orangesLine)
+	s.soon(t, "gc refused the copy", s.heldAs(t, ts, "ci-1", "refused"))
+	s.stop()
+	if holds, _ := s.cfg.mentionOnlyOrder.older("ci-1", "9999999999.000001"); !holds {
+		t.Error("the held line gave up its place")
+	}
 }

@@ -120,8 +120,8 @@ func (g *companyGateway) ambiguousTargets(r *IngressReceipt, names map[string]bo
 
 // seatHasTheLine reports whether a session of this city has its own copy of the line, or gets
 // it (seat_rows.go), by gc's id of it at this moment. Every other road looks before its first
-// post to a session.
-func (g *companyGateway) seatHasTheLine(r *IngressReceipt, session string) bool {
+// post to a session. known is false when gc does not say whose the name is.
+func (g *companyGateway) seatHasTheLine(r *IngressReceipt, session string) (has, known bool) {
 	var own []string
 	for _, row := range slices.Concat(r.SeatRows, r.SeatRowsDone) {
 		if row.Own && row.Why == "" {
@@ -129,8 +129,8 @@ func (g *companyGateway) seatHasTheLine(r *IngressReceipt, session string) bool 
 		}
 	}
 	if len(own) == 0 {
-		return false
+		return false, true
 	}
 	a := askGCSessionIdentity(g.cfg, session, seatSessionLookupTimeout)
-	return a.found && a.rec.live() && slices.Contains(own, a.rec.ID)
+	return a.found && a.rec.live() && slices.Contains(own, a.rec.ID), !a.failed
 }

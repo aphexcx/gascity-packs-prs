@@ -988,12 +988,11 @@ func (g *companyGateway) runMentionOnlyTargets(origin ReceiptOrigin, ev slackMes
 	// the startup replay finds it, and looks for the line before it posts.
 	// The outcome write below clears what was reached.
 	g.recordMentionOnlyOutcome(origin, nil, targets, false, selectionUnfinished)
-	targets, own := g.withoutOwnCopies(origin, targets)
 	// settled = skipped on a committed claim: the app_mention twin (or a
 	// redelivery) delivered it. It is recorded as reached here too, because
 	// a twin that outran the message copy had no receipt to write to.
 	lane := mentionOnlyLane{name: "company: mention-only lane", confirm: g.confirmMentionOnlyAsync, person: true, gateway: g, durable: true,
-		onOpen: func(t mentionOnlyTarget) { g.recordMentionOnlyOpen(origin, t) }}
+		onOpen: func(t mentionOnlyTarget) { g.recordMentionOnlyOpen(origin, t) }, ownCopy: g.ownCopyOf(cfg, origin)}
 	// The receipt is already admitted and acked, so nothing upstream retries
 	// for us: the lane goes on with a target until it is done with it. A twin
 	// or duplicate delivery arriving after a rejected attempt takes the
@@ -1003,7 +1002,7 @@ func (g *companyGateway) runMentionOnlyTargets(origin ReceiptOrigin, ev slackMes
 	// Reached: everything this lane is done with. A held target's receipt
 	// follow-up owns it, and an ended one is never posted again, so neither
 	// is left pending for the startup replay to post a second copy.
-	reached := append(append(append(append(own, o.delivered...), o.settled...), o.held...), o.ended...)
+	reached := append(append(append(append(o.own, o.delivered...), o.settled...), o.held...), o.ended...)
 	// One that shutdown cut off stays pending: the next start looks for it.
 	failed := append(slices.Clone(o.failed), o.uncertain...)
 	g.recordMentionOnlyOutcome(origin, reached, failed, true, selectionUnfinished)

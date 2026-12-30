@@ -60,6 +60,7 @@ const (
 	roadRuns    int32 = iota
 	roadBrought       // the session has the line
 	roadMaybe         // gc took it, and nobody looked
+	roadUnknown       // given up without a known end, and somebody was told
 	roadEnded         // without a delivery
 )
 
@@ -85,7 +86,8 @@ func endRoads(roads []*seatRoad, o mentionOnlyOutcomes) {
 		}
 	}
 	ends(append(o.delivered, o.settled...), roadBrought)
-	ends(append(o.held, slices.DeleteFunc(slices.Clone(o.ended), func(t mentionOnlyTarget) bool { return !t.mayHaveLanded() })...), roadMaybe)
+	ends(o.held, roadMaybe)
+	ends(slices.DeleteFunc(slices.Clone(o.ended), func(t mentionOnlyTarget) bool { return !t.mayHaveLanded() }), roadUnknown)
 	for _, r := range roads {
 		r.end(roadEnded)
 	}
@@ -311,8 +313,11 @@ func (l *seatLine) keep(session string) {
 			l.mu.Lock()
 			// The session can have a new row since: gc opened it again, or a later name of
 			// the line is its too.
-			if l.cfg.draining != nil && l.cfg.draining.Load() || l.row(session, SeatAsk{}) == nil {
+			gone := l.row(session, SeatAsk{}) == nil
+			if gone { // a held line keeps its place to the end
 				l.cfg.mentionOnlyOrder.leave(session, l.origin.TS)
+			}
+			if gone || (l.cfg.draining != nil && l.cfg.draining.Load()) {
 				delete(l.kept, session)
 				l.mu.Unlock()
 				return
@@ -681,8 +686,8 @@ func (l *seatLine) roadsNow() (inMemory, onRecord int) {
 
 // claimRow puts on record that the row's own copy goes out, unless a road came up since
 // roadsNow counted them. A road does it the other way round: it is counted first and looks
-// at the record then (withoutOwnCopies). So one of the two always sees the other. It is one
-// try at the record, because every road of the line waits for l.mu.
+// at the record then (ownCopyOf). So one of the two always sees the other. It does
+// not go on trying at a record that cannot be written: every road of the line waits for l.mu.
 func (l *seatLine) claimRow(session string, inMemory, onRecord int) (mine bool) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
@@ -699,26 +704,29 @@ func (l *seatLine) claimRow(session string, inMemory, onRecord int) (mine bool) 
 	return mine && err == nil
 }
 
-// withoutOwnCopies takes the listeners off a road's list whose sessions have copies of their
-// own of the line, as seats that it names. The road is on the line's list, or on its record,
-// by then.
-func (g *companyGateway) withoutOwnCopies(origin ReceiptOrigin, targets []mentionOnlyTarget) (rest, own []mentionOnlyTarget) {
-	if g == nil || g.store() == nil {
-		return targets, nil
-	}
-	r, err := g.store().Get(origin)
-	if err != nil || r == nil {
-		return targets, nil
-	}
-	for _, t := range targets {
-		if g.seatHasTheLine(r, t.binding.SessionID) {
-			log.Printf("named seat: chan=%s ts=%s listener %s has its own copy, as a seat that the line names", origin.ChannelID, origin.TS, t.binding.SessionID)
-			own = append(own, t)
-		} else {
-			rest = append(rest, t)
+// ownCopyOf tells a listener's road whether a session has a copy of its own of the line, as a
+// seat that it names. The road is on the line's list, or on its record, by then. While gc does
+// not say whose the listener's name is, it is asked again for five minutes: no answer is no
+// "no". After that the road goes on as it does for every line. known is false when the
+// adapter stops first.
+func (g *companyGateway) ownCopyOf(cfg config, origin ReceiptOrigin) func(session string) (own, known bool) {
+	return func(session string) (own, known bool) {
+		if g == nil || g.store() == nil {
+			return false, true
+		}
+		for began, step := mentionOnlyNow(), 0; ; step++ {
+			r, err := g.store().Get(origin)
+			if err != nil || r == nil {
+				return false, true
+			}
+			if own, known = g.seatHasTheLine(r, session); known || mentionOnlyNow().Sub(began) >= companyUnreadAge {
+				return own, true
+			}
+			if !mentionOnlySleep(cfg, retryLadderDelay(companyMentionOnlyRetryBackoff, step, 0)) {
+				return false, false
+			}
 		}
 	}
-	return rest, own
 }
 
 // target is the row for the mention-only road. The road goes by the session's id alone. Its
@@ -902,11 +910,11 @@ func (l *seatLine) coverByRoads(session string) (seatCover, string) {
 			continue
 		}
 		state := r.state.Load()
-		l.elsewhere(session, r.tells && state == roadMaybe) // that road has told how it ended
+		l.elsewhere(session, state == roadUnknown)
 		switch state {
 		case roadBrought:
 			return coverCame, ""
-		case roadMaybe:
+		case roadMaybe, roadUnknown:
 			if l.g.assumeRead {
 				return coverCame, ""
 			}

@@ -5395,7 +5395,7 @@ func processSlackEvent(cfg config, aliasReg *handleAliasRegistry, threadReg *thr
 			lane := mentionOnlyLaneFor(cfg, "mention-only:", nil)
 			lane.person = true
 			if seats != nil {
-				targets, _ = cfg.companyGateway.withoutOwnCopies(seats.origin, targets)
+				lane.ownCopy = cfg.companyGateway.ownCopyOf(cfg, seats.origin)
 			}
 			// Slack got its 200 before the lane ran and owes no
 			// redelivery, and an own-thread follow-up has no app_mention
