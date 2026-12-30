@@ -19,7 +19,7 @@ const isObj = (v: unknown): v is Obj => typeof v === "object" && v !== null && !
 // ---- The words, read as door.py's says_stop reads them. Both sides run the lines in stop-words.json.
 
 const STOPS = new RegExp(`^(?:${words.patterns.join("|")})$`);
-/** These mean something else too: a stop only as the whole message, not as the last line of one, "please" beside them or not. */
+/** These mean something else too, "please" beside them or not: a stop as the whole message, but as its last line only below a line that is a stop itself, and never as a question. */
 const ALONE = new Set(words.alone);
 const POLITE = /^(?:(?:please|pls|por favor) )+|(?: (?:please|pls|por favor))+$/g;
 /** Signs that show nothing. */
@@ -41,8 +41,10 @@ function wordsOf(message: Obj): string[] {
 /** Whether a message of Meta's is only a stop word, as a whole or in its last line. */
 export function saysStop(message: Obj): boolean {
   return wordsOf(message).some((said) => {
-    const last = (said.split("\n").map(plain).findLast((line) => line !== "") ?? "").replace(POLITE, "");
-    return STOPS.test(plain(said).replace(POLITE, "")) || (STOPS.test(last) && !ALONE.has(last));
+    const lines = said.split("\n").filter((line) => plain(line) !== "");
+    const isStop = (line: string) => STOPS.test(plain(line).replace(POLITE, ""));
+    const last = lines.pop() ?? "";
+    return isStop(said) || (isStop(last) && (!ALONE.has(plain(last).replace(POLITE, "")) || (!last.normalize("NFKD").includes("?") && lines.some(isStop))));
   });
 }
 

@@ -126,6 +126,9 @@
   "Unsubscribe me, please",
   "I bought it already.\nPlease stop",
   "Obrigada!\nNão me mande mais mensagens 🙏",
+  "No quiero más mensajes.\nBaja, por favor.",
+  "No quiero más mensajes.\nBaja",
+  "Chega!\nPara!",
   "“STOP”",
   "st​op",
   "don’t text me",
@@ -171,7 +174,8 @@
   "stop 2",
   "S.T.O.P.",
   "st op",
-  "chega às 8?"
+  "chega às 8?",
+  "Para\namanhã,\nchega?"
  ],
  "files": {
   "5511987654321": "98451eb21b0a6b395a9ace142d2c6daf",
