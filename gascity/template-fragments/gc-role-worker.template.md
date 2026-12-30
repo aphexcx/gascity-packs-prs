@@ -67,10 +67,8 @@ choose a fresh literal filename for both the save and the read. Use the
 capture only if the save succeeded and the ID matched. Read live status
 and comments from gc.
 
-While you hold the bead, keep its 5-minute claim lease alive with
-`gc bd heartbeat "$CLAIMED_BEAD_ID"` every few minutes. The bead's comments are
-part of its spec (amendments and rulings arrive as comments), and `--json`
-alone omits them: read them with
+The bead's comments are part of its spec (amendments and rulings arrive as
+comments), and `--json` alone omits them: read them with
 `gc bd show "$CLAIMED_BEAD_ID" --json --include-comments`, carry what they
 change into every review brief you write (state the requirement; never copy a
 comment's text into a file a pull request carries), and add your own with
@@ -79,13 +77,33 @@ argument). When gc refuses the comment read or `gc bd comment` because the
 bead's store does not serve it (a city may serve workflow beads from such a
 store), go on without it, say so in your close reason, and put a comment the
 bead requires there instead; any other failure of a read or write the bead
-requires follows its failure contract. A refused heartbeat is not that case:
-re-read the bead's status and assignee, and stop by the reassignment rule of
-the bounded wait below when it is no longer yours. Unless the bead or its
-formula says where a path is rooted, resolve a path in a bead as written when
-it is absolute, and against the rig the bead names when it is relative (for
-your own rig, your lane worktree); if it does not exist there, name it in your
-READY or close reason and never guess another.
+requires follows its failure contract. A write refused because the bead is no
+longer yours is not that case: look at once, by STILL YOURS below. Unless the
+bead or its formula says where a path is rooted, resolve a path in a bead as
+written when it is absolute, and against the rig the bead names when it is
+relative (for your own rig, your lane worktree); if it does not exist there,
+name it in your READY or close reason and never guess another.
+
+STILL YOURS: a bead can be released and claimed by another session while you
+work, and you may not be told. Right after your claim, run the `gc bd show`
+line above that prints status, assignee and `gc.session_id`, and keep what it
+prints. Run it again right before each write that others read, whatever its
+kind: a report or another file others read, a comment or an update anywhere
+(the workflow root and GitHub too), a bead or a workflow you create or start, a
+push, a pull request, a merge, a provenance record, a mail, a hand-back, a
+close. Each of these writes takes a look of its own, also when one follows
+another at once, as in a recipe or a hand-back of Close. This look only reads.
+The bead is yours while its status is `in_progress` and its assignee and
+`gc.session_id` are the ones you kept; a status or an assignee you set yourself
+in a hand-back or a close is no mismatch. When it is not yours, leave that
+write undone and stop by the reassignment rule of the bounded wait below, which
+ends your turn with the bead as it stands. A look that fails is not a yes:
+write nothing and look again, and when it keeps failing take the bounded wait
+below. In that wait, go on with your work as soon as a look succeeds and the
+bead is yours. A bead that stays unreadable keeps its claim: a failed look does
+not show that the bead moved, so run no close and no `gc runtime drain-ack` for
+it. The mails of that stop and that wait need no look. In long work look
+between its steps too, yourself: never start a loop or a background job for it.
 
 How much you test follows the bead. When it says how much checking it wants,
 do that much. When it says nothing and you changed code, run the tests for
@@ -160,18 +178,17 @@ otherwise use `mayor` as the fallback. Send that recipient a BLOCKED message
 naming the wall and the staged state. If `gc mail send` fails (not exit 4),
 pause 5 seconds and retry once to the same recipient. If the second attempt fails, record the
 failed notification (recipient and both errors) in the eventual close reason;
-still run the wait and keep the lease as below. Never close on send failure
+still run the wait as below. Never close on send failure
 alone or retry again; the retry does not restart the clock. Complete these
 send attempts, then keep the claimed bead open and the session active for at most
 20 minutes from the first send attempt. Read `gc mail inbox --json` and
 `gc bd show "$CLAIMED_BEAD_ID" --json --include-comments` on entry, every
-2 minutes, and once at the deadline. Before any heartbeat or close, confirm
+2 minutes, and once at the deadline. At each read and before any close, confirm
 the bead's status is still `in_progress` and its assignee and `gc.session_id`
 still match this claim/session. If reassigned or already closed, stop with
-no further heartbeat, update, or close; mail the mayor, run
-`gc runtime drain-ack`, and exit. While still owned, keep its lease with
-`gc bd heartbeat "$CLAIMED_BEAD_ID"` at each poll; a ruling for this bead is
-the next step: continue, re-scope, or close as ruled, without waiting for
+no further update or close; mail the mayor, run
+`gc runtime drain-ack`, and exit. While it is still yours, a ruling for this
+bead is the next step: continue, re-scope, or close as ruled, without waiting for
 the deadline; unrelated messages do not restart the clock. Only at expiry,
 after the final reads find no ruling, follow the failure contract in Close
 with `gc.work_outcome=blocked` and a reason naming the wait and its elapsed
@@ -359,6 +376,10 @@ gc bd update "$CLAIMED_BEAD_ID" \
 
 ## Close
 
+Every record, comment, update, mail and close in this section is a write that
+others read: look before each one, by STILL YOURS in Claim, also when one
+follows another at once.
+
 `gc.outcome=pass|fail` is the run/step result; honor the bead's requested
 contract. `gc.work_outcome` is the separate work record required for normal
 work beads, one of the five words `gc bd close` accepts:
@@ -459,7 +480,7 @@ not for a hand-back. When the bead's contract says close, a failed hand-back
 mail closes it by the PR handoff's failure close below instead, and its close
 reason carries the hand-back message's text and both errors (and the PR URL
 when there is one); only a give-back takes the comment road. From then
-on the bead is not yours: no heartbeat, update, or close. Then end the turn by
+on the bead is not yours: no update or close. Then end the turn by
 the Continue section, as after a close.
 
 `waits` is not one of the five and closes nothing either. A bead waits, given
@@ -514,7 +535,7 @@ the ticket closed, and mails the mayor once about a bead that has waited 24
 hours or names no event it can check. Unlike a staged bead, a waiting bead goes
 back open on its own route: nobody is asked to read it, and it is blocked
 before it is given back, so no session starts for it until the event. From
-then on the bead is not yours: no heartbeat, update, or close. Then end the
+then on the bead is not yours: no update or close. Then end the
 turn by the Continue section, as after a close.
 
 Do not substitute `gc.outcome` for `gc.work_outcome`. If no failure contract exists,
@@ -604,9 +625,23 @@ WORK_BRANCH=$(git branch --show-current) || exit 1
   printf '%s\n' 'Refusing to write an empty gc.work_branch.' >&2
   exit 1
 }
+# STILL YOURS, before each write. Set both to what you kept after your claim.
+: "${KEPT_ASSIGNEE:?}" "${KEPT_SESSION_ID?}"
+still_yours() {
+  gc bd show "$CLAIMED_BEAD_ID" --json |
+    jq -es --arg assignee "$KEPT_ASSIGNEE" --arg session "$KEPT_SESSION_ID" \
+      '.[0][0] | .status == "in_progress" and .assignee == $assignee and
+       (.metadata["gc.session_id"] // "") == $session' >/dev/null || {
+    printf '%s\n' 'Stopped before the next write: not yours, or not readable.' \
+      'Look again by STILL YOURS. When it is yours, set this look and the values again, then go on from that write.' >&2
+    exit 1
+  }
+}
+still_yours || exit 1
 gc "$PROVENANCE_PACK_ALIAS" provenance record "$CLAIMED_BEAD_ID" \
   --outcome shipped --commit "$WORK_COMMIT" --pr "$PR_URL" \
   --reviews "$REVIEW_RECORDS" --evidence-dir "$EVIDENCE_DIR" || exit 1
+still_yours || exit 1
 # Keep the explicit compatibility assignments for readers of this recipe.
 gc bd update "$CLAIMED_BEAD_ID" \
   --set-metadata 'gc.outcome=pass' \
@@ -616,6 +651,7 @@ gc bd update "$CLAIMED_BEAD_ID" \
 git -C "$GC_DIR" switch --detach || exit 1
 RELEASED_BRANCH=$(git -C "$GC_DIR" branch --show-current) || exit 1
 [ -z "$RELEASED_BRANCH" ] || exit 1
+still_yours || exit 1
 gc bd close "$CLAIMED_BEAD_ID" --reason "Shipped $WORK_COMMIT."
 ```
 

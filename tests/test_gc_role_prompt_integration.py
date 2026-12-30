@@ -217,7 +217,7 @@ def assert_clean_worker_render(prompt: str, persona_heading: str) -> None:
     # Keep the guard-tested commands intact when the worker role is rendered.
     for block, after, before in (
         (RENDERED_BOUNDARY, "Prove the lane before you write", "After the claim, compare the bead's"),
-        (RENDERED_CAPTURE, "On `action=work`, read", "While you hold the bead"),
+        (RENDERED_CAPTURE, "On `action=work`, read", "The bead's comments are part of its spec"),
     ):
         fenced_block = "```bash\n" + block + "```"
         assert prompt.count(fenced_block) == 1, block
@@ -239,12 +239,11 @@ def assert_clean_worker_render(prompt: str, persona_heading: str) -> None:
         "Send that recipient a BLOCKED message naming the wall and the staged state",
         "If `gc mail send` fails (not exit 4), pause 5 seconds and retry once to the same recipient",
         "If the second attempt fails, record the failed notification (recipient and both errors) in the eventual close reason",
-        "still run the wait and keep the lease as below",
+        "still run the wait as below",
         "Never close on send failure alone or retry again",
         "the retry does not restart the clock",
         "keep the claimed bead open and the session active",
         "at most 20 minutes from the first send attempt",
-        'gc bd heartbeat "$CLAIMED_BEAD_ID"',
         "every 2 minutes",
         "gc mail inbox --json",
         'gc bd show "$CLAIMED_BEAD_ID" --json --include-comments',
@@ -339,7 +338,8 @@ def assert_clean_worker_render(prompt: str, persona_heading: str) -> None:
     assert '--outcome shipped --artifact "$ARTIFACT_PATH" --sha256 "$ARTIFACT_SHA256"' in close
     assert "(for example `prepared` or `investigated`)" in close
     held = " ".join(prompt.split("## Claim", 1)[1].split("BOUNDED WAIT", 1)[0].split())
-    assert 'keep its 5-minute claim lease alive with `gc bd heartbeat "$CLAIMED_BEAD_ID"` every few minutes' in held
+    assert "gc bd heartbeat" not in prompt
+    assert held.count("STILL YOURS: ") == 1
     assert 'gc bd show "$CLAIMED_BEAD_ID" --json --include-comments' in held
     assert 'add your own with `gc bd comment "$CLAIMED_BEAD_ID" --file /abs/path`' in held
     assert "if it does not exist there, name it in your READY or close reason and never guess another" in held
@@ -629,7 +629,8 @@ def test_provenance_record_and_summary_preserve_explicit_scope(
                                'city_path': os.environ.get('GC_CITY_PATH'),
                                'city_name': os.environ.get('GC_CITY_NAME')})
         if args == ['show', 'work-1', '--json']:
-            print('[{"id":"work-1"}]')
+            print('[{"id":"work-1","status":"in_progress","assignee":"pool/worker",'
+                  '"metadata":{"gc.session_id":"s-1"}}]')
         elif args == ['provenance', 'log', 'work-1', '--json']:
             print(json.dumps(state['events']))
         elif args[:2] == ['provenance', 'record']:
@@ -674,6 +675,7 @@ def test_provenance_record_and_summary_preserve_explicit_scope(
         reviews = tmp_path / 'reviews.json'
         reviews.write_text('[]')
         env.update(DROP_PROVENANCE='1', CLAIMED_BEAD_ID='work-1',
+                   KEPT_ASSIGNEE='pool/worker', KEPT_SESSION_ID='s-1',
                    GC_DIR=str(workspace.rig_dir), GC_RIG='fixture',
                    PR_URL='https://github.com/owner/repo/pull/123',
                    REVIEW_RECORDS=str(reviews), EVIDENCE_DIR=str(tmp_path))

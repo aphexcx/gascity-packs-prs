@@ -57,7 +57,7 @@ if read_command and os.environ.get('FAIL_READ') == read_command:
     sys.exit(6)
 if args[:2] == ['b' + 'd', 'show']:
     assert args[3:] == ['--json']
-    print(os.environ.get('RESOLVED_JSON', '[{"id":"fixture-1"}]'))
+    print(os.environ.get('RESOLVED_JSON', '[{"id":"fixture-1","status":"in_progress","assignee":"pool/worker","metadata":{"gc.session_id":"s-1"}}]'))
 elif args[:3] == ['b' + 'd', 'provenance', 'record']:
     options = dict(zip(args[3::2], args[4::2]))
     if os.environ.get('FAIL_FACT') == json.loads(options['--payload'])['fact']:
@@ -130,7 +130,7 @@ else:
     ]))
     env = {**os.environ, "PATH": str(binary) + os.pathsep + os.environ['PATH'], "GC_BIN": str(gc),
            "FIXTURE_STATE": str(state), "FIXTURE_AT": "2026-10-16T08:00:00Z", "PROVENANCE_RUN": str(RUN), "GC_PACK_DIR": str(PACK),
-           "CLAIMED_BEAD_ID": "fixture-1",
+           "CLAIMED_BEAD_ID": "fixture-1", "KEPT_ASSIGNEE": "pool/worker", "KEPT_SESSION_ID": "s-1",
            "GC_DIR": str(tmp_path), "PR_URL": PR, "EVIDENCE_DIR": "/evidence",
            "REVIEW_RECORDS": str(reviews)}
     return state, reviews, env
