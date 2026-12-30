@@ -1804,6 +1804,11 @@ func (l *inboundLiveness) probe(ctx context.Context, mode probeMode, reason stri
 		log.Printf("inbound liveness: backfill disabled — %d missed message(s) NOT replayed", len(missed))
 		return
 	}
+	// Before the first live event the bot's own user is not known, and a mention
+	// would come in as an ordinary line and wake no mention-only session.
+	if _, err := l.learnBotUser(ctx); err != nil {
+		log.Printf("inbound liveness: %s — the bot's own user is not known, so a mention among the lines replayed now is not seen as one", scrubSlackSecrets(err.Error()))
+	}
 	delivered, incomplete := l.backfill(ctx, missed)
 	l.settlePendingThreads(reads, missed, incomplete)
 	l.settleRemembered(reads, missed, incomplete, rps, gen, probeAt)

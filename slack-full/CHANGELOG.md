@@ -97,6 +97,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   covered only where the app has the scope `im:read`, which the pack's manifest
   does not ask for. No scope and no setting changed. See "Rooms the adapter has
   not heard from yet" in the README for what is not caught up.
+- **A mention missed during a restart wakes its mention-only session.** The replay
+  after a start ran before the adapter knew its own bot user, so the mention came
+  in as an ordinary line, woke nobody and counted as delivered. The adapter now
+  asks Slack for its bot user first.
 - **The hourglass goes from every message that was answered** (gp-i9lia). An answer
   in a thread took it off that thread only: four messages at the top of a channel
   and one answer to the last of them left three hourglasses. It now also goes from
