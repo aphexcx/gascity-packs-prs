@@ -209,6 +209,9 @@ func newPasteGC(t *testing.T, refuse func(n int, session, body string) string) (
 }
 
 func (gc *pasteGC) serve(w http.ResponseWriter, r *http.Request) {
+	if knowsEverybody(w, r) {
+		return
+	}
 	gc.open.Add(1)
 	defer gc.open.Add(-1)
 	switch {

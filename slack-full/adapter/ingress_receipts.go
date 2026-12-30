@@ -394,6 +394,9 @@ type IngressReceipt struct {
 	// the gateway replays these after the next startup recovery (codex r6
 	// P1). An entry leaves the list when its session is reached.
 	MentionOnlyPending []MentionOnlyPendingTarget `json:"mention_only_pending,omitempty"`
+	// MentionOnlySetAside keeps the listeners' injections that nobody can post any more, for a
+	// person to read, each with the reason.
+	MentionOnlySetAside []MentionOnlyPendingTarget `json:"mention_only_set_aside,omitempty"`
 	// MentionOnlyLane is the lane's replay intent, written IN the admission
 	// write — before the Slack ack — whenever the room has mention-only
 	// sessions outside company membership (citadel gate r7): selection runs
@@ -404,6 +407,10 @@ type IngressReceipt struct {
 	// nobody selected; a receipt still carrying it at startup has the whole
 	// lane re-run.
 	MentionOnlyLane *MentionOnlyLaneIntent `json:"mention_only_lane,omitempty"`
+	// SeatRows are the copies owed to the seats that the line names, and SeatRowsDone the
+	// ones that were delivered or set aside, with the reason (seat_rows.go).
+	SeatRows     []SeatRow `json:"seat_rows,omitempty"`
+	SeatRowsDone []SeatRow `json:"seat_rows_done,omitempty"`
 }
 
 // MentionOnlyLaneIntent keeps the delivering identity selection reads and
@@ -445,6 +452,8 @@ type MentionOnlyPendingTarget struct {
 	// Run is the run of the adapter that wrote the entry. A line of this run
 	// is still the lane's, so nobody has to look for it.
 	Run string `json:"run,omitempty"`
+	// SetAside says why the lane stopped working on the entry (MentionOnlySetAside).
+	SetAside string `json:"set_aside,omitempty"`
 }
 
 // take puts on record what the lane knows about its line now.
@@ -841,11 +850,11 @@ func (s *IngressReceiptStore) Sweep(retention time.Duration) (removed int, err e
 			s.quarantineNonFatal(p, rerr)
 			continue
 		}
-		if !isTerminalStatus(r.Status) {
+		if !isTerminalStatus(r.Status) || r.owesSeats() {
 			live[r.ID] = true
 			continue // never sweep in-flight work
 		}
-		if !r.ReceivedAt.Before(cutoff) {
+		if !r.finishedAt().Before(cutoff) {
 			live[r.ID] = true
 			continue // still within retention
 		}
@@ -926,12 +935,12 @@ func (s *IngressReceiptStore) SweepAndPending(retention time.Duration) (pending,
 			bodyCounts.tally(s, r) // Phase 5 body integrity, folded into the same scan
 			continue               // never sweep in-flight work
 		}
-		if !r.ReceivedAt.Before(cutoff) {
+		if r.owesSeats() || !r.finishedAt().Before(cutoff) {
 			// Terminal but within retention: not swept. Collect a stranded
 			// visible-ack cursor for in-pass healing (fold of the former
 			// TerminalAcksNeedingHeal second scan).
 			live[r.ID] = true
-			if r.AckState == ackStateEyes || r.AckState == ackStateWarned || r.AckState == ackStateUnseen || r.NoticeDue {
+			if r.AckState == ackStateEyes || r.AckState == ackStateWarned || r.AckState == ackStateUnseen || r.NoticeDue || r.owesSeats() {
 				healNeeded = append(healNeeded, r)
 			}
 			dmCounts.tally(r)      // survives the sweep → counted on the gauge

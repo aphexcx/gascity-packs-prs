@@ -28,7 +28,9 @@ gc slack company-redrive (--receipt <id> | --origin <team>:<channel>:<ts>) \
 - `--receipt <id>` — the receipt to redrive. Mutually exclusive with
   `--origin`.
 - `--origin <team>:<channel>:<ts>` — select the receipt by message origin.
-- `--target <session>` — restrict to this target session; repeatable.
+- `--target [<city>/]<session>` — restrict to this target session; repeatable.
+  Where the line has targets of the same session name in two cities, the name
+  alone is refused and nothing is reset: put the city before it.
   Default is every `failed` target.
 - `--include-failed` — **required** to touch a target whose detail begins
   `attempts_exhausted` or `unknown`.

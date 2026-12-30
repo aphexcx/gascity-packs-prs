@@ -119,6 +119,9 @@ func newFakeGC(t *testing.T) *fakeGC {
 			f.serveContext(w, r)
 			return
 		}
+		if knowsEverybody(w, r) {
+			return
+		}
 		raw, _ := io.ReadAll(r.Body)
 		var m gcSessionMessageRequest
 		_ = json.Unmarshal(raw, &m) // errors (e.g. inbound object body) leave Message empty

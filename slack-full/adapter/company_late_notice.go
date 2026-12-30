@@ -1,6 +1,7 @@
 package main
 
 import (
+	"cmp"
 	"context"
 	"fmt"
 	"log"
@@ -101,7 +102,7 @@ func lateTargets(r *IngressReceipt, now time.Time) (due []TargetDelivery, late b
 			continue
 		}
 		late = late || (!bot && !(td.typed() && td.AtSession))
-		told, behind := r.LateNoticed[td.Session], td.Detail == companyDetailBehindOlderLine
+		told, behind := r.LateNoticed[r.targetName(td)], td.Detail == companyDetailBehindOlderLine
 		if told == lateToldEnded || (told == lateToldWaiting && !ended) {
 			continue
 		}
@@ -162,11 +163,12 @@ func (g *companyGateway) tellOnce(origin ReceiptOrigin) (again bool) {
 		if !g.mailLateLine(f, now) {
 			continue
 		}
-		if told[td.Session] = lateToldWaiting; f.stopped {
-			told[td.Session] = lateToldEnded
+		name := r.targetName(td)
+		if told[name] = lateToldWaiting; f.stopped {
+			told[name] = lateToldEnded
 		}
 		for _, follower := range f.behind {
-			g.noteBehind(follower, td.Session)
+			g.noteBehind(follower, td)
 		}
 	}
 	if !signed && len(told) == 0 {
@@ -193,7 +195,7 @@ func (g *companyGateway) tellOnce(origin ReceiptOrigin) (again bool) {
 }
 
 // noteBehind records that the mail about an older line counted this one.
-func (g *companyGateway) noteBehind(origin ReceiptOrigin, session string) {
+func (g *companyGateway) noteBehind(origin ReceiptOrigin, td TargetDelivery) {
 	r, err := g.store().Get(origin)
 	if err != nil || r == nil {
 		return
@@ -202,7 +204,7 @@ func (g *companyGateway) noteBehind(origin ReceiptOrigin, session string) {
 		if cur.LateNoticed == nil {
 			cur.LateNoticed = map[string]string{}
 		}
-		if cur.LateNoticed[session] == "" {
+		if session := cur.targetName(td); cur.LateNoticed[session] == "" {
 			cur.LateNoticed[session] = lateToldBehind
 		}
 	}); err != nil {
@@ -234,7 +236,8 @@ func (g *companyGateway) signLateLine(r *IngressReceipt, warn bool) bool {
 
 // lateLineFacts is what a notice says about a line.
 type lateLineFacts struct {
-	id string // names the line in the mail's key
+	id     string // names the line in the mail's key
+	target string // and the target, where its session's name does not (targetName)
 	// sessions holds the identifiers of the session, the one to write to first.
 	sessions            []string
 	otherCity           bool // the session cannot be mailed from here
@@ -253,7 +256,7 @@ type lateLineFacts struct {
 // lateTarget gathers the facts about one target of a company line.
 func (g *companyGateway) lateTarget(r *IngressReceipt, td TargetDelivery) lateLineFacts {
 	f := lateLineFacts{
-		id: r.ID, sessions: []string{td.Session}, otherCity: td.City != "" && td.City != g.cfg.cityName,
+		id: r.ID, target: r.targetName(td), sessions: []string{td.Session}, otherCity: td.City != "" && td.City != g.cfg.cityName,
 		channel: r.Origin.ChannelID, ts: r.Origin.TS, thread: r.ThreadRootTS,
 		detail: td.Detail, behind: g.linesBehind(r, td),
 		stopped: td.Status == companyTargetFailed, inPane: td.MayBeInPane,
@@ -262,7 +265,11 @@ func (g *companyGateway) lateTarget(r *IngressReceipt, td TargetDelivery) lateLi
 		typed: td.typed(), atSession: td.AtSession,
 	}
 	if f.stopped {
-		f.again = fmt.Sprintf("gc slack company-redrive --receipt %s --target %s --include-failed", r.ID, td.Session)
+		target := td.Session
+		if r.sharesName(td) {
+			target = g.inCity(td)
+		}
+		f.again = fmt.Sprintf("gc slack company-redrive --receipt %s --target %s --include-failed", r.ID, target)
 	}
 	return f
 }
@@ -286,7 +293,7 @@ func (g *companyGateway) mailLateLine(f lateLineFacts, now time.Time) bool {
 		reader = lateLineReader
 	}
 	own := !f.otherCity && slices.Contains(f.sessions, reader) // its own pane is not woken
-	n := lateNotice{To: reader, Wake: true, Key: "slack-late:" + f.id + ":" + session,
+	n := lateNotice{To: reader, Wake: true, Key: "slack-late:" + f.id + ":" + cmp.Or(f.target, session),
 		Subject: "Slack line has not reached " + session, Body: f.body(now)}
 	if f.typed {
 		n.Subject = "Slack line is not read yet by " + session

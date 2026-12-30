@@ -497,6 +497,9 @@ type config struct {
 	// configs: only the `@handle:` prefix resolves then.
 	handleAliases  *handleAliasRegistry
 	subteamAliases *subteamAliasMap
+	// identities holds the display names that the seats post under. A person's line can
+	// name a seat by one (seat_names.go). Nil in bare test configs.
+	identities *identityRegistry
 	// threadSessionsStorePath is the JSON file backing the thread →
 	// session registry used by Slack launcher mode (cby.5). When a
 	// `@@<handle>` post arrives in a thread, the adapter checks this
@@ -1755,6 +1758,11 @@ type identityRecord struct {
 	Username  string `json:"username,omitempty"`
 	IconURL   string `json:"icon_url,omitempty"`
 	IconEmoji string `json:"icon_emoji,omitempty"`
+	// Alias and SessionName are gc's names of the session when it was asked last. A seat's
+	// lines take their places by them until gc says whose a name is (seat_keeper.go). No
+	// line is sent by them.
+	Alias       string `json:"alias,omitempty"`
+	SessionName string `json:"session_name,omitempty"`
 }
 
 // identityRequest is the body of POST /identity. SessionID is required;
@@ -1913,6 +1921,9 @@ type slackMessageEvent struct {
 	EventTS     string          `json:"event_ts,omitempty"`
 	ChannelType string          `json:"channel_type,omitempty"`
 	Files       []slackFile     `json:"files,omitempty"`
+	// Kind is the adapter's own note on a line that it read back from Slack's
+	// history: what the channel is known to be (inbound_liveness.go), or kindUnknown.
+	Kind        string          `json:"gc_channel_kind,omitempty"`
 	Blocks      json.RawMessage `json:"blocks,omitempty"`
 	// AppID / BotProfile corroborate a bot author's bots.info resolution
 	// (Phase 2c); Metadata carries delegation / result correlation
@@ -2012,6 +2023,10 @@ func main() {
 	}
 	takeOverOldStore("identity registry", cfg.oldIdentityStorePath, cfg.identityStorePath, identityReg.takeOver)
 	log.Printf("identity registry: store=%s", cfg.identityStorePath)
+	cfg.identities = identityReg
+	asking := cfg
+	identityReg.onSet = func(session string) { learnSeat(asking, session) }
+	go learnSeats(asking)
 
 	aliasReg, err := newHandleAliasRegistry(cfg.handleAliasStorePath)
 	if err != nil {
@@ -2357,6 +2372,7 @@ func main() {
 		internalMux.HandleFunc("/internal/company/receipts", cfg.companyGateway.handleCompanyReceipts)
 		internalMux.HandleFunc("/internal/company/redrive", cfg.companyGateway.handleCompanyRedrive)
 		internalMux.HandleFunc("/internal/company/redact", cfg.companyGateway.handleCompanyRedact)
+		internalMux.HandleFunc("/internal/company/seat-copy", cfg.companyGateway.handleSeatCopyEnd)
 	}
 	internalMux.HandleFunc("/healthz", handleHealthz)
 	internalMux.HandleFunc("POST /internal/inbound/redrive", cfg.inboundRecovery.handleRedrive)
@@ -4182,6 +4198,9 @@ func handleSlackEvents(cfg config, aliasReg *handleAliasRegistry, threadReg *thr
 			return
 		}
 
+		// The seats that the line names are on record before Slack has its answer.
+		cfg.companyGateway.admitSeats(cfg, env)
+
 		// Process event_callback. Always 200 quickly to avoid Slack retries.
 		w.WriteHeader(http.StatusOK)
 		// Dedup Events API redeliveries. Slack retries any delivery it
@@ -4702,6 +4721,7 @@ func processSlackEvent(cfg config, aliasReg *handleAliasRegistry, threadReg *thr
 		target = h
 		text = rest
 	}
+	opened := text != msg.Text // with an address, which the room does not read
 
 	// Thread-stickiness: if no explicit target was parsed AND this is a
 	// thread reply (msg.ThreadTS is set and points at an earlier message,
@@ -4739,9 +4759,16 @@ func processSlackEvent(cfg config, aliasReg *handleAliasRegistry, threadReg *thr
 	// (duplicate is overhead, a missed delivery is loss — binding_check.go).
 	aliasedSessionID := ""
 	aliasSuppressed := false
+	addressRoad, addressSent := &seatRoad{}, false
+	defer func() {
+		if !addressSent {
+			addressRoad.end(roadEnded)
+		}
+	}()
 	if target != "" && aliasReg != nil {
 		if sid, ok := aliasReg.Get(target); ok {
 			aliasedSessionID = sid
+			addressRoad.session = sid
 			if sessionBoundToConversation(cfg, sid, msg.Channel) {
 				aliasSuppressed = true
 				text = "@" + target + ": " + text
@@ -4992,6 +5019,10 @@ func processSlackEvent(cfg config, aliasReg *handleAliasRegistry, threadReg *thr
 	// Slack's own link labels repeat the address; print it once
 	// (rewriteSlackAutoLinkLabels). A label a person chose stays.
 	text = rewriteSlackAutoLinkLabels(text)
+	whole := text
+	if opened {
+		whole = rewriteSlackAutoLinkLabels(rewriteSlackUserMentions(cfg, msg.Text))
+	}
 	if cfg.minimalInjection() {
 		if isThreadReply {
 			parentAuthor, parentFirstLine = cfg.injectionParents.get(msg.Channel, msg.ThreadTS)
@@ -5047,14 +5078,16 @@ func processSlackEvent(cfg config, aliasReg *handleAliasRegistry, threadReg *thr
 	// text: dispatchToAliasedSession renders its own attachments block
 	// and augmenting both would double-list the files.
 	filesBlock := formatInboundFilesBlock(msg.Files, attachments)
-	textForChannel := textWithPreamble
-	if filesBlock != "" {
-		if strings.TrimSpace(textForChannel) == "" {
-			textForChannel = filesBlock
-		} else {
-			textForChannel += "\n\n" + filesBlock
+	withFiles := func(text string) string {
+		if filesBlock == "" {
+			return text
 		}
+		if strings.TrimSpace(text) == "" {
+			return filesBlock
+		}
+		return text + "\n\n" + filesBlock
 	}
+	textForChannel := withFiles(textWithPreamble)
 
 	inbound := externalInboundMessage{
 		ProviderMessageID: msg.TS,
@@ -5169,6 +5202,31 @@ func processSlackEvent(cfg config, aliasReg *handleAliasRegistry, threadReg *thr
 	)
 	if convKind == "room" && isThreadReply {
 		ownThreadPosters, ownThreadKnown = cfg.ownThreads.posters(msg.Channel, msg.ThreadTS)
+	}
+	// The seats that the line names have copies of their own, which seat_keeper.go works on
+	// by the line's record. The room's own copy says which names the line holds. That is true
+	// for every reader, and it waits for no answer about a seat. From here on text and
+	// roomTarget are the room's copy's: a display name that opened the line is no target.
+	roomTarget := target
+	var seats *seatLine
+	if names := seatsOfRoomLine(cfg, msg); len(names) > 0 && cfg.companyGateway != nil {
+		seats = newRoomSeatLine(cfg, env, msg, names)
+		copied := inbound
+		if copied.Text = seatNote + preamble + whole; cfg.minimalInjection() {
+			copied.Text = minimalReminder(cfg, inbound, seatNote+whole, "", anchor)
+		}
+		seats.inbound = mentionOnlyInbound(copied, msg.Files, filesBlock)
+		if aliasedSessionID != "" && !aliasSuppressed {
+			seats.roads = append(seats.roads, addressRoad)
+		}
+		if opened && aliasedSessionID == "" && opensWithDisplayName(names) {
+			text, roomTarget = whole, ""
+		}
+		text = namesNote(names) + text
+		textForChannel = withFiles(preamble + text)
+		if cfg.minimalInjection() {
+			textForChannel = minimalReminder(cfg, inbound, text, filesBlock, anchor)
+		}
 	}
 	if len(mentionOnlyBindings) > 0 {
 		moIn := mentionOnlyInput{
@@ -5304,6 +5362,12 @@ func processSlackEvent(cfg config, aliasReg *handleAliasRegistry, threadReg *thr
 	// finds the mark to clear (codex r2 P2).
 	runMentionOnly := func() {
 		targets := mentionOnlyTargets
+		if seats != nil {
+			for _, t := range targets {
+				seats.roads = append(seats.roads, &seatRoad{session: t.binding.SessionID, tells: true})
+			}
+		}
+		roads := seats.begin()
 		if len(targets) == 0 {
 			return
 		}
@@ -5336,6 +5400,7 @@ func processSlackEvent(cfg config, aliasReg *handleAliasRegistry, threadReg *thr
 			o := runMentionOnlyLane(cfg, lane, targets, inbound, func(first mentionOnlyOutcomes) {
 				firstAttemptFailed <- len(first.failed) > 0
 			})
+			endRoads(roads, o)
 			if len(o.failed) > 0 {
 				log.Printf("mention-only: UNDELIVERED chan=%s ts=%s %d injection(s) after %d in-place retries — message marked ⚠️; only an app_mention twin can still deliver them",
 					inbound.Conversation.ConversationID, inbound.ProviderMessageID, len(o.failed), len(companyMentionOnlyRetryBackoff))
@@ -5380,7 +5445,7 @@ func processSlackEvent(cfg config, aliasReg *handleAliasRegistry, threadReg *thr
 			return
 		}
 		inboundForChannel := inbound
-		inboundForChannel.Text = textForChannel
+		inboundForChannel.Text, inboundForChannel.ExplicitTarget = textForChannel, roomTarget
 		// The parts ride alongside the folded Text so a single-entry
 		// delivery re-composes under the head-protection contract
 		// exactly like the immediate path (gp-0qw).
@@ -5552,7 +5617,7 @@ func processSlackEvent(cfg config, aliasReg *handleAliasRegistry, threadReg *thr
 				msg.Channel, msg.TS, cfg.reminderTextBudget)
 		}
 		inboundForChannel := inbound
-		inboundForChannel.Text = textForChannel
+		inboundForChannel.Text, inboundForChannel.ExplicitTarget = textForChannel, roomTarget
 		inboundForChannel.injectionWindows = selectedInjectionWindows(inbound, preamble, "", textForChannel)
 		// Write-ahead persistence for opt-in acknowledged delivery (gp-kp9y):
 		// persist as pending BEFORE calling postInbound and honor the bounded
@@ -5712,7 +5777,7 @@ func processSlackEvent(cfg config, aliasReg *handleAliasRegistry, threadReg *thr
 				durablyHeld = true
 			} else if draining {
 				spoolCopy := inbound
-				spoolCopy.Text = baseTextForChannel
+				spoolCopy.Text, spoolCopy.ExplicitTarget = baseTextForChannel, roomTarget
 				// Parts ride the spool line so the replayed delivery
 				// keeps the head-protection contract and the parent
 				// anchor (codex round-2 finding 4); a deletion already
@@ -5969,9 +6034,11 @@ func processSlackEvent(cfg config, aliasReg *handleAliasRegistry, threadReg *thr
 			// touches zero across the transfer, and drainPending cannot
 			// conclude under an alias POST that may still need the spool.
 			endAlias := cfg.coalescer.beginEvent()
+			addressSent = true
 			dispatchInflightWG.Add(1)
 			go func(displaced []busyDisplaced) {
 				defer endAlias()
+				defer addressRoad.end(roadEnded) // unless something below said better
 				if cfg.eventWG != nil {
 					defer cfg.eventWG.Done()
 				}
@@ -5995,6 +6062,7 @@ func processSlackEvent(cfg config, aliasReg *handleAliasRegistry, threadReg *thr
 					if aliasWait == nil {
 						log.Printf("alias dispatch: handle=%s ts=%s already injected by same-ts twin — skipped",
 							target, inbound.ProviderMessageID)
+						addressRoad.end(roadMaybe)
 						// The twin's injection IS this event's addressed
 						// delivery: conclude exactly like the success
 						// branch below.
@@ -6032,6 +6100,7 @@ func processSlackEvent(cfg config, aliasReg *handleAliasRegistry, threadReg *thr
 				// reminder lands (codex r1 P2 + r3 P2); rolled back below
 				// when gc rejects the injection.
 				if cfg.inboundRecovery.knownAlias(inbound, aliasedSessionID) {
+					addressRoad.end(roadMaybe)
 					cfg.channelClaims.commit(aliasKey)
 					concludeEvent()
 					return
@@ -6047,6 +6116,9 @@ func processSlackEvent(cfg config, aliasReg *handleAliasRegistry, threadReg *thr
 						target, inbound.ProviderMessageID, aliasReceipt.logField(aliasVerdict), attempt+1, deliveryReceiptRepostAttempts)
 					aliasReceipt, aliasOK = sendAliasDispatch(cfg, aliasedSessionID, target, aliasBody, inbound)
 					aliasVerdict = aliasReceipt.verdict(cfg.deliveryReceiptGate)
+				}
+				if aliasOK {
+					addressRoad.end(roadMaybe)
 				}
 				aliasHeld := false
 				if aliasOK && cfg.inboundRecovery != nil && (aliasVerdict == receiptHeld || aliasVerdict == receiptUnconfirmed) {
@@ -7192,6 +7264,10 @@ type identityRegistry struct {
 	mu       sync.RWMutex
 	byID     map[string]identityRecord
 	diskPath string
+	onSet    func(sessionID string) // set once, before the first request
+	// ended holds the sessions without a lasting name that gc called closed or knows no
+	// more. Their records stay, and a line with their name asks about them no more.
+	ended map[string]bool
 }
 
 func newIdentityRegistry(diskPath string) (*identityRegistry, error) {
@@ -7221,8 +7297,99 @@ func (r *identityRegistry) Get(sessionID string) (identityRecord, bool) {
 func (r *identityRegistry) Set(sessionID string, rec identityRecord) error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	if rec.Alias == "" && rec.SessionName == "" {
+		rec.Alias, rec.SessionName = r.byID[sessionID].Alias, r.byID[sessionID].SessionName
+	}
 	r.byID[sessionID] = rec
+	delete(r.ended, sessionID)
+	if r.onSet != nil {
+		go r.onSet(sessionID)
+	}
 	return r.saveLocked()
+}
+
+// all returns a copy of the records.
+func (r *identityRegistry) all() map[string]identityRecord {
+	if r == nil {
+		return nil
+	}
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	return maps.Clone(r.byID)
+}
+
+// remember puts gc's names of a live session on its record, and takes them off the
+// record of an earlier session of the same seat: that one's display name may be out
+// of date.
+func (r *identityRegistry) remember(rec gcSessionIdentityRecord) {
+	if r == nil {
+		return
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	own, ok := r.byID[rec.ID]
+	if !ok || (own.Alias == rec.Alias && own.SessionName == rec.Name) {
+		return
+	}
+	for id, other := range r.byID {
+		if id != rec.ID && ((rec.Alias != "" && other.Alias == rec.Alias) || (rec.Name != "" && other.SessionName == rec.Name)) {
+			other.Alias, other.SessionName = "", ""
+			r.byID[id] = other
+		}
+	}
+	own.Alias, own.SessionName = rec.Alias, rec.Name
+	r.byID[rec.ID] = own
+	if err := r.saveLocked(); err != nil {
+		log.Printf("identity store: the names of session %s stay in memory only: %v", rec.ID, err)
+	}
+}
+
+func (r *identityRegistry) end(sessionID string) {
+	if r == nil {
+		return
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if _, ok := r.byID[sessionID]; !ok {
+		return
+	}
+	if r.ended == nil {
+		r.ended = make(map[string]bool)
+	}
+	r.ended[sessionID] = true
+}
+
+func (r *identityRegistry) hasEnded(sessionID string) bool {
+	if r == nil {
+		return false
+	}
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	return r.ended[sessionID]
+}
+
+// sessionCalled finds the record of the session that has one of names.
+func (r *identityRegistry) sessionCalled(names []string) (id string, rec identityRecord, ok bool) {
+	if r == nil {
+		return "", identityRecord{}, false
+	}
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	for _, name := range names {
+		if name == "" {
+			continue
+		}
+		if rec, ok := r.byID[name]; ok {
+			return name, rec, true
+		}
+		key := canonicalSessionKey(name)
+		for id, rec := range r.byID {
+			if key == canonicalSessionKey(rec.Alias) || key == canonicalSessionKey(rec.SessionName) {
+				return id, rec, true
+			}
+		}
+	}
+	return "", identityRecord{}, false
 }
 
 // Delete removes the identity record for sessionID and persists the
@@ -7338,6 +7505,16 @@ func (r *handleAliasRegistry) Get(handle string) (string, bool) {
 	defer r.mu.RUnlock()
 	sid, ok := r.byHandle[handle]
 	return sid, ok
+}
+
+// all returns a copy of the aliases.
+func (r *handleAliasRegistry) all() map[string]string {
+	if r == nil {
+		return nil
+	}
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	return maps.Clone(r.byHandle)
 }
 
 // Set stores handle -> sessionID. Empty sessionID removes the entry.

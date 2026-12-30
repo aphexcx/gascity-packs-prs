@@ -634,6 +634,7 @@ const (
 	mentionOnlyReasonBotMention = "bot_mention"
 	mentionOnlyReasonHandle     = "handle"
 	mentionOnlyReasonOwnThread  = "own_thread"
+	mentionOnlyReasonNamed      = "named" // seat_keeper.go
 )
 
 // mentionOnlyInput is everything selectMentionOnlyTargets needs, gathered
@@ -686,6 +687,12 @@ type mentionOnlyTarget struct {
 	detail    string // what gc said last
 	// earlier is what the receipt keeps of the line's last run (openMentionOnly).
 	earlier MentionOnlyPendingTarget
+	// match, when set, knows the line in every form that a road gave it (a named seat's
+	// copy, seat_look.go). again: an ended session of the seat may have read it.
+	// once: it is never posted again, whatever a look finds.
+	match *lineMatch
+	again bool
+	once  bool
 }
 
 func (t mentionOnlyTarget) claimKey(channel, ts string) string {
@@ -1044,6 +1051,9 @@ type mentionOnlyLane struct {
 	// onOpen, when set, records what the next start has to know about a line
 	// that is typed, or that was told about.
 	onOpen func(t mentionOnlyTarget)
+	// seat: the copy is a named seat's. onOpen hears every step of it, the lane goes on for
+	// the whole day, and what it cannot post is the keeper's to end (seat_keeper.go).
+	seat bool
 }
 
 // looksForReading reports a lane whose line is delivered when the session's
@@ -1313,6 +1323,7 @@ func deliverMentionOnlyEach(cfg config, targets []mentionOnlyTarget, inbound ext
 			})
 			t.cutBefore = t.cutBefore || mentionOnlyFailures.behindCut(channel, ts, t.binding.SessionID)
 			openMentionOnly(&t, ts, body)
+			t.open.onRecord = t.open.onRecord || lane.seat // it says so before each post
 		}
 		p := stepMentionOnly(cfg, lane, &t, inbound)
 		body = t.open.copied // a repost, and a recovery copy after a hold, repeat it with its marks
@@ -1329,9 +1340,24 @@ func deliverMentionOnlyEach(cfg config, targets []mentionOnlyTarget, inbound ext
 			cfg.mentionOnlyDeliveries.confirm(t.binding, channel, ts)
 			p = typedMentionOnly(cfg, lane, &t, inbound)
 		}
+		if lane.seat {
+			p = p.forSeat(verdict)
+		}
 		if p.uncertain || p.refused || p.over {
 			if !p.over && keepMentionOnlyOpen(cfg, lane, &t, inbound, &p) {
+				if lane.seat {
+					lane.keep(t)
+				}
 				out.uncertain = append(out.uncertain, t)
+				continue
+			}
+			if lane.seat {
+				cfg.channelClaims.forget(key) // the keeper alone goes on with it
+				if (p.refused || p.over) && !t.behindCut() {
+					cfg.mentionOnlyDeliveries.remove(t.binding, channel, ts)
+				}
+				t.detail = p.detail
+				out.ended = append(out.ended, t)
 				continue
 			}
 			giveUpMentionOnly(cfg, lane, t, inbound, p)
@@ -1398,6 +1424,25 @@ func deliverMentionOnlyEach(cfg config, targets []mentionOnlyTarget, inbound ext
 		out.delivered = append(out.delivered, t)
 	}
 	return out
+}
+
+// forSeat reads the end of a post of a named seat's copy. Only the look into its session
+// says that it landed: gc's "pending" is held and never posted again, and an answer that
+// vouches for nothing is looked for. A plain no is one for good.
+func (p mentionOnlyPost) forSeat(verdict receiptVerdict) mentionOnlyPost {
+	switch {
+	case p.landed || p.uncertain || p.refused || p.over:
+		return p
+	case !p.accepted:
+		return mentionOnlyPost{over: true, detail: p.detail}
+	case verdict == receiptNoRoute:
+		return mentionOnlyPost{over: true, detail: "gc had no route to the session"}
+	case verdict == receiptHeld:
+		return mentionOnlyPost{uncertain: true, inPane: true, detail: "gc says that it is pending"}
+	case verdict == receiptUnconfirmed:
+		return mentionOnlyPost{uncertain: true, detail: "gc did not vouch for the post"}
+	}
+	return p
 }
 
 // markMentionOnlyMiss records a session's miss on the message and posts
@@ -1557,6 +1602,17 @@ func (f *mentionOnlyFailureMarks) failed(channel, ts, sessionID string) (first b
 		set[sessionID] = false
 	}
 	return !ok
+}
+
+// rename gives a miss that was noted under a name to the session that gc has for it.
+func (f *mentionOnlyFailureMarks) rename(channel, ts, name, session string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	set := f.m[channel+"|"+ts]
+	if doubt, missed := set[name]; missed && name != session {
+		delete(set, name)
+		set[session] = set[session] || doubt
+	}
 }
 
 // leaveDoubt notes on a session's miss that a copy may stand behind a cut

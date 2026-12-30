@@ -538,8 +538,35 @@ func (g *companyGateway) confirmMentionOnlyAsync(requestID, eventCursor string, 
 // accepted request after an interrupted event-stream wait.
 const companyMentionOnlyConfirmRetries = 3
 
+// setMentionOnlyAside takes pending entries off the list that the next start works on.
+// They stay on the receipt, where a person can read them.
+func (g *companyGateway) setMentionOnlyAside(r *IngressReceipt, rows []MentionOnlyPendingTarget, why string) {
+	if len(rows) == 0 {
+		return
+	}
+	rows = slices.Clone(rows)
+	for i := range rows {
+		rows[i].SetAside = why
+	}
+	is := func(a MentionOnlyPendingTarget) func(MentionOnlyPendingTarget) bool {
+		return func(b MentionOnlyPendingTarget) bool { return a.SessionID == b.SessionID }
+	}
+	if err := g.commitReceipt(r, func(cur *IngressReceipt) {
+		cur.MentionOnlyPending = slices.DeleteFunc(slices.Clone(cur.MentionOnlyPending), func(pt MentionOnlyPendingTarget) bool { return slices.ContainsFunc(rows, is(pt)) })
+		for _, pt := range rows {
+			if !slices.ContainsFunc(cur.MentionOnlySetAside, is(pt)) {
+				cur.MentionOnlySetAside = append(slices.Clone(cur.MentionOnlySetAside), pt)
+			}
+		}
+	}); err != nil {
+		log.Printf("company: mention-only receipt=%s could not write that %d owed copies are set aside: %v", r.ID, len(rows), err)
+		return
+	}
+	log.Printf("company: mention-only receipt=%s chan=%s ts=%s SET ASIDE %d owed copies, not posted again: %s", r.ID, r.Origin.ChannelID, r.Origin.TS, len(rows), why)
+}
+
 // companyMentionOnlyReplayMaxAge bounds the startup replay: an injection
-// still pending on a receipt older than this is left alone (and ages out
+// still pending on a receipt older than this is set aside (and ages out
 // with the receipt) rather than waking a session about a stale message.
 const companyMentionOnlyReplayMaxAge = 24 * time.Hour
 
@@ -554,7 +581,9 @@ type mentionOnlyReplay struct {
 	// survive the prune in replayMentionOnly, or a restart before the
 	// replay's pending write loses it (codex r8 P2).
 	keep map[string]bool
-	held []string // the sessions for which the line is on record
+	// aside holds the pending entries whose registration in the room is gone.
+	aside []MentionOnlyPendingTarget
+	held  []string // the sessions for which the line is on record
 }
 
 // mentionOnlyReplays finds what the last run left on the mention-only road and
@@ -580,6 +609,7 @@ func (g *companyGateway) mentionOnlyReplays() (replays []mentionOnlyReplay, err 
 			continue
 		}
 		if now.Sub(r.ReceivedAt) > companyMentionOnlyReplayMaxAge {
+			g.setMentionOnlyAside(r, r.MentionOnlyPending, "older than a day at the start")
 			continue
 		}
 		var ev slackMessageEvent
@@ -602,6 +632,9 @@ func (g *companyGateway) mentionOnlyReplays() (replays []mentionOnlyReplay, err 
 		}
 		bindings := g.cfg.mentionOnly.ForChannel(ev.Channel)
 		for _, pt := range r.MentionOnlyPending {
+			if !slices.ContainsFunc(bindings, func(b mentionOnlyBinding) bool { return b.matchesSession(pt.SessionID) }) {
+				p.aside = append(p.aside, pt)
+			}
 			for _, b := range bindings {
 				if b.matchesSession(pt.SessionID) && !isCompanyMemberBinding(b, members) {
 					p.targets = append(p.targets, mentionOnlyTarget{binding: b, reason: pt.Reason})
@@ -647,6 +680,13 @@ func (g *companyGateway) replayMentionOnly(replays []mentionOnlyReplay) {
 				g.replayMentionOnlyLane(r, ev, chosen)
 			})
 			continue
+		}
+		const gone = "its registration in the room is gone"
+		g.setMentionOnlyAside(r, p.aside, gone)
+		for _, pt := range p.aside {
+			lane := mentionOnlyLane{name: "company: mention-only replay", person: true, gateway: g}
+			lane.tellEnded(g.cfg, mentionOnlyTarget{binding: mentionOnlyBinding{SessionID: pt.SessionID}}, externalInboundMessage{ProviderMessageID: ev.TS,
+				ReplyToMessageID: ev.ThreadTS, Conversation: conversationRef{ConversationID: ev.Channel}}, gone, !pt.NotThere)
 		}
 		if dropped := len(r.MentionOnlyPending) - len(p.targets); dropped > 0 {
 			if err := g.commitReceipt(r, func(cur *IngressReceipt) {
@@ -884,23 +924,10 @@ func (g *companyGateway) deliverMentionOnlyForCompanyRoom(env slackEventEnvelope
 	g.runMentionOnlyTargets(origin, ev, target, targets, scanFailed || blindCopy)
 }
 
-// runMentionOnlyTargets injects the selected targets (minus the ones the
-// receipt durably records as reached), retries failures in place, and
-// records the confirmed outcome on the receipt. Shared by the live lane and
-// the startup replay of pending injections.
-//
-// selectionUnfinished says the caller could not finish selecting (own-thread
-// scan failed): the outcome writes then leave the admission intent in place.
-func (g *companyGateway) runMentionOnlyTargets(origin ReceiptOrigin, ev slackMessageEvent, explicitTarget string, targets []mentionOnlyTarget, selectionUnfinished bool) {
-	cfg := g.cfg
-	targets = g.mentionOnlyAlreadyReached(origin, targets)
-	if len(targets) == 0 {
-		if !selectionUnfinished {
-			g.settleMentionOnlyIntent(origin)
-		}
-		return
-	}
-	text := rewriteSlackUserMentions(cfg, ev.Text)
+// companyLineInbound makes a lane's copy of a line from its event alone, as a record or
+// Slack's history gives it. note stands before its text.
+func companyLineInbound(cfg config, ev slackMessageEvent, explicitTarget, note string) externalInboundMessage {
+	text := note + rewriteSlackUserMentions(cfg, ev.Text)
 	// Files are not downloaded on this path (the company hydrator owns
 	// file rendering for members); the reminder still names every file.
 	filesBlock := formatInboundFilesBlock(ev.Files, nil)
@@ -935,6 +962,26 @@ func (g *companyGateway) runMentionOnlyTargets(origin ReceiptOrigin, ev slackMes
 		inbound.Text = minimalDispatchParts(cfg, inbound, filesBlock)
 		inbound.injectionPrepared = true
 	}
+	return inbound
+}
+
+// runMentionOnlyTargets injects the selected targets (minus the ones the
+// receipt durably records as reached), retries failures in place, and
+// records the confirmed outcome on the receipt. Shared by the live lane and
+// the startup replay of pending injections.
+//
+// selectionUnfinished says the caller could not finish selecting (own-thread
+// scan failed): the outcome writes then leave the admission intent in place.
+func (g *companyGateway) runMentionOnlyTargets(origin ReceiptOrigin, ev slackMessageEvent, explicitTarget string, targets []mentionOnlyTarget, selectionUnfinished bool) {
+	cfg := g.cfg
+	targets = g.mentionOnlyAlreadyReached(origin, targets)
+	if len(targets) == 0 {
+		if !selectionUnfinished {
+			g.settleMentionOnlyIntent(origin)
+		}
+		return
+	}
+	inbound := companyLineInbound(cfg, ev, explicitTarget, "")
 	// Every selected target is written to the receipt as PENDING before the
 	// first POST (codex r6 re-gate P1): a process that exits mid-run — a
 	// slow gc can outlast shutdown's bounded join — leaves the work where

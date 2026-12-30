@@ -1,0 +1,2 @@
+description = "List the copies of Slack lines that are owed to the seats a person named, or that were set aside, and end one"
+run = "../seat-copies.sh"

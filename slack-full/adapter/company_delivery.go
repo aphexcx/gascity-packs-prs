@@ -165,6 +165,10 @@ type companyGateway struct {
 	// startQueue holds the mentions that wait for the barrier (openBarrier).
 	startMu    sync.Mutex
 	startQueue []mentionOnlyReplay
+	// seatLines are the lines whose named seats' copies a keeper of this run works on, by
+	// the record's id (seat_keeper.go).
+	seatMu    sync.Mutex
+	seatLines map[string]*seatLine
 
 	// mu guards inflight, the in-process single-flight claim set keyed by
 	// receipt id. Cross-process safety rests on the receipt store's
@@ -401,7 +405,10 @@ const (
 	// by NUL, so a session literally named "<agent>" — or even
 	// "!unbound:<agent>" — can never collide with a failed-unbound record's
 	// key. The Idempotency-Key header still derives from the raw session.
+	// Two cities can have a session of the same name. One of another city stands
+	// under that city (companyTargetIdentity).
 	companyBoundTargetKeyPrefix   = "s\x00"
+	companyFarTargetKeyPrefix     = "c\x00"
 	companyUnboundTargetKeyPrefix = "!unbound\x00"
 )
 
@@ -708,6 +715,8 @@ func (g *companyGateway) tryHandleEvent(w http.ResponseWriter, r *http.Request, 
 		MentionOnlyLane: g.mentionOnlyAdmissionIntent(env, ev, room),
 	}
 	receipt.NeverSilent = g.neverSilentAdmission(env, ev)
+	names := seatsNamed(g.cfg, g, room, ev, false) // a mention keeps the rules it has here
+	receipt.SeatRows = askedRows(names)
 	created, existing, err := store.Admit(receipt)
 	if err != nil {
 		// Receipt-store write failure. 503 WITHOUT x-slack-no-retry so
@@ -743,6 +752,12 @@ func (g *companyGateway) tryHandleEvent(w http.ResponseWriter, r *http.Request, 
 	w.WriteHeader(http.StatusOK)
 	g.observeArrival(env, ev, receipt)
 	g.triggerDelivery(origin)
+	if receipt.owesSeats() {
+		placeNames(g.cfg, names, ev.TS)
+		cfg := g.cfg
+		cfg.companyGateway = g
+		g.keepSeats(&seatLine{cfg: cfg, origin: origin, ev: ev, company: true, inbound: companyLineInbound(cfg, ev, "", seatNote)})
+	}
 	// Mention-only sessions outside company membership get their copy
 	// from the gateway too (jg-vobf70 round 5): the legacy dispatcher
 	// never sees this event, so its mention-only block cannot.
@@ -923,6 +938,7 @@ func (g *companyGateway) deliverReceipt(origin ReceiptOrigin) deliverOutcome {
 			// botResolveUnknown: leave ResolvedBotUserID empty.
 		}
 
+		msg.NamedAgents = g.namedMembers(dir, r, msg)
 		decision := ComputeWakeSet(dir, msg, g.cfg.companySelfBotUserID)
 		if decision.Room == nil {
 			g.parkReceipt(r)
@@ -1083,6 +1099,11 @@ func (g *companyGateway) deliverReceipt(origin ReceiptOrigin) deliverOutcome {
 		}
 		g.recordLeft(r, "company", hydration, results, removeKeys)
 		if g.heldBack(r, key, &td, now) {
+			results[key] = td
+			continue
+		}
+		if td.Attempts == 0 && td.RequestID == "" && g.seatHasTheLine(r, td) {
+			td.Status, td.Detail, td.UpdatedAt = companyTargetDelivered, "the session has its own copy (seat_rows)", now
 			results[key] = td
 			continue
 		}
@@ -1394,7 +1415,7 @@ func (g *companyGateway) ensureTargets(r *IngressReceipt, room *CompanyRoom, wak
 			}
 			continue
 		}
-		key := companyBoundTargetKeyPrefix + session
+		key, idempotencyKey := companyTargetIdentity(r.ID, g.farCity(targetCity), session)
 		if _, exists := r.Targets[key]; exists {
 			continue // preserve prior attempt state
 		}
@@ -1403,7 +1424,7 @@ func (g *companyGateway) ensureTargets(r *IngressReceipt, room *CompanyRoom, wak
 			City:           targetCity,
 			Kind:           wt.Kind,
 			Status:         companyTargetPending,
-			IdempotencyKey: companyIdempotencyKey(r.ID, session),
+			IdempotencyKey: idempotencyKey,
 			UpdatedAt:      now,
 			Agent:          wt.Agent.Name,
 			DelegationKey:  wt.DelegationKey,
@@ -1426,7 +1447,7 @@ func (g *companyGateway) admitRosterDriftWakes(dir *CompanyDirectory, room *Comp
 	}
 	members, ok := g.liveChannelMembers(msg.ChannelID)
 	if !ok {
-		return nil // probe failed — keep today's fail-closed mentioned_no_eligible
+		return decision.Named // probe failed — keep today's fail-closed mentioned_no_eligible
 	}
 	out := rosterDriftOverlay(decision, members)
 	for _, w := range out {
@@ -1434,7 +1455,7 @@ func (g *companyGateway) admitRosterDriftWakes(dir *CompanyDirectory, room *Comp
 		log.Printf("company: roster-drift eligibility overlay admitted agent=%s bot_user_id=%s room=%s channel=%s (live channel member, directory roster stale — recapture declaratively)",
 			w.Agent.Name, w.Agent.BotUserID, room.Name, msg.ChannelID)
 	}
-	return out
+	return append(out, decision.Named...)
 }
 
 // rosterDriftOverlay is the overlay's decision alone: the mentioned overlay
@@ -1602,6 +1623,16 @@ func hasPendingBoundTarget(r *IngressReceipt) bool {
 // Idempotency-Key header on the session submission.
 func companyIdempotencyKey(receiptID, session string) string {
 	return "ingress:" + receiptID + ":target:" + session
+}
+
+// companyTargetIdentity gives a bound target's key on the receipt and its
+// Idempotency-Key. farCity is the target's city when that is not the adapter's own
+// (companyGateway.farCity): a session of this city keeps the two that it always had.
+func companyTargetIdentity(receiptID, farCity, session string) (key, idempotencyKey string) {
+	if farCity == "" {
+		return companyBoundTargetKeyPrefix + session, companyIdempotencyKey(receiptID, session)
+	}
+	return companyFarTargetKeyPrefix + farCity + "\x00" + session, companyIdempotencyKey(receiptID, session) + ":city:" + farCity
 }
 
 // computeReceiptStatus derives the receipt-level status from its targets:
@@ -1867,7 +1898,7 @@ func (g *companyGateway) healSessionMissing(r *IngressReceipt, room *CompanyRoom
 	}
 	session, city, bound := g.currentBindingSession(r, room, td.Agent)
 	switch {
-	case bound && session != "" && session != td.Session:
+	case bound && session != "" && (session != td.Session || g.farCity(city) != g.farCity(td.City)):
 		// A new session under a new key: a view frozen for the old one never
 		// describes it.
 		td = g.dropCompanyView(td)
@@ -1875,12 +1906,13 @@ func (g *companyGateway) healSessionMissing(r *IngressReceipt, room *CompanyRoom
 		td.Session = session
 		td.City = city
 		td.forgetSession() // the other session had the copies
-		td.IdempotencyKey = companyIdempotencyKey(r.ID, session)
+		newKey, idempotencyKey := companyTargetIdentity(r.ID, g.farCity(city), session)
+		td.IdempotencyKey = idempotencyKey
 		td.Detail = companyDetailSessionMissing // stays guard-held → swept on the 60s cadence
 		g.targetReresolved.Add(1)
 		log.Printf("company: target re-resolved receipt=%s agent=%s session %s->%s (stale frozen binding)",
 			r.ID, td.Agent, old, session)
-		return sessionMissingHealResult{td: td, newKey: companyBoundTargetKeyPrefix + session, oldKey: key, rekeyed: true}
+		return sessionMissingHealResult{td: td, newKey: newKey, oldKey: key, rekeyed: true}
 	case bound && session == td.Session:
 		if g.tryMaterialize(r, td) {
 			td.Detail = companyDetailMaterializing
@@ -2404,7 +2436,11 @@ func (g *companyGateway) startRecovery(ctx context.Context) {
 					continue
 				}
 			}
-			replays, err := g.readLastRun(g.recoverPending)
+			owing, err := g.seatRowsAtStart()
+			var replays []mentionOnlyReplay
+			if err == nil {
+				replays, err = g.readLastRun(g.recoverPending)
+			}
 			if err != nil {
 				log.Printf("company: startup recovery scan failed: %v; retrying in %s", err, companyRecoveryRetryInterval)
 				select {
@@ -2417,6 +2453,9 @@ func (g *companyGateway) startRecovery(ctx context.Context) {
 			g.openBarrier()
 			log.Printf("company: startup recovery complete; admission barrier open")
 			g.replayMentionOnly(replays)
+			for _, r := range owing {
+				g.resumeSeats(r)
+			}
 			go g.runSweep(ctx)
 			return
 		}
@@ -2571,6 +2610,12 @@ func (g *companyGateway) sweepOnce() {
 	// retention. The heal set rides the same SweepAndPending scan (no second
 	// full-store pass); it is applied only when acks are enabled — the default
 	// (off) pays nothing.
+	for _, r := range slices.Concat(pending, healNeeded) {
+		// An event can be shed after its record was written: its line has no keeper.
+		if r.owesSeats() && mentionOnlyNow().Sub(r.ReceivedAt) > time.Minute {
+			g.resumeSeats(r)
+		}
+	}
 	for _, r := range healNeeded {
 		if g.visibleAcks {
 			g.applyTerminalAck(r)
