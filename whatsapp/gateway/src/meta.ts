@@ -167,8 +167,8 @@ export async function verifySignature(raw: Uint8Array, header: string | null, se
 }
 
 type Obj = Record<string, unknown>;
-const isObj = (v: unknown): v is Obj => typeof v === "object" && v !== null && !Array.isArray(v);
-const arr = (v: unknown): unknown[] => (Array.isArray(v) ? v : []);
+export const isObj = (v: unknown): v is Obj => typeof v === "object" && v !== null && !Array.isArray(v);
+export const arr = (v: unknown): unknown[] => (Array.isArray(v) ? v : []);
 const str = (v: unknown): string | null => (typeof v === "string" && v.length > 0 ? v : null);
 
 const MEDIA_TYPES = ["image", "audio", "video", "document", "sticker"] as const;
@@ -347,6 +347,21 @@ async function graphFailure(res: Response): Promise<GraphError> {
     // An answer that is not JSON carries no code.
   }
   return new GraphError(res.status, code);
+}
+
+/**
+ * One Graph call that is no message: its answer's object. A 2xx that is not one throws with its status
+ * and no code, as no answer Meta has given.
+ */
+export async function graphJson(g: GraphClient, method: "GET" | "POST" | "DELETE", path: string, body?: Obj): Promise<Obj> {
+  const res = await graphCall(g, `${g.base}/${g.version}/${path}`, {
+    method,
+    ...(body ? { headers: { "content-type": "application/json" }, body: JSON.stringify(body) } : {}),
+  });
+  if (!res.ok) throw await graphFailure(res);
+  const answer: unknown = await res.json().catch(() => null);
+  if (!isObj(answer)) throw new GraphError(res.status, null);
+  return answer;
 }
 
 async function postMessages(g: GraphClient, body: Record<string, unknown>): Promise<Response> {
