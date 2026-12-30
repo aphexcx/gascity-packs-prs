@@ -470,7 +470,10 @@ func (s *seatLane) start(t *testing.T) {
 		t.Fatal(err)
 	}
 	s.cfg.companyGateway = nil
-	g := newCompanyGateway(s.cfg, &companyDirectoryStore{}, &companyBindingsStore{}, receipts)
+	cfg := s.cfg
+	cfg.coalescer = nil // main makes the buffer after the gateway, and tells it (roomBuffer)
+	g := newCompanyGateway(cfg, &companyDirectoryStore{}, &companyBindingsStore{}, receipts)
+	g.roomBuffer = s.cfg.coalescer
 	if s.of != nil {
 		g.dirStore, g.bindStore, g.dmBindStore, g.agentApps = s.of.dirStore, s.of.bindStore, s.of.dmBindStore, s.of.agentApps
 	}

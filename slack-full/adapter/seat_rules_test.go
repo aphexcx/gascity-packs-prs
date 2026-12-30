@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -9,6 +10,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -88,6 +90,33 @@ func TestNamedSeat_AMemberWithoutARoomSessionIsNotSentElsewhere(t *testing.T) {
 			}
 		})
 	}
+}
+
+// The name of a member's session for direct messages is asked, and the next start has no
+// directory: its file is gone for the moment. Nobody knows then that the session is a
+// member's. The question stays open, and the line goes to nobody.
+func TestNamedSeat_WithoutADirectoryARoomsLineGoesNowhereElse(t *testing.T) {
+	s, _ := deskRoom(t, "desk-room", true)
+	s.silent, s.h.gw.cfg.draining = true, &atomic.Bool{}
+	const ts = "1700000000.009810"
+	s.say(t, ts, "Service Desk please check")
+	if !inTime(func() bool { return len(s.receipt(t, ts).SeatRows) == 1 && s.receipt(t, ts).SeatRows[0].Detail != "" }) {
+		t.Fatal("the name is not asked")
+	}
+	s.h.gw.cfg.draining.Store(true)
+	s.h.wait()
+	if err := os.Remove(s.h.dirPath); err != nil {
+		t.Fatal(err)
+	}
+	s.set(func(c *seatCity) { c.silent = false })
+	s.again(t, nil)
+	if s.goesOut("please check") {
+		t.Errorf("without a directory the line went to %v", s.posts("please check"))
+	}
+	if rows := s.receipt(t, ts).SeatRows; len(rows) != 1 || !rows[0].asked() {
+		t.Errorf("the record has %+v, want the name asked still", rows)
+	}
+	s.h.gw.cfg.draining.Store(true)
 }
 
 // ---- the signs of a name ----
@@ -256,6 +285,58 @@ func TestSeatRow_ALineEditedBeforeTheNextStartIsReadAnew(t *testing.T) {
 			t.Errorf("the new text went to %v, want ci-2 alone", to)
 		}
 	})
+}
+
+// The same edited line comes back by itself, as the adapter reads the lines again that it may
+// have missed, before the start has taken up the record. Its new text goes to nobody for the
+// old one's sake either.
+func TestSeatRow_AnEditedLineThatComesBackIsReadAnew(t *testing.T) {
+	s := newSeatLane(t, planners(finch), map[string]string{"ops": "ci-1", "finch": "ci-2"})
+	s.sawLive()
+	s.roomsUnread = true
+	ts := s.tell(t, orangesLine)
+	s.soon(t, "the copy is held", s.heldAs(t, ts, "ci-1", "not_posted"))
+	s.stop()
+	s.edit(ts, "please ask @finch about the lemons")
+	s.set(func(c *seatCity) { c.roomsUnread = false })
+	s.onStart = func() {
+		s.hist.mu.Lock()
+		m := s.hist.byChan[seatRoom][0]
+		s.hist.mu.Unlock()
+		env, err := s.cfg.inboundLiveness.synthesizeEnvelope(missedMessage{channel: seatRoom, teamID: "T1", msg: m})
+		if err != nil {
+			t.Fatal(err)
+		}
+		s.bring(env)
+	}
+	s.again(t)
+	s.quietAfter(t, ts)
+	if to, rows := s.posts("lemons"), s.record(t, ts).ends(t); !slices.Equal(to, []string{"ci-2"}) || !slices.Equal(rows, []string{"ci-1 by_a_person", "ci-2 delivered"}) {
+		t.Errorf("the new text went to %v, the record says %q", to, rows)
+	}
+}
+
+// The copy is typed, the sender edits the line, and the new text names the seat still. The
+// session ends without having read the first text. The seat's next one gets the text of today.
+func TestSeatRow_AnEditedLineThatNamesTheSeatStillHasASuccessor(t *testing.T) {
+	s := newSeatLane(t, planner(), map[string]string{"ops": "ci-1"})
+	s.sawLive()
+	s.gc.typedAway(1)
+	ts := s.tell(t, orangesLine)
+	s.soon(t, "the copy is typed", s.heldAs(t, ts, "ci-1", "typed"))
+	s.stop()
+	s.edit(ts, "please ask @ops about the lemons")
+	s.again(t)
+	s.soon(t, "the new text's name is ci-1's too", func() bool {
+		r, err := s.cfg.companyGateway.store().Get(ReceiptOrigin{TeamID: "T1", ChannelID: seatRoom, TS: ts})
+		return err == nil && r != nil && r.SeatEdited != "" && s.heldAs(t, ts, "ci-1", "typed")()
+	})
+	s.end("ci-1")
+	s.set(func(c *seatCity) { c.sessions["ci-3"] = planner()["ci-1"] })
+	s.soon(t, "the next session has the line", s.isDelivered(t, ts, "ci-3"))
+	if to := s.posts("lemons"); !slices.Equal(to, []string{"ci-3"}) {
+		t.Errorf("the new text went to %v", to)
+	}
 }
 
 // ---- the log that a reply is found by ----
@@ -676,7 +757,7 @@ func TestSeatRow_ACopyThatIsOnlyLookedForHoldsNoNewerLine(t *testing.T) {
 	s.pass(time.Minute)
 	began := s.clock.now()
 	newer := s.tell(t, "please ask @ops about the lemons")
-	s.soon(t, "the newer line is through", s.isDelivered(t, newer, "ci-1"))
+	s.soonIn(t, "the newer line is through", s.isDelivered(t, newer, "ci-1"), 50*time.Millisecond)
 	if took := s.clock.now().Sub(began); took > 4*time.Minute {
 		t.Errorf("the newer line waited %s", took)
 	}
@@ -704,6 +785,16 @@ func TestSeatRow_AnUnvouchedPostIsLookedForFirst(t *testing.T) {
 }
 
 // ---- one order for each seat, over all roads ----
+
+// inTime waits for something that is to happen, also on a slow machine.
+func inTime(done func() bool) bool {
+	for deadline := time.Now().Add(20 * time.Second); time.Now().Before(deadline); time.Sleep(10 * time.Millisecond) {
+		if done() {
+			return true
+		}
+	}
+	return false
+}
 
 // goesOut waits a moment for a post that is not to come, and says whether it came.
 func (c *seatCity) goesOut(text string) bool {
@@ -738,7 +829,7 @@ func TestSeatRow_TheRoomsRoadAndTheSeatsCopiesKeepOneOrder(t *testing.T) {
 		s := run(t)
 		s.rooms[seatRoom], s.roomsUnread = "somebody-else", true
 		elsewhere(t, s, older, "please ask Robin about the first thing")
-		if !eventually(func() bool {
+		if !inTime(func() bool {
 			r, _ := s.h.gw.store().Get(ReceiptOrigin{TeamID: testTeamID, ChannelID: seatRoom, TS: older})
 			return r != nil && len(r.SeatRows) == 1 && r.SeatRows[0].Session == "ci-riley"
 		}) {
@@ -749,7 +840,7 @@ func TestSeatRow_TheRoomsRoadAndTheSeatsCopiesKeepOneOrder(t *testing.T) {
 			t.Errorf("the newer line went to %v before the older one", s.posts("second thing"))
 		}
 		s.set(func(c *seatCity) { c.roomsUnread = false })
-		if !eventually(func() bool { s.h.gw.sweepOnce(); return len(s.posts("second thing")) == 1 }) {
+		if !inTime(func() bool { s.h.gw.sweepOnce(); return len(s.posts("second thing")) == 1 }) {
 			t.Fatal("the room's line never went out")
 		}
 		s.mu.Lock()
@@ -763,7 +854,7 @@ func TestSeatRow_TheRoomsRoadAndTheSeatsCopiesKeepOneOrder(t *testing.T) {
 		s := run(t)
 		s.silentOn["ci-riley"] = true
 		elsewhere(t, s, older, "please ask Robin about the first thing")
-		if !eventually(func() bool { holds, _ := s.h.gw.cfg.mentionOnlyOrder.older("ci-riley", newer); return holds }) {
+		if !inTime(func() bool { holds, _ := s.h.gw.cfg.mentionOnlyOrder.older("ci-riley", newer); return holds }) {
 			t.Fatal("the older line has no place")
 		}
 		s.say(t, newer, "<@U0AAAAAA2> and now the second thing")
@@ -771,7 +862,7 @@ func TestSeatRow_TheRoomsRoadAndTheSeatsCopiesKeepOneOrder(t *testing.T) {
 			t.Errorf("the newer line went to %v before the older one", s.posts("second thing"))
 		}
 		s.set(func(c *seatCity) { c.silentOn = map[string]bool{} })
-		if !eventually(func() bool { s.h.gw.sweepOnce(); return len(s.posts("second thing")) == 1 }) {
+		if !inTime(func() bool { s.h.gw.sweepOnce(); return len(s.posts("second thing")) == 1 }) {
 			t.Fatal("the room's line never went out")
 		}
 	})
@@ -799,7 +890,7 @@ func TestSeatRow_TheRoomsRoadAndTheSeatsCopiesKeepOneOrder(t *testing.T) {
 		}); err != nil {
 			t.Fatal(err)
 		}
-		if !eventually(func() bool { return len(s.posts("second thing")) == 1 }) {
+		if !inTime(func() bool { return len(s.posts("second thing")) == 1 }) {
 			t.Error("the copy did not go out after the older line")
 		}
 	})
@@ -831,6 +922,23 @@ func TestSeatRow_ANewLineWaitsForTheLastRunsPlaces(t *testing.T) {
 	defer s.mu.Unlock()
 	if !strings.Contains(s.posted[0][1], "first") {
 		t.Errorf("the seat read:\n%q", s.posted)
+	}
+}
+
+// The start reads the named lines first and the lines of the company rooms after them. A new
+// named line waits until it has both.
+func TestSeatRow_TheGateOpensAfterEveryRoadsPlaces(t *testing.T) {
+	s := newSeatLane(t, planner(), nil)
+	g := s.cfg.companyGateway
+	g.seatPlaces.Store(false)
+	if _, err := g.seatRowsAtStart(); err != nil || g.seatPlaces.Load() {
+		t.Errorf("the gate is open (%v) before the company rooms' lines have their places", err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	g.startRecovery(ctx)
+	if !inTime(g.seatPlaces.Load) {
+		t.Error("the start never opened the gate")
 	}
 }
 

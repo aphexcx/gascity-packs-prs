@@ -2260,6 +2260,9 @@ func main() {
 	cfg.postFailures = newRepeatedFailureLog()
 	cfg.bindingCheck = newBindingCheckCache()
 	cfg.coalescer = newInboundCoalescer(cfg.coalesceWindow, deliveryPolicy)
+	// The gateway took its copy of cfg before this one was made. Its keepers of named
+	// seats' copies ask whether a line still stands in the buffer, also at the next start.
+	companyGW.roomBuffer = cfg.coalescer
 	if err := installInboundRecovery(&cfg); err != nil {
 		log.Fatalf("inbound recovery: %v", err)
 	}

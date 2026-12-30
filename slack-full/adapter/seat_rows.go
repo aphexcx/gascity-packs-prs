@@ -164,6 +164,7 @@ func (r *IngressReceipt) owe(session string, row SeatRow) {
 				continue
 			}
 			list[i].Told = list[i].Told || row.Told
+			list[i].Edited = false // the text of today names the session too
 			for _, n := range row.Names {
 				if !slices.ContainsFunc(list[i].Names, n.same) {
 					list[i].Names = append(slices.Clone(list[i].Names), n)

@@ -229,7 +229,9 @@ func (g *companyGateway) hasEventAtWork(r *IngressReceipt) bool {
 }
 
 // newRoomSeatLine is the line of an event outside the directory's rooms. Its record was
-// written before Slack had its answer. When that failed the keeper goes on trying.
+// written before Slack had its answer. When that failed the keeper goes on trying. The
+// record can be of an earlier text: the adapter reads lines again that it may have missed,
+// and a person can edit one in between. Then the names are those of the new text (askAnew).
 func newRoomSeatLine(cfg config, env slackEventEnvelope, ev slackMessageEvent, names []SeatAsk) *seatLine {
 	l := &seatLine{g: cfg.companyGateway, cfg: cfg, origin: seatOrigin(cfg, env.TeamID, ev), ev: ev, since: mentionOnlyNow()}
 	written := l.g.admitSeatNames(cfg, env, ev, names) != nil
@@ -238,6 +240,9 @@ func newRoomSeatLine(cfg config, env slackEventEnvelope, ev slackMessageEvent, n
 			if written = l.g.admitSeatNames(cfg, env, ev, names) != nil; !written && !l.pause(step) {
 				return false
 			}
+		}
+		if r := l.read(); r != nil && r.SeatEdited != ev.editedAt() {
+			return l.askAnew(r)
 		}
 		return true
 	}
@@ -1012,7 +1017,7 @@ func (l *seatLine) cover(session string) (seatCover, string) {
 // run, and notes when the buffer has to go out: seconds after the line came in, or up to two
 // hours in a channel whose lines go out as a digest (delivery_policy.go).
 func (l *seatLine) inRoomsBuffer() bool {
-	left, stands := l.cfg.coalescer.dueIn(l.origin.ChannelID, l.origin.TS)
+	left, stands := cmp.Or(l.cfg.coalescer, l.g.roomBuffer).dueIn(l.origin.ChannelID, l.origin.TS)
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	if stands && l.roomDue.IsZero() {
@@ -1153,8 +1158,8 @@ type memberLine struct {
 // member on its record then, where it fails in sight or finds the session after all.
 func (l *seatLine) memberFor(rec gcSessionIdentityRecord) (line memberLine, open string) {
 	dirRoom, ok := l.g.dirStore.Snapshot().RoomByChannel(l.origin.TeamID, l.origin.ChannelID)
-	if !ok {
-		return line, ""
+	if !ok { // it was a room of the directory when the line came in
+		return line, "the company directory does not have the room now, and nobody can say who its members are"
 	}
 	members, whole := l.g.memberSessions(l.cfg, dirRoom, sessionIdentityAskTimeout)
 	i := slices.IndexFunc(members, func(m memberSessions) bool { return m.room.ID == rec.ID })
@@ -1405,7 +1410,6 @@ func (g *companyGateway) seatRowsAtStart() (owing []*IngressReceipt, err error) 
 		}
 		owing = append(owing, r)
 	}
-	g.seatPlaces.Store(true)
 	return owing, nil
 }
 
@@ -1507,8 +1511,9 @@ func (l *seatLine) askAnew(r *IngressReceipt) bool {
 		}
 		var members []string
 		gone, asked, members = cur.askAnew(today, edited, now)
+		routed := len(cur.Targets) > 0 || isTerminalStatus(cur.Status) // else the room chooses by today's names itself
 		for _, agent := range members {
-			if l.g.dirStore.Snapshot().IsMentionEligible(room, agent) {
+			if routed && l.g.dirStore.Snapshot().IsMentionEligible(room, agent) {
 				wakes = append(wakes, agent)
 			}
 		}

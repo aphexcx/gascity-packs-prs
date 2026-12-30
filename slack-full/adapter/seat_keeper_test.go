@@ -523,6 +523,11 @@ func TestMain_TheGatewaysCopyHasWhatAKeeperNeeds(t *testing.T) {
 	if !found {
 		t.Fatal("main makes its gateway in another way")
 	}
+	// The rooms' buffer comes later, and before the start takes up what the last run left.
+	made, told, read := strings.Index(main, "\tcfg.coalescer = "), strings.Index(main, "\tcompanyGW.roomBuffer = cfg.coalescer\n"), strings.Index(main, "\tcompanyGW.startRecovery(")
+	if made < 0 || told < made || read < told {
+		t.Errorf("the gateway is not told of the rooms' buffer before the start: %d, %d, %d", made, told, read)
+	}
 	for _, field := range []string{"channelClaims", "deliveredIDs", "draining", "handleAliases", "identities", "inboundLiveness", "mentionOnly", "mentionOnlyDeliveries", "mentionOnlyOrder", "sessionIdentities", "userNames"} {
 		if set := "\tcfg." + field + " = "; !strings.Contains(before, set) || strings.Contains(after, set) {
 			t.Errorf("cfg.%s is not set before the gateway takes its copy", field)

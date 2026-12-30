@@ -169,7 +169,10 @@ type companyGateway struct {
 	// the record's id (seat_keeper.go).
 	seatMu    sync.Mutex
 	seatLines map[string]*seatLine
-	// seatPlaces: the start has put the places of the last run's named lines on record
+	// roomBuffer is the buffer of the ordinary channels' lines. main makes it after the
+	// gateway took its copy of the settings (seatLine.inRoomsBuffer).
+	roomBuffer *inboundCoalescer
+	// seatPlaces: the start has put the last run's lines of every road on record
 	// (waitForSeatPlaces).
 	seatPlaces atomic.Bool
 	// seatEvents counts the events of a line that are being worked on (eventAtWork).
@@ -2461,6 +2464,7 @@ func (g *companyGateway) startRecovery(ctx context.Context) {
 					continue
 				}
 			}
+			g.seatPlaces.Store(true) // the named copies' places and the company rooms' lines
 			g.openBarrier()
 			log.Printf("company: startup recovery complete; admission barrier open")
 			g.replayMentionOnly(replays)
