@@ -89,7 +89,7 @@ and its key lives on. `end` takes such a name too: it goes by your word, `--cust
 **What the box notices.** Nothing on it is touched. It takes in no message from Teams any
 more, and it can still write there. `gc teams status` on it goes on to say `enrolled`, with
 `retrying`, because the old key still lies there. It turns to `not-hearing` only when the
-service is started again, 45 minutes later. So nobody on the box is told: tell the owner.
+service is started again, within 45 minutes of that. So nobody on the box is told: tell the owner.
 
 **What Microsoft does.** It is not told either. What it still sends for the box is kept
 unread at the gateway for 72 hours and then deleted. `teams/gateway/README.md`, "End a
@@ -108,17 +108,30 @@ box's credential", says when that ends.
 | "does not have this command yet" | the gateway that runs is older than this program | ask the boxes desk to have it deployed |
 | "It is not known whether the key of BOX was ended" | the gateway's answer was lost or unclear, and its list did not show the end | the `NEXT` command, the plan for this one id: it says "its key was ended", or shows it as live |
 
-**A new key for the same box.** `enrol` stops at a box that still holds a key, dead or not.
-So first delete the file that `TEAMS_GATEWAY_CREDENTIAL` names on the box. Then the wait
-counts. The box's adapter keeps the subscription it had, and that one sends to the old
-address until it ends, at most 23 hours after the file is gone. With a new key before that,
-the box says `enrolled`, looks well and hears nothing. So **wait a whole day**, then `enrol`:
-the adapter makes a new subscription and reads what was written in between. An adapter that
-does not need the day is not released yet. Ask the boxes desk when a day is too long.
+**A new key for the same box.** `enrol` stops at a box that still holds a key, dead or not. So
+first delete the file that `TEAMS_GATEWAY_CREDENTIAL` names on the box, if it is there. What comes
+next depends on `inbound.json`, the file beside the service's state file in which the adapter keeps
+its subscription. A box that was made anew does not have it.
+
+- **The box still has `inbound.json`: wait a whole day, then `enrol`.** The adapter keeps the
+  subscription it had, and that one sends to the old address until it ends, at most 23 hours
+  after the key's file is gone. Then the adapter makes a new one, and reads what was written in
+  between. With a new key before that, the adapter renews the old subscription again and again,
+  so it never ends: the box says `enrolled` and looks well, and what people write comes in once a
+  day at the most. The way out: `end` the new key, delete its file, and wait the day.
+- **The box does not have it: `enrol` at once.** Such a box begins with what is written after it
+  has its new key, so each hour of waiting is lost. As long as Microsoft's old subscription
+  stands, up to 23 hours, `gc teams status` on the box shows `not-hearing` and `HTTP 409`. That ends
+  by itself, and then the box reads what was written since the enrolment.
+
+An adapter that needs no such day is not released yet. Ask the boxes desk when a day is too long.
 
 ## What it says, and what comes next
 
-These are the sentences of `enrol`.
+These are the sentences of `enrol`. Where a row says that an enrolment is to be ended by its id,
+that is `teams-code.py end BOX --id ID`; nobody types SQL for it any more. Where a row says that the
+box's key is a dead one, the box needs a new key. For both, "Ending a box's key" above says what
+comes before the new `enrol`.
 
 
 A run that ends in a `STOP` says what stopped it, what stands `NOW`, and, when there is
@@ -168,4 +181,4 @@ was ended)". It does not stop a new one.
 The admin key goes to `https://teams.dynasty.computer` alone, and to no box.
 
 `~/.config/teams-code/log` has one line for each live run: the time, the box and the
-outcome.
+outcome, and for an `end` the enrolment's id and your reason.

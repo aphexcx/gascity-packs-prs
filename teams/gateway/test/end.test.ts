@@ -166,6 +166,12 @@ describe("the operator ends a city's credential", () => {
     expect(await closed).toBe(4503);
   });
 
+  it("without the held connection there is nothing to close", async () => {
+    const h = setup();
+    const city = await h.enrollCity();
+    expect((await end(h, city.id)).body).toEqual({ ended: 1, sockets_closed: true });
+  });
+
   it("a write that fails is 500 and ends nothing", async () => {
     const h = setup({ db: flakyDb("UPDATE credentials") });
     const city = await h.enrollCity();

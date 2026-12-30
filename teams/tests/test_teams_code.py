@@ -751,7 +751,7 @@ def test_an_end(world):
     assert world.calls == [CITIES, END, CITIES] and run.opened == ["teams/ADMIN_TOKEN"] and run.started == world.kept() == []
     assert run.out.startswith(f"DONE: {BOX}, {row['id']}: {ENDED}, by the gateway's list.")
     assert world.live() == ["quiet-shop", BOX + "-2"]
-    assert "could not close" not in run.all
+    assert "may still be open" not in run.all and "another live enrolment" not in run.all
     assert len(world.log()) == 1 and world.log()[0].endswith(f" {BOX} end done: {row['id']}, on the word: she said yes on the phone")
 
 
@@ -1002,5 +1002,6 @@ def test_the_page_has_every_sentence_that_a_run_ends_with():
                   "It is not known whether the gateway made a code", "is NOT enrolled", "but the box did not say that it keeps its key", "last notification", "five minutes", "wait two minutes", "default_route", "can still lie in `/tmp`", "speaks to another gateway",
                   "It is not known here whether", "nothing was sent to the box", "more than one box", "do not agree whose box", "another teams-code is running",
                   "not enrolled (its key was ended)", "has no live key for", "live enrolments", "It is not known whether the key of", "may still be open", "does not have this command yet",
-                  "This run ended no key", "has the id", "ends only with a reason"):
+                  "This run ended no key", "has the id", "ends only with a reason",
+                  "still has `inbound.json`: wait a whole day, then `enrol`", "does not have it: `enrol` at once", "`end` the new key, delete its file, and wait the day"):
         assert words in page, words

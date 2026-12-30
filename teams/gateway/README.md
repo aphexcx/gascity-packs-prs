@@ -297,8 +297,10 @@ The admin key is opened by `teams-code.py` alone.
   teams-code.py end <box name>   # the plan; its last line is the command that does it
   ```
 
-  It takes the place of the two SQL commands of "Revoke a city's credential" below: nobody types
-  them any more. `../ops/teams-code.md`, "Ending a box's key", has its sentences.
+  It takes the place of the SQL below that sets `revoked_at`: nobody types it any more. For a
+  rebuilt box the old credential ends first and the new enrollment comes after it, for
+  `teams-code.py enrol` stops while the old one lives. `../ops/teams-code.md`, "Ending a box's key",
+  has the order, the wait and the command's sentences.
 
   Microsoft is not told. Its subscription goes on posting to the old addresses, and the Worker
   answers as before: it stores what carries a registered clientState, nobody can fetch it, and the
