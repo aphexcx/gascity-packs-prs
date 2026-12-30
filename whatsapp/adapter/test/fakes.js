@@ -311,7 +311,8 @@ export async function startFakeGateway({ clock } = {}) {
       if (g.mediaFailures > 0) { g.mediaFailures -= 1; return send(res, 503, { error: 'graph unavailable' }); }
       return send(res, 200, item.bytes, { 'Content-Type': item.mime });
     }
-    return send(res, 404, { error: `no route ${route}` });
+    const more = g.more?.(route, body);
+    return more ? send(res, ...more) : send(res, 404, { error: `no route ${route}` });
   });
   g.server = server;
   const { attachWakeServer } = await import('./wake-server.js');
@@ -618,7 +619,8 @@ export async function startFakeGc({ clock, city = CITY } = {}) {
       }
       return send(res, 200, { id, template: 'mayor', provider: 'claude', format: 'conversation', turns: [] });
     }
-    return send(res, 404, { title: `no route ${req.method} ${p}` });
+    const more = f.more?.(`${req.method} ${p}`, body);
+    return more ? send(res, ...more) : send(res, 404, { title: `no route ${req.method} ${p}` });
   });
   f.server = server;
   f.url = await listen(server);
@@ -653,7 +655,9 @@ export function adapterEnv({ dir, clock, gw, gc, extra = {} }) {
     // 5 s, not production's 30: a withheld answer still times out quickly,
     // and a child on a loaded host still answers in time.
     WHATSAPP_GC_POST_TIMEOUT_MS: '5000',
-    WHATSAPP_GATEWAY_TIMEOUT_MS: '600',
+    // Long enough for a loaded host: a read that this ends is tried again on
+    // the test clock, which stands still while a test waits.
+    WHATSAPP_GATEWAY_TIMEOUT_MS: '5000',
     WHATSAPP_WATERMARK_CHECK_MS: '60000',
     WHATSAPP_COMPACT_MS: '3600000',
     WHATSAPP_KEEPER_WINDOW_READ_MS: '60000',

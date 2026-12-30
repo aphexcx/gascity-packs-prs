@@ -20,6 +20,8 @@ LONG_AGO = 1793804700  # 2026-11-04 15:05Z
 STATUS = 'GET /v0/city/fixture-city/svc/whatsapp-clients/status'
 # What nobody may read in a row: a client's name, number and words.
 CLIENT = ['15550100002', 'Quillfeather', 'my order never came', 'p-0002']
+# Whom gc gives the owner's own chat to (clients-status.js).
+OWNER = {'road': 'dynasty', 'agent': 'mayor'}
 
 
 def ago(seconds):
@@ -38,10 +40,10 @@ def config(**changes):
         'Agents': [{'Name': 'mayor', 'Dir': ''}, {'Name': 'clients', 'Dir': ''}], **changes}}
 
 
-def status(waiting=None, health=None, auth='ok', door_error=None, **door):
+def status(waiting=None, health=None, auth='ok', door_error=None, owner=OWNER, **door):
     return {
         'line': 'clients', 'health': {'ok': True, 'gateway_auth': auth}, 'taking': True, 'people': 3, 'unread': 1,
-        'planted': CLIENT, 'door_error': door_error, 'waiting': waiting or {'count': 0, 'since': None},
+        'planted': CLIENT, 'owner': owner and dict(owner), 'door_error': door_error, 'waiting': waiting or {'count': 0, 'since': None},
         'door': None if door_error else {
             'state': 'open', 'opened_at': LONG_AGO, 'changed_at': LONG_AGO, 'why': 'owner', 'words': None, 'dropped': 0,
             'no_training': day(3), 'planted': CLIENT,
@@ -146,7 +148,7 @@ CLIENTS = {'Name': 'clients', 'Dir': ''}
     ([{'Name': '', 'Template': 'clients', 'Dir': ''}], None, 2, 'no agent'),
     ([{'Name': '', 'Template': 'clients', 'Dir': ''}], [{'Name': 'clients', 'Dir': 'a-rig'}], 2, 'no agent'),
     ([{'Name': '', 'Template': 'clients', 'Dir': ''}], [dict(CLIENTS, Suspended=True)], 2, 'suspended'),
-    ([{'Name': 'clients', 'Template': 'whatsapp-clients.answerer', 'Dir': ''}], [{'Name': 'answerer', 'Dir': '', 'Suspended': False}], 0, 'is there'),
+    ([{'Name': 'clients', 'Template': 'whatsapp-clients.answerer', 'Dir': ''}], [{'Name': 'answerer', 'Dir': '', 'Suspended': False}, {'Name': 'mayor', 'Dir': ''}], 0, 'is there'),
 ])
 def test_session(city, sessions, agents, code, words):
     got, said = city.runs(config(NamedSessions=sessions, Agents=agents)).doctor('session')
@@ -347,7 +349,7 @@ def test_status_for_a_program_has_what_is_known_to_be_no_clients_and_nothing_els
                  took=60, stuck=0, since=60, wake={'form': 1, 'last': 60, 'tried': 60, 'count': 2}, owed={'count': 1, 'since': 60})
     known = copy.deepcopy(whole)
     del known['planted'], known['door']['planted']
-    for part in (whole['health'], whole['wake'], whole['waiting'], whole['owed'], whole['door']['health'], whole['door']['figures']):
+    for part in (whole['health'], whole['wake'], whole['waiting'], whole['owed'], whole['owner'], whole['door']['health'], whole['door']['figures']):
         part['planted'] = CLIENT  # one level down too
     done = city.runs(answer=(200, whole)).status('--json')
     assert (done.returncode, json.loads(done.stdout)) == (0, known), done.stderr

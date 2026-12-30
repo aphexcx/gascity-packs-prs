@@ -1,0 +1,35 @@
+# The session `clients`: it reads and answers the people who write to the
+# business's own number. The line's process wakes it with a count (wake.js).
+description = "Answers the people who write to the business's own WhatsApp number"
+
+# One session of the city and never a pool: two would answer the same person.
+scope = "city"
+max_active_sessions = 1
+
+# No provider, no model and no effort here, on purpose: the mark that an AI
+# account does not train on what it reads (Meta's terms) belongs to the account
+# of the owner's assistant. A city that moved its assistant to another provider
+# by a patch gives this agent the same patch (whatsapp/README.md, "Set-up").
+
+# A folder of its own, so that neither the city's CLAUDE.md nor the notes of the
+# owner's assistant come into a session that strangers write to. It lies where a
+# box's Codex starts without a question. The two switches are for Claude Code,
+# which looks for both in the folders above too, and would write down notes of
+# its own about clients.
+work_dir = ".gc/worktrees/{{.AgentBase}}"
+
+# A new conversation for each wake, so that the talks of one do not stand beside
+# those of the next: two wakes are five minutes apart at least.
+wake_mode = "fresh"
+
+# After two quiet minutes gc ends the session, and the next wake starts it. Never
+# by sleep_after_idle, here or as the city's own policy: gc then takes a wake for a
+# session that went to sleep, answers "pending", and does not start it.
+idle_timeout = "2m"
+
+# The list of every skill of the city is no business of this session.
+inject_assigned_skills = false
+
+[env]
+CLAUDE_CODE_DISABLE_AUTO_MEMORY = "1"
+CLAUDE_CODE_DISABLE_CLAUDE_MDS = "1"

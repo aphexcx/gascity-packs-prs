@@ -531,9 +531,12 @@ Operator mail contains only city, adapter, cause, times, aggregate counts and ag
 | `gc whatsapp status --line clients` | the clients' line in eight lines: enrolled or not, and what its seven doctor rows say |
 | `gc whatsapp people` | the clients' line: who wrote and waits for an answer |
 | `gc whatsapp read [N] --chat p-1234` | the clients' line: the talk with one person, and what no read has shown yet |
-| `gc whatsapp send FILE --chat p-1234 [--reply-to ID] [--again]` | the clients' line: one text to a person who wrote |
+| `gc whatsapp send - --chat p-1234 [--reply-to ID] [--again]`, the words on standard input | the clients' line: one text to a person who wrote |
 | `gc whatsapp send-file PATH --chat p-1234 [--caption-file FILE] [--again]` | the clients' line: one file out of `.wa-media` |
 | `gc whatsapp react ID EMOJI --chat p-1234` | the clients' line: a reaction on a line of theirs, or `off` |
+| `gc whatsapp handover p-1234 --lang pt --matter - [--no-answer] [--urgent]`, the matter on standard input | the clients' line: the chat goes to the office; they read one fixed line, and the team is told |
+| `gc whatsapp handover team ...` \| `hours ...` | where the team is told, and in which hours it hears that people wait |
+| `gc whatsapp day` \| `tz <zone>` \| `empty on\|off` | the clients' line: the owner's one line a day, as it would read now |
 | `gc whatsapp forget p-1234` \| `--all [--yes]` | the clients' line, on the owner's word: what is kept of one person, or of everybody, goes at once |
 | `gc whatsapp inbound show [<ref>...]` | the messages the adapter gave up on: the list, or each with its text and the reply command |
 | `gc whatsapp inbound resolve <rid> --delivered\|--dead` | the operator's way out of a terminal hold |
@@ -574,17 +577,16 @@ Dynasty number that the owner writes to. It is a second service, run by the same
 adapter: the pack [whatsapp-clients](../whatsapp-clients), imported at the same
 commit as this one. A city that does not import it is not changed.
 
-**The session that answers is not here yet.** The line keeps who wrote and what, wakes
-the session `clients`, and has the commands to read and to answer. That session itself,
-and the commands with which the owner opens and closes the door, are still to come: do
-not open a number to it before they are.
+The line keeps who wrote and what, wakes the session `clients`, and has the commands to
+read, to answer and to hand over, and those with which the owner opens and closes the door.
+That session and its rules are in the pack `whatsapp-clients`.
 
 | | The Dynasty number | The clients' line |
 | --- | --- | --- |
 | service, and the address of its commands | `whatsapp` | `whatsapp-clients` |
 | account in gc | `dynasty` | `clients` |
 | settings | `.gc/services/whatsapp/secrets/env` | `.gc/services/whatsapp-clients/secrets/env` |
-| state | `.gc/whatsapp`, `.gc/whatsapp-media` | `.gc/services/whatsapp-clients/data`: `people.json` (who wrote, with their number and Meta's id, and how far each talk is read and answered), `talk/` (what each of them and the business wrote, word for word), `wake.json` (when the last wake went) |
+| state | `.gc/whatsapp`, `.gc/whatsapp-media` | `.gc/services/whatsapp-clients/data`: `people.json` (who wrote, with their number and Meta's id, and how far each talk is read and answered), `talk/` (what each of them and the business wrote, word for word), `wake.json` (when the last wake went), `adapter.lock` (empty) |
 | process | `adapter/src/index.js` | `adapter/src/clients.js` |
 
 - **The service's name makes it a clients' line**, and gc sets that name. No
@@ -703,12 +705,46 @@ What it does with a message (`adapter/src/people.js`, `wake.js`):
   began to wait, never two within five minutes, and only when more people wait. Those
   it told of and whom no read has shown are told of again after ten minutes, then at
   growing pauses up to an hour.
-- Two processes at once on one folder would write over each other's list. gc runs two
-  for up to twelve seconds when the pack moves to another commit; the lock for that is
-  not here yet.
+- Two processes at once on one folder would write over each other's list, and gc runs
+  two for up to twelve seconds when the pack moves to another commit. So the line takes
+  a lock on `data/adapter.lock` before it reads its files, as the other adapter does
+  ("One adapter at a time"); the two lines never wait for each other. While the process
+  before it runs, a new one asks the gateway for nothing. A command that reaches it is
+  kept until its turn, and refused with HTTP 503 after 15 seconds; then nothing was done.
+  A process of a version from before the lock is not seen.
+
+**The session `clients`** (`whatsapp-clients/agents/clients`) is one named session of the
+city, started by the wake and never a pool.
+
+- **It runs on what the city gives every agent**: its agent names no provider, no model and
+  no effort. A city that moved the owner's assistant to another provider by a
+  `[[patches.agent]]` has to give `clients` the same patch, or the clients' words go to
+  an account that nobody looked at. The row `session` is red then.
+- **It knows nothing of the owner's other work.** It starts in a folder of its own,
+  `.gc/worktrees/whatsapp-clients.clients`, and Claude Code's two switches for the city's
+  `CLAUDE.md` and for notes of its own are off for it. Two things still reach it: the
+  `AGENTS.md` of a city that is a git repository, on Codex, and whatever a city gives to
+  every agent with `[agent_defaults] append_fragments`. gc has no way out of the second for
+  one agent, so do not set it in a city with a clients' line.
+- **It names no file and no program.** `send` and `handover` take its words on standard
+  input alone, so a text cannot be any file of the box (`send-file` takes files, from
+  `.wa-media` alone), and none of its answers
+  stays in its folder. What is the owner's or the set-up's (every `door` verb but `stop`,
+  `handover team` and `hours`, `day tz` and `empty`, `forget`, `enroll --line clients`) refuses it by
+  its name in `GC_TEMPLATE`, and the linked road's tool is never run from a session's
+  folder, the line's own data, `.wa-media` or a temporary folder. **This is no fence.** All sessions of a box are one unix user, and
+  a caller can change its own environment: with a shell of its own the session could go
+  round it. It makes the list of what the session needs short, so that a gate in front of
+  its tools can let whole commands through and nothing else.
+- **Each wake is a new conversation.** After two quiet minutes gc ends the session
+  (`idle_timeout`), and the next wake starts it. With `sleep_after_idle` in its place, on
+  the agent or as the city's `[session_sleep]`, gc would take the next wake and not start
+  the session; the row `session` is red then. What it read stands in the AI program's own
+  record of that conversation too, for as long as that program keeps those: `forget` does
+  not reach it.
 
 How a person is read and answered (`adapter/src/door.js`): `gc whatsapp people`,
-`read [N] --chat p-1234`, `send FILE --chat p-1234`, `send-file PATH --chat p-1234`,
+`read [N] --chat p-1234`, `send - --chat p-1234`, `send-file PATH --chat p-1234`,
 `react ID EMOJI --chat p-1234`. Each has a `help.md` with its lines and exit codes.
 
 - **Who may be answered is the gateway's to say.** A refusal is printed in its own
@@ -736,6 +772,48 @@ How a person is read and answered (`adapter/src/door.js`): `gc whatsapp people`,
 - What the office types in a chat stays out of the box. A read says how many lines that
   were, and not what they say.
 
+**A chat goes to the office, and who hears of it** (`adapter/src/handover.js`, `day.js`;
+the commands are `gc whatsapp handover` and `gc whatsapp day`). All of it works without a
+model's turn.
+
+- **A hand-over** is written down, then the client reads one fixed line in their
+  language (`handover-words.json`), then the gateway makes the chat the office's, as a
+  line typed there would. The chat stays unread on the business's phone. Where the rules
+  let no line go (three lines, the day's figure, 24 hours), the chat goes over all the
+  same. A restart in the middle is made good within seconds.
+- **The notice** goes into the team's WhatsApp group through the assistant's own number,
+  by the linked road's `wa.py send`, when `gc whatsapp handover team` named one; else into
+  the owner's own chat (`gc whatsapp door owner`). The last four digits and one line on
+  the matter, one notice for all who wait, five minutes apart at least. One that did not
+  go out is tried again. When the Dynasty number does not answer, the same words go again
+  under the same key, and it sends them once; over the linked road one of which nobody can
+  say goes once more. After half an hour the owner's assistant is told. For somebody in
+  danger (`--urgent`) one goes out at once and by itself, and none a second time within
+  five minutes; when it cannot go out, the owner's assistant is told after five minutes.
+- **What a client's matter is never goes over the Dynasty number**, whose lines stay in
+  gc's record for good: there the notice has the digits alone, and the line of the day
+  the number of open questions.
+- **Nobody answers.** The process counts who has a line that no read has shown for more
+  than 15 minutes, in the hours that the owner named (`gc whatsapp handover hours`; all
+  day until then). That count is `owed` in `GET /status`, and once an hour one fixed line
+  goes to the team's group or the owner's chat, over the linked road alone. It does not
+  see a session that ends between a read and its answer while nobody else writes: a line
+  that was read may be a "thank you" that wants none.
+- **The door is looked at every five minutes.** When it is held, or Meta's mark turns
+  yellow or red, or that is over, the owner's assistant (`mayor`) gets one wake with the
+  gateway's own sentence, in the conversation `line-news` of the account `clients`, which
+  the process binds to that session first. It is told when gc's receipt says that it is in
+  the session, or kept for one that is starting; one that gc held goes again under the
+  same id.
+- **The line of the day** goes to the owner at their hour (`gc whatsapp door set hour`, in
+  the zone of `gc whatsapp day tz`): counted by the tool, never remembered, from the
+  last count to this one, so that nothing is in two of them or in none; after more than a
+  week without one, from seven days back. One that did not go out is tried again for
+  twelve hours. Another hour or zone counts from its next turn, and two lines are never
+  closer than eleven hours. The command also prints the questions of the last one.
+- `data/handover.json` holds the settings and the chats handed over in the last seven
+  days, each with its matter. `forget` takes a person out of it too.
+
 Is it in order? The pack `whatsapp-clients` brings seven rows to `gc doctor`, and
 `gc whatsapp status --line clients` prints the same words (one judge for both,
 `doctor/clients.mjs`). Red is a fault; yellow is what somebody has to do, or what
@@ -744,7 +822,7 @@ cannot be known.
 | Row | Red | Yellow |
 | --- | --- | --- |
 | `route` | the account `clients` has no route of its own, or one to another session | |
-| `session` | there is no named session `clients`, or no agent behind it, or a suspended one | |
+| `session` | there is no named session `clients`, or no agent behind it, or a suspended one; it runs on another account than the owner's assistant; it would sleep by `sleep_after_idle` | it runs on another model, or nobody can say on which account the assistant runs. The assistant is whom gc gives the owner's own chat to: its binding, then the route of the account `dynasty`, then the one for all accounts; on the linked road it is `mayor` |
 | `gateway` | it does not answer, does not know this box, belongs to another box, or is no clients' gateway | |
 | `door` | held, with the gateway's reason in its own words | the stop is lifted, or the owner has not opened it yet |
 | `meta` | the gateway has not looked at Meta for an hour | a fault, a missing card, a mark that is not green, or a day without any notice from Meta |
@@ -759,9 +837,16 @@ Set-up:
 
 1. `gc import add` the pack `whatsapp-clients` from the same commit.
 2. Add its `city-fragment.toml` to the `include` list in `city.toml`, as for this pack.
-3. `gc whatsapp enroll --line clients --gateway <this line's gateway> --code
+3. When the owner's assistant runs on another provider than the city's own, by a patch on
+   its agent: the same patch once more with `name = "clients"`, now that the pack is there.
+4. `gc whatsapp enroll --line clients --gateway <this line's gateway> --code
    <code> --name "<city name>"`. It writes the whole settings file, 0600.
-4. `gc service restart whatsapp-clients`; `gc whatsapp status --line clients`.
+5. `gc service restart whatsapp-clients`; `gc whatsapp status --line clients`. The row
+   `session` stays yellow until the next step: before it nobody can say whose account to
+   compare with.
+6. `gc whatsapp door owner ...`, `gc whatsapp day tz <the owner's zone>`, and where the
+   team has a group `gc whatsapp handover team ...`; `gc whatsapp day` says which one stands.
+7. The owner's assistant fills `whatsapp-answers` with the owner (its skill `whatsapp-door`).
 
 ## Tests
 

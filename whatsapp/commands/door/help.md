@@ -13,7 +13,8 @@ gc whatsapp door move FILE
 ```
 
 For the clients' line (the pack `whatsapp-clients`): the owner says whether the
-people who write to the business's own number are answered.
+people who write to the business's own number are answered. The session `clients` itself
+may use `stop` alone; every other verb refuses it.
 
 - **`owner`** once, at the set-up: where the owner's own chat with you is, and the
   language in which they are asked. `--to` names it on the Dynasty number, as gc
@@ -26,7 +27,9 @@ people who write to the business's own number are answered.
   run `open` again: it looks for that line itself. Never answer for them. A line of
   theirs after the code that begins with "no" or "wait", before the door has opened,
   uses the code up. `open` says so once, and asks them anew only when you run it again
-  a minute later. A "no" that comes once the door is open means `close`.
+  a minute later. Once the door is open, a "no" to the answering itself means `close`; a
+  "no" to another question of yours answers that question and closes nothing. When it can
+  be either, ask in one line.
 - **`close`** needs no proof. Run it at once on any word that means it, and ask
   afterwards. On the Dynasty number the owner's own "close the door" (or a line with
   nothing but "stop everything" or "pare tudo") closes it by itself, within seconds

@@ -1,5 +1,48 @@
 # Changelog
 
+## Unreleased (gp-a40ml)
+
+- On the clients' line `gc whatsapp send` and `gc whatsapp handover --matter` take the words
+  on standard input alone (`-`). A file's name is refused, and so is more than the limit:
+  nothing is cut off in silence.
+- The owner's commands and the set-up of that line refuse the session `clients`.
+- `gc whatsapp day` says in which group the team hears of a hand-over and over which line, and
+  when nobody does.
+- The linked road's tool is judged where it is named and before each run: after all links it
+  is a file outside the sessions' folders, the line's own data, `.wa-media` and the
+  temporary folders.
+
+## Unreleased (gp-f54op)
+
+- The clients' line has its session: the pack `whatsapp-clients` brings the agent and the
+  named session `clients`, its rules and its skill. It answers from the owner's own
+  words in `whatsapp-answers` and from the talk, and hands over the rest. A second skill
+  tells the owner's assistant what the owner's words about that number mean and how the
+  answers are kept. The doctor's row `session` is red when that session would run on
+  another account than the owner's assistant, and yellow when gc or the line does not say
+  who that assistant is.
+- `gc whatsapp read` shows where the owner allowed somebody again or gave a chat back, so
+  that an old wish for no more messages is not taken for a new one.
+
+## Unreleased (gp-vy8jq)
+
+- A chat of the clients' line can be given to the office: `gc whatsapp handover p-1234
+  --lang pt --matter FILE`. The client reads one fixed line, the chat is the office's and
+  stays unread on its phone, and the team reads one notice for all who wait, in its own
+  WhatsApp group or else in the owner's chat; with `--urgent`, for somebody in danger, one
+  of its own at once. `gc whatsapp day` is the owner's one line a day, counted by the tool,
+  at the owner's hour. Without a model's turn the team also hears once an hour that people
+  have waited longer than 15 minutes, and the owner's assistant hears when the door is held
+  or Meta's mark falls. What a client wants never goes over the Dynasty number.
+
+## Unreleased (gp-rwlrj)
+
+- The clients' line takes the adapter's lock, on `adapter.lock` in its own folder,
+  before it reads its list of people. gc runs two processes for some seconds when the
+  pack moves to another commit, and each wrote its own list: a client who wrote in
+  those seconds could be lost, and one whom the owner had forgotten could come back.
+  The move to this version itself is not covered: the process before it has no lock.
+
 ## Unreleased (gp-pgynx)
 
 - `gc doctor` has seven rows for a clients' line, in the pack `whatsapp-clients`:
