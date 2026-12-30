@@ -14,7 +14,7 @@ export function createGatewayClient({ url, credential, timeoutMs = 15000, fetchI
   const base = String(url || '').replace(/\/+$/, '');
   const bearer = () => (typeof credential === 'function' ? credential() : credential) || '';
 
-  async function call(method, path, { body, rawBody, auth = true, expect, uploadHeaders, captureResponse, activityAttempt } = {}) {
+  async function call(method, path, { body, rawBody, auth = true, expect, uploadHeaders, captureResponse, activityAttempt, waitMs = timeoutMs } = {}) {
     if (!base) throw Object.assign(new Error('WHATSAPP_GATEWAY_URL is not set'), { config: true });
     const headers = { ...uploadHeaders };
     if (activityAttempt) headers['X-GC-Send-Attempt'] = activityAttempt;
@@ -24,7 +24,7 @@ export function createGatewayClient({ url, credential, timeoutMs = 15000, fetchI
       headers.Authorization = `Bearer ${token}`;
     }
     try {
-      return await requestJSON(`${base}${path}`, { method, headers, body, rawBody, timeoutMs, expect,
+      return await requestJSON(`${base}${path}`, { method, headers, body, rawBody, timeoutMs: waitMs, expect,
         fetchImpl: captureResponse ? async (...args) => {
           const response = await fetchImpl(...args);
           captureResponse(response);
@@ -62,11 +62,12 @@ export function createGatewayClient({ url, credential, timeoutMs = 15000, fetchI
       return { ...answer, ...(replayed === undefined ? {} : { replayed }), ...(acceptedAttempt ? { activity_attempt_id: acceptedAttempt } : {}),
         ...(quoted === undefined ? {} : { quoted }), ...(quoteReason ? { quote_reason: quoteReason } : {}) };
     },
-    upload: (file, key) => call('POST', '/v1/uploads', { rawBody: file.bytes, uploadHeaders: {
+    upload: (file, key, waitMs) => call('POST', '/v1/uploads', { rawBody: file.bytes, waitMs, uploadHeaders: {
       'Content-Type': file.mime, 'Content-Length': String(file.size),
       'X-Filename': encodeURIComponent(file.name), 'X-Content-SHA256': file.sha256, 'Idempotency-Key': key,
     } }),
-    read: (messageId) => call('POST', '/v1/read', { body: { message_id: messageId } }),
+    // On a clients' line `to` says whose chat it is; the Dynasty number's gateway takes none.
+    read: (messageId, to) => call('POST', '/v1/read', { body: { message_id: messageId, ...(to ? { to } : {}) } }),
     window: () => call('GET', '/v1/window'),
     media: (mediaId) => call('GET', `/v1/media/${encodeURIComponent(mediaId)}`, { expect: 'bytes' }),
     healthz: () => call('GET', '/healthz', { auth: false }),

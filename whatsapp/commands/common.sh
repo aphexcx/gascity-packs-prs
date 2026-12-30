@@ -8,6 +8,9 @@
 
 # The gc service a command talks to: the Dynasty number's, or the clients' line's.
 WA_SERVICE=whatsapp
+# Set by a command that sends to a person outside: when the answer does not come,
+# nobody knows whether it went out, and that is what it says (wa_unsure).
+WA_SENDS=""
 
 wa_die() {
   echo "gc whatsapp ${WA_VERB:-}: $*" >&2
@@ -60,7 +63,9 @@ wa_call() {
     response=$(curl -sS --max-time "${WA_MAX_TIME:-120}" -X "$method" "$url" -H 'X-GC-Request: gc-whatsapp' -w '\n%{http_code}') || rc=$?
   fi
   if [ "$rc" -ne 0 ]; then
-    wa_die "transport failure (curl exit $rc): is the ${WA_SERVICE} service running? (gc service list)"
+    # 7: nobody was there to take the request.
+    if [ -n "$WA_SENDS" ] && [ "$rc" -ne 7 ]; then wa_unsure "curl exit $rc"; fi
+    wa_die "transport failure (curl exit $rc): is the ${WA_SERVICE} service running? (gc service list)${WA_SENDS:+ (nothing sent)}"
   fi
   WA_STATUS=$(printf '%s' "$response" | tail -n 1)
   WA_BODY=$(printf '%s' "$response" | sed '$d')
@@ -68,6 +73,35 @@ wa_call() {
 
 wa_error_of() {
   printf '%s' "$1" | jq -r '.error // empty' 2>/dev/null || true
+}
+
+wa_unsure() {
+  echo "UNSURE: the line gave no answer ($1), so nobody can say yet whether it went out. Run the same command again in a minute: it asks what became of it, and nothing goes twice. When it goes on, look whether the line runs: gc service list"
+  exit 5
+}
+
+# wa_verb METHOD PATH [JSON]: a command of the clients' line whose lines the
+# adapter makes (adapter/src/door.js). Prints them, and sets WA_DONE to the exit
+# code that comes with them. Output that nobody takes ends the command here: the
+# last line goes by itself, a moment later, so that a reader who left after the
+# first ones (`| head`) is noticed.
+wa_verb() {
+  wa_call "$@"
+  if [ "$WA_STATUS" != 200 ]; then
+    # An error of the line itself comes with 200 and its lines; this one is gc's.
+    case "$WA_SENDS$WA_STATUS" in yes5*) wa_unsure "HTTP $WA_STATUS" ;; esac
+    wa_die "the clients' line does not run, or does not know this command (gc service list) (HTTP $WA_STATUS)${WA_SENDS:+ (nothing sent)}"
+  fi
+  if [ "$(printf '%s' "$WA_BODY" | jq '.out | length')" -gt 1 ]; then
+    printf '%s' "$WA_BODY" | jq -r '.out[:-1][]'
+    sleep 0.2
+  fi
+  printf '%s' "$WA_BODY" | jq -r '.out[-1]'
+  WA_DONE=$(printf '%s' "$WA_BODY" | jq -r '.exit')
+  # What went out stands before the reader now. Until the line knows that, its
+  # next command says it once more; so nothing hangs on this call.
+  told=$(printf '%s' "$WA_BODY" | jq -c 'select(.told) | {key: .told}')
+  if [ -n "$told" ]; then (WA_SENDS="" && WA_MAX_TIME=10 && wa_call POST /verb/told "$told") > /dev/null 2>&1 || true; fi
 }
 
 # Use the same resolver as startup and diagnostics; never source the env here.
