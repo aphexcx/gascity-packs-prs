@@ -528,7 +528,7 @@ Operator mail contains only city, adapter, cause, times, aggregate counts and ag
 | `gc whatsapp enroll --code <code> --name <city>` | enroll once; writes the credential 0600, prints nothing secret |
 | `gc whatsapp enroll --line clients --gateway <url> --code <code> --name <city>` | the same for the clients' line, at its own gateway |
 | `gc whatsapp status` | enrollment, polls, entries, windows, keeper, holds, gaps, dead letters and when the newest was given up |
-| `gc whatsapp status --line clients` | the clients' line: enrolled or not, and whether it takes messages |
+| `gc whatsapp status --line clients` | the clients' line in eight lines: enrolled or not, and what its seven doctor rows say |
 | `gc whatsapp people` | the clients' line: who wrote and waits for an answer |
 | `gc whatsapp read [N] --chat p-1234` | the clients' line: the talk with one person, and what no read has shown yet |
 | `gc whatsapp send FILE --chat p-1234 [--reply-to ID] [--again]` | the clients' line: one text to a person who wrote |
@@ -735,6 +735,25 @@ How a person is read and answered (`adapter/src/door.js`): `gc whatsapp people`,
 - `send-file` takes files only from the city's folder `.wa-media`.
 - What the office types in a chat stays out of the box. A read says how many lines that
   were, and not what they say.
+
+Is it in order? The pack `whatsapp-clients` brings seven rows to `gc doctor`, and
+`gc whatsapp status --line clients` prints the same words (one judge for both,
+`doctor/clients.mjs`). Red is a fault; yellow is what somebody has to do, or what
+cannot be known.
+
+| Row | Red | Yellow |
+| --- | --- | --- |
+| `route` | the account `clients` has no route of its own, or one to another session | |
+| `session` | there is no named session `clients`, or no agent behind it, or a suspended one | |
+| `gateway` | it does not answer, does not know this box, belongs to another box, or is no clients' gateway | |
+| `door` | held, with the gateway's reason in its own words | the stop is lifted, or the owner has not opened it yet |
+| `meta` | the gateway has not looked at Meta for an hour | a fault, a missing card, a mark that is not green, or a day without any notice from Meta |
+| `training` | no mark that the AI account does not train on what it reads | that mark is older than 31 days |
+| `waiting` | a message cannot be written down on this box | somebody has waited longer than ten minutes, or waited until the 24 hours were over; the day's figure is spent; the session was not woken |
+
+A door that the owner closed is green: that is the owner's word. For a program,
+`gc whatsapp status --line clients --json` has the gateway's answer in `door`. It prints
+only the fields that `commands/status.sh` names: a new one is added there.
 
 Set-up:
 

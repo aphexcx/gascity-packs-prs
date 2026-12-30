@@ -1,0 +1,2 @@
+description = "the session clients is there, with an agent behind it"
+run = "./run.sh"

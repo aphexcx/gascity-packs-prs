@@ -33,6 +33,7 @@ import http from 'node:http';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 
+import { statusRoutes } from './clients-status.js';
 import { createClock } from './clock.js';
 import { createDoor } from './door.js';
 import { createGatewayClient, readWholeInbox } from './gateway.js';
@@ -269,6 +270,8 @@ export function createLine({ cfg, clock, log: say = log }) {
 
   line.door = openDoor(line, cfg);
   Object.assign(routes, line.door.routes);
+
+  Object.assign(routes, statusRoutes(line, routes));
 
   // Whom the gateway refused at the last look, and when that was.
   let notNow = { at: 0, ids: new Set() };
