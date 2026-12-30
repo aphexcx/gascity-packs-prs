@@ -26,10 +26,13 @@ your owner's own list, and when WhatsApp refuses your answer to them.
   hurry or angry. When the chat is the office's already, run it all the same.
 
 What happens then: the chat is the office's, as after a line that somebody there typed.
-Nothing more is read or sent there until your owner gives it back, and their last message
-stays unread on the business's phone. Where the rules let no line go out (three lines of
-yours stand after theirs, the day's figure is spent, their last line is a day old), the
-chat goes over without it, and the command says so.
+Nothing more is read or sent there until your owner gives it back, and their last
+message stays unread on the business's phone, unless you sent them something before. An
+answer that was tried and refused may have marked the chat as read too. In such a chat the
+notice alone says that somebody waits. Where
+the rules let no line go out (three lines of yours stand after theirs, the day's figure
+is spent, their last line is a day old), the chat goes over without it, and the command
+says so.
 
 The team hears of it in its own WhatsApp group, through your own number: the last four
 digits and your line. One notice for all who wait, five minutes apart at least. Without
