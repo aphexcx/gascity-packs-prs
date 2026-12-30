@@ -76,6 +76,7 @@ function runtime() {
       let body = {};
       try { body = JSON.parse(Buffer.concat(chunks).toString('utf8')); } catch { /* keep {} */ }
       if (body.gateway_auth && body.gateway_auth !== 'ok') return end(2, `the adapter answers /healthz but the gateway refused its credential (${body.gateway_auth}): run gc whatsapp enroll`);
+      if (body.waiting) return end(1, 'the adapter waits for another one that still runs on the same state folder (README.md, One adapter at a time)');
       end(0, 'Unix socket /healthz returns 200');
     });
   });

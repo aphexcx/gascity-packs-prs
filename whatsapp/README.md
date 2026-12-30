@@ -318,6 +318,27 @@ Each POST carries `provider_message_id`, `dedup_key` = the rid, the actor
 media as `file://` attachments with a "[N WhatsApp file(s) attached] ... saved
 to <path>; Read that path to view it" block (voice notes transcribed inline).
 
+## One adapter at a time
+
+When the pack's version changes, gc starts the new adapter before it ends the
+old one. So the adapter takes a lock before it opens the journal: it hands the
+open file `<city>/.gc/whatsapp/adapter.lock` to `flock` (Linux) or `lockf`
+(macOS), and the kernel keeps the lock until the adapter ends, however it ends.
+The file itself says nothing; it stays there when no adapter runs.
+
+An adapter that finds the lock taken tries again every second; until it has the
+lock it opens no journal, reads no message and sends none. `gc service list`
+shows it as `degraded` with the reason `waiting for the adapter before me`. A new
+send that reaches it is held for up to 15 seconds and goes out when the lock is
+free; after that it gets HTTP 503, `service unavailable`, and nothing was sent.
+Only gc's own call-back for a message that the adapter before it has just sent is
+answered at once. If a service stays in that state, an adapter that gc no longer
+knows still runs. Both have `adapter.lock` open; the older process holds it, and
+the waiting one goes on when that one ends. When the system's program is missing,
+the file cannot be opened, or the first try fails in another way, the adapter
+starts without the lock and says so in one log line. The lock cannot see an
+adapter of a version from before it.
+
 ## Outbound, the window, and the update template
 
 gc publishes the mayor's replies through `/publish` (session attribution
@@ -518,7 +539,7 @@ Operator mail contains only city, adapter, cause, times, aggregate counts and ag
 | --- | --- | --- |
 | env | the four names present (values withheld) | red: file or name missing (`gc whatsapp enroll`); yellow: a shell expression it will not execute |
 | dependencies | Node 20+ | red: no node or older |
-| runtime | the service answers `/healthz` on `GC_SERVICE_SOCKET` | yellow: socket unset; red: no answer, or the gateway refused the credential |
+| runtime | the service answers `/healthz` on `GC_SERVICE_SOCKET` | yellow: socket unset, or the adapter waits for one that still runs; red: no answer, or the gateway refused the credential |
 | gateway | `/healthz` 200 and the credential answers `/v1/inbox?limit=1` | red: unreachable, or 401 "not enrolled: run gc whatsapp enroll" |
 | deadletters | none | yellow: the count by reason (`redelivery_no_route` explained) |
 | held | none | yellow: each terminal hold, the oldest's age, the resolve verb |

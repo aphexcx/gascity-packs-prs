@@ -235,6 +235,28 @@ function appendLine(file, line) {
   }
 }
 
+// Whether a publish is the send that its key was first used for.
+function sameSend(entry, conversationId, textSha) {
+  return entryConversation(entry) === conversationId && (
+    (entry.endpoint === 'publish' && entry.text_sha256 === textSha)
+    || (Boolean(entry.receipt) && entry.transcript_sha256 === textSha)
+  );
+}
+
+// For an adapter that waits for the one before it (lock.js): the receipt of a
+// send which that one has settled, from its progress file. gc's call-back for
+// a CLI publish reaches the waiting one as soon as gc has switched to it,
+// while the running one waits for gc's answer. Held, neither would go on.
+export function settledReceipt({ stateDir, raw }) {
+  try {
+    const pub = JSON.parse(raw);
+    const { entries } = JSON.parse(fs.readFileSync(path.join(stateDir, PROGRESS_FILE), 'utf8'));
+    const entry = entries[pub.idempotency_key];
+    if (!entry?.receipt || pub.metadata?.origin === 'cli') return undefined;
+    return sameSend(entry, str(pub.conversation.conversation_id), sha256Hex(pub.text)) ? entry.receipt : undefined;
+  } catch { return undefined; }
+}
+
 export function createPublisher({
   stateDir,
   gateway,
@@ -754,11 +776,7 @@ export function createPublisher({
       // for a CLI publish (or an update) under the same key, never re-send.
       const entry = progress.get(key);
       if (entry) {
-        const same = entryConversation(entry) === conversationId && (
-          (entry.endpoint === 'publish' && entry.text_sha256 === textSha)
-          || (entry.receipt && entry.transcript_sha256 === textSha)
-        );
-        if (!same) return conflict(conversation, key);
+        if (!sameSend(entry, conversationId, textSha)) return conflict(conversation, key);
         if (entry.receipt) {
           const answer = { status: 200, json: clone(entry.receipt) };
           return cli ? withTranscript(answer, { key, sessionId, conversationId, text: pub.text }) : answer;
