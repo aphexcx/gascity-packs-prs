@@ -296,12 +296,15 @@ export function openPeople({ dir, now }) {
 
     // Their last line waits again, to be looked at: the chat was given back, and
     // what the gateway had said of it before holds no more: it took that change. Only of
-    // the office's chat does that say whose it is now.
+    // the office's chat does that say whose it is now. owing (back or allow, what is
+    // under way) is written down before the gateway is asked for that, and holds until
+    // owed is said.
+    owing: (id, word) => change(id, (p) => { p.owing = word; }),
     owed: (id) => change(id, (p) => {
       const before = Math.max(p.in - 1, 0);
       if (p.word === 'office_chat') Object.assign(p, { word: null, word_on: p.said });
       else if (!OURS.has(p.word)) Object.assign(p, { word: undefined, word_on: undefined });
-      Object.assign(p, { seen: Math.min(p.seen, before), done: Math.min(p.done, before), told: null });
+      Object.assign(p, { seen: Math.min(p.seen, before), done: Math.min(p.done, before), told: null, owing: undefined });
     }),
 
     // A wake told of these people, as all() gave them when it went. Whoever was
