@@ -75,6 +75,21 @@ class ScriptedSlackAPI:
                     self.wfile.flush()
                     self.close_connection = True
 
+            def do_POST(self) -> None:  # noqa: N802 — stdlib API name
+                """The adapter's side: a responder gets the JSON body as its query."""
+                body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+                with outer._lock:
+                    outer.requests.append({"path": self.path, "body": body,
+                                           "headers": dict(self.headers)})
+                status, payload = outer.handlers[self.path](body, dict(self.headers))
+                answer = payload if isinstance(payload, bytes) else json.dumps(payload).encode()
+                self.send_response(status)
+                if status == 429:
+                    self.send_header("Retry-After", "7")
+                self.send_header("Content-Length", str(len(answer)))
+                self.end_headers()
+                self.wfile.write(answer)
+
             def log_message(self, *args: Any, **kwargs: Any) -> None:
                 return
 
@@ -879,3 +894,115 @@ def test_history_missing_cursor_preserves_has_more(monkeypatch):
     mod = _import_module(monkeypatch, 'http://unused.invalid')
     monkeypatch.setattr(mod, 'slack_get', lambda *args: {"messages": [], "has_more": True})
     assert mod.fetch_history('C1', limit=10, oldest='', newest='', token='test') == ([], True)
+
+
+# --- --as: a seat's own app, through the adapter ---------------------------
+
+SEAT_READ = "/v0/city/test-city/svc/slack/internal/seat-read"
+
+
+@pytest.fixture()
+def seat_session(slack_api, monkeypatch):
+    """A session of gc in front of an adapter, without any Slack token."""
+    monkeypatch.delenv("SLACK_BOT_TOKEN")
+    monkeypatch.delenv("SLACK_ADAPTER_PUBLISH_URL", raising=False)
+    monkeypatch.setenv("GC_API_BASE_URL", slack_api.url)
+    monkeypatch.setenv("GC_SESSION_ID", "gc-desk")
+    monkeypatch.setenv("GC_INSTANCE_TOKEN", "instance-example")
+    mod = _import_module(monkeypatch, slack_api.url)
+    waits: list[float] = []
+    monkeypatch.setattr(mod, "_sleep", waits.append)
+    return mod, waits
+
+
+def _answers(*answers: tuple[int, Any]) -> Responder:
+    left = list(answers)
+    return lambda body, headers: left.pop(0)
+
+
+def test_as_asks_the_adapter_and_needs_no_token(slack_api, seat_session, capsys):
+    mod, _ = seat_session
+    slack_api.handlers[SEAT_READ] = _answers(
+        (200, {"ok": True, "messages": [
+            _msg("100.1", "U1", "hello", reply_count=2,
+                 files=[{"id": "F1", "name": "a.png", "mimetype": "image/png"}])]}),
+        (200, {"ok": True, "user": {"profile": {"display_name": "Example"}}}))
+
+    assert mod.main(["--conversation-id", "D0TEST", "--as", "desk", "--limit", "3",
+                     "--oldest", "50.0", "--newest", "200.0"]) == 0
+
+    out = capsys.readouterr().out
+    assert "Example (U1)" in out
+    assert "gc slack read --as desk --conversation-id D0TEST --thread-ts 100.1" in out
+    assert "a.png" in out and "--download" not in out  # which --as refuses
+    who = {"seat": "desk", "session_id": "gc-desk", "instance_token": "instance-example"}
+    assert [r["body"] for r in slack_api.requests] == [
+        {**who, "method": "conversations.history",
+         "params": {"channel": "D0TEST", "limit": "3", "oldest": "50.0", "latest": "200.0"}},
+        {**who, "method": "users.info", "params": {"user": "U1"}},
+    ]
+    for request in slack_api.requests:
+        assert request["headers"].get("X-Gc-Request") and "Authorization" not in request["headers"]
+
+
+def test_as_waits_pages_and_takes_smaller_pages(slack_api, seat_session, capsys):
+    mod, waits = seat_session
+    slack_api.handlers[SEAT_READ] = _answers(
+        (429, {"ok": False, "error": "ratelimited"}),
+        (200, {"ok": True, "messages": [_msg("100.1", "U1", "one")],
+               "response_metadata": {"next_cursor": "CUR1"}}),
+        (200, {"ok": False, "error": "response_cut", "detail": "it ended early", "read": 1234}),
+        (200, {"ok": True, "messages": [_msg("200.1", "U1", "two")]}))
+
+    assert mod.main(["--conversation-id", "D0TEST", "--thread-ts", "100.1", "--as", "desk",
+                     "--no-names", "--json"]) == 0
+
+    captured = capsys.readouterr()
+    assert [m["text"] for m in json.loads(captured.out)["messages"]] == ["one", "two"]
+    assert captured.err == "conversations.replies: page cut at 1234 bytes; retrying with limit 100\n"
+    assert waits == [7.0, 0]
+    assert [(r["body"]["params"]["limit"], r["body"]["params"].get("cursor"))
+            for r in slack_api.requests] == [("200", None), ("200", None), ("200", "CUR1"), ("100", "CUR1")]
+
+
+@pytest.mark.parametrize("status, answer, says", [
+    (200, {"ok": False, "error": "seat_read_refused", "detail": "this session is another one"},
+     "gc slack read: --as desk refused: this session is another one"),
+    (200, {"ok": False, "error": "channel_not_found"},
+     "gc slack read: channel D0TEST not found or not visible to desk's app "
+     "(wrong id, or a private channel desk's app was never invited to)"),
+    (200, {"ok": False, "error": "invalid_auth"},
+     "gc slack read: Slack rejected desk's app token (invalid_auth)"),
+    (404, {"error": "not found"},
+     "gc slack read: the Slack adapter does not know this request (HTTP 404): it may be older "
+     "than this command and need a restart"),
+    (503, b"starting\n",  # as an adapter that starts answers
+     "gc slack read: conversations.history -> HTTP 503: starting (asked through the Slack adapter)"),
+])
+def test_as_says_why_in_one_line(slack_api, seat_session, status, answer, says):
+    mod, _ = seat_session
+    slack_api.handlers[SEAT_READ] = _answers((status, answer))
+    with pytest.raises(SystemExit) as stopped:
+        mod.main(["--conversation-id", "D0TEST", "--as", "desk"])
+    assert stopped.value.code == says
+
+
+@pytest.mark.parametrize("args, unset, says", [
+    (["--as", "desk", "--download"], "", "--download does not work with --as"),
+    (["--as", " "], "", "--as needs the name of a seat"),
+    (["--as", "desk"], "GC_SESSION_ID", "only in a session that gc started"),
+    (["--as", "desk"], "GC_INSTANCE_TOKEN", "only in a session that gc started"),
+])
+def test_as_stops_before_it_asks_anybody(slack_api, seat_session, monkeypatch, args, unset, says):
+    mod, _ = seat_session
+    if unset:
+        monkeypatch.delenv(unset)
+    with pytest.raises(SystemExit) as stopped:
+        mod.main(["--conversation-id", "D0TEST", *args])
+    assert says in stopped.value.code and "\n" not in stopped.value.code
+    assert slack_api.requests == []
+
+
+def test_a_seat_app_shows_no_instance_token(seat_session):
+    mod, _ = seat_session
+    assert "instance-example" not in repr(mod.seat_app("desk"))
