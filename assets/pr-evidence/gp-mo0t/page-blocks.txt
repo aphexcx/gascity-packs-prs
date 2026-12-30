@@ -1,0 +1,13 @@
+# every sh block of mail-relay/README.md, through: dcg test --stdin --dialect posix
+block01.sh (gc supervisor status): Result: ALLOWED
+block02.sh (PACKS_REV=<reviewed-commit-sha>): Result: ALLOWED
+block03.sh (SVC="$PWD/.gc/services/mail-relay"): Result: ALLOWED
+block04.sh (SVC="$PWD/.gc/services/mail-relay"): Result: ALLOWED
+block05.sh (SVC="$PWD/.gc/services/mail-relay"): Result: ALLOWED
+block06.sh (SVC="$PWD/.gc/services/mail-relay"): Result: ALLOWED
+block07.sh (SVC="$PWD/.gc/services/mail-relay"): Result: ALLOWED
+block08.sh (SVC="$PWD/.gc/services/mail-relay"): Result: ALLOWED
+block09.sh (SVC="$PWD/.gc/services/mail-relay"): Result: ALLOWED
+block10.sh (gc import remove mail-relay): Result: ALLOWED
+$ grep -n -i sudo mail-relay/README.md
+exit=1 (1: nothing printed)

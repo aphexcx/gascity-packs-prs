@@ -1,0 +1,53 @@
+# red: the tests of e84a0850 against the page and run.sh of 36a90f0b (the commit itself), in a clone at e84a0850
+$ git log --oneline -1
+e84a0850 mail-relay: tests that the install page's build step stops at a failed checkout and proves the pin, red (gp-mo0t)
+$ python -m pytest tests/test_mail_relay_pack.py -q -p no:cacheprovider --tb=no -rf
+..........FFF...............FFFFFFFFFFFFFFFF...FFFFFF                    [100%]
+=========================== short test summary info ============================
+FAILED tests/test_mail_relay_pack.py::test_a_variable_naming_a_program_that_cannot_run_refuses[plain file]
+FAILED tests/test_mail_relay_pack.py::test_a_variable_naming_a_program_that_cannot_run_refuses[folder]
+FAILED tests/test_mail_relay_pack.py::test_a_variable_naming_a_program_that_cannot_run_refuses[broken link]
+FAILED tests/test_mail_relay_pack.py::test_build_step_a_failed_checkout_stops_before_the_build[sh]
+FAILED tests/test_mail_relay_pack.py::test_build_step_a_failed_checkout_stops_before_the_build[bash]
+FAILED tests/test_mail_relay_pack.py::test_build_step_a_failed_checkout_stops_before_the_build[zsh]
+FAILED tests/test_mail_relay_pack.py::test_build_step_a_failed_clone_stops_before_the_checkout[sh]
+FAILED tests/test_mail_relay_pack.py::test_build_step_a_failed_clone_stops_before_the_checkout[bash]
+FAILED tests/test_mail_relay_pack.py::test_build_step_a_failed_clone_stops_before_the_checkout[zsh]
+FAILED tests/test_mail_relay_pack.py::test_build_step_a_failed_build_shows_no_program[sh]
+FAILED tests/test_mail_relay_pack.py::test_build_step_a_failed_build_shows_no_program[bash]
+FAILED tests/test_mail_relay_pack.py::test_build_step_a_failed_build_shows_no_program[zsh]
+FAILED tests/test_mail_relay_pack.py::test_build_step_proves_the_program_was_built_from_the_pin[sh]
+FAILED tests/test_mail_relay_pack.py::test_build_step_proves_the_program_was_built_from_the_pin[bash]
+FAILED tests/test_mail_relay_pack.py::test_build_step_proves_the_program_was_built_from_the_pin[zsh]
+FAILED tests/test_mail_relay_pack.py::test_build_step_refuses_a_program_built_from_another_commit[sh]
+FAILED tests/test_mail_relay_pack.py::test_build_step_refuses_a_program_built_from_another_commit[bash]
+FAILED tests/test_mail_relay_pack.py::test_build_step_refuses_a_program_built_from_another_commit[zsh]
+FAILED tests/test_mail_relay_pack.py::test_build_step_names_the_pin_as_its_proof
+FAILED tests/test_mail_relay_pack.py::test_step5_shows_no_old_published_line_after_a_start_that_did_not_publish[sh]
+FAILED tests/test_mail_relay_pack.py::test_step5_shows_no_old_published_line_after_a_start_that_did_not_publish[bash]
+FAILED tests/test_mail_relay_pack.py::test_step5_shows_no_old_published_line_after_a_start_that_did_not_publish[zsh]
+FAILED tests/test_mail_relay_pack.py::test_step5_shows_no_old_published_line_after_the_start_script_refused[sh]
+FAILED tests/test_mail_relay_pack.py::test_step5_shows_no_old_published_line_after_the_start_script_refused[bash]
+FAILED tests/test_mail_relay_pack.py::test_step5_shows_no_old_published_line_after_the_start_script_refused[zsh]
+25 failed, 28 passed in 6.59s
+exit=1
+
+== one case in full: the page's old step 2 block under bash with the checkout failing
+$ python -m pytest 'tests/test_mail_relay_pack.py::test_build_step_a_failed_checkout_stops_before_the_build[bash]' -q -p no:cacheprovider --tb=short
+E   AssertionError: ('Available Commands:
+E       keygen
+E       run
+E       send
+E     ', 'fatal: reference is not a tree: 895cf97a2d6993e791003dc1cb8f0d16a1...283/test_build_step_a_failed_check0/city/.gc/services/mail-relay/gc-mail-relay ./cmd/gc-mail-relay', 'program --help'])
+E   assert 0 != 0
+1 failed in 0.21s
+
+== the two step 5 cases of b0211f69, against the page of e84a0850 (the old grep | tail line)
+$ python -m pytest tests/test_mail_relay_pack.py -q -p no:cacheprovider --tb=no -rf -k 'program_refused or republish'
+FFF...                                                                   [100%]
+=========================== short test summary info ============================
+FAILED tests/test_mail_relay_pack.py::test_step5_shows_no_old_published_line_after_the_program_refused[sh]
+FAILED tests/test_mail_relay_pack.py::test_step5_shows_no_old_published_line_after_the_program_refused[bash]
+FAILED tests/test_mail_relay_pack.py::test_step5_shows_no_old_published_line_after_the_program_refused[zsh]
+3 failed, 3 passed, 53 deselected in 1.49s
+exit=1

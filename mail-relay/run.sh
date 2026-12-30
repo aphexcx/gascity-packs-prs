@@ -32,10 +32,11 @@ if [[ -n ${GC_MAIL_RELAY_BIN:-} ]]; then
   program=$GC_MAIL_RELAY_BIN
   if [[ $program != /* ]]; then
     add_missing "GC_MAIL_RELAY_BIN is not a full path: $program; $build"
-  elif [[ ! -f $program ]]; then
+  elif [[ ! -e $program && ! -L $program ]]; then
     add_missing "no program at $program (GC_MAIL_RELAY_BIN); $build"
-  elif [[ ! -x $program ]]; then
-    add_missing "the program at $program (GC_MAIL_RELAY_BIN) is not executable; $build"
+  elif [[ ! -f $program || ! -x $program ]]; then
+    # Something is there (a folder, a broken link, a plain file): name it.
+    add_missing "the program at $program (GC_MAIL_RELAY_BIN) is not an executable file; $build"
   fi
 elif [[ -n $root && ( -e $root/gc-mail-relay || -L $root/gc-mail-relay ) ]]; then
   # A program in the service's folder is the one meant: if it cannot run,

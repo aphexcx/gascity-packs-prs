@@ -1,0 +1,25 @@
+# public-repo scan at the evidence commit (staged): added lines of 36a90f0b..(staged tree) and the commit messages of 36a90f0b..HEAD, one case-insensitive pattern of our city, box, person and host names, home and temp paths, chat ids and timestamps, tokens and private keys (pattern kept outside this repository, since it names them)
+$ git diff --cached 36a90f0b | grep '^+' | grep -c -i -E PATTERN
+0
+$ git log --format=%B 36a90f0b..HEAD | grep -i -E PATTERN | grep -v -c 'Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>'
+0
+$ git diff --cached --stat 36a90f0b
+ assets/pr-evidence/gp-dvgf/probe.txt            |   2 +-
+ assets/pr-evidence/gp-mo0t/README.md            |  72 ++++++
+ assets/pr-evidence/gp-mo0t/claim-alone-head.txt |   4 +
+ assets/pr-evidence/gp-mo0t/claim-alone-main.txt |   4 +
+ assets/pr-evidence/gp-mo0t/full-python.txt      |  55 ++++
+ assets/pr-evidence/gp-mo0t/mutations.txt        |  20 ++
+ assets/pr-evidence/gp-mo0t/page-blocks.txt      |  13 +
+ assets/pr-evidence/gp-mo0t/realbuild-bash.txt   |  41 +++
+ assets/pr-evidence/gp-mo0t/realbuild-zsh.txt    |  41 +++
+ assets/pr-evidence/gp-mo0t/realfail-zsh.txt     |  14 +
+ assets/pr-evidence/gp-mo0t/red-r2.txt           |  20 ++
+ assets/pr-evidence/gp-mo0t/red.txt              |  53 ++++
+ assets/pr-evidence/gp-mo0t/self-review.md       |  24 ++
+ assets/pr-evidence/gp-mo0t/t-mail-relay.txt     |   5 +
+ assets/pr-evidence/gp-mo0t/test-gascity.txt     |  26 ++
+ mail-relay/README.md                            |  40 ++-
+ mail-relay/run.sh                               |   7 +-
+ tests/test_mail_relay_pack.py                   | 325 +++++++++++++++++++++++-
+ 18 files changed, 744 insertions(+), 22 deletions(-)

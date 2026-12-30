@@ -1,0 +1,4 @@
+# verify python3 -m pytest gascity/tests/test_formula_assets.py::FormulaAssetTests::test_city_claim_command_bounds_ambiguous_hook_failures_without_drain_ack -q -p no:cacheprovider (clone at 36a90f0b, main)
+.                                                                        [100%]
+1 passed in 1.27s
+exit=0

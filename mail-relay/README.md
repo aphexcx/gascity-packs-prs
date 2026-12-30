@@ -107,21 +107,37 @@ looked for.
 
 Build `gc-mail-relay` from the gc fork's source at the commit named here, and
 put it in the service's folder. `GOTOOLCHAIN=local` makes an older Go stop with
-an error instead of fetching a newer one.
+an error instead of fetching a newer one. `-buildvcs=true` writes into the
+program the commit it was built from and whether any file differed from that
+commit, and makes the build stop with an error if it cannot.
 
 ```sh
 SVC="$PWD/.gc/services/mail-relay"
 GC_FORK_REV=895cf97a2d6993e791003dc1cb8f0d16a1130e69
 SRC="$(mktemp -d)/gascity"
-git clone https://github.com/aphexcx/gascity.git "$SRC"
-git -C "$SRC" checkout --detach "$GC_FORK_REV"
-(cd "$SRC" && CGO_ENABLED=0 GOTOOLCHAIN=local go build -o "$SVC/gc-mail-relay" ./cmd/gc-mail-relay)
-"$SVC/gc-mail-relay" --help
+git clone https://github.com/aphexcx/gascity.git "$SRC" &&
+  git -C "$SRC" checkout --detach "$GC_FORK_REV" &&
+  (cd "$SRC" && CGO_ENABLED=0 GOTOOLCHAIN=local go build -buildvcs=true -o "$SVC/gc-mail-relay" ./cmd/gc-mail-relay) &&
+  go version -m "$SVC/gc-mail-relay" | grep -F "vcs.revision=$GC_FORK_REV" &&
+  go version -m "$SVC/gc-mail-relay" | grep -F "vcs.modified=false" &&
+  "$SVC/gc-mail-relay" --help
 ```
 
-It worked when the last command lists the commands `keygen`, `run` and
-`send`. Keep the program in the service's folder, never in gc's pack cache:
-gc remakes the cache when the pack's pin moves.
+It worked when the block prints a `vcs.revision=` line with the commit in
+`GC_FORK_REV`, a `vcs.modified=false` line, then the help, which lists the
+commands `keygen`, `run` and `send`. The two lines are read from the program in
+the service's folder, so they show that program was built from the commit
+named here, with no file changed.
+
+The block stops at the first command that fails. When git or go fails, it says
+why: the clone could not reach the repository, the clone has no such commit,
+or Go is older than 1.26.6. The two checks say nothing when they fail: if the
+program was not built from that commit, or a file differed from it, nothing
+more prints after the build. Fix the cause and run the block again; it builds
+the program again from the start.
+
+Keep the program in the service's folder, never in gc's pack cache: gc
+remakes the cache when the pack's pin moves.
 
 ### 3. Write the settings file
 
@@ -205,13 +221,17 @@ and keeps the old one.
 SVC="$PWD/.gc/services/mail-relay"
 gc service restart mail-relay
 gc service list
-grep ' published key-id=' "$SVC/logs/service.log" | tail -n 1
+awk '$2 == "start" || $2 == "stop" || !/^[0-9]/ { line = "" } $2 == "published" { line = $0 } END { if (line != "") print line }' "$SVC/logs/service.log"
 ```
 
 It worked when the `mail-relay` row shows `ready` under both `SERVICE` and
 `LOCAL`, and the last command prints a line: the relay has this city's key
 statement, so other cities can seal mail to it. The agent says `published`
-each time it starts and puts the statement on the relay.
+each time it starts and puts the statement on the relay. The last command
+reads only what came after the newest start, so it never shows a `published`
+line left from an earlier one. It starts over at each `start` and `stop` line
+of the agent, and at each refusal by the start script or the program: a line
+with no time in front.
 
 If the row is not ready or no `published` line comes within a minute, the
 log's last lines say why. A refusal from the start script names the missing

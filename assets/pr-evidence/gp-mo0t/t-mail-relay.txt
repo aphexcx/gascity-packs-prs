@@ -1,0 +1,5 @@
+# verify python3 -m pytest tests/test_mail_relay_pack.py -q -p no:cacheprovider (clean clone, e2e9890f)
+........................................................................ [ 90%]
+........                                                                 [100%]
+80 passed in 7.64s
+exit=0
