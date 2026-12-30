@@ -184,7 +184,7 @@ test('a send held past its time limit is answered as not ready, and never goes o
   r.gw.addText(PHONE, 'wamid.OPEN', 'hello');
   const first = r.another();
   await r.pumpUntil(() => r.gc.count('wamid.OPEN') === 1, { what: 'the first adapter delivering' });
-  const second = r.another(); // the rig's limit is 600 ms
+  const second = r.another({ WHATSAPP_GATEWAY_TIMEOUT_MS: '600' });
   await waitFor(second.waits, { what: 'the second adapter waiting' });
 
   const from = Date.now();
