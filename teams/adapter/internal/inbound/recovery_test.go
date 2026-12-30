@@ -305,29 +305,29 @@ func TestKeyServerUnavailable(t *testing.T) {
 func TestTrustBoundary(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, "owners.json")
-	must(t, os.WriteFile(path, []byte(`{"owners":[{"tenantId":"local","userId":"member"}]}`), 0600))
+	must(t, os.WriteFile(path, []byte(`{"owners":[{"tenantId":"`+ours+`","userId":"member"}]}`), 0600))
 	r := New(config.Config{Owners: path}, nil, nil)
 	r.isRoot = func(fs.FileInfo) bool { return false }
-	if r.owner("local", "member") {
+	if r.owner(ours, "member") {
 		t.Fatal("accepted untrusted owner")
 	}
 	r.isRoot = func(fs.FileInfo) bool { return true }
-	if !r.owner("local", "member") {
+	if !r.owner(ours, "member") {
 		t.Fatal("ignored trusted owner")
 	}
 	must(t, os.Chmod(path, 0666))
-	if r.owner("local", "member") {
+	if r.owner(ours, "member") {
 		t.Fatal("accepted writable file")
 	}
 	must(t, os.Chmod(path, 0600))
 	must(t, os.Chmod(dir, 0777))
-	if r.owner("local", "member") {
+	if r.owner(ours, "member") {
 		t.Fatal("accepted writable directory")
 	}
 	must(t, os.Chmod(dir, 0700))
 	r.cfg.Owners = filepath.Join(dir, "link")
 	must(t, os.Symlink(path, r.cfg.Owners))
-	if r.owner("local", "member") {
+	if r.owner(ours, "member") {
 		t.Fatal("followed link")
 	}
 }

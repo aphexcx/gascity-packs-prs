@@ -497,6 +497,25 @@ export function createGateway(deps: Deps) {
     return json({ cities: cities?.results ?? [], stats: counters });
   }
 
+  /**
+   * Ends every live credential of one city. It takes the id alone, for two cities can have one name.
+   * The city, its addresses and its held notifications stay. The city's sockets are closed before
+   * the answer. A second call ends none, and closes what the first could not.
+   */
+  async function endCredentials(request: Request): Promise<Response> {
+    await requireAdmin(request);
+    const { city_id: cityId } = await readJson(request);
+    if (typeof cityId !== "string") throw new HttpError(400, "bad_request");
+    const [city, ended] = await db.batch([
+      db.prepare("SELECT id FROM cities WHERE id = ?").bind(cityId),
+      db.prepare("UPDATE credentials SET revoked_at = ? WHERE city_id = ? AND revoked_at IS NULL").bind(deps.now(), cityId),
+    ]);
+    if (!city?.results.length) throw new HttpError(404, "unknown_city");
+    log({ event: "credentials_ended", count: changes(ended) });
+    const { wakeCity } = await import("./wake-client.js");
+    return json({ ended: changes(ended), sockets_closed: await wakeCity(deps, cityId) });
+  }
+
   // ---------------------------------------------------------------- Router
 
   type Handler = (request: Request, url: URL) => Promise<Response>;
@@ -518,6 +537,7 @@ export function createGateway(deps: Deps) {
     },
     "/v1/admin/enroll-codes": { POST: (r) => mintEnrollCode(r) },
     "/v1/admin/cities": { GET: (r) => listCities(r) },
+    "/v1/admin/end-credentials": { POST: (r) => endCredentials(r) },
   };
 
   async function handle(request: Request): Promise<Response> {

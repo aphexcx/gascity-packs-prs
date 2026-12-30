@@ -89,8 +89,10 @@ const CODE_WAMIDS_KEEP_SECONDS = TOMBSTONE_SECONDS;
 export const MEDIA_SECONDS = 7 * DAY;
 export const INVITE_SECONDS = DAY;
 export const ENROLL_SECONDS = 3 * DAY;
-/** An unknown sender hears the canned line at most once per this. */
+/** An unknown sender hears the canned line at most once per this; one Meta refused was not heard (own_lines). */
 export const CANNED_EVERY_SECONDS = 7 * DAY;
+/** A stranger whose canned line Meta refused has heard nothing: it is tried again, at most once per this. */
+const REFUSED_AGAIN_SECONDS = 3600;
 /**
  * Invite-code texts a stranger may send per day, the 24 hours from the first. A fifth that does
  * not bind locks the user id for the rest of the day: no code binds, a right one included.
@@ -633,7 +635,7 @@ export function createGateway(deps: Deps) {
       if (r.kind === "canned") {
         if (!committed(r.index)) continue;
         const line = `This is ${cfg.displayName} Computer. To connect, send the six-digit code from your page: press Get my code there.`;
-        if (await tell(r.id, line, "canned")) canned += 1;
+        if (await tell(r.id, line, "canned", now)) canned += 1;
       } else if (committed(r.bind)) {
         bound += 1;
         // The welcome goes to the binding's current user id, read after the commit (a link waiting
@@ -648,11 +650,11 @@ export function createGateway(deps: Deps) {
             return null;
           });
         const whose = owner ? `${owner.name}'s` : "your";
-        if (await tell(owner?.user_id ?? r.id, `You're connected to ${whose} AI super employee. Say hi.`, "welcome")) welcomed += 1;
+        if (await tell(owner?.user_id ?? r.id, `You're connected to ${whose} AI super employee. Say hi.`, "welcome", now)) welcomed += 1;
       } else {
         const tried = (results[r.attempt]?.results as Attempt[] | undefined)?.[0];
         if (!tried || (tried.code_attempts >= MAX_CODE_ATTEMPTS && !tried.told_locked)) continue;
-        if (await tell(r.id, tried.told_locked ? TOO_MANY_CODES_LINE : WRONG_CODE_LINE, "code_answer")) codeAnswers += 1;
+        if (await tell(r.id, tried.told_locked ? TOO_MANY_CODES_LINE : WRONG_CODE_LINE, "code_answer", now)) codeAnswers += 1;
       }
     }
     if (failed) return fail(500, "store_failed");
@@ -691,21 +693,56 @@ export function createGateway(deps: Deps) {
     return ranges;
   }
 
-  /** One gateway-authored text (the welcome, the canned line, a code's answer) to a user id, in `recipient`. Never throws. */
-  async function tell(id: string, text: string, kind: "welcome" | "canned" | "code_answer"): Promise<boolean> {
+  /**
+   * One gateway-authored text (the welcome, the canned line, a code's answer) to a user id, in
+   * `recipient`, at the webhook's clock `at`. Never throws. A line Meta took is kept by its id, for
+   * Meta may still report it failed; one it refused is kept as refused, at the time Meta's answer came.
+   * No answer, a 5xx and a 2xx without an id are no refusal: the line may have gone out, and nothing
+   * is kept.
+   */
+  async function tell(id: string, text: string, kind: "welcome" | "canned" | "code_answer", at: number): Promise<boolean> {
+    let line: { id: string; refusedAt: number | null; code: number | null };
     try {
-      await graphSend({ ...(await graph()), timeoutMs: TELL_TIMEOUT_MS }, sendBody(id, { type: "text", text }));
-      return true;
+      const wamid = await graphSend({ ...(await graph()), timeoutMs: TELL_TIMEOUT_MS }, sendBody(id, { type: "text", text }));
+      line = { id: wamid, refusedAt: null, code: null };
     } catch (e) {
+      const answeredAt = deps.now();
       log({
         event: `${kind}_failed`,
         meta_status: e instanceof GraphError ? e.status : null,
         meta_code: e instanceof GraphError ? e.code : null,
       });
       await bump(`${kind}_failed`);
-      return false;
+      if (!(e instanceof GraphError) || e.status < 400 || e.status >= 500) return false;
+      line = { id: `refused.${crypto.randomUUID()}`, refusedAt: answeredAt, code: e.code };
     }
+    try {
+      await db.batch([
+        db
+          .prepare("INSERT INTO own_lines (id, canned_for, at, refused_at, code) VALUES (?1, ?2, ?3, ?4, ?5)")
+          .bind(line.id, kind === "canned" ? id : null, at, line.refusedAt, line.code),
+        ownLineFailed(line.id),
+      ]);
+    } catch (e) {
+      log({ event: "own_line_record_failed", error: errorName(e) });
+    }
+    return line.refusedAt === null;
   }
+
+  /**
+   * Marks a line of the gateway's own as refused, by its id, once Meta has reported it failed. Run when
+   * the line is recorded and when the report comes, whichever is last: it does nothing until both are
+   * there, and nothing the second time. A city's send has no row in own_lines.
+   */
+  const ownLineFailed = (id: string): D1PreparedStatement =>
+    db
+      .prepare(
+        `UPDATE own_lines SET refused_at = s.received_at,
+           code = IIF(json_type(s.body, '$.errors[0].code') = 'integer', json_extract(s.body, '$.errors[0].code'), NULL)
+         FROM orphan_statuses s
+         WHERE own_lines.id = ?1 AND own_lines.refused_at IS NULL AND s.wamid = ?1 AND s.status = 'failed'`,
+      )
+      .bind(id);
 
   /** `first`: statements of their own that go before every message's (a clients' line: the office's lines). */
   async function planWebhook(messages: InboundMessage[], statuses: InboundStatus[], now: number, first: D1PreparedStatement[] = []): Promise<Plan> {
@@ -776,6 +813,23 @@ export function createGateway(deps: Deps) {
     }
 
     const push = (s: D1PreparedStatement) => plan.statements.push(s) - 1;
+    // A status no send has recorded yet (Meta's "sent" can beat the send's own write) is kept apart for
+    // that send to adopt; every other goes to its city, below the messages. These go before the
+    // messages: Meta's report that the canned line failed can come in one payload with that person's
+    // next text, and the text is answered only once the report is in.
+    for (const s of statuses) {
+      plan.groupStarts.push(plan.statements.length);
+      if (!statusCities.has(s.wamid)) plan.orphanedStatuses += 1;
+      push(
+        db
+          .prepare(
+            `INSERT OR IGNORE INTO orphan_statuses (wamid, status, received_at, recipient_id, recipient_user_id, username, body)
+             SELECT ?2, ?3, ?1, ?4, ?5, ?7, ?6 WHERE NOT EXISTS (SELECT 1 FROM sends WHERE wamid = ?2)`,
+          )
+          .bind(now, s.wamid, s.status, s.recipientId, s.recipientUserId, JSON.stringify(s.raw), s.username),
+      );
+      if (!clients && s.status === "failed") push(ownLineFailed(s.wamid));
+    }
     for (const [i, m] of messages.entries()) {
       const { wa, user } = ids[i] ?? { wa: null, user: null };
       if (wa === null && user === null && !m.change) continue; // parseWebhook yields only a notice naming no id
@@ -1007,32 +1061,33 @@ export function createGateway(deps: Deps) {
       if (clients) for (const s of await clients.stops.heard(m, at)) push(s);
       if (!clients && !owned && !m.change && user !== null && code === null) {
         // A stranger hears the canned line at its user id at most once per 7 days, claimed before
-        // it is sent. A code text has an answer of its own, so it neither hears the canned line
-        // nor claims it; nor does any text of a locked user id, which the line would ask for a
-        // code that cannot bind. A number change is Meta's notice, not the user writing: never
-        // answered. A message naming no user id hears nothing: the gateway sends only to user ids.
+        // it is sent. A claim whose own line Meta refused holds only REFUSED_AGAIN_SECONDS. A code
+        // text has an answer of its own, so it neither hears the canned line nor claims it; nor does
+        // any text of a locked user id, which the line would ask for a code that cannot bind. A
+        // number change is Meta's notice, not the user writing: never answered. A message naming no
+        // user id hears nothing: the gateway sends only to user ids.
         const cannedIndex = push(
           db
             .prepare(
               `INSERT INTO unknown_senders (sender_key, last_replied_at)
                SELECT ?1, ?2 WHERE ${stranger("?1", "?4")}
                ON CONFLICT (sender_key) DO UPDATE SET last_replied_at = excluded.last_replied_at
-               WHERE (unknown_senders.last_replied_at IS NULL OR unknown_senders.last_replied_at <= ?3)
+               WHERE (unknown_senders.last_replied_at IS NULL OR unknown_senders.last_replied_at <= ?3
+                      OR (unknown_senders.last_replied_at <= ?7 AND EXISTS (SELECT 1 FROM own_lines o
+                            WHERE o.canned_for = unknown_senders.sender_key AND o.at = unknown_senders.last_replied_at
+                              AND o.refused_at IS NOT NULL)))
                  AND NOT (unknown_senders.code_attempts >= ?5 AND unknown_senders.attempts_since > ?6)`,
             )
-            .bind(user, now, now - CANNED_EVERY_SECONDS, stamp, MAX_CODE_ATTEMPTS, now - DAY),
+            .bind(user, now, now - CANNED_EVERY_SECONDS, stamp, MAX_CODE_ATTEMPTS, now - DAY, now - REFUSED_AGAIN_SECONDS),
         );
         plan.replies.push({ kind: "canned", id: user, index: cannedIndex });
       }
     }
     for (const s of statuses) {
       plan.groupStarts.push(plan.statements.length);
-      if (!statusCities.has(s.wamid)) plan.orphanedStatuses += 1;
-      // Routed to the city whose send recorded this wamid; when no send has recorded it yet (Meta's
-      // "sent" can beat the send's own write), kept apart for that send to adopt. Exactly one of the
-      // two applies, decided inside the transaction.
-      // The delivery's conversation_id is the owner the send went to (a v1 send recorded none and
-      // went to the wa_id that is its owner's key).
+      // Routed to the city whose send recorded this wamid; one kept apart above reaches the city once,
+      // with that send's own record. The delivery's conversation_id is the owner the send went to (a v1
+      // send recorded none and went to the wa_id that is its owner's key).
       push(
         db
           .prepare(
@@ -1040,14 +1095,6 @@ export function createGateway(deps: Deps) {
                (city_id, received_at, kind, wamid, status, wa_id, user_id, username, conversation_id, profile_name, body)
              SELECT city_id, ?1, 'status', ?2, ?3, ?4, ?5, ?7, COALESCE(conversation_id, ?4, ?5), NULL, ?6
              FROM sends WHERE wamid = ?2 LIMIT 1`,
-          )
-          .bind(now, s.wamid, s.status, s.recipientId, s.recipientUserId, JSON.stringify(s.raw), s.username),
-      );
-      push(
-        db
-          .prepare(
-            `INSERT OR IGNORE INTO orphan_statuses (wamid, status, received_at, recipient_id, recipient_user_id, username, body)
-             SELECT ?2, ?3, ?1, ?4, ?5, ?7, ?6 WHERE NOT EXISTS (SELECT 1 FROM sends WHERE wamid = ?2)`,
           )
           .bind(now, s.wamid, s.status, s.recipientId, s.recipientUserId, JSON.stringify(s.raw), s.username),
       );
@@ -1464,6 +1511,9 @@ export function createGateway(deps: Deps) {
       .prepare(
         `SELECT (SELECT COUNT(*) FROM deliveries WHERE body IS NOT NULL) AS pending_total,
                 (SELECT value FROM stats WHERE name = 'last_webhook_at') AS last_webhook_at,
+                (SELECT COUNT(*) FROM own_lines WHERE refused_at > ?1 - ${DAY}) AS own_lines_refused,
+                (SELECT code FROM own_lines WHERE refused_at IS NOT NULL ORDER BY refused_at DESC, rowid DESC LIMIT 1) AS last_refused_code,
+                (SELECT MAX(refused_at) FROM own_lines WHERE refused_at IS NOT NULL) AS last_refused_at,
                 ${lagFields} ${lagWindow}`,
       )
       .bind(...lagParams(deps.now()))
@@ -1763,9 +1813,10 @@ export function createGateway(deps: Deps) {
              AND (user_id IS NULL OR NOT EXISTS (SELECT 1 FROM phones p WHERE p.user_id = marks.user_id))${clients ? clients.andNotMarked + NOT_OF_THE_KEPT : ""}`,
         )
         .bind(now - EVIDENCE_SECONDS),
+      db.prepare("DELETE FROM own_lines WHERE at <= ?").bind(now - TOMBSTONE_SECONDS),
       ...(clients?.clean(now) ?? []),
     ]);
-    const [bodies, rows, mediaRows, strangers, invitesGone, enrollGone, sendsGone, orphansGone, idsLeft, codeWamidsGone, linksGone, unbindsGone, marksGone] =
+    const [bodies, rows, mediaRows, strangers, invitesGone, enrollGone, sendsGone, orphansGone, idsLeft, codeWamidsGone, linksGone, unbindsGone, marksGone, ownLinesGone] =
       results.map(changes);
     return {
       bodies_expired: bodies ?? 0,
@@ -1781,6 +1832,7 @@ export function createGateway(deps: Deps) {
       links_deleted: linksGone ?? 0,
       unbinds_deleted: unbindsGone ?? 0,
       marks_deleted: marksGone ?? 0,
+      own_lines_deleted: ownLinesGone ?? 0,
       ...(clients ? await forgetPeople(db, now) : {}),
     };
   }

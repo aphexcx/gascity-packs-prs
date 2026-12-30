@@ -143,6 +143,8 @@ def test_close_shipped_names_the_commit_keys_and_the_artifact_path() -> None:
 def test_close_ran_no_op_blocked_and_abandoned_carry_their_result_in_the_close_reason() -> None:
     close = flat(close_section())
     assert "`ran`: a completed run with no deliverable; its result goes in the close reason." in close
+    assert ("You can record a run report as evidence with the artifact flags below when the "
+            "recorder's `provenance --help` lists `shipped|staged|ran` for files.") in close
     assert "`no-op`: no change was needed (already satisfied or duplicate); say why in the close reason." in close
     assert "name the blocker (`blocked`) or the reason (`abandoned`) in the close reason" in close
 
@@ -196,8 +198,10 @@ STAGED_HAND_BACK = (
     # (b) the order: record, keys, hand-back message, give the bead back
     '`gc "$PROVENANCE_PACK_ALIAS" provenance record "$CLAIMED_BEAD_ID" --outcome staged`',
     "add every known commit, PR, review and evidence flag",
-    "When the recorder's `provenance --help` lists `shipped|staged|ran` for files, use "
-    "`--artifact` and `--sha256` for a staged file and omit `--commit`.",
+    "With both a commit and a delivered file, record `--commit` so reviews at that SHA count.",
+    "Use `--artifact` and `--sha256` only when the file is the whole deliverable, "
+    "there is no commit and the recorder's `provenance --help` lists "
+    "`shipped|staged|ran` for files.",
     # a delivered file outlives the lane, as a shipped artifact does
     "keep a delivered file at a durable absolute path outside your lane worktree, never a "
     "temporary directory, and name its directory with `--evidence-dir` and its path in the "
@@ -426,8 +430,12 @@ RAN_AND_ARTIFACT_CLOSE = (
     "For `shipped`, `staged` or `ran`, pair `--artifact` with `--sha256` and omit `--commit`. "
     "Supply the absolute path to a regular file and the SHA-256 of its contents in 64 lowercase "
     "hex digits. For a staged directory, pass the path to `SHA256SUMS` and hash that file. "
-    "When recording `SHA256SUMS`, the recorder verifies each listed file in the folder "
-    "against its digest, and the summary reads only the stored records. "
+    "When recording `SHA256SUMS`, the recorder verifies each listed digest and rejects any "
+    "unlisted regular file or link in the folder tree except the manifest itself. "
+    "The summary reads only the stored records. "
+    "`SHA256SUMS` must not list itself and must name files relative to its own folder. "
+    "Run this command inside the folder. "
+    r"`find . ! -path ./SHA256SUMS \( -type f -o -type l \) -exec shasum -a 256 {} + > SHA256SUMS` "
     "Git must ignore files inside a work tree. For a shipped file, run "
     '`gc "$PROVENANCE_PACK_ALIAS" provenance record "$CLAIMED_BEAD_ID" --outcome shipped '
     '--artifact "$ARTIFACT_PATH" --sha256 "$ARTIFACT_SHA256"`',
@@ -1110,7 +1118,7 @@ def test_close_says_the_recorder_also_records_waits() -> None:
 # Pin the staged artifact instructions and preserve the other hand-back and wait text.
 UNCHANGED = {
     "`staged` is not one of the five and closes nothing.":
-        ("79e40128b48c6e680b5864d1a5e5fbfba2cd7c5a3fe0236615edb8d7d5deb052", "\n\n"),
+        ("ef9e06848c9d961d620c3d890dad7a4fbf9e78f5cf067b9126741b710493e59f", "\n\n"),
     "BOUNDED WAIT:":
         ("78ad8a5fe91ba184af7ed8bdd8b50463c053c7ba0970d69bd8a4d85b351a69d6", "\n\n"),
     "The staged hand-back is the second exception":
