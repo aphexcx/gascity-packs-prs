@@ -206,6 +206,7 @@ def test_runtime_unset_socket_is_warning():
     (200, b'{"ok":true,"gateway_auth":"ok"}', 0),
     (503, b'{}', 2),
     (200, b'{"ok":true,"gateway_auth":"revoked or not enrolled"}', 2),
+    (200, b'{"ok":true,"waiting":"waiting for the adapter before me"}', 1),
 ])
 def test_runtime_health(status, body, expected):
     server, address, directory = serve_unix(status, body)

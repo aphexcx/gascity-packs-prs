@@ -1,5 +1,21 @@
 # Changelog
 
+## Unreleased (gp-w9u8m)
+
+- Two adapters no longer run side by side when the pack's version changes. gc
+  starts the new adapter before it ends the old one, and for a second or more
+  both held one WhatsApp session and wrote one journal. The adapter now takes a
+  lock on `adapter.lock` in its state folder before it opens the journal. A
+  second adapter waits for it, shows as `degraded: waiting for the adapter
+  before me` in `gc service list`, holds the new sends that reach it, and goes on
+  within about a second of the first one's end.
+- Without `flock` (Linux) or `lockf` (macOS) the adapter starts as before, with
+  one line in its log.
+
+The move to this version itself is not covered: the adapter that runs before it
+has no lock. A box gets this with a new pin of the pack and a restart of its
+`whatsapp` service. The gateway is not touched.
+
 ## Unreleased (gp-3th9g)
 
 - A box can carry a second line of this adapter, for a business's own number to

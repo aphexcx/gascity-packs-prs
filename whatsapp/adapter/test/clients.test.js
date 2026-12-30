@@ -243,7 +243,7 @@ test('a route of the clients\' line gets the request\'s JSON and answers its own
   const socket = path.join(dir, 's.sock');
   await new Promise((resolve) => server.listen(socket, resolve));
   t.after(() => { server.close(); fs.rmSync(dir, { recursive: true, force: true }); });
-  const ask = (route, body) => adapterRequest(socket, 'POST', route, body);
+  const ask = async (route, body) => { const { status, json } = await adapterRequest(socket, 'POST', route, body); return { status, json }; };
   assert.deepEqual(await ask('/echo', { a: 1 }), { status: 200, json: { got: { a: 1 } } });
   assert.deepEqual(await ask('/refuse', {}), { status: 403, json: { error: 'the door is closed' } });
   assert.deepEqual(await ask('/break', {}), { status: 500, json: { error: 'a fault' } });
