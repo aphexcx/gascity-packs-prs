@@ -111,7 +111,7 @@ the `NEXT` command. Each live run stands in the log.
 |---|---|---|
 | `DONE` | the new version is live, and it was well for a minute. "Not all the time" names bad looks in between | one line in Teams on a box of our own |
 | "NOTHING TO DO" | the code that is live is main's | nothing |
-| "the last look after this very code was bad" | the code that is live is main's, and it was not well after its deploy | `back`. When that is refused, a person goes back at Cloudflare's own page, Deployments |
+| "the last look after this very code was bad" | the code that is live is main's, and it was not well after its deploy | `back`, when the plan names it. When that is refused, a person goes back at Cloudflare's own page, Deployments. "Another hand made this version live": a person looks whether it is well |
 | "which this program does not write" | the log has a line of an older form of this program, or of another hand. No key was opened | a person looks at Cloudflare which version should be live, and puts the log aside. After that `back` knows of no deploy |
 | "Nothing was changed" | everything is as it was | what the line before it says |
 | "A person looks first at" | the same. Main has more than new code since the live version: other settings, other packages or another form of the database | the lines name the files. A person does that step first, a migration for example. Then `looked_at` in the settings, above |
@@ -121,7 +121,7 @@ the `NEXT` command. Each live run stands in the log.
 | "Its sum is" | the same; the tool got no key | find out who changed Node or the packages before you change the settings |
 | "the gateway does not" ... before a deploy | the same: the gateway was not well before | look at the gateway first. `back` works all the same |
 | "another gateway-deploy is running" | the same | wait for its end |
-| "It went back" | the look was bad, and the version from before is live and well | the reason stands there and in the log. The plan says that the look after this commit was bad |
+| "It went back" | the look was bad, and the version from before is live and well | the reason stands there and in the log. The plan says that the look after this code was bad |
 | "made the look up and uploaded nothing" | the version of the deploy before is live, and it is well | the plan: main may have newer code |
 | "The gateway needs a person now" | the look was bad, and the way back did not end well | the plan says what is live. Then Cloudflare's own page, Deployments |
 | "somebody else deployed" | another version came in the same minute, or "while this run got ready". This run left it alone | the plan |

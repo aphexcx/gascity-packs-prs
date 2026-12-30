@@ -428,10 +428,28 @@ def test_a_plan_remembers_a_bad_look_until_the_gateways_code_has_changed(world):
     world.live = list(world.versions)[1]   # by another hand
     plan = world.run("teams")
     assert plan.code == 1 and "the last look after this very code was bad" in plan.err and "NOTHING TO DO" not in plan.all
+    assert "gateway-deploy.py teams back" in plan.err
     assert world.run("teams", "back").code == 0 and world.live == list(world.versions)[0]   # it is the version of our last deploy
-    world.merge("the mend (#4)", {"src/index.ts": "4\n"})
+
+
+def test_a_plan_does_not_name_the_way_back_from_a_version_of_another_hand(world):
+    """A person deployed the same code by hand, and it may be well. `back` would refuse, and nobody is sent away from it."""
+    world.next["answers"] = ILL["not ok"]
+    world.deploy()
+    world.live = world.version(tag=None)
+    world.settings["teams"].update(first_version=world.live, first_commit=world.head)
+    world.save_settings()
     plan = world.run("teams")
-    assert plan.code == 0 and "was bad" not in plan.out
+    assert plan.code == 1 and "the last look after this very code was bad" in plan.err and "Another hand made this version live" in plan.err and "NEXT:" not in plan.err
+
+
+@pytest.mark.parametrize("mend", [{"src/index.ts": "4\n"}, {"pnpm-lock.yaml": "other\n"}], ids=["the code", "the packages"])
+def test_a_plan_after_the_mend_does_not_speak_of_the_bad_look(world, mend):
+    world.next["answers"] = ILL["not ok"]
+    world.deploy()
+    world.settings["teams"]["looked_at"] = world.merge("the mend (#4)", mend)
+    world.save_settings()
+    assert "was bad" not in world.run("teams").all
 
 
 def test_a_way_back_whose_answer_was_lost(world):

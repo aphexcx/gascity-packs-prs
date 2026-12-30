@@ -669,7 +669,8 @@ MAIN: commit {source.head[:12]}: {source.title(source.head)}.""")
             return
     clear = [run for run in log.runs() if run.act == "live" and run.end not in ("", "NOT_KNOWN")]
     last = clear[-1] if clear and clear[-1].end in ("WENT_BACK", *BAD_ENDS) else None
-    bad = last and source.on_main(last.commit) and not source.changed(last.commit, "src")   # main moves many times a day, and mostly elsewhere
+    # Main moves many times a day, and mostly elsewhere: what counts is whether that which makes the gateway is still the same.
+    bad = last and source.on_main(last.commit) and not any(source.changed(last.commit, path) for path in ("src", *GUARDED))
     if bad:
         say(f"This very code was deployed before, as commit {last.commit[:12]}, and the look after it was bad at {last.at}. The log says why.")
     try:
@@ -677,7 +678,8 @@ MAIN: commit {source.head[:12]}: {source.title(source.head)}.""")
     except Same as same:
         if bad:
             raise Stop("the code that is live is main's, and the last look after this very code was bad",
-                       "There is nothing to deploy. When the way back is refused, a person goes back at Cloudflare, on the page Deployments", f"{ME} {gateway.name} back") from None
+                       *(("There is nothing to deploy. When the way back is refused, a person goes back at Cloudflare, on the page Deployments", f"{ME} {gateway.name} back")
+                         if brought_by(last, live) else ("There is nothing to deploy. Another hand made this version live: a person looks whether it is well",))) from None
         say(f"NOTHING TO DO: {same}.")
         return
     say("WHAT CHANGES, by title:\n  " + "\n  ".join(titles or ["(no title: the code goes back to an earlier form)"]))
