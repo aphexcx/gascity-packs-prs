@@ -2,6 +2,7 @@
 
 World.run looks after each run for any six signs in a row of the key, in all that was printed and in every file that is left.
 """
+import ast
 import fcntl
 import importlib.util
 import json
@@ -189,6 +190,10 @@ def test_what_a_person_has_looked_at_does_not_stand_in_the_way(world):
     world.settings["teams"]["looked_at"] = two
     world.save_settings()
     assert world.deploy().code == 0
+    world.settings["teams"]["looked_at"] = one   # older than what is live now: what lies between the two is live already
+    world.save_settings()
+    world.merge("code alone (#5)", {"src/index.ts": "5\n"})
+    assert world.deploy().code == 0
 
 
 @pytest.mark.parametrize("change, words", [
@@ -299,10 +304,23 @@ def test_a_bad_look_goes_back_by_itself(world, brings):
     assert run.code == 1 and world.live == before and len(world.changes()) == 1, run.all
     assert "A BAD LOOK: " in run.out and "DONE" not in run.all
     assert f"NOW: It went back: version {before} is live again, and the gateway answers as it should." in run.err
-    assert world.ends() == ["BEGIN", "WENT_BACK"] and f"before={before} after={before}" in world.log()[1]
+    assert world.ends() == ["BEGIN", "BAD_LOOK", "WENT_BACK"] and f"before={before} after={before}" in world.log()[2]
     assert world.looks[-1] == before   # it looked again
     plan = world.run("teams").all
-    assert "This very commit was deployed at " in plan and "taken back" in plan
+    assert "This very commit was deployed before, and the look after it was bad at " in plan
+
+
+def test_a_way_back_that_is_broken_off_keeps_the_reason(world):
+    before = world.live
+    world.next["answers"] = ILL["not ok"]
+    world.faults = {"GET /healthz": lambda: world.running.send_signal(signal.SIGINT) or time.sleep(0.2) if len(world.versions) > 1 and world.live == before else None}
+    run = world.deploy()
+    assert run.code == 1 and world.live == before and "A BAD LOOK: the gateway does not say that it is well" in run.out and "NOW: The act had begun" in run.err
+    assert world.ends() == ["BEGIN", "BAD_LOOK"] and "does not say that it is well" in world.log()[1]
+    world.faults = {}
+    plan = world.run("teams")
+    assert plan.code == 0 and "was cut off in the middle, on its way back after a bad look. Now the version from before it is live." in plan.out
+    assert "This very commit was deployed before, and the look after it was bad at " in plan.out
 
 
 def test_a_bad_look_or_two_in_between_is_no_bad_look(world):
@@ -323,7 +341,7 @@ def test_more_bad_looks_than_good_ones_are_a_bad_look(world):
         return (500, {}) if len(world.versions) > 1 and world.live != before and len(turn) % 3 else None
     world.watch, world.faults = 0.8, {"GET /healthz": spoiled}
     run = world.deploy()
-    assert run.code == 1 and world.live == before and re.search(r"\d+ of \d+ looks were bad", run.err) and world.ends() == ["BEGIN", "WENT_BACK"], run.all
+    assert run.code == 1 and world.live == before and re.search(r"\d+ of \d+ looks were bad", run.err) and world.ends() == ["BEGIN", "BAD_LOOK", "WENT_BACK"], run.all
 
 
 def test_it_looks_for_the_whole_time(world):
@@ -334,7 +352,7 @@ def test_it_looks_for_the_whole_time(world):
         return (500, {}) if time.monotonic() > begin + 60 or world.looks.count(world.live) > 20 and world.versions[world.live]["tag"] else None
     world.faults = {"GET /healthz": later}
     run = world.deploy()
-    assert run.code == 1 and world.ends() == ["BEGIN", "WENT_BACK"], run.all
+    assert run.code == 1 and world.ends() == ["BEGIN", "BAD_LOOK", "WENT_BACK"], run.all
 
 
 def test_without_a_notification_before_none_is_missed(world):
@@ -347,7 +365,7 @@ def test_a_way_back_that_is_refused(world):
     world.next["answers"] = ILL["not ok"]
     world.faults = {BACK_CALL: (400, {"success": False, "errors": [{"code": 10220, "message": "The following secrets have changed: ADMIN_TOKEN"}]})}
     run = world.deploy()
-    assert run.code == 1 and world.ends() == ["BEGIN", "NOT_BACK"] and world.versions[world.live]["tag"] == world.head
+    assert run.code == 1 and world.ends() == ["BEGIN", "BAD_LOOK", "NOT_BACK"] and world.versions[world.live]["tag"] == world.head
     assert "The way back did not end well either: Cloudflare refused POST /deployments (HTTP 400, 10220) The following secrets have changed: ADMIN_TOKEN" in run.all
     assert "NOW: The gateway needs a person now." in run.err
 
@@ -360,14 +378,19 @@ def test_a_way_back_whose_answer_was_lost(world):
         world.live = before
         return 0, ""
     world.faults = {BACK_CALL: lost}
-    assert "It went back" in world.deploy().err and world.ends() == ["BEGIN", "WENT_BACK"]
+    assert "It went back" in world.deploy().err and world.ends() == ["BEGIN", "BAD_LOOK", "WENT_BACK"]
 
 
 def test_a_gateway_that_stays_ill_after_the_way_back(world):
     world.next["answers"] = ILL["not ok"]
     world.faults = {"GET /healthz": lambda: (500, {}) if len(world.versions) > 1 else None}
     run = world.deploy()
-    assert run.code == 1 and world.ends() == ["BEGIN", "NOT_BACK"] and "The gateway needs a person now" in run.err
+    assert run.code == 1 and world.ends() == ["BEGIN", "BAD_LOOK", "NOT_BACK"] and "The gateway needs a person now" in run.err
+    world.faults = {}
+    world.tool_does(upload="fails")
+    for _ in range(2):   # also when a later run brought nothing
+        assert "This very commit was deployed before, and the look after it was bad at " in world.run("teams").out
+        assert world.deploy().code == 1 and world.ends()[-1] == "NOTHING_CHANGED"
 
 
 # --- the upload does not end as it should --------------------------------------------------------------------------------------
@@ -416,9 +439,10 @@ def test_a_look_that_never_ended_is_never_nothing_to_do(world, way):
     before = world.live
     stranded(world, way)
     plan = world.run("teams")
-    assert plan.code == 1 and "NOTHING TO DO" not in plan.all and "the gateway is not well: the gateway does not say that it is well" in plan.err and plan.all.endswith("gateway-deploy.py teams back")
+    assert plan.code == 1 and "NOTHING TO DO" not in plan.all and "the gateway is not well: the gateway does not say that it is well" in plan.err and plan.all.endswith("gateway-deploy.py teams live")
+    assert "`teams back` goes back at once" in plan.err
     run = world.deploy()
-    assert run.code == 1 and world.live == before and world.ends()[-2:] == ["BEGIN", "WENT_BACK"] and len(world.uploads()) == 1, run.all
+    assert run.code == 1 and world.live == before and world.ends()[-3:] == ["BEGIN", "BAD_LOOK", "WENT_BACK"] and len(world.uploads()) == 1, run.all
     assert "It is made up now, and nothing new is uploaded" in run.out
 
 
@@ -432,6 +456,7 @@ def test_a_look_that_is_made_up_and_is_good(world, way):
     assert plan.code == 0 and "DID NOT COME TO A GOOD END" in plan.out and plan.out.rstrip().endswith("teams live") and "WHAT CHANGES" not in plan.out
     run = world.deploy()
     assert run.code == 0 and world.live == deployed and world.ends()[-1] == "DONE" and len(world.uploads()) == 1 and "DONE: commit" in run.out
+    assert "This run made the look up and uploaded nothing." in run.out and run.out.rstrip().endswith("gateway-deploy.py teams")
     assert "WHAT CHANGES" in world.run("teams").out
     assert world.run("teams", "back").code == 0 and world.live == next(iter(world.versions))
 
@@ -480,7 +505,7 @@ def test_cloudflare_falls_silent_while_it_looks(world):
         return (0, "") if len(world.versions) > 1 and len(asked) > 4 and world.live != before else None
     world.faults = {"GET /deployments": silent}
     run = world.deploy()
-    assert run.code == 1 and world.live == before and world.ends() == ["BEGIN", "WENT_BACK"], run.all
+    assert run.code == 1 and world.live == before and world.ends() == ["BEGIN", "BAD_LOOK", "WENT_BACK"], run.all
 
 
 # --- back ----------------------------------------------------------------------------------------------------------------------------
@@ -618,7 +643,7 @@ def test_a_reader_that_went_away_does_not_stop_the_way_back(world):
     world.next["answers"] = ILL["not ok"]
     world.deaf = True
     world.deploy()
-    assert world.live == before and world.ends() == ["BEGIN", "WENT_BACK"]
+    assert world.live == before and world.ends() == ["BEGIN", "BAD_LOOK", "WENT_BACK"]
 
 
 def test_two_at_a_time(world):
@@ -669,10 +694,15 @@ def test_no_part_of_the_key_is_shown_whatever_the_tool_prints(world):
     assert any("(a key)" in line for line in world.log())
 
 
-def test_the_filter_itself(tmp_path):
-    spec = importlib.util.spec_from_file_location("gateway_deploy_filter", gw.PROGRAM)
+def the_program():
+    spec = importlib.util.spec_from_file_location("gateway_deploy_itself", gw.PROGRAM)
     program = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(program)
+    return program
+
+
+def test_the_filter_itself():
+    program = the_program()
     program.hide(TOKEN)
     assert program.scrub(f"a {TOKEN} b {TOKEN[3:12]}, {TOKEN[-6:]}\0") == "a (a key) b (a key), (a key) "
     assert program.scrub("words that hold none") == "words that hold none"
@@ -699,10 +729,40 @@ def test_nothing_of_the_callers_environment_counts(world):
 def test_the_work_is_done_by_the_python_of_the_settings_in_its_isolated_mode(world):
     run = world.run("teams", "live", isolated=False)   # it starts itself anew in that mode: World.run looks at both starts
     assert run.code == 0 and run.opened == ["cloudflare/api-token"]
+    world.env, world.bare = {"GATEWAY_DEPLOY_CALLER": "made-up/worker-2"}, True   # as if it had started itself, but for the mode
+    world.merge("again (#3)", {"src/index.ts": "3\n"})
+    assert world.run("teams", "live", isolated=False).code == 0 and world.starts == 2 and " by=made-up/worker-2" in world.log()[-1]
+    world.env, world.bare = {}, False
     world.settings["python"] = str(world.home / "no-python")
     world.save_settings()
     run = world.run("teams")
     assert run.code == 1 and "the Python that the settings name cannot be started" in run.err and run.opened == []
+    world.write(world.home / "a-script", f'#!/bin/bash\necho x >> "{world.home}/turns"\nexec "{sys.executable}" "$@"\n', 0o755)
+    world.settings["python"] = str(world.home / "a-script")   # bash adds words of its own to the environment
+    world.save_settings()
+    run = world.run("teams")
+    assert run.code == 1 and "It must be the program itself, and no script that starts it" in run.err and run.opened == []
+    assert (world.home / "turns").read_text() == "x\n"
+
+
+def test_an_older_python_can_start_it():
+    """macOS has Python 3.9 in /usr/bin. It must come as far as the new start."""
+    tree = ast.parse(gw.PROGRAM.read_text(), feature_version=(3, 9))
+    names = {name.name for node in tree.body if isinstance(node, ast.Import) for name in node.names}
+    assert "argparse" in names and "tomllib" not in names
+
+
+def test_a_log_that_cannot_be_written_holds_up_no_way_back(tmp_path, capsys):
+    program = the_program()
+    (tmp_path / "log").write_text("")
+    log = program.Log(program.GATEWAYS["teams"], "made-up")
+    log.file = gw.os.open(tmp_path / "log", gw.os.O_RDONLY)
+    with pytest.raises(program.Stop, match="cannot be written"):
+        log.write("live", "BEGIN", "a" * 40, "-")
+    assert not log.begun
+    log.write("live", "BAD_LOOK", "a" * 40, "-", words="the reason")
+    assert "This line is not in the log" in (said := capsys.readouterr().err) and "BAD_LOOK" in said and "the reason" in said
+    gw.os.close(log.file)
 
 
 # --- settings, the log, and the rest -----------------------------------------------------------------------------------------------------------

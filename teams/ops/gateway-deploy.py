@@ -34,7 +34,6 @@ import sys
 import tarfile
 import tempfile
 import time
-import tomllib
 from urllib.error import HTTPError
 from urllib.request import HTTPRedirectHandler, ProxyHandler, Request, build_opener
 
@@ -394,6 +393,7 @@ class Source:
 
     def lay_out(self, own):
         """What is built, and nothing beside it: the code, how it is built, and the settings with the two lines that main does not name."""
+        import tomllib   # here, for the Python that a caller has may be older than the one that does the work
         folder = self.gateway.folder
         packed = self.git("archive", "--format=tar", f"{self.head}:{folder}", "src", "tsconfig.json", "wrangler.toml", "package.json", raw=True)
         with tarfile.open(fileobj=io.BytesIO(packed)) as tar:
@@ -431,7 +431,10 @@ def who_calls(settings, words):
     now Python has read some of it, which certificates to trust for one, so the program starts itself anew without it."""
     env = os.environ
     who = re.sub(r"[^A-Za-z0-9_@./-]+", "-", env.get(CALLER) or env.get("GC_AGENT") or env.get("GC_SESSION_NAME") or f"{ACCOUNT.pw_name}@terminal")[:120]
-    if not sys.flags.isolated or set(env) - OF_THE_SYSTEM != {CALLER}:
+    more = set(env) - OF_THE_SYSTEM - {CALLER}
+    if CALLER in env and more:
+        raise Stop("the Python that the settings name brings an environment of its own. It must be the program itself, and no script that starts it")
+    if not sys.flags.isolated or CALLER not in env:
         try:
             execute(settings["python"], words, {CALLER: who})
         except OSError:
@@ -475,7 +478,13 @@ class Log:
 
     def write(self, act, end, commit, before, after="-", words=""):
         line = f"{datetime.now(timezone.utc):%Y-%m-%dT%H:%M:%SZ} {self.gateway.name} {act} {end} commit={commit or '-'} before={before} after={after} by={self.who}"
-        os.write(self.file, scrub(f"{line} {on_one_line(words)}".rstrip() + "\n").encode())
+        line = scrub(f"{line} {on_one_line(words)}".rstrip())
+        try:
+            os.write(self.file, f"{line}\n".encode())
+        except OSError:
+            if end == "BEGIN":
+                raise Stop(f"the log {self.path} cannot be written") from None
+            say(f"This line is not in the log, which cannot be written: {line}", sys.stderr)
         self.begun = True
 
     def last(self, *acts, but=()):
@@ -512,17 +521,17 @@ def in_words(source, live):
 def cut_off(log, live):
     """Words about a run that was cut in the middle, for the next one."""
     last = log.last("live", "back")
-    if not last or last.end:
+    if not last or last.end not in ("", "BAD_LOOK"):
         return ""
     there = live.version == last.after or (last.act == "live" and live.commit == last.commit)
     now = "the version from before it is live" if live.version == last.before else "what it was bringing is live" if there else "neither what it was bringing nor the version from before is live"
-    return f"The run of {last.at} (`{last.act}`, commit {last.commit[:12]}, by {last.by}) was cut off in the middle. Now {now}."
+    return f"The run of {last.at} (`{last.act}`, commit {last.commit[:12]}, by {last.by}) was cut off in the middle{', on its way back after a bad look' if last.end else ''}. Now {now}."
 
 
 def unfinished(log, live):
     """The last deploy of this program, when its version is live and the look after it never came to a good end."""
     last = log.last("live", but=("NOTHING_CHANGED",))
-    return last if last and last.end in ("", "NOT_KNOWN", "NOT_BACK") and live.commit == last.commit and last.after in ("-", live.version) and live.version != last.before else None
+    return last if last and last.end in ("", "NOT_KNOWN", "BAD_LOOK", "NOT_BACK") and live.commit == last.commit and last.after in ("-", live.version) and live.version != last.before else None
 
 
 def ready(settings, gateway, source, live):
@@ -561,11 +570,13 @@ MAIN: commit {source.head[:12]}: {source.title(source.head)}.""")
             try:
                 ask_the_gateway(gateway)
             except Stop as ill:
-                raise Stop(f"the deploy of {last.at} has no good end, its version is live, and the gateway is not well: {ill}", "The gateway needs the way back", f"{ME} {gateway.name} back") from None
+                raise Stop(f"the deploy of {last.at} has no good end, its version is live, and at this one look the gateway is not well: {ill}",
+                           f"Nobody has looked at it for long enough. The next command does, and goes back by itself when it is ill. `{gateway.name} back` goes back at once",
+                           f"{ME} {gateway.name} live") from None
             say(f"THE LOOK AFTER THE DEPLOY OF {last.at} DID NOT COME TO A GOOD END, and its version is live. At this one look the gateway is well.\nMake the whole look up first, nothing new is uploaded: {ME} {gateway.name} live")
             return
-    if (last := log.last("live")) and last.end == "WENT_BACK" and last.commit == source.head:
-        say(f"This very commit was deployed at {last.at} and taken back, for the look after it was bad. The log says why.")
+    if (last := log.last("live", but=("NOTHING_CHANGED",))) and last.end in ("BAD_LOOK", "WENT_BACK", "NOT_BACK") and last.commit == source.head:
+        say(f"This very commit was deployed before, and the look after it was bad at {last.at}. The log says why.")
     try:
         titles, _ = ready(settings, gateway, source, live)
     except Same as same:
@@ -612,6 +623,7 @@ def live(settings, gateway, top, log):
         say(f"The look after the deploy of {last.at} did not come to a good end. It is made up now, and nothing new is uploaded.")
         log.write("live", "BEGIN", last.commit, last.before)
         look_after(gateway, cloudflare, log, was, cloudflare.about(last.before), (None, None), "")
+        say(f"This run made the look up and uploaded nothing. What main has by now, the plan says: {ME} {gateway.name}")
         return
     source = Source(gateway, top)
     titles, before = ready(settings, gateway, source, was)
@@ -668,8 +680,9 @@ def look_after(gateway, cloudflare, log, now, was, before, fault):
         say(f"DONE: commit {now.commit[:12]} is live as version {now.version}. For {WATCH} seconds the gateway was looked at, and it is well."
             + (f"\nNot all the time: {some}." if some else "") + (f"\nThe tool did not say so: {fault}." if fault else "") + f"\nBack, if it is ever needed: {ME} {gateway.name} back")
         return
+    log.write("live", "BAD_LOOK", now.commit, was.version, now.version, why)
+    say(f"A BAD LOOK: {why}. Going back to version {was.version}.")
     wrong = switched(cloudflare, was.version) or watch(gateway, before, same_as(cloudflare, was.version, was.bindings))[0]
-    say(f"A BAD LOOK: {why}. The way back to version {was.version} " + ("did not end well." if wrong else "is done, and the look after it is good."))
     if wrong:
         log.write("live", "NOT_BACK", now.commit, was.version, now.version, f"{why}. Then: {wrong}")
         raise Stop(f"the look after the deploy was bad: {why}. The way back did not end well either: {wrong}", "The gateway needs a person now", f"{ME} {gateway.name}")

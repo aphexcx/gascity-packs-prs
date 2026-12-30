@@ -127,7 +127,7 @@ class World:
         self.first, self.head = git(self.repository, "rev-list", "--reverse", "main").split()
         self.versions, self.calls, self.faults, self.looks, self.made, self.killed, self.asked = {}, [], {}, [], 0, 0, 0
         self.next = dict(answers=WELL, bindings=BINDINGS)   # what the next upload brings
-        self.env, self.breaks, self.pause, self.watch, self.limit, self.deaf = {"GC_AGENT": "made-up/worker-1"}, "", 0.05, 0.25, None, False
+        self.env, self.breaks, self.pause, self.watch, self.limit, self.deaf, self.bare = {"GC_AGENT": "made-up/worker-1"}, "", 0.05, 0.25, None, False, False
         self.live = self.version(tag=None, made=FIRST_DAY + "T19:44:22.123Z")
         self.lock = threading.RLock()
         self.server = Server(("127.0.0.1", 0), self._handler())
@@ -217,7 +217,7 @@ class World:
         seen.write_text("")
         setup.write_text(json.dumps({"port": self.port, "home": str(self.home), "seen": str(seen), "breaks": self.breaks, "pause": self.pause, "watch": self.watch, "limit": self.limit,
                                      "repository": f"file://{self.repository}"}))
-        env = {"PATH": os.environ["PATH"], "HOME": str(self.home / "another-home"), "PYTHONDONTWRITEBYTECODE": "1", **self.env}
+        env = {**({} if self.bare else {"PATH": os.environ["PATH"], "HOME": str(self.home / "another-home"), "PYTHONDONTWRITEBYTECODE": "1"}), **self.env}
         command = [sys.executable, *(["-I"] if isolated else []), __file__, str(setup), *args]
         running = self.running = subprocess.Popen(command, env=env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, start_new_session=True)
         if self.deaf:
@@ -235,8 +235,9 @@ class World:
         assert len(list(self.folder.glob("run.*"))) <= self.killed, "the folder of the run is still there"
         # At the start that does the work nothing of the caller's environment is left, so also Python itself has read none of it.
         starts = [row["start"] for row in rows if "start" in row]
-        assert all(row["environment"] == [] for row in rows if "environment" in row) and starts[1:] in ([], [["GATEWAY_DEPLOY_CALLER"]]), rows
-        assert len(starts) == 2 or not any("key" in row or "environment" in row for row in rows), rows
+        self.starts = len(starts)
+        assert all(row["environment"] == [] for row in rows if "environment" in row) and len(starts) <= 2, rows
+        assert starts[1:] == [["GATEWAY_DEPLOY_CALLER"]] or not any("key" in row or "environment" in row for row in rows), rows
         return SimpleNamespace(code=running.returncode, out=out, err=err, all=" ".join((out + err).split()),
                                opened=[row["key"] for row in rows if "key" in row], started=[row["program"] for row in rows if "program" in row])
 

@@ -47,11 +47,13 @@ list of installed programs beside the program's:
 - **`looked_at`.** When the plan stops at "A person looks first at", that person does what is to
   be done, applies a migration for example or installs the packages anew. Then `looked_at` gets
   the commit of main up to which that is done, and the program goes on. It does not help with a
-  change of what the Worker is bound to in `wrangler.toml`: the look after the deploy would find
-  other bindings and go back. A person deploys that one, by `teams/gateway/README.md`.
+  change of what the Worker is bound to in `wrangler.toml`, a value under `[vars]` too: the look
+  after the deploy would find other bindings and go back, and across a new object class
+  Cloudflare does not go back at all. A person deploys that one, by `teams/gateway/README.md`.
 
-It needs git beside it. Whichever Python starts it, the work is done by the one that the
-settings name, started anew with an empty environment. The program's sum is taken from the merged commit,
+It needs git beside it. Whichever Python starts it (3.9 or newer), the work is done by the one
+that the settings name, started anew with an empty environment. That one is the program itself,
+and no script that starts it. The program's sum is taken from the merged commit,
 never from a working copy:
 
 ```sh
@@ -65,10 +67,11 @@ git -C <clone> show <merged commit>:teams/ops/gateway-deploy.py | shasum -a 256
    changes nothing. It says what is live, what main has, what would change, by title, and
    what stands in the way.
 2. **`gateway-deploy.py teams live`** does it, once. It makes the same looks again first.
-   When the look after the last deploy never came to a good end, it makes that look up and
-   uploads nothing.
    Then main's commit is uploaded and takes over at once. The boxes' open connections break
    and come back by themselves within about half a minute, and no message is lost.
+   There is one other case. When the look after the last deploy never came to a good end, the
+   run makes that look up and uploads nothing. It says so, and main's newer code needs another
+   `live`.
 3. **`gateway-deploy.py teams back`** goes back to the version that was live before the last
    deploy of this program. It asks GitHub nothing.
 
@@ -101,13 +104,14 @@ the `NEXT` command. Each live run stands in the log.
 | "the gateway does not" ... before a deploy | the same: the gateway was not well before | look at the gateway first. `back` works all the same |
 | "another gateway-deploy is running" | the same | wait for its end |
 | "The version from before is live" | the upload brought nothing | what the line before it says, then the plan |
-| "It went back" | the look was bad, and the version from before is live and well | the reason stands there and in the log. The plan says that this commit was taken back once |
+| "It went back" | the look was bad, and the version from before is live and well | the reason stands there and in the log. The plan says that the look after this commit was bad |
+| "made the look up and uploaded nothing" | the version of the deploy before is live, and it is well | the plan: main may have newer code |
 | "The gateway needs a person now" | the look was bad, and the way back did not end well | the plan says what is live. Then Cloudflare's own page, Deployments |
 | "somebody else deployed" | another version came in the same minute, or "while this run got ready". This run left it alone | the plan |
 | "It is not known which version is live" | Cloudflare did not answer after the upload | the plan. When the new version is live, it wants the look made up |
 | "was cut off in the middle" | an earlier run was killed. The plan says what is live now | what the plan says |
 | "DID NOT COME TO A GOOD END" | the version of the last deploy is live, and nobody has looked at it for long enough. At this one look it is well | `live`: it makes the look up, uploads nothing, and goes back when it is bad |
-| "has no good end" ... "the gateway is not well" | the same, and the gateway is ill | `back` |
+| "has no good end" ... "the gateway is not well" | the same, and at this one look it is not well. One lost answer can do that | `live`: it looks for the whole time and goes back by itself. `back` goes back at once |
 | "The act had begun" | the run was broken off, or the program has a fault. The new version may be live | the plan |
 | "is live already" | there is nothing to go back from | nothing |
 | "something else is live" | the version that is live is not from the last deploy of this program | a person looks at Cloudflare first |
