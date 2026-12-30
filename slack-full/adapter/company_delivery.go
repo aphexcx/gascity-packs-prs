@@ -288,7 +288,7 @@ type companyGateway struct {
 	// rosterDriftWakes counts the targets the overlay admitted
 	// (company_roster_drift_wakes) — the operator's signal that the declarative
 	// roster has drifted from live channel membership and should be recaptured.
-	channelMembersProbe func(channel string) (map[string]bool, bool)
+	channelMembersProbe func(ctx context.Context, channel string) (map[string]bool, bool)
 	channelMembersMu    sync.Mutex
 	channelMembersCache map[string]channelMemberSet
 	rosterDriftWakes    atomic.Uint64
@@ -316,9 +316,9 @@ const sessionCacheTTL = 10 * time.Minute
 // channel for companyChannelMembersTTL (the design's 5-minute TTL); the probe
 // follows conversations.members cursor pages to a bounded cap so a pathological
 // channel cannot wedge the delivery worker, and honors at most one Retry-After
-// no longer than companyChannelMembersRetryCap before failing closed. A room's
-// configured readers wait for the probe, so all of it together, the pages and
-// the wait before the repeat, ends within companyChannelMembersMaxWait.
+// no longer than companyChannelMembersRetryCap before failing closed. Where
+// others wait for the probe, all of it together, the pages and the wait before
+// the repeat, ends within companyChannelMembersMaxWait.
 const (
 	companyChannelMembersTTL      = 5 * time.Minute
 	companyChannelMembersMaxPages = 20
@@ -478,8 +478,8 @@ func newCompanyGateway(cfg config, dir *companyDirectoryStore, bind *companyBind
 	// Roster-drift overlay probe: LIVE channel membership over the switchboard
 	// token (channels:read/groups:read). Swappable in tests; a failure fails the
 	// overlay closed so membership can only ADD availability, never remove it.
-	g.channelMembersProbe = func(channel string) (map[string]bool, bool) {
-		return fetchChannelMembers(g.slackToken, g.slackClient, channel)
+	g.channelMembersProbe = func(ctx context.Context, channel string) (map[string]bool, bool) {
+		return fetchChannelMembers(ctx, g.slackToken, g.slackClient, channel)
 	}
 	// Visible-ack hooks (token-parameterized): the ack actor's token is chosen
 	// per receipt — the switchboard token owns reactions:write and the room
@@ -1418,7 +1418,16 @@ func (g *companyGateway) admitRosterDriftWakes(dir *CompanyDirectory, room *Comp
 	if g == nil || len(decision.OverlayCandidates) == 0 {
 		return nil
 	}
-	members, ok := g.liveChannelMembers(msg.ChannelID)
+	ctx := context.Background()
+	if len(decision.Wakes) > 0 {
+		// The message's other readers wait for this look, so it is a short one.
+		// A tagged agent, or participants with no such reader beside them, hold
+		// up nobody else, and a look cut short would end their only turn.
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, companyChannelMembersMaxWait)
+		defer cancel()
+	}
+	members, ok := g.liveChannelMembers(ctx, msg.ChannelID)
 	if !ok {
 		return nil // no answer from Slack: neither a tagged agent nor a thread participant is admitted
 	}
@@ -1465,8 +1474,8 @@ func (g *companyGateway) cachedChannelMembers(channel string) (map[string]bool, 
 // positive per-channel cache with a companyChannelMembersTTL window so a burst of
 // stale-roster mentions fires at most one Slack call per channel per TTL. A probe
 // failure is never cached (each mention re-probes until it succeeds) and returns
-// ok=false: nobody is woken on it.
-func (g *companyGateway) liveChannelMembers(channel string) (map[string]bool, bool) {
+// ok=false: nobody is woken on it. ctx limits the probe, never a cached answer.
+func (g *companyGateway) liveChannelMembers(ctx context.Context, channel string) (map[string]bool, bool) {
 	if channel == "" {
 		return nil, false
 	}
@@ -1483,7 +1492,7 @@ func (g *companyGateway) liveChannelMembers(channel string) (map[string]bool, bo
 	if probe == nil {
 		return nil, false
 	}
-	members, ok := probe(channel)
+	members, ok := probe(ctx, channel)
 	if !ok {
 		return nil, false
 	}
@@ -1512,15 +1521,13 @@ type slackConversationsMembersResp struct {
 // a bounded cap; a single Retry-After (no longer than companyChannelMembersRetryCap)
 // is honored on a 429 before giving up. ANY failure — network, missing scope,
 // repeated/large 429, non-ok body, an unexhausted page cap, or no complete list
-// within companyChannelMembersMaxWait — returns ok=false so the overlay fails
-// closed (membership can only add availability).
-func fetchChannelMembers(token string, client *http.Client, channel string) (map[string]bool, bool) {
+// before ctx ends — returns ok=false so the overlay fails closed (membership can
+// only add availability).
+func fetchChannelMembers(ctx context.Context, token string, client *http.Client, channel string) (map[string]bool, bool) {
 	if token == "" || channel == "" || client == nil {
 		return nil, false
 	}
-	deadline := time.Now().Add(companyChannelMembersMaxWait)
-	ctx, cancel := context.WithDeadline(context.Background(), deadline)
-	defer cancel()
+	deadline, limited := ctx.Deadline()
 	members := make(map[string]bool)
 	cursor := ""
 	retried := false
@@ -1546,7 +1553,7 @@ func fetchChannelMembers(token string, client *http.Client, channel string) (map
 			// than an unbounded worker stall.
 			delay := time.Duration(retryAfterSeconds(resp.Header)) * time.Second
 			resp.Body.Close()
-			if retried || delay <= 0 || delay > companyChannelMembersRetryCap || time.Until(deadline) <= delay {
+			if retried || delay <= 0 || delay > companyChannelMembersRetryCap || (limited && time.Until(deadline) <= delay) {
 				return nil, false
 			}
 			retried = true

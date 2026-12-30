@@ -94,7 +94,7 @@ func TestArrivalNeverCountsRosterDrift(t *testing.T) {
 			h.gw.cfg.arrivalStarted = time.Now().UTC()
 			h.gw.cfg.arrival = &ack.Service{Choice: h.gw.cfg.arrivalChoice, Dir: h.gw.cfg.arrivalState, Inbound: func(in ack.Input) { inputs <- in }}
 			if tc.warm {
-				if _, ok := h.gw.liveChannelMembers(testChannelID); !ok {
+				if _, ok := h.gw.liveChannelMembers(t.Context(), testChannelID); !ok {
 					t.Fatal("warm the member cache")
 				}
 			}

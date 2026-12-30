@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"log"
 	"sort"
 	"time"
@@ -52,7 +53,11 @@ func (g *companyGateway) verifiedThreadParticipant(dir *CompanyDirectory, room *
 		return ""
 	}
 	if !dir.IsMember(room, author.Name) {
-		if members, ok := g.liveChannelMembers(room.ChannelID); ok && !members[author.BotUserID] {
+		// The post counts without a list too, but only once this look is over,
+		// so the look is a short one.
+		ctx, cancel := context.WithTimeout(context.Background(), companyChannelMembersMaxWait)
+		defer cancel()
+		if members, ok := g.liveChannelMembers(ctx, room.ChannelID); ok && !members[author.BotUserID] {
 			return ""
 		}
 	}

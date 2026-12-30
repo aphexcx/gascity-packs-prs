@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"fmt"
 	"io"
 	"net/http"
@@ -100,7 +101,7 @@ func TestCompanyThreadParticipantLiveMembership(t *testing.T) {
 					connect()
 				}
 				h.gw.now = clk.now
-				h.gw.channelMembersProbe = func(channel string) (map[string]bool, bool) {
+				h.gw.channelMembersProbe = func(_ context.Context, channel string) (map[string]bool, bool) {
 					if tc.onRoster || channel != testChannelID {
 						t.Errorf("unexpected membership lookup for %q", channel)
 					}
@@ -117,10 +118,19 @@ func TestCompanyThreadParticipantLiveMembership(t *testing.T) {
 				h.wait()
 			}
 			const root = "1700000000.040000"
+			before := 0
 			if !tc.rootPost {
 				send(humanMessage(root, driftMention(agent.BotUserID)))
 				if calls := gc.sessionCalls(); len(calls) != 1 || !callTargets(calls)[agent.Name] {
 					t.Fatal("tagged parent did not reach the agent exactly once")
+				}
+				before = 1
+			}
+			sendOwnPost := func(ev slackMessageEvent) {
+				t.Helper()
+				send(ev)
+				if calls := gc.sessionCalls(); len(calls) != before {
+					t.Fatalf("the agent's own post woke %v", callTargets(calls[before:]))
 				}
 			}
 			clk.advance(companyChannelMembersTTL + time.Second)
@@ -128,20 +138,19 @@ func TestCompanyThreadParticipantLiveMembership(t *testing.T) {
 			if tc.rootPost {
 				post := rileyThreadPost(root, "", "starting a thread")
 				post.User = ""
-				send(post)
+				sendOwnPost(post)
 			}
 			if tc.text {
 				post := rileyThreadPost("1700000001.040000", root, "checking")
 				post.User = ""
-				send(post)
+				sendOwnPost(post)
 			}
 			if tc.file {
 				post := rileyThreadPost("1700000002.040000", root, "attachment")
 				post.Subtype = "file_share"
 				post.Files = []slackFile{{Name: "example.txt"}}
-				send(post)
+				sendOwnPost(post)
 			}
-			before := len(gc.sessionCalls())
 			if tc.restart {
 				h.reopen(t, gc.server.URL, 4)
 				begin()
@@ -169,8 +178,12 @@ func TestCompanyThreadParticipantLiveMembership(t *testing.T) {
 					t.Fatalf("want one thread_ambient follow-up, got targets=%v", r.Targets)
 				}
 			}
-			if calls := len(gc.sessionCalls()) - before; woken != tc.wantTurn || len(r.Targets) != want || calls != want {
-				t.Fatalf("agent woken=%t, want %t; targets=%v calls=%d, want %d", woken, tc.wantTurn, r.Targets, calls, want)
+			calls := gc.sessionCalls()[before:]
+			if woken != tc.wantTurn || len(r.Targets) != want || len(calls) != want {
+				t.Fatalf("agent woken=%t, want %t; targets=%v calls=%d, want %d", woken, tc.wantTurn, r.Targets, len(calls), want)
+			}
+			if got := callTargets(calls); got[agent.Name] != tc.wantTurn || got["ollie"] != tc.withAmbient {
+				t.Fatalf("called sessions of %v, want the agent=%t, the configured reader=%t", got, tc.wantTurn, tc.withAmbient)
 			}
 		})
 	}
@@ -189,14 +202,13 @@ func TestCompanyThreadParticipantSurvivesMemberListFailure(t *testing.T) {
 	for _, tc := range []struct {
 		name    string
 		answers []string // of the member list in order; "" is a 500, and the last one repeats
-		want    int      // turns of the agent from the replies below
-		replies int
+		turns   []bool   // whether each reply below, in order, wakes the agent
 	}{
-		{name: "fails once", answers: []string{"", member}, replies: 1, want: 1},
-		{name: "refuses once", answers: []string{`{"ok":false,"error":"internal_error"}`, member}, replies: 1, want: 1},
-		{name: "fails for the first reply too", answers: []string{"", "", member}, replies: 2, want: 1},
-		{name: "fails once, then not a member", answers: []string{"", notMember}, replies: 1},
-		{name: "not a member at the post", answers: []string{notMember}, replies: 1},
+		{name: "fails once", answers: []string{"", member}, turns: []bool{true}},
+		{name: "refuses once", answers: []string{`{"ok":false,"error":"internal_error"}`, member}, turns: []bool{true}},
+		{name: "fails for the first reply too", answers: []string{"", "", member}, turns: []bool{false, true}},
+		{name: "fails once, then not a member", answers: []string{"", notMember}, turns: []bool{false}},
+		{name: "not a member at the post", answers: []string{notMember}, turns: []bool{false}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			var asked atomic.Int32
@@ -220,8 +232,11 @@ func TestCompanyThreadParticipantSurvivesMemberListFailure(t *testing.T) {
 			if asked.Load() != 1 {
 				t.Fatalf("member list asked %d times at the post, want 1", asked.Load())
 			}
-			var kinds []string
-			for i := range tc.replies {
+			calls := 0
+			if n := len(gc.sessionCalls()); n != calls {
+				t.Fatalf("the agent's own post woke %d sessions", n)
+			}
+			for i, turn := range tc.turns {
 				reply := humanMessage(fmt.Sprintf("170000000%d.050000", i+2), "any update?")
 				reply.ThreadTS = root
 				admitCompanyRoomMessage(t, h, reply)
@@ -230,18 +245,22 @@ func TestCompanyThreadParticipantSurvivesMemberListFailure(t *testing.T) {
 				if err != nil || r == nil {
 					t.Fatalf("missing follow-up receipt: %v", err)
 				}
+				var got, want []string
 				for _, td := range r.Targets {
-					kinds = append(kinds, td.Agent+" "+td.Kind)
+					got = append(got, td.Agent+" "+td.Kind)
+				}
+				if turn {
+					want = []string{"riley " + wakeKindThreadAmbient}
+					calls++
+				}
+				if n := len(gc.sessionCalls()); !slices.Equal(got, want) || n != calls {
+					t.Fatalf("reply %d: turns = %v with %d calls so far, want %v with %d", i+1, got, n, want, calls)
 				}
 			}
 			h.gw.sweepOnce() // nothing is left over that wakes the agent a second time
 			h.wait()
-			var want []string
-			for range tc.want {
-				want = append(want, "riley "+wakeKindThreadAmbient)
-			}
-			if !slices.Equal(kinds, want) || len(gc.sessionCalls()) != tc.want {
-				t.Fatalf("turns = %v with %d calls, want %v", kinds, len(gc.sessionCalls()), want)
+			if n := len(gc.sessionCalls()); n != calls {
+				t.Fatalf("a sweep woke %d more sessions", n-calls)
 			}
 		})
 	}
