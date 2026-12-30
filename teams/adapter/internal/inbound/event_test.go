@@ -1,6 +1,7 @@
 package inbound
 
 import (
+	"maps"
 	"slices"
 	"strings"
 	"testing"
@@ -50,6 +51,47 @@ func TestAnEventOfTheChatIsNoMessage(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+// Microsoft's pages do not show an event in a notice of our subscription. If
+// it comes without the detail there, the chat's list says what it is. The list
+// says the same of a person's message.
+func TestTheListSaysWhatANoticeLeavesOut(t *testing.T) {
+	for _, event := range []bool{true, false} {
+		f := setup(t)
+		f.now = f.now.Add(time.Second)
+		listed := f.message("1")
+		if event {
+			listed = f.event("1", "unknownFutureValue")
+		}
+		sealed := maps.Clone(listed)
+		sealed["messageType"] = "unknownFutureValue"
+		delete(sealed, "eventDetail")
+		f.messages = append(f.messages, listed)
+		f.notice(1, sealed, "created")
+		f.poll()
+		want, seen := 1, 0
+		if event {
+			want, seen = 0, 1
+		}
+		if len(f.sent) != want || f.r.s.Drops["system event"] != seen || len(f.rows) != 0 {
+			t.Errorf("an event %v: gc got %v, drops %v, %d rows wait", event, f.sent, f.r.s.Drops, len(f.rows))
+		}
+	}
+}
+
+// The account was taken out of the chat, so its list is closed. The event that
+// says so is no lost message. A person's message there still is one.
+func TestAnEventOfAClosedChatIsNotLost(t *testing.T) {
+	t.Parallel()
+	f := setup(t)
+	f.fail, f.failCode = read, 403
+	f.notice(1, f.event("1", "unknownFutureValue"), "created")
+	f.notice(2, f.message("2"), "created")
+	f.poll()
+	if st := f.r.Status(); st.Rejected != 1 || f.r.s.Drops["system event"] != 1 || f.r.s.Drops["Graph 403"] != 1 || len(f.rows) != 0 {
+		t.Errorf("%d dropped: %v, %d rows wait", st.Rejected, f.r.s.Drops, len(f.rows))
 	}
 }
 
