@@ -212,15 +212,22 @@ func TestTheAdviceWorks(t *testing.T) {
 			t.Errorf("%d subscriptions", f.count(create))
 		}
 	}
-	other := func(t *testing.T, f *fixture) {
+	other := func(t *testing.T, f *fixture, older bool) {
 		t.Helper()
 		for range 2 {
 			if f.r.cycle(t.Context()) == nil {
 				t.Fatal("went on with another account's state")
 			}
 		}
-		if st := f.r.Status(); st.NotHearing != otherAccount.sentence {
-			t.Errorf("the status says %q", st.NotHearing)
+		want := "The state file " + f.r.path + " belongs to another account or app than the one that is signed in now, so no message from Teams is read. " +
+			"If the sign-in is right, move that file away and restart the service; what people wrote before that restart does not come in"
+		if older {
+			want = "The state file " + f.r.path + " was written by an older version for another account or app, or under another name of the company, so no message from Teams is read. " +
+				"If only the company's name was changed, set the key holder back to the old one and restart the service once; after that it can be changed. " +
+				"If the account or the app is a new one, move that file away and restart the service; what people wrote before that restart does not come in"
+		}
+		if st := f.r.Status(); st.NotHearing != want {
+			t.Errorf("the status says %q\nwant %q", st.NotHearing, want)
 		}
 	}
 	for _, name := range []string{"common", "mistyped.example"} {
@@ -262,7 +269,7 @@ func TestTheAdviceWorks(t *testing.T) {
 		f.lost()
 		f.older(domain)
 		f.set(ours)
-		other(t, f)
+		other(t, f, true)
 		f.set(domain)
 		f.poll()
 		f.set(ours)
@@ -277,7 +284,7 @@ func TestTheAdviceWorks(t *testing.T) {
 			}
 			must(t, f.r.save())
 			f.restart()
-			other(t, f)
+			other(t, f, old)
 			must(t, os.Rename(f.r.path, f.r.path+".away"))
 			f.events = nil
 			f.restart()

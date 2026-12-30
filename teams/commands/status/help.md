@@ -7,9 +7,9 @@ from people may not arrive: Microsoft has not confirmed a subscription yet or
 last did so more than 45 minutes ago, there is no live subscription, or the
 box's clock was set back and the next renewal is still to come. It also stands
 there while the box does not know its company's id, while its state file
-belongs to another account, and after a notice was
-thrown away because it is not for the box's company, until the next message
-that gets through. Sending goes on. `gc doctor` fails with the same reason.
+belongs to another account, and after a notice was thrown away because it is
+not for the box's company, until the next message that gets through. Sending
+goes on. `gc doctor` fails with the same reason.
 
 Also reports inbound enrollment, subscription expiry, last notice and
 acknowledgement, and the ingress and reader counts. The line `Confirmed with

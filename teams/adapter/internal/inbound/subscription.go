@@ -51,7 +51,7 @@ func (r *Reader) identify(ctx context.Context) error {
 	}
 	now := mark(r.company)
 	if !same && (s.Person != "" || s.Account != now) {
-		return otherAccount
+		return r.otherAccount()
 	}
 	if s.Account != "" && s.Account != now {
 		// Every message was thrown away under the other name. The chats'

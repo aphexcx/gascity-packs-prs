@@ -81,9 +81,16 @@ func (r *Reader) findCompany(ctx context.Context, setting string) error {
 }
 
 // otherAccount is for a state file that cannot be shown to be this account's.
-var otherAccount = &lack{"the state file is another account's", "The state file inbound.json belongs to another account or app, or to another name of the company, so no message from Teams is read. " +
-	"If only the company's name was changed, set the key holder back to the old one and restart the service once; after that it can be changed. " +
-	"If the account or the app is another one now, move that file away and restart the service"}
+// Only an older version's mark can differ by the company's name alone.
+func (r *Reader) otherAccount() error {
+	whose, step := "belongs to another account or app than the one that is signed in now", "If the sign-in is right"
+	if r.s.Person == "" {
+		whose = "was written by an older version for another account or app, or under another name of the company"
+		step = "If only the company's name was changed, set the key holder back to the old one and restart the service once; after that it can be changed. If the account or the app is a new one"
+	}
+	return &lack{"the state file is another account's", fmt.Sprintf("The state file %s %s, so no message from Teams is read. "+
+		"%s, move that file away and restart the service; what people wrote before that restart does not come in", r.path, whose, step)}
+}
 
 // ours says that an id is the box's company. Capital letters say nothing.
 func (r *Reader) ours(id string) bool { return r.company != "" && strings.EqualFold(id, r.company) }

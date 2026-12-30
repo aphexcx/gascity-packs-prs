@@ -450,6 +450,8 @@ class DoctorTest(ProxyFixture):
             "The box's clock was set back, so the age of Microsoft's last confirmation is not known; messages may not arrive",
             'Microsoft knows no company by the domain "company.example" that the key holder is set to, so no message from Teams is read; '
             "set the key holder to the company's id or to one of its domains, and restart the service",
+            "The state file /example/inbound.json belongs to another account or app than the one that is signed in now, so no message from Teams is read. "
+            "If the sign-in is right, move that file away and restart the service; what people wrote before that restart does not come in",
             'Teams notices are thrown away (2 so far, "company not ours"): they are not for the company that this box is set to, so messages may not arrive; '
             "check that company at the key holder (after a change restart the service), and if it is right, tell whoever runs the box. The next message that gets through clears this",
         ):

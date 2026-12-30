@@ -205,7 +205,9 @@ in code or as a default. `gc teams status` shows the client id and tenant
 that the key holder reports, so a person can see which app the box signs in
 through. Moving the box to another app registration (for example, one the
 customer registers in its own tenant) is a change of one value in the key
-holder plus a new sign-in; nothing in this pack changes.
+holder plus a new sign-in; nothing in this pack changes. On an enrolled box
+the reader's state file has to be moved away as well (see
+[Inbound](#inbound)).
 
 ## Secrets file
 
@@ -247,17 +249,18 @@ without a sign-in: the `issuer` in the answer carries the id). It keeps the id
 in `inbound.json` and compares with it from then on, so a later start does not
 depend on that answer. Capital letters do not matter in the tenant, on a
 notice or on a token. While the id is not known the state is `not-hearing`,
-before the enrolment too, and the reader asks again every half minute. What
-people write meanwhile comes in afterwards, from the ingress or from the
-chats' history. The reason names one of three causes: Microsoft knows no
-company by that domain, Microsoft did not answer, or the tenant is neither an
-id nor a domain (`common`, for example). The adapter learns the tenant together
-with a new token, so restart the service after a change of it.
+before the enrolment too, and the reader asks again every half minute. On an
+enrolled box what people write meanwhile comes in afterwards, from the ingress
+or from the chats' history. The reason names one of three causes: Microsoft
+knows no company by that domain, Microsoft did not answer, or the tenant is
+neither an id nor a domain (`common`, for example). The adapter learns the
+tenant together with a new token, so restart the service after a change of it.
 
 `inbound.json` belongs to one app and one user. A change of the tenant alone
 does not matter to it, once this version has started with the old one. For
 another account or another app the reader stops, and the reason says so: move
-the file away and restart the service.
+the file away and restart the service. The new file begins at that restart, so
+what people wrote before it does not come in.
 
 Configure a Teams route in gc before enabling inbound. The pack supplies
 no default route. For an offline box, put a prebuilt `gc-teams-adapter`
