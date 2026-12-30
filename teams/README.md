@@ -205,7 +205,9 @@ in code or as a default. `gc teams status` shows the client id and tenant
 that the key holder reports, so a person can see which app the box signs in
 through. Moving the box to another app registration (for example, one the
 customer registers in its own tenant) is a change of one value in the key
-holder plus a new sign-in; nothing in this pack changes.
+holder plus a new sign-in; nothing in this pack changes. On an enrolled box
+the reader's state file has to be moved away as well (see
+[Inbound](#inbound)).
 
 ## Secrets file
 
@@ -230,14 +232,36 @@ imports the pack.
 ## Inbound
 
 Set both gateway keys in the secrets file and restart the service, then
-enroll once. The running service finds the new credential within two
+enroll once. The running service finds the new credential within
 seconds, so enrolling needs no second restart. `gc teams status` then says
 `enrolled`, and shows the subscription's expiry once Microsoft has accepted
 it. With either key missing, inbound stays off and token handling
 continues. gc supplies `GC_CITY_NAME` and `GC_API_BASE_URL` for delivery.
-The key holder must report the app's client id and the account's tenant
-through `/v1/info`. The separate ingress holds sealed notices until ack.
-No inbound port is needed on the box.
+The key holder must report the app's client id and its tenant through
+`/v1/info`; that tenant says whose notices the box takes. The separate ingress
+holds sealed notices until ack. No inbound port is needed on the box.
+
+The tenant is the company's id or one of its domains. Microsoft names a
+company by its id alone, on every notice, on every token and on the members of
+a chat. For a domain the reader asks Microsoft's public sign-in service once
+which id it has (`GET https://login.microsoftonline.com/<domain>/v2.0/.well-known/openid-configuration`,
+without a sign-in: the `issuer` in the answer carries the id). It keeps the id
+in `inbound.json` and compares with it from then on, so a later start does not
+depend on that answer. Capital letters do not matter in the tenant, on a
+notice or on a token. While the id is not known the state is `not-hearing`,
+before the enrolment too, and the reader asks again after half a minute, or
+after the time that Microsoft's answer names, up to an hour. On an enrolled box
+what people write meanwhile comes in afterwards, from the ingress or from the
+chats' history. The reason names the cause: Microsoft knows no company by that
+domain, Microsoft did not answer, the key holder names no tenant, or the tenant
+is neither an id nor a domain (`common`, for example). The adapter learns the
+tenant together with a new token, so restart the service after a change of it.
+
+`inbound.json` belongs to one app and one user. A change of the tenant alone
+does not matter to it, once this version has started with the old one. For
+another account or another app the reader stops, and the reason says so: move
+the file away and restart the service. The new file begins at that restart, so
+what people wrote before it does not come in.
 
 Configure a Teams route in gc before enabling inbound. The pack supplies
 no default route. For an offline box, put a prebuilt `gc-teams-adapter`
@@ -296,7 +320,17 @@ The box may not hear when
 - there is no live subscription: it was removed or its date passed, and the
   new one failed;
 - the last good call lies ahead of the box's clock, because the clock was set
-  back. The reader sees that at its next look and renews.
+  back. The reader sees that at its next look and renews;
+- the company's id is not known, or `inbound.json` belongs to another account
+  or app (above);
+- a notice was thrown away because it is not for the box's company: `company
+  not ours`, `token company` or `token issuer or version` (below). Microsoft
+  then sends and the box refuses, so the times in the status look well. The
+  reason has the count since the last message that was taken, also after a
+  restart. The next message that passes the checks ends it. The reader then
+  looks for what was thrown away before, as after a time without notices (see
+  below): in every chat it knows, and in one that began since, for which the
+  line can wait for the next daily look.
 
 `gc teams status` then says `not-hearing` in place of `ready`, with the
 reason, and `gc doctor` fails with the same words. Sending does not change:
@@ -326,11 +360,12 @@ Root can list owners as
 `{"owners":[{"tenantId":"<directory>","userId":"<object>"}]}`.
 Both the file and its parent must be root-owned, free of symlinks at
 those two entries, and writable only by root. Missing or untrusted lists
-grant nothing. Other verified members of the account's tenant are
-`organization` unless guests. Other senders, including applications and
-unverified members, are `external`. The reader skips the account's own
-messages and system events. It names attachments and reactions without
-downloading them.
+grant nothing. Other verified members of the account's own company are
+`organization` unless guests: the account's own row in the chat's list of
+members says which company that is, and not the key holder's tenant. Other
+senders, including applications and unverified members, are `external`. The
+reader skips the account's own messages and system events. It names attachments
+and reactions without downloading them.
 
 A notice that fails a check is one line in the log, `Teams item dropped`, in
 fixed words. `reason` names the check, among them `item shape`, `clientState`,

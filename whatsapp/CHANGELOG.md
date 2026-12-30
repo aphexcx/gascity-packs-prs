@@ -1,5 +1,19 @@
 # Changelog
 
+## Unreleased (gp-8ks0n)
+
+- When Meta refuses the Dynasty number's fixed line to somebody who writes for the first
+  time, at once or by a report a moment later, that person's next text is answered, from
+  an hour after the refused try. Before, they heard nothing for seven days. A line that
+  may have gone out is still never sent twice.
+- The gateway's `/healthz` says how many of its own lines Meta refused in the last 24
+  hours (`own_lines_refused`), and Meta's error code and the time of the last one
+  (`last_refused_code`, `last_refused_at`). No number, no country, no text.
+
+The gateway's store gets one table (`0012_own_lines.sql`), to be applied before the
+deploy. No box changes, and nothing changes for an owner. The gateway of a customer's own
+number writes no line of its own: it shows the three fields too, always 0, null and null.
+
 ## Unreleased (gp-a40ml)
 
 - On the clients' line `gc whatsapp send` and `gc whatsapp handover --matter` take the words

@@ -178,6 +178,7 @@ def test_build_conversation_ref_is_room_kind_and_full_scope():
 def test_main_round_trip_with_fake_gc(monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture):
     """Mock ``common.gc_post``, verify the script issues the expected calls and writes pack config."""
     mod = _import_module()
+    monkeypatch.setattr(mod, "deliver_protocol_nudge", lambda *args, **kwargs: None)
     common = sys.modules["slack_intake_common"]
 
     calls: list[tuple[str, dict]] = []
@@ -378,6 +379,7 @@ def test_fail_closed_survives_unreadable_local_state(monkeypatch: pytest.MonkeyP
 def test_main_with_binding_owner_emits_extmsg_bind(monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture):
     """``--binding-owner SESSION`` adds a fourth POST to /extmsg/bind for that session."""
     mod = _import_module()
+    monkeypatch.setattr(mod, "deliver_protocol_nudge", lambda *args, **kwargs: None)
     common = sys.modules["slack_intake_common"]
 
     calls: list[tuple[str, dict]] = []
@@ -443,6 +445,7 @@ def test_binding_owner_can_be_separate_gcid_when_participants_are_aliases(monkey
     sessions list) finds the binding.
     """
     mod = _import_module()
+    monkeypatch.setattr(mod, "deliver_protocol_nudge", lambda *args, **kwargs: None)
     common = sys.modules["slack_intake_common"]
 
     calls: list[tuple[str, dict]] = []
