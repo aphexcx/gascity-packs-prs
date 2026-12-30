@@ -14,7 +14,7 @@ WA_VERB=enroll
 wa_require curl
 wa_require jq
 
-if [ "${1:-}" = --line ]; then wa_line "${2:-}"; shift 2; fi
+if [ "${1:-}" = --line ]; then wa_line "${2:-}"; wa_not_for_clients; shift 2; fi
 
 code=""
 name=""

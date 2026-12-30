@@ -20,6 +20,7 @@ test('a minute after the first, one wake for all who wait, into the line\'s one 
   assert.deepEqual(message.conversation, conversation);
   assert.match(message.text, /do not run the reply command that stands below it\.$/); // gc adds one, and here it leads nowhere
   assert.match(message.text, /^2 people wait for an answer on the business's own number, the longest for 1 minute\. Who: gc whatsapp people\./);
+  assert.match(message.text, /your answer with gc whatsapp send - --chat p-KEY <<'END_OF_WORDS'\. /, 'the one form that the command takes');
   assert.deepEqual(r.gc.requests.map((q) => q.route), ['POST /extmsg/bind', 'POST /extmsg/inbound']);
   assert.deepEqual(r.told(), ['s-clients'], 'never the owner\'s session');
 });

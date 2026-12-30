@@ -34,6 +34,36 @@ wa_line() {
   unset WHATSAPP_ADAPTER_URL
 }
 
+# wa_words MOST LIMIT FORM: sets WA_WORDS to what stands on standard input, MOST bytes of
+# it at most; LIMIT says it in characters, as the adapter counts. The words of a client's
+# session come this way and never by a file's name, so that a text cannot be any file of
+# this box. (send-file takes files, from the one media folder.)
+# The shell takes every newline off the end of what it reads, and drops NUL bytes. So one
+# sign stands behind the words until they are counted, and a NUL is a space: what is cut
+# off at the most would else look like a text that is short enough. One newline, the
+# here-document's own, does not count.
+wa_words() {
+  # A keyboard, or an input that is closed: neither ends by itself.
+  if [ -t 0 ] || ! (: 3<&0) 2>/dev/null; then wa_usage_error "there are no words on standard input: $3"; fi
+  WA_WORDS=$({ head -c "$(($1 + 2))" && printf x; } | LC_ALL=C tr '\000' ' ')
+  [ "${WA_WORDS%x}" != "$WA_WORDS" ] || wa_usage_error "the words could not be read to their end: $3"
+  WA_WORDS=${WA_WORDS%x}
+  WA_WORDS=${WA_WORDS%"
+"}
+  [ "$(printf '%s' "$WA_WORDS" | wc -c)" -le "$1" ] || wa_usage_error "the words are too long: $2 at most, make it shorter (nothing went out)"
+  WA_WORDS=$(printf '%s' "$WA_WORDS")
+  [ -n "$WA_WORDS" ] || wa_usage_error "there are no words on standard input: $3"
+}
+
+# For what is the owner's word or the set-up of the clients' line: the session that
+# strangers write to does none of it. It keeps an honest session from a mistake. A
+# caller that changes its environment is not held here (README, "The session").
+wa_not_for_clients() {
+  case "${GC_TEMPLATE:-}" in
+    clients | *[./]clients) wa_usage_error "this is the owner's to say, by their own assistant, and never the session clients'. When a client asks for it, hand them over: gc whatsapp handover p-KEY --lang en|pt|es --matter - (nothing was done)" ;;
+  esac
+}
+
 wa_adapter_base() {
   api_base="${GC_API_BASE_URL:-http://127.0.0.1:9443}"
   api_base="${api_base%/}"

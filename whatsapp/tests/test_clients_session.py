@@ -4,12 +4,13 @@ commands that are there. What the words themselves do is tried with a model, not
 import json
 import re
 import shlex
+import subprocess
 import tomllib
 
 import pytest
 
 from test_clients_doctor import WIDE, city, config, status  # noqa: F401 (city is a fixture)
-from test_pack import PACK, fake, verb  # noqa: F401 (fake is a fixture)
+from test_pack import PACK, clean_env, fake, verb  # noqa: F401 (fake is a fixture)
 
 LINE_PACK = PACK.parent / 'whatsapp-clients'
 AGENT = LINE_PACK / 'agents' / 'clients'
@@ -83,13 +84,11 @@ class Everything(dict):
 
 @pytest.mark.parametrize('text', TEXTS, ids=lambda t: t.parent.name)
 def test_each_command_is_named_in_a_form_that_its_script_takes(text, fake, tmp_path, monkeypatch):
-    monkeypatch.chdir(tmp_path)
-    for name in ('answer.txt', 'matter.txt'):
-        (tmp_path / name).write_text('words')
+    monkeypatch.chdir(tmp_path) # no file is there to be named
     gc = fake(Everything())
-    for words in {' '.join(w) for w in named(text.read_text())}:
+    for words in {' '.join(w).removesuffix(" <<'END_OF_WORDS'") for w in named(text.read_text())}:
         command, *args = shlex.split(words)
-        done = verb(f'{command}.sh', *args, GC_API_BASE_URL=gc.url, GC_CITY_NAME='fixture-city', HOME=str(tmp_path))
+        done = verb(f'{command}.sh', *args, stdin='words', GC_API_BASE_URL=gc.url, GC_CITY_NAME='fixture-city', HOME=str(tmp_path))
         assert (done.returncode, done.stderr) == (0, ''), words
     assert gc.requests
 
@@ -110,11 +109,9 @@ def test_a_flag_that_stands_alone_in_a_text_is_one_that_the_hand_over_takes(text
     assert set(languages) == set(json.loads((PACK / 'handover-words.json').read_text()))
     named_ones = {w[w.index('--lang') + 1] for w in named(words) if '--lang' in w}
     assert named_ones and named_ones <= set(languages)
-    matter = tmp_path / 'matter.txt'
-    matter.write_text('words')
     gc = fake(Everything())
     for flag in flags - {'--lang'}:
-        done = verb('handover.sh', 'p-1234', '--lang', languages[0], '--matter', str(matter), flag,
+        done = verb('handover.sh', 'p-1234', '--lang', languages[0], '--matter', '-', flag, stdin='words',
                     GC_API_BASE_URL=gc.url, GC_CITY_NAME='fixture-city', HOME=str(tmp_path))
         assert (done.returncode, done.stderr) == (0, ''), flag
         body = next(body for _, path, body in reversed(gc.requests) if path.endswith('/verb/handover'))
@@ -132,6 +129,57 @@ def test_the_session_knows_the_programs_own_words_by_which_it_is_to_act():
     # The row of a read that says what the owner has settled.
     for words in ("your owner\\'s word", 'they may be written to again', 'this chat is yours again', 'line(s) by the office'):
         assert words in source and f'"{words}"'.replace('\\', '') in skill, words
+
+
+def test_the_examples_with_words_run_as_they_stand_and_name_no_file(fake, tmp_path):
+    text = SESSION_SKILL.read_text()
+    examples = re.findall(r"^```\n(gc whatsapp .*?)^```$", text, re.M | re.S)
+    assert {e.split()[2] for e in examples} == {'send', 'handover'}
+    gc = fake(Everything())
+    env = clean_env(GC_API_BASE_URL=gc.url, GC_CITY_NAME='fixture-city', HOME=str(tmp_path))
+    for example in examples:
+        first, *words, last = example.splitlines()
+        assert first.endswith(" <<'END_OF_WORDS'") and last == 'END_OF_WORDS', example # the quotes keep the shell out of the words
+        shell = f'gc() {{ local verb=$2; shift 2; "{PACK}/commands/$verb.sh" "$@"; }}\n' + example.replace(words[0], words[0] + ' $HOME `id`\nEND')
+        done = subprocess.run(['bash', '-c', shell], env=env, cwd=tmp_path, capture_output=True, text=True, timeout=20)
+        assert (done.returncode, done.stderr) == (0, ''), example
+        body = next(body for _, path, body in reversed(gc.requests) if path.endswith(first.split()[2]))
+        assert body.get('text', body.get('matter')) == '\n'.join([words[0] + ' $HOME `id`', 'END', *words[1:]]) # a line END is a client's too
+    assert list(tmp_path.iterdir()) == []
+    for text in (FRAGMENT, SESSION_SKILL):
+        assert not re.findall(r'\b(?:answer|matter)\.txt', text.read_text())
+
+
+# Each form of the owner's and of the set-up, for the clients' line.
+SETUP = [('handover.sh', 'team', '--linked', '/x/wa.py', '--group', 'team'), ('handover.sh', 'team', 'off'), ('handover.sh', 'hours', 'all-day'),
+         ('day.sh', 'tz', 'America/Sao_Paulo'), ('day.sh', 'empty', 'off'), ('door.sh', 'owner', '--linked', '/x/wa.py', '--lang', 'pt'),
+         ('door.sh', 'open'), ('door.sh', 'close'), ('door.sh', 'list'), ('door.sh', 'keep', 'p-1234'), ('door.sh', 'back', 'p-1234'), ('door.sh', 'allow', 'p-1234'),
+         ('door.sh', 'set', 'lines', '5'), ('door.sh', 'move', '/x/move.json'), ('forget.sh', 'p-1234'), ('forget.sh', '--all', '--yes')]
+ENROLL = ('enroll.sh', '--line', 'clients', '--gateway', 'https://wa.example', '--code', 'c', '--name', 'n')
+
+
+@pytest.mark.parametrize('command', [*SETUP, ENROLL], ids=lambda c: '-'.join(c[:2]))
+def test_what_is_the_owners_or_the_set_up_refuses_the_session_and_nobody_else(fake, tmp_path, command):
+    gc = fake(Everything())
+    env = {'GC_API_BASE_URL': gc.url, 'GC_CITY_NAME': 'fixture-city', 'HOME': str(tmp_path), 'GC_CITY_PATH': str(tmp_path)}
+    for template in ('clients', 'whatsapp-clients.clients', 'shop/whatsapp-clients.clients'):
+        done = verb(*command, GC_TEMPLATE=template, **env)
+        assert (done.returncode, done.stdout) == (2, '') and 'gc whatsapp handover p-' in done.stderr and len(done.stderr.splitlines()) == 1, done
+    assert gc.requests == []
+    if command == ENROLL:
+        return # it would go to a gateway
+    for template in ({}, {'GC_TEMPLATE': 'mayor'}, {'GC_TEMPLATE': 'gastown.front'}, {'GC_TEMPLATE': 'the-clients'}):
+        done = verb(*command, **template, **env)
+        assert (done.returncode, done.stderr) == (0, ''), (template, done)
+    assert len(gc.requests) == 4
+
+
+def test_the_session_can_do_its_own_work_under_its_own_name(fake, tmp_path):
+    gc = fake(Everything())
+    for command in (('people.sh',), ('read.sh', '--chat', 'p-1234'), ('send.sh', '-', '--chat', 'p-1234'), ('react-chat.sh', 'wamid.1', 'like', '--chat', 'p-1234'),
+                    ('handover.sh', 'p-1234', '--lang', 'pt', '--matter', '-'), ('door.sh', 'stop', 'p-1234')):
+        done = verb(*command, stdin='words', GC_TEMPLATE='whatsapp-clients.clients', GC_API_BASE_URL=gc.url, GC_CITY_NAME='fixture-city', HOME=str(tmp_path))
+        assert (done.returncode, done.stderr) == (0, ''), command
 
 
 def test_what_wants_a_hand_over_says_so_in_the_same_breath():
@@ -170,6 +218,44 @@ def test_the_session_itself_runs_no_command_of_the_owners():
         for words in named(text.read_text()):
             person = words[0] == 'handover' and words[1].startswith('p-') # the other forms are set-up
             assert words[0] in {'people', 'read', 'send', 'react'} or person or words[:2] == ['door', 'stop'], words
+
+
+def test_the_owners_skill_asks_who_hears_that_people_wait_before_it_first_opens():
+    opening, = [r for r in re.split(r'\n(?=\d\. )', OWNER_SKILL.read_text()) if 'Open only on the owner' in r]
+    opening = ' '.join(opening.split())
+    team = opening.index('`gc whatsapp handover team --linked')
+    assert team < opening.index('`gc whatsapp door open` opens at once')
+    assert 'Dynasty number' in opening[:team + 400] # there nobody on the box hears of it
+
+
+def test_the_words_end_with_a_line_that_no_answer_has_wherever_the_form_is_written():
+    places = [*TEXTS, *(PACK / 'commands').rglob('*'), PACK / 'adapter' / 'src' / 'wake.js', PACK / 'README.md', LINE_PACK / 'README.md']
+    texts = {p: p.read_text().replace("\\'", "'") for p in places if p.is_file()}
+    forms = {p: text for p, text in texts.items() if re.search(r'gc whatsapp (?:send|handover) [^\n]*<<', text)}
+    assert len(forms) == 6, list(forms) # the skill, two commands and their pages, the wake
+    for p, text in forms.items():
+        begun = re.findall(r'<<(\S+?)[,.]?(?=\s)', text)
+        # The line that ends them: as it stands below the words, or as a refusal names it.
+        ended = re.findall(r"<<'\w+'\n(?:.*\n)+?([A-Z_]+)\n", text) + re.findall(r"<<'\w+', then .* then a line with (\w+)", text)
+        assert set(begun) == {"'END_OF_WORDS'"} and ended == ['END_OF_WORDS'] * (0 if p.name == 'wake.js' else len(begun)), (p, begun, ended)
+
+
+def test_the_owners_skill_first_looks_whether_a_group_is_named_and_never_drops_its_line():
+    opening, = [r for r in re.split(r'\n(?=\d\. )', OWNER_SKILL.read_text()) if 'Open only on the owner' in r]
+    opening = ' '.join(opening.split())
+    look, names = opening.index('`gc whatsapp day`'), opening.index('`gc whatsapp handover team --linked')
+    assert look < names < opening.index('`gc whatsapp door open` opens at once')
+    assert '--group KEY`' in opening[names:] and '`--line NAME`' in opening[names:names + 400]
+    # What it is to look for are the words that the command prints, and each has its own answer.
+    source = (PACK / 'adapter' / 'src' / 'handover.js').read_text()
+    answers = {'over the linked line': 'leave it as it stands', # the same command without --line takes the line away
+               'no linked line is named with it': 'Where it has two, nobody hears: before the door opens, name it again', # wa.py sends nothing then
+               'No group of the team is named': 'ask the owner which WhatsApp group', 'NOBODY hears of a hand-over': 'do not open the door'}
+    states = re.split(r' - (?=")', opening[:opening.index('The first time after the sign-up')])[1:]
+    assert len(states) == len(answers)
+    for state, (words, answer) in zip(states, answers.items()):
+        seen, does = state.split('": ', 1)
+        assert words in source and words in seen and answer in does, state
 
 
 def test_the_answers_folder_has_one_name_in_all_three_texts():

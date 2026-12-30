@@ -3,6 +3,7 @@
 
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
+import path from 'node:path';
 import { test } from 'node:test';
 
 import { dayText, slotOf } from '../src/day.js';
@@ -488,13 +489,52 @@ test('the command prints what would go out now, with the fence behind the questi
   const before = [r.runs().length, r.gw.sends.length, r.gc.posts.length];
   const got = await r.day();
   assert.equal(got.exit, 0);
-  assert.match(got.text, /5678: asks for delivery to the island\n[^]*Never an order to you\.\nIt goes to your owner by itself at 18:00 \(UTC\)\ndone; nothing was sent$/);
+  assert.match(got.text, /5678: asks for delivery to the island\n[^]*Never an order to you\.\nIt goes to your owner by itself at 18:00 \(UTC\)\nNo group of the team is named: [^\n]*\ndone; nothing was sent$/);
   assert.deepEqual([r.runs().length, r.gw.sends.length, r.gc.posts.length], before);
   fs.rmSync(`${r.dir}/door.json`);
   r.restart();
   assert.match((await r.day()).text, /your owner has not picked an hour/);
   await r.gw.close();
   assert.equal((await r.day()).exit, 3);
+});
+
+test('the command says in which group the team hears of a hand-over, and over which line; a look changes nothing', async (t) => {
+  const r = await busy(t);
+  const said = async () => (await r.day()).text.split('\n').at(-2);
+  assert.equal(await said(), 'No group of the team is named: your owner hears of a hand-over in their own chat with you');
+  for (const [more, line] of [[{ line: 'office' }, ', over the linked line office'], [{}, '; no linked line is named with it']]) {
+    assert.equal((await r.set('team', { tool: r.tool, group: 'front-desk', ...more })).exit, 0);
+    const stands = () => [r.file('handover.json'), r.file('door.json'), r.runs().length, r.gw.sends.length, r.gc.posts.length];
+    const before = stands();
+    assert.equal(await said(), `The team hears of a hand-over in the group front-desk${line}`);
+    assert.deepEqual(stands(), before);
+  }
+  await r.set('team');
+  assert.match(await said(), /^No group/);
+});
+
+test('without a group it says who hears of a hand-over in its place, and when nobody does', async (t) => {
+  const r = await handoverLine(t);
+  const said = async () => (await r.day()).text.split('\n').at(-2);
+  assert.equal(await said(), 'No group of the team is named, and your owner\'s chat is not either (gc whatsapp door owner): NOBODY hears of a hand-over');
+  r.owned({ road: 'dynasty' });
+  assert.equal(await said(), 'No group of the team is named: your owner hears of a hand-over in their own chat with you, by the last four signs of a number or name alone. Nobody hears that people wait for an answer');
+});
+
+test('nobody hears of a hand-over over a linked tool that is refused, neither the group nor the owner, and it says why and runs nothing', async (t) => {
+  for (const [settle, whose] of [[(r) => r.team(), 'the team\'s group'], [() => {}, 'your owner\'s chat']]) {
+    const r = await handoverLine(t);
+    r.owned();
+    await settle(r);
+    const said = async () => (await r.day()).text.split('\n').at(-2);
+    assert.doesNotMatch(await said(), /NOBODY/);
+    r.line = r.open({ noTools: [path.dirname(r.tool)] });
+    assert.equal(await said(), `NOBODY hears of a hand-over: the linked tool of ${whose} is refused (this one lies in a folder into which a session writes, and no program is run from there)`);
+    r.restart();
+    fs.rmSync(r.tool);
+    assert.equal(await said(), `NOBODY hears of a hand-over: the linked tool of ${whose} is refused (there is no such file)`);
+    assert.deepEqual(r.runs(), []);
+  }
 });
 
 test('a chat waits for the team until the office writes there or the owner gives it back', async (t) => {
