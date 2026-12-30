@@ -41,11 +41,11 @@ class RefusalSkillTest(unittest.TestCase):
             "their messages reach you, but every answer and reaction fails with `auth` or a 403",
             "Your sign-in is not broken",
             "`gc gchat join` does not open it, whatever permission this box has",
-            "`--check` is about rooms",
+            "`--check` only says whether this box has the join permission; it looks at no chat",
             "chat.google.com in your own browser, signed in as yourself",
             "Check the person's address, not only the name",
             "A colleague needs no owner's yes",
-            "For a person outside your organization, ask the owner first",
+            "For a person outside your organization, ask the owner and accept only after a clear yes. No answer or a no: leave the request waiting.",
             "Press Accept once",
             "answer with a new message",
         ):

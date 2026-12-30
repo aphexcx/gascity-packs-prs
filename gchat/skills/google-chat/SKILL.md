@@ -129,13 +129,15 @@ thing in words.
 
 It waits for your Accept. The sign: their messages reach you, but every
 answer and reaction fails with `auth` or a 403. Your sign-in is not broken,
-and `gc gchat join` does not open it, whatever permission this box has;
-its `--check` is about rooms. You open it yourself:
+and `gc gchat join` does not open it, whatever permission this box has. Its
+`--check` only says whether this box has the join permission; it looks at no
+chat. You open it yourself:
 
 1. Open chat.google.com in your own browser, signed in as yourself, and open
    the message request from the person who wrote.
 2. Check the person's address, not only the name. A colleague needs no
-   owner's yes. For a person outside your organization, ask the owner first.
+   owner's yes. For a person outside your organization, ask the owner and
+   accept only after a clear yes. No answer or a no: leave the request waiting.
 3. Press Accept once, then answer with a new message.
 
 If you have no browser signed in as yourself, tell the owner exactly that.
