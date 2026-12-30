@@ -1317,7 +1317,7 @@ func TestDefiniteRecordingRefusalStopsAutomaticRecovery(t *testing.T) {
 			f := setup(t)
 			var logs bytes.Buffer
 			f.s.opts.Logger = slog.New(slog.NewJSONHandler(&logs, nil))
-			p := wire.PublishRequest{SessionID: "session", Conversation: conversation("spaces/room"), Text: "hello", IdempotencyKey: "refused-recording"}
+			p := wire.PublishRequest{SessionID: "session", Conversation: conversation("spaces/room"), Text: "**hello**", IdempotencyKey: "refused-recording"}
 			if err := f.s.prepare(t.Context(), p, nil, true); err != nil {
 				t.Fatal(err)
 			}

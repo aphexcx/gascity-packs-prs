@@ -37,10 +37,10 @@ case = {'name': 'ordinary-launchd-label', 'text': 'com.exampleorg.citadel.tunnel
                              ids=lambda case: case["name"])
     def test_shared_patterns(case):
 >       assert redact_text(case["text"]) == case["want"]
-E       AssertionError: assert 'com.[REDACTED:jwt:...12g1]' == 'com.houmanoi....tunnel-512g1'
+E       AssertionError: assert 'com.[REDACTED:jwt:...00x1]' == 'com.exampleo....tunnel-100x1'
 E         
 E         - com.exampleorg.citadel.tunnel-100x1
-E         + com.[REDACTED:jwt:...12g1]
+E         + com.[REDACTED:jwt:...00x1]
 
 slack-full/tests/test_slack_redact.py:20: AssertionError
 _________________ test_shared_patterns[ordinary-python-module] _________________
@@ -65,10 +65,10 @@ case = {'name': 'ordinary-internal-hostname', 'text': 'services.internal.example
                              ids=lambda case: case["name"])
     def test_shared_patterns(case):
 >       assert redact_text(case["text"]) == case["want"]
-E       AssertionError: assert '[REDACTED:jwt:...oids]' == 'services.internal.exampleorg'
+E       AssertionError: assert '[REDACTED:jwt:...eorg]' == 'services.internal.exampleorg'
 E         
 E         - services.internal.exampleorg
-E         + [REDACTED:jwt:...oids]
+E         + [REDACTED:jwt:...eorg]
 
 slack-full/tests/test_slack_redact.py:20: AssertionError
 ________________ test_shared_patterns[ordinary-slack-permalink] ________________

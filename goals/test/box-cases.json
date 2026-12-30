@@ -1,0 +1,350 @@
+{
+ "test_only": "Every key in this file is a test key. None is, or may become, a box's real key.",
+ "contract": "Houmanoids/dynasty docs/design/goals.md, G1 to G4",
+ "keys": [
+  {
+   "name": "own",
+   "seed_hex": "dab9d5c87c7606a75c1a82878d67d099eab987a4ce4805058f3bf8719f7eebe9",
+   "seed_is_sha256_of": "dynasty-goals.v1 TEST ONLY key own: goals cases, never a production key",
+   "public_base64": "Twhq+gTKKTbCUGtcbr4REi416YBlnD3zyhYKvKUc/Zs="
+  },
+  {
+   "name": "other",
+   "seed_hex": "32cfbac931c99220fd771febd38d38b0f7f624e07d0f553b456bbb7048c0319f",
+   "seed_is_sha256_of": "dynasty-goals.v1 TEST ONLY key other: goals cases, never a production key",
+   "public_base64": "JivcJExWWXOTSDFMNpKyd6oO86QJWNMJEsR45KwM+6Y="
+  }
+ ],
+ "box": "test-box",
+ "box_key": "own",
+ "site_clock": "2026-12-25T20:00:00Z",
+ "goals": {
+  "counted": "0b7a3c52-9f1e-4d1a-8c55-1f0f6f3f2a10",
+  "plain": "1b7a3c52-9f1e-4d1a-8c55-1f0f6f3f2a11"
+ },
+ "cases": [
+  {
+   "name": "a read",
+   "expect": "read",
+   "signs": true,
+   "method": "GET",
+   "path": "/api/cities/test-box/goals",
+   "x_city_grant": [
+    "eyJhdWQiOiJkeW5hc3R5LWdvYWxzLnYxIiwiY2l0eSI6InRlc3QtYm94IiwiaWF0IjoxNzk4MjI4Nzk3LCJleHAiOjE3OTgyMjg5MTcsImp0aSI6IjAwMDEtZ29hbHMtY2FzZS1vbmx5QUEiLCJyZXEiOiI4OGJmMTQyZWFiYjkzYzY4MDEzYjhjNTcxZjI2NWRjNTcyYTRjNjc5OTZhNDNlM2Q2YTk1YzBkMWI1NmYyZTk0In0.1UPlhWurysD9TkXBb4fFgSQR-Zy_jfCuXUi4vNKovx0uRkAdGhyMAAaHzJckVJdvDebqHLL5mBdkwgK_aWJMCQ"
+   ],
+   "payload": "{\"aud\":\"dynasty-goals.v1\",\"city\":\"test-box\",\"iat\":1798228797,\"exp\":1798228917,\"jti\":\"0001-goals-case-onlyAA\",\"req\":\"88bf142eabb93c68013b8c571f265dc572a4c67996a43e3d6a95c0d1b56f2e94\"}",
+   "body": ""
+  },
+  {
+   "name": "a line with its figure",
+   "expect": "kept",
+   "signs": true,
+   "method": "POST",
+   "path": "/api/cities/test-box/goals",
+   "x_city_grant": [
+    "eyJhdWQiOiJkeW5hc3R5LWdvYWxzLnYxIiwiY2l0eSI6InRlc3QtYm94IiwiaWF0IjoxNzk4MjI4Nzk3LCJleHAiOjE3OTgyMjg5MTcsImp0aSI6IjAwMDItZ29hbHMtY2FzZS1vbmx5QUEiLCJyZXEiOiIxMTI1NDdjODE1NWJhMjdlNDg3NjI4M2Q0NmI1NWUwNGU0M2NiYzhmMDgxNjZiNzBlOGIzODc0OWRjOTYxMGFiIn0.5mxUY5aS2tffibWZ3rcuPBIOw18I7A-AgDJNTH80adlzV_XZ0nrEWrmYF-126F096Hho2ekL82_oy9fQZfmGDQ"
+   ],
+   "payload": "{\"aud\":\"dynasty-goals.v1\",\"city\":\"test-box\",\"iat\":1798228797,\"exp\":1798228917,\"jti\":\"0002-goals-case-onlyAA\",\"req\":\"112547c8155ba27e4876283d46b55e04e43cbc8f08166b70e8b38749dc9610ab\"}",
+   "body": "{\"goal\":\"0b7a3c52-9f1e-4d1a-8c55-1f0f6f3f2a10\",\"words\":\"11 were paid after a reminder.\",\"now\":\"31\"}"
+  },
+  {
+   "name": "a line on a goal in words",
+   "expect": "kept",
+   "signs": true,
+   "method": "POST",
+   "path": "/api/cities/test-box/goals",
+   "x_city_grant": [
+    "eyJhdWQiOiJkeW5hc3R5LWdvYWxzLnYxIiwiY2l0eSI6InRlc3QtYm94IiwiaWF0IjoxNzk4MjI4Nzk3LCJleHAiOjE3OTgyMjg5MTcsImp0aSI6IjAwMDMtZ29hbHMtY2FzZS1vbmx5QUEiLCJyZXEiOiIyYTkyNjgzMjkxNGQ5ZDFlNjM3MDc2YWRhMTNkZmM2MmIyYmUwODViZmVlN2ZiNzYzYmI0ZmVhMjliNzVmNDFkIn0.gdP9zstJ_zDhrII1h8zUpFipGq9ikN5egb8RiM2O4XAFonRc-FIfwlLn7-IOw6e-Gyqm0KVkxX_24IQu5wP7AQ"
+   ],
+   "payload": "{\"aud\":\"dynasty-goals.v1\",\"city\":\"test-box\",\"iat\":1798228797,\"exp\":1798228917,\"jti\":\"0003-goals-case-onlyAA\",\"req\":\"2a926832914d9d1e637076ada13dfc62b2be085bfee7fb763bb4fea29b75f41d\"}",
+   "body": "{\"goal\":\"1b7a3c52-9f1e-4d1a-8c55-1f0f6f3f2a11\",\"words\":\"11 were paid after a reminder.\",\"now\":null}"
+  },
+  {
+   "name": "a counted goal, no figure this week",
+   "expect": "kept",
+   "signs": true,
+   "method": "POST",
+   "path": "/api/cities/test-box/goals",
+   "x_city_grant": [
+    "eyJhdWQiOiJkeW5hc3R5LWdvYWxzLnYxIiwiY2l0eSI6InRlc3QtYm94IiwiaWF0IjoxNzk4MjI4Nzk3LCJleHAiOjE3OTgyMjg5MTcsImp0aSI6IjAwMDQtZ29hbHMtY2FzZS1vbmx5QUEiLCJyZXEiOiJiODNiMWNmNDM2Mzk5MTEwYmYxMjEzYWViN2FiMzM3MWFiM2FkYzE5YTJjZjZhZTZmYWQxYjE0MzQyNGJhYWUxIn0.T8Yf1fd2Sq3cc1jUiex_8zm-gO_jpjXfxSvWxEVO1YIavZsLtG12DOcNRtb-yZpozVqB1P5xNrrsHJKqKZB8DA"
+   ],
+   "payload": "{\"aud\":\"dynasty-goals.v1\",\"city\":\"test-box\",\"iat\":1798228797,\"exp\":1798228917,\"jti\":\"0004-goals-case-onlyAA\",\"req\":\"b83b1cf436399110bf1213aeb7ab3371ab3adc19a2cf6ae6fad1b143424baae1\"}",
+   "body": "{\"goal\":\"0b7a3c52-9f1e-4d1a-8c55-1f0f6f3f2a10\",\"words\":\"11 were paid after a reminder.\",\"now\":null}"
+  },
+  {
+   "name": "words of 300 characters, with accents",
+   "expect": "kept",
+   "signs": true,
+   "method": "POST",
+   "path": "/api/cities/test-box/goals",
+   "x_city_grant": [
+    "eyJhdWQiOiJkeW5hc3R5LWdvYWxzLnYxIiwiY2l0eSI6InRlc3QtYm94IiwiaWF0IjoxNzk4MjI4Nzk3LCJleHAiOjE3OTgyMjg5MTcsImp0aSI6IjAwMDUtZ29hbHMtY2FzZS1vbmx5QUEiLCJyZXEiOiJiYTU5M2M5ZDNiMjlmMzUxNmViNmQ0ZTVmYmY5YmZiMDM1Njk2MTRlNzFlZWQxZWVlYzI1NjQ5ODlkMjViOGU4In0.Uz2HSPz_1MHcUhwJwToLAolsA4y6uJJae9JFHzB-FL1F_ZGAe8_zdTK-BayEmfwAr3ZTqA9FBOffpVMs8-5mDA"
+   ],
+   "payload": "{\"aud\":\"dynasty-goals.v1\",\"city\":\"test-box\",\"iat\":1798228797,\"exp\":1798228917,\"jti\":\"0005-goals-case-onlyAA\",\"req\":\"ba593c9d3b29f3516eb6d4e5fbf9bfb03569614e71eed1eeec2564989d25b8e8\"}",
+   "body": "{\"goal\":\"0b7a3c52-9f1e-4d1a-8c55-1f0f6f3f2a10\",\"words\":\"éééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééé\",\"now\":\"31\"}"
+  },
+  {
+   "name": "a figure for a goal in words",
+   "expect": "invalid",
+   "signs": true,
+   "method": "POST",
+   "path": "/api/cities/test-box/goals",
+   "x_city_grant": [
+    "eyJhdWQiOiJkeW5hc3R5LWdvYWxzLnYxIiwiY2l0eSI6InRlc3QtYm94IiwiaWF0IjoxNzk4MjI4Nzk3LCJleHAiOjE3OTgyMjg5MTcsImp0aSI6IjAwMDYtZ29hbHMtY2FzZS1vbmx5QUEiLCJyZXEiOiI0NTE4N2Y4ODQ5YWE2ZmViOGU5NmI4YmE3MTljZGE4YTg0OGFhNDNjMDg1OTZhZGJhY2NkNjFlYmUyNmQ4NmJjIn0.lZ6_CA4mCP0oiMas0BZV6u9p6QbX7o9hNugYI-lKaKETSbitmKcD5KQfZ1-cGPkGJOrQB1SkX_yujkUs6wTQCw"
+   ],
+   "payload": "{\"aud\":\"dynasty-goals.v1\",\"city\":\"test-box\",\"iat\":1798228797,\"exp\":1798228917,\"jti\":\"0006-goals-case-onlyAA\",\"req\":\"45187f8849aa6feb8e96b8ba719cda8a848aa43c08596adbaccd61ebe26d86bc\"}",
+   "body": "{\"goal\":\"1b7a3c52-9f1e-4d1a-8c55-1f0f6f3f2a11\",\"words\":\"11 were paid after a reminder.\",\"now\":\"31\"}"
+  },
+  {
+   "name": "words of 301 characters",
+   "expect": "invalid",
+   "signs": true,
+   "method": "POST",
+   "path": "/api/cities/test-box/goals",
+   "x_city_grant": [
+    "eyJhdWQiOiJkeW5hc3R5LWdvYWxzLnYxIiwiY2l0eSI6InRlc3QtYm94IiwiaWF0IjoxNzk4MjI4Nzk3LCJleHAiOjE3OTgyMjg5MTcsImp0aSI6IjAwMDctZ29hbHMtY2FzZS1vbmx5QUEiLCJyZXEiOiIxNTBkMDBmODM0ZTdjYTY3YzI5Nzk0NDI5NDMyMDAwZTJmZmViYTBlZDllZTg2YzEyYmM5YjZmNWU1YzVlMTIyIn0.kACNVEJBMv90U5FizP6yosgO-Zs6OhYUDZjczVEash1TZ8mQmuZ9479agi90AZHFQyU2Rkwt25JkjHGkWtj-CQ"
+   ],
+   "payload": "{\"aud\":\"dynasty-goals.v1\",\"city\":\"test-box\",\"iat\":1798228797,\"exp\":1798228917,\"jti\":\"0007-goals-case-onlyAA\",\"req\":\"150d00f834e7ca67c29794429432000e2ffeba0ed9ee86c12bc9b6f5e5c5e122\"}",
+   "body": "{\"goal\":\"0b7a3c52-9f1e-4d1a-8c55-1f0f6f3f2a10\",\"words\":\"xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\",\"now\":\"31\"}"
+  },
+  {
+   "name": "no words",
+   "expect": "invalid",
+   "signs": true,
+   "method": "POST",
+   "path": "/api/cities/test-box/goals",
+   "x_city_grant": [
+    "eyJhdWQiOiJkeW5hc3R5LWdvYWxzLnYxIiwiY2l0eSI6InRlc3QtYm94IiwiaWF0IjoxNzk4MjI4Nzk3LCJleHAiOjE3OTgyMjg5MTcsImp0aSI6IjAwMDgtZ29hbHMtY2FzZS1vbmx5QUEiLCJyZXEiOiI2MTRmYjMzN2MwOTNmYWY4NmY1YzgxZWM3YTk3NTc0MjVjODlkMDgzNjljZjAxOTliMDhiYTUxZTdmNmJkOGI5In0.mLLxH0sXOZukRippvJZowNpK-ybR_IJmHL2pgxy3nFxPrhjebuwoGgeEZfgFgUXPzsUjbjwn7s9Ap5sDbA85AA"
+   ],
+   "payload": "{\"aud\":\"dynasty-goals.v1\",\"city\":\"test-box\",\"iat\":1798228797,\"exp\":1798228917,\"jti\":\"0008-goals-case-onlyAA\",\"req\":\"614fb337c093faf86f5c81ec7a9757425c89d08369cf0199b08ba51e7f6bd8b9\"}",
+   "body": "{\"goal\":\"0b7a3c52-9f1e-4d1a-8c55-1f0f6f3f2a10\",\"words\":\" \",\"now\":\"31\"}"
+  },
+  {
+   "name": "two lines",
+   "expect": "invalid",
+   "signs": true,
+   "method": "POST",
+   "path": "/api/cities/test-box/goals",
+   "x_city_grant": [
+    "eyJhdWQiOiJkeW5hc3R5LWdvYWxzLnYxIiwiY2l0eSI6InRlc3QtYm94IiwiaWF0IjoxNzk4MjI4Nzk3LCJleHAiOjE3OTgyMjg5MTcsImp0aSI6IjAwMDktZ29hbHMtY2FzZS1vbmx5QUEiLCJyZXEiOiJjZTJkZTRkZjM5YjEzZTQ4MzM5MDMxN2ZlZTI4ZTZlYjBiMTE5NGUyODU4YzQ3ZDhiOWUyZTQxNDI5NWUzMjI2In0.iAbWa-9QdkcwgvX7CT6yDZrtcuFlcxWDvheC0l9ob5t-LrRdOHPlKMZExY8LemPwq7dlicdHpsdtt5q-1gKIAg"
+   ],
+   "payload": "{\"aud\":\"dynasty-goals.v1\",\"city\":\"test-box\",\"iat\":1798228797,\"exp\":1798228917,\"jti\":\"0009-goals-case-onlyAA\",\"req\":\"ce2de4df39b13e483390317fee28e6eb0b1194e2858c47d8b9e2e414295e3226\"}",
+   "body": "{\"goal\":\"0b7a3c52-9f1e-4d1a-8c55-1f0f6f3f2a10\",\"words\":\"one\\ntwo\",\"now\":\"31\"}"
+  },
+  {
+   "name": "a figure as a number",
+   "expect": "invalid",
+   "signs": true,
+   "method": "POST",
+   "path": "/api/cities/test-box/goals",
+   "x_city_grant": [
+    "eyJhdWQiOiJkeW5hc3R5LWdvYWxzLnYxIiwiY2l0eSI6InRlc3QtYm94IiwiaWF0IjoxNzk4MjI4Nzk3LCJleHAiOjE3OTgyMjg5MTcsImp0aSI6IjAwMTAtZ29hbHMtY2FzZS1vbmx5QUEiLCJyZXEiOiIwYjA1Y2VmYzAxNjY3Y2JiYTViNTZhNmE1M2MyN2E1NDRkZDlmNGU0NTZiZTUwM2M4YjhkNjY0YjZjYWQxYjY1In0.cXYR-wZ0CkNo7TMu9m6guNQggccyUdfzfMF7sTSawXsvr4lJltA0xt9_YjfKW4xwBOk2EPJElhb3IEGjv4ubAw"
+   ],
+   "payload": "{\"aud\":\"dynasty-goals.v1\",\"city\":\"test-box\",\"iat\":1798228797,\"exp\":1798228917,\"jti\":\"0010-goals-case-onlyAA\",\"req\":\"0b05cefc01667cbba5b56a6a53c27a544dd9f4e456be503c8b8d664b6cad1b65\"}",
+   "body": "{\"goal\":\"0b7a3c52-9f1e-4d1a-8c55-1f0f6f3f2a10\",\"words\":\"11 were paid after a reminder.\",\"now\":31}"
+  },
+  {
+   "name": "a figure with a comma",
+   "expect": "invalid",
+   "signs": true,
+   "method": "POST",
+   "path": "/api/cities/test-box/goals",
+   "x_city_grant": [
+    "eyJhdWQiOiJkeW5hc3R5LWdvYWxzLnYxIiwiY2l0eSI6InRlc3QtYm94IiwiaWF0IjoxNzk4MjI4Nzk3LCJleHAiOjE3OTgyMjg5MTcsImp0aSI6IjAwMTEtZ29hbHMtY2FzZS1vbmx5QUEiLCJyZXEiOiJkYjlkYzc4NTI4NzU0NjJjMGZlN2UxNmIxODYxNmNjMDk3MGVhMzhiOTkyMTE3MWExYWVmNDkyOThhYjRiNDZmIn0.1d-NXFasCOuxjchh8cEvgbevi3Oaj8fTCJzpsrMVmZhAS_b0U8E-bJ3fjqdo5AohNaxD1H1uBHYsxZ8ccu5gAg"
+   ],
+   "payload": "{\"aud\":\"dynasty-goals.v1\",\"city\":\"test-box\",\"iat\":1798228797,\"exp\":1798228917,\"jti\":\"0011-goals-case-onlyAA\",\"req\":\"db9dc7852875462c0fe7e16b18616cc0970ea38b9921171a1aef49298ab4b46f\"}",
+   "body": "{\"goal\":\"0b7a3c52-9f1e-4d1a-8c55-1f0f6f3f2a10\",\"words\":\"11 were paid after a reminder.\",\"now\":\"1,000\"}"
+  },
+  {
+   "name": "a fourth member",
+   "expect": "invalid",
+   "signs": true,
+   "method": "POST",
+   "path": "/api/cities/test-box/goals",
+   "x_city_grant": [
+    "eyJhdWQiOiJkeW5hc3R5LWdvYWxzLnYxIiwiY2l0eSI6InRlc3QtYm94IiwiaWF0IjoxNzk4MjI4Nzk3LCJleHAiOjE3OTgyMjg5MTcsImp0aSI6IjAwMTItZ29hbHMtY2FzZS1vbmx5QUEiLCJyZXEiOiJhZGVkMDdlNjU3NTgwYjQ3MmQ5YmFjNzFiMWRmYTFlOWUyNzgxODJiNTBmM2ZiYWUwM2YzZGU2MzI4Yzg1MjNiIn0.U3UAiajpLH7HTIm4nl2ncIz_VXHI02fSclWtY6IUxiK4MszAD_UyuLo75tFudIizeohJX1cvK4EFw6sNWT52BA"
+   ],
+   "payload": "{\"aud\":\"dynasty-goals.v1\",\"city\":\"test-box\",\"iat\":1798228797,\"exp\":1798228917,\"jti\":\"0012-goals-case-onlyAA\",\"req\":\"aded07e657580b472d9bac71b1dfa1e9e278182b50f3fbae03f3de6328c8523b\"}",
+   "body": "{\"goal\":\"0b7a3c52-9f1e-4d1a-8c55-1f0f6f3f2a10\",\"words\":\"11 were paid after a reminder.\",\"now\":\"31\",\"week\":\"2026-12-21\"}"
+  },
+  {
+   "name": "a body that is not JSON",
+   "expect": "invalid",
+   "signs": true,
+   "method": "POST",
+   "path": "/api/cities/test-box/goals",
+   "x_city_grant": [
+    "eyJhdWQiOiJkeW5hc3R5LWdvYWxzLnYxIiwiY2l0eSI6InRlc3QtYm94IiwiaWF0IjoxNzk4MjI4Nzk3LCJleHAiOjE3OTgyMjg5MTcsImp0aSI6IjAwMTMtZ29hbHMtY2FzZS1vbmx5QUEiLCJyZXEiOiJhMmViNGMxMzAzNDZlZjc0YmEzYTVlMTJkZDBjM2VjMzg0MTgxNTZhZGFhZmI3MWU5MTNlMGM4YjkwMzljYTFlIn0.wN0lExpGgtoljiVOzlZxPI1Ruuf3DaZC0ELU0mDN4aY5IN_s5qAzWXgII_SHPkvj6KRdCV0jqUhCLyP1CJvzDA"
+   ],
+   "payload": "{\"aud\":\"dynasty-goals.v1\",\"city\":\"test-box\",\"iat\":1798228797,\"exp\":1798228917,\"jti\":\"0013-goals-case-onlyAA\",\"req\":\"a2eb4c130346ef74ba3a5e12dd0c3ec38418156adaafb71e913e0c8b9039ca1e\"}",
+   "body": "words"
+  },
+  {
+   "name": "a goal nobody has",
+   "expect": "not_found",
+   "signs": true,
+   "method": "POST",
+   "path": "/api/cities/test-box/goals",
+   "x_city_grant": [
+    "eyJhdWQiOiJkeW5hc3R5LWdvYWxzLnYxIiwiY2l0eSI6InRlc3QtYm94IiwiaWF0IjoxNzk4MjI4Nzk3LCJleHAiOjE3OTgyMjg5MTcsImp0aSI6IjAwMTQtZ29hbHMtY2FzZS1vbmx5QUEiLCJyZXEiOiJjYzEzMDhkOWE2ZGU0NDdmODM5YWQ5NDRiYTEzNjQ1YTI5ZjU3NTBlMDU3ZjAxZTZjNGY2YjNjOGJjNTY4NzgxIn0.4nL_DV89oVen4SzrAgBIrVX2UeH3ZXU62F6Pzxx0FPc3OdTA6KAFLYKwD-ziNDeyTtNwN5m-MhPAbmlGtqpbBA"
+   ],
+   "payload": "{\"aud\":\"dynasty-goals.v1\",\"city\":\"test-box\",\"iat\":1798228797,\"exp\":1798228917,\"jti\":\"0014-goals-case-onlyAA\",\"req\":\"cc1308d9a6de447f839ad944ba13645a29f5750e057f01e6c4f6b3c8bc568781\"}",
+   "body": "{\"goal\":\"2b7a3c52-9f1e-4d1a-8c55-1f0f6f3f2a12\",\"words\":\"11 were paid after a reminder.\",\"now\":\"31\"}"
+  },
+  {
+   "name": "no grant",
+   "expect": "refused",
+   "signs": false,
+   "method": "GET",
+   "path": "/api/cities/test-box/goals",
+   "x_city_grant": [],
+   "payload": "{\"aud\":\"dynasty-goals.v1\",\"city\":\"test-box\",\"iat\":1798228797,\"exp\":1798228917,\"jti\":\"0015-goals-case-onlyAA\",\"req\":\"88bf142eabb93c68013b8c571f265dc572a4c67996a43e3d6a95c0d1b56f2e94\"}",
+   "body": ""
+  },
+  {
+   "name": "two grants",
+   "expect": "refused",
+   "signs": false,
+   "method": "GET",
+   "path": "/api/cities/test-box/goals",
+   "x_city_grant": [
+    "eyJhdWQiOiJkeW5hc3R5LWdvYWxzLnYxIiwiY2l0eSI6InRlc3QtYm94IiwiaWF0IjoxNzk4MjI4Nzk3LCJleHAiOjE3OTgyMjg5MTcsImp0aSI6IjAwMTYtZ29hbHMtY2FzZS1vbmx5QUEiLCJyZXEiOiI4OGJmMTQyZWFiYjkzYzY4MDEzYjhjNTcxZjI2NWRjNTcyYTRjNjc5OTZhNDNlM2Q2YTk1YzBkMWI1NmYyZTk0In0.LSfGhmPzwGW1kVr331B5Vylqi5ethlhXR3F4zL_bqzs8u5CCnnlpyGJi3rKG-k7T3m2KuRjNgqOSyAm2WxCAAA",
+    "eyJhdWQiOiJkeW5hc3R5LWdvYWxzLnYxIiwiY2l0eSI6InRlc3QtYm94IiwiaWF0IjoxNzk4MjI4Nzk3LCJleHAiOjE3OTgyMjg5MTcsImp0aSI6IjAwMTYtZ29hbHMtY2FzZS1vbmx5QUEiLCJyZXEiOiI4OGJmMTQyZWFiYjkzYzY4MDEzYjhjNTcxZjI2NWRjNTcyYTRjNjc5OTZhNDNlM2Q2YTk1YzBkMWI1NmYyZTk0In0.LSfGhmPzwGW1kVr331B5Vylqi5ethlhXR3F4zL_bqzs8u5CCnnlpyGJi3rKG-k7T3m2KuRjNgqOSyAm2WxCAAA"
+   ],
+   "payload": "{\"aud\":\"dynasty-goals.v1\",\"city\":\"test-box\",\"iat\":1798228797,\"exp\":1798228917,\"jti\":\"0016-goals-case-onlyAA\",\"req\":\"88bf142eabb93c68013b8c571f265dc572a4c67996a43e3d6a95c0d1b56f2e94\"}",
+   "body": ""
+  },
+  {
+   "name": "another key",
+   "expect": "refused",
+   "signs": false,
+   "method": "GET",
+   "path": "/api/cities/test-box/goals",
+   "x_city_grant": [
+    "eyJhdWQiOiJkeW5hc3R5LWdvYWxzLnYxIiwiY2l0eSI6InRlc3QtYm94IiwiaWF0IjoxNzk4MjI4Nzk3LCJleHAiOjE3OTgyMjg5MTcsImp0aSI6IjAwMTctZ29hbHMtY2FzZS1vbmx5QUEiLCJyZXEiOiI4OGJmMTQyZWFiYjkzYzY4MDEzYjhjNTcxZjI2NWRjNTcyYTRjNjc5OTZhNDNlM2Q2YTk1YzBkMWI1NmYyZTk0In0.NA0jZlvQ-LeASJJlkpvwwG5-aWGFRbMuIDhDBjtQlD2CDuzhNr89Z2Z5UBXrXUQKiFgM4yfdg1h29PvaJV2EBA"
+   ],
+   "payload": "{\"aud\":\"dynasty-goals.v1\",\"city\":\"test-box\",\"iat\":1798228797,\"exp\":1798228917,\"jti\":\"0017-goals-case-onlyAA\",\"req\":\"88bf142eabb93c68013b8c571f265dc572a4c67996a43e3d6a95c0d1b56f2e94\"}",
+   "body": ""
+  },
+  {
+   "name": "the seats report's word",
+   "expect": "refused",
+   "signs": false,
+   "method": "GET",
+   "path": "/api/cities/test-box/goals",
+   "x_city_grant": [
+    "eyJhdWQiOiJkeW5hc3R5LXNlYXRzLXJlcG9ydC52MSIsImNpdHkiOiJ0ZXN0LWJveCIsImlhdCI6MTc5ODIyODc5NywiZXhwIjoxNzk4MjI4OTE3LCJqdGkiOiIwMDE4LWdvYWxzLWNhc2Utb25seUFBIiwicmVxIjoiODhiZjE0MmVhYmI5M2M2ODAxM2I4YzU3MWYyNjVkYzU3MmE0YzY3OTk2YTQzZTNkNmE5NWMwZDFiNTZmMmU5NCJ9.1SDimEVncm4Vn6bm-wLdQ-yk4xsz2gZ1FCQYzNoOPNBsVb2QPxdi_A0z32rZJqNMu0jAe_tYZWcrGK39vps1BA"
+   ],
+   "payload": "{\"aud\":\"dynasty-seats-report.v1\",\"city\":\"test-box\",\"iat\":1798228797,\"exp\":1798228917,\"jti\":\"0018-goals-case-onlyAA\",\"req\":\"88bf142eabb93c68013b8c571f265dc572a4c67996a43e3d6a95c0d1b56f2e94\"}",
+   "body": ""
+  },
+  {
+   "name": "the door's word",
+   "expect": "refused",
+   "signs": false,
+   "method": "GET",
+   "path": "/api/cities/test-box/goals",
+   "x_city_grant": [
+    "eyJhdWQiOiJkeW5hc3R5LWJveC52MSIsImNpdHkiOiJ0ZXN0LWJveCIsImlhdCI6MTc5ODIyODc5NywiZXhwIjoxNzk4MjI4OTE3LCJqdGkiOiIwMDE5LWdvYWxzLWNhc2Utb25seUFBIiwicmVxIjoiODhiZjE0MmVhYmI5M2M2ODAxM2I4YzU3MWYyNjVkYzU3MmE0YzY3OTk2YTQzZTNkNmE5NWMwZDFiNTZmMmU5NCJ9.aB0xyX1r4fGein5UWZCrDoKNe3Gwxcb9Rn9gMm1AVIY0kmnv6rHGeMUqwQiXOoGDtXi7i_bkptMhUOJuf3xYAQ"
+   ],
+   "payload": "{\"aud\":\"dynasty-box.v1\",\"city\":\"test-box\",\"iat\":1798228797,\"exp\":1798228917,\"jti\":\"0019-goals-case-onlyAA\",\"req\":\"88bf142eabb93c68013b8c571f265dc572a4c67996a43e3d6a95c0d1b56f2e94\"}",
+   "body": ""
+  },
+  {
+   "name": "another box in the grant",
+   "expect": "refused",
+   "signs": false,
+   "method": "GET",
+   "path": "/api/cities/test-box/goals",
+   "x_city_grant": [
+    "eyJhdWQiOiJkeW5hc3R5LWdvYWxzLnYxIiwiY2l0eSI6Im90aGVyLWJveCIsImlhdCI6MTc5ODIyODc5NywiZXhwIjoxNzk4MjI4OTE3LCJqdGkiOiIwMDIwLWdvYWxzLWNhc2Utb25seUFBIiwicmVxIjoiODhiZjE0MmVhYmI5M2M2ODAxM2I4YzU3MWYyNjVkYzU3MmE0YzY3OTk2YTQzZTNkNmE5NWMwZDFiNTZmMmU5NCJ9.YxVpOwUckowctxpY_2lY_9NntCV1-ys2EZrS-puEczisK_XFjY9cTt3icV2KVwoBH-8yHFNbbhiFCKSka-SNDg"
+   ],
+   "payload": "{\"aud\":\"dynasty-goals.v1\",\"city\":\"other-box\",\"iat\":1798228797,\"exp\":1798228917,\"jti\":\"0020-goals-case-onlyAA\",\"req\":\"88bf142eabb93c68013b8c571f265dc572a4c67996a43e3d6a95c0d1b56f2e94\"}",
+   "body": ""
+  },
+  {
+   "name": "another box in the address",
+   "expect": "refused",
+   "signs": false,
+   "method": "GET",
+   "path": "/api/cities/other-box/goals",
+   "x_city_grant": [
+    "eyJhdWQiOiJkeW5hc3R5LWdvYWxzLnYxIiwiY2l0eSI6InRlc3QtYm94IiwiaWF0IjoxNzk4MjI4Nzk3LCJleHAiOjE3OTgyMjg5MTcsImp0aSI6IjAwMjEtZ29hbHMtY2FzZS1vbmx5QUEiLCJyZXEiOiI4OGJmMTQyZWFiYjkzYzY4MDEzYjhjNTcxZjI2NWRjNTcyYTRjNjc5OTZhNDNlM2Q2YTk1YzBkMWI1NmYyZTk0In0.vlsjXd2MXuCCvpo3J74U_3gUB8qcLH0i0wTbj_7LFql0X7zzLggBb1msSvan8HGfZPuidKcmepi30oGdpuOsCw"
+   ],
+   "payload": "{\"aud\":\"dynasty-goals.v1\",\"city\":\"test-box\",\"iat\":1798228797,\"exp\":1798228917,\"jti\":\"0021-goals-case-onlyAA\",\"req\":\"88bf142eabb93c68013b8c571f265dc572a4c67996a43e3d6a95c0d1b56f2e94\"}",
+   "body": ""
+  },
+  {
+   "name": "too old",
+   "expect": "refused",
+   "signs": false,
+   "method": "GET",
+   "path": "/api/cities/test-box/goals",
+   "x_city_grant": [
+    "eyJhdWQiOiJkeW5hc3R5LWdvYWxzLnYxIiwiY2l0eSI6InRlc3QtYm94IiwiaWF0IjoxNzk4MjI4NDAwLCJleHAiOjE3OTgyMjg1MjAsImp0aSI6IjAwMjItZ29hbHMtY2FzZS1vbmx5QUEiLCJyZXEiOiI4OGJmMTQyZWFiYjkzYzY4MDEzYjhjNTcxZjI2NWRjNTcyYTRjNjc5OTZhNDNlM2Q2YTk1YzBkMWI1NmYyZTk0In0.pRFwLuglXICyg_8PxCZoJ4fHxV9nqI2ZVAaEY8vwzFecTKLMX2wU8H6zFKA4_pZ64W5PHghcMsHDmFy_SLK9DA"
+   ],
+   "payload": "{\"aud\":\"dynasty-goals.v1\",\"city\":\"test-box\",\"iat\":1798228400,\"exp\":1798228520,\"jti\":\"0022-goals-case-onlyAA\",\"req\":\"88bf142eabb93c68013b8c571f265dc572a4c67996a43e3d6a95c0d1b56f2e94\"}",
+   "body": ""
+  },
+  {
+   "name": "from the future",
+   "expect": "refused",
+   "signs": false,
+   "method": "GET",
+   "path": "/api/cities/test-box/goals",
+   "x_city_grant": [
+    "eyJhdWQiOiJkeW5hc3R5LWdvYWxzLnYxIiwiY2l0eSI6InRlc3QtYm94IiwiaWF0IjoxNzk4MjI4ODYxLCJleHAiOjE3OTgyMjg5ODEsImp0aSI6IjAwMjMtZ29hbHMtY2FzZS1vbmx5QUEiLCJyZXEiOiI4OGJmMTQyZWFiYjkzYzY4MDEzYjhjNTcxZjI2NWRjNTcyYTRjNjc5OTZhNDNlM2Q2YTk1YzBkMWI1NmYyZTk0In0.f0tI3j4D5quNrSpFUK5_njWi5tPp8nTWKBhoOmRib7TqyK8tWF4GxoLueZf2X4DmDb6pwAb7wPTtFo34i2o8AQ"
+   ],
+   "payload": "{\"aud\":\"dynasty-goals.v1\",\"city\":\"test-box\",\"iat\":1798228861,\"exp\":1798228981,\"jti\":\"0023-goals-case-onlyAA\",\"req\":\"88bf142eabb93c68013b8c571f265dc572a4c67996a43e3d6a95c0d1b56f2e94\"}",
+   "body": ""
+  },
+  {
+   "name": "lives too long",
+   "expect": "refused",
+   "signs": false,
+   "method": "GET",
+   "path": "/api/cities/test-box/goals",
+   "x_city_grant": [
+    "eyJhdWQiOiJkeW5hc3R5LWdvYWxzLnYxIiwiY2l0eSI6InRlc3QtYm94IiwiaWF0IjoxNzk4MjI4Nzk3LCJleHAiOjE3OTgyMjkwOTgsImp0aSI6IjAwMjQtZ29hbHMtY2FzZS1vbmx5QUEiLCJyZXEiOiI4OGJmMTQyZWFiYjkzYzY4MDEzYjhjNTcxZjI2NWRjNTcyYTRjNjc5OTZhNDNlM2Q2YTk1YzBkMWI1NmYyZTk0In0.-huo33OPyleyFbO7YaADoc1JnjY3kSL9MMWrTvfQRRZNWZ3bkyrOAwq9822eP2B8_OzAT_l4brTJe70wmW_FAw"
+   ],
+   "payload": "{\"aud\":\"dynasty-goals.v1\",\"city\":\"test-box\",\"iat\":1798228797,\"exp\":1798229098,\"jti\":\"0024-goals-case-onlyAA\",\"req\":\"88bf142eabb93c68013b8c571f265dc572a4c67996a43e3d6a95c0d1b56f2e94\"}",
+   "body": ""
+  },
+  {
+   "name": "a seventh claim",
+   "expect": "refused",
+   "signs": false,
+   "method": "GET",
+   "path": "/api/cities/test-box/goals",
+   "x_city_grant": [
+    "eyJhdWQiOiJkeW5hc3R5LWdvYWxzLnYxIiwiY2l0eSI6InRlc3QtYm94IiwiaWF0IjoxNzk4MjI4Nzk3LCJleHAiOjE3OTgyMjg5MTcsImp0aSI6IjAwMjUtZ29hbHMtY2FzZS1vbmx5QUEiLCJyZXEiOiI4OGJmMTQyZWFiYjkzYzY4MDEzYjhjNTcxZjI2NWRjNTcyYTRjNjc5OTZhNDNlM2Q2YTk1YzBkMWI1NmYyZTk0Iiwia2lkIjoidGVzdC1ib3gifQ.J3VD5k0yVOiUYJ7kv0I0uiNVI_uynQgsCnPmh-O2MOI6zUJ2eooUcb33AuQH2gNNGGWKcYnjoJ5lPT6Vyu1RCg"
+   ],
+   "payload": "{\"aud\":\"dynasty-goals.v1\",\"city\":\"test-box\",\"iat\":1798228797,\"exp\":1798228917,\"jti\":\"0025-goals-case-onlyAA\",\"req\":\"88bf142eabb93c68013b8c571f265dc572a4c67996a43e3d6a95c0d1b56f2e94\",\"kid\":\"test-box\"}",
+   "body": ""
+  },
+  {
+   "name": "a read's grant on a line",
+   "expect": "refused",
+   "signs": false,
+   "method": "POST",
+   "path": "/api/cities/test-box/goals",
+   "x_city_grant": [
+    "eyJhdWQiOiJkeW5hc3R5LWdvYWxzLnYxIiwiY2l0eSI6InRlc3QtYm94IiwiaWF0IjoxNzk4MjI4Nzk3LCJleHAiOjE3OTgyMjg5MTcsImp0aSI6IjAwMjYtZ29hbHMtY2FzZS1vbmx5QUEiLCJyZXEiOiI4OGJmMTQyZWFiYjkzYzY4MDEzYjhjNTcxZjI2NWRjNTcyYTRjNjc5OTZhNDNlM2Q2YTk1YzBkMWI1NmYyZTk0In0.lDuGqyLmMQTvBnIbRkbm08g-EjtPGizr1PTYxDzZ3tleYYmGHfiKpegZR6taiJOd4fuXW1Aj50uQfVRG6dMmBw"
+   ],
+   "payload": "{\"aud\":\"dynasty-goals.v1\",\"city\":\"test-box\",\"iat\":1798228797,\"exp\":1798228917,\"jti\":\"0026-goals-case-onlyAA\",\"req\":\"88bf142eabb93c68013b8c571f265dc572a4c67996a43e3d6a95c0d1b56f2e94\"}",
+   "body": "{\"goal\":\"0b7a3c52-9f1e-4d1a-8c55-1f0f6f3f2a10\",\"words\":\"11 were paid after a reminder.\",\"now\":\"31\"}"
+  },
+  {
+   "name": "other words than were signed",
+   "expect": "refused",
+   "signs": false,
+   "method": "POST",
+   "path": "/api/cities/test-box/goals",
+   "x_city_grant": [
+    "eyJhdWQiOiJkeW5hc3R5LWdvYWxzLnYxIiwiY2l0eSI6InRlc3QtYm94IiwiaWF0IjoxNzk4MjI4Nzk3LCJleHAiOjE3OTgyMjg5MTcsImp0aSI6IjAwMjctZ29hbHMtY2FzZS1vbmx5QUEiLCJyZXEiOiIxMTI1NDdjODE1NWJhMjdlNDg3NjI4M2Q0NmI1NWUwNGU0M2NiYzhmMDgxNjZiNzBlOGIzODc0OWRjOTYxMGFiIn0.0AxsWoUBrOJtiCeTYgBQ1Hil1JwrIiAoxk7wlTACOFaydzF1bQ4NSZME2zFRTfGI73m1uLfvubVgsIUe8sxLDQ"
+   ],
+   "payload": "{\"aud\":\"dynasty-goals.v1\",\"city\":\"test-box\",\"iat\":1798228797,\"exp\":1798228917,\"jti\":\"0027-goals-case-onlyAA\",\"req\":\"112547c8155ba27e4876283d46b55e04e43cbc8f08166b70e8b38749dc9610ab\"}",
+   "body": "{\"goal\":\"0b7a3c52-9f1e-4d1a-8c55-1f0f6f3f2a10\",\"words\":\"All paid.\",\"now\":\"31\"}"
+  }
+ ]
+}

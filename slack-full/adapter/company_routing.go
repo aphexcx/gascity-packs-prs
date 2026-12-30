@@ -68,6 +68,7 @@ const (
 	wakeReasonUnknownBot           = "unknown_bot"            // unknown bot / webhook / integration
 	wakeReasonNoAmbientMembers     = "no_ambient_members"     // unmentioned human, room has no ambient wake set
 	wakeReasonMentionedNoEligible  = "mentioned_no_eligible"  // mentioned agents are not member+eligible
+	wakeReasonPeerTurnLimit        = "peer_turn_limit"        // seats woke each other peerTurnLimit times with no human turn between
 	// DM no-delivery reasons (Phase 4). A DM that wakes nobody carries one
 	// of these on the terminal receipt so the denial is machine-readable
 	// (policy denials must never be silent drops).
@@ -109,6 +110,9 @@ type CompanyMessage struct {
 	// anchor). Populated from the raw event by the delivery worker.
 	AppID           string
 	BotProfileAppID string
+	// BotProfileUser is the bot user that the event's bot_profile names. It only
+	// says whose post an unresolved one claims to be (parkUnresolvedAuthor).
+	BotProfileUser string
 	// ResolvedBotUserID is the authoritative bots.info -> user_id resolution
 	// for a bot author, populated by the delivery worker so ComputeWakeSet
 	// stays pure. Empty means "not (yet) resolved to a company agent".

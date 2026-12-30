@@ -76,6 +76,9 @@ type Delivery struct {
 // InboundResponse is what gc answers to an inbound POST.
 type InboundResponse struct {
 	Delivery Delivery `json:"delivery"`
+	// Repeat reports that gc had the message in its transcript already and has
+	// somebody to give it to. The client derives it from the routing result.
+	Repeat bool `json:"-"`
 }
 
 // ReceiptResponse is gc's answer to GET .../extmsg/inbound/receipts/{id}:

@@ -181,21 +181,33 @@
 //     colons) added to a targeted inbound
 //     message when it is dispatched and removed
 //     when the agent's reply is published back
-//     into the same conversation/thread — the
+//     into the same conversation/thread, there
+//     also from the same person's older messages
+//     at the top of the channel — the
 //     channel-native replacement for Slack
 //     Assistant-mode assistant.threads.setStatus
 //     (hq-xizo). Set-but-empty (BUSY_REACTION=)
 //     disables the lifecycle entirely.
 //
-//   - IDENTITY_STORE_PATH          Default "/tmp/gc-slack-adapter/identities.json".
+//   - IDENTITY_STORE_PATH          Default "<GC_CITY_PATH>/.gc/slack/identities.json"
+//     when GC_CITY_PATH is set, otherwise
+//     "/tmp/gc-slack-adapter/identities.json".
 //     JSON file backing the per-session
 //     chat:write.customize identity registry.
 //     Persisted so adapter restarts don't strip
-//     identity from running sessions.
+//     identity from running sessions. Older
+//     versions used the /tmp file with a city
+//     too: a start on the default path that finds
+//     no file in the city copies the /tmp one
+//     there, once.
 //
-//   - HANDLE_ALIAS_STORE_PATH      Default "/tmp/gc-slack-adapter/handle-aliases.json".
+//   - HANDLE_ALIAS_STORE_PATH      Default "<GC_CITY_PATH>/.gc/slack/handle-aliases.json"
+//     when GC_CITY_PATH is set, otherwise
+//     "/tmp/gc-slack-adapter/handle-aliases.json".
 //     JSON file backing the cross-channel
-//     handle → session-id alias registry.
+//     handle → session-id alias registry. Takes
+//     the old /tmp file over like
+//     IDENTITY_STORE_PATH.
 //
 //   - SLACK_MENTION_ONLY_BINDINGS_FILE Default "<GC_CITY_PATH>/.gc/slack/mention_only_bindings.json"
 //     when GC_CITY_PATH is set, otherwise
@@ -438,6 +450,12 @@ type config struct {
 	// Persisted so adapter restarts don't strip identity from running
 	// sessions.
 	identityStorePath string
+	// oldIdentityStorePath and oldHandleAliasStorePath are where an older
+	// version kept the two stores of this city. A start that finds no store
+	// in the city takes the old one over (takeOverOldStore). Empty when the
+	// path is given or no city is set.
+	oldIdentityStorePath    string
+	oldHandleAliasStorePath string
 	// handlePrefix is the leading address token recognized on inbound
 	// messages (e.g. "@"). When a message starts with
 	// `<prefix><handle>:`, the handle is extracted into ExplicitTarget
@@ -661,6 +679,13 @@ type config struct {
 	// error or a 404/409 never terminalizes; it just leaves the target
 	// pending for the sweep. Sourced from SLACK_COMPANY_VERIFY_SESSIONS.
 	companyVerifySessions bool
+	// companyPromptCheckBin is the gc binary the gateway runs `gc prime
+	// <agent> --strict` with, once per bound agent per run, to learn whether
+	// the agent's prompt carries the slack-v0 reply command the short
+	// company Reply line relies on (prompt_reply_check.go). Always set from
+	// GC_BIN (else "gc") by loadConfig; empty in bare test configs, which
+	// then run no check.
+	companyPromptCheckBin string
 	// Phase 2 shared-state directories (secrets/intents/delegations/turns/
 	// locks). Resolved exactly like the Python side: env override >
 	// <GC_CITY_PATH>/.gc/slack/<leaf> > /tmp/gc-slack-adapter/<leaf>. The Go
@@ -673,12 +698,22 @@ type config struct {
 	companyDelegationsDir string
 	companyTurnsDir       string
 	companyLocksDir       string
+	// claudeProjectsDir is where Claude Code keeps the conversations of this
+	// user's sessions, and gc finds them (ended_conversation.go). Empty in bare
+	// test configs, which then ask none.
+	claudeProjectsDir string
 	// companyCityAPIs maps a city-qualified binding's city name to that
 	// city's supervisor API base URL (each city runs its own supervisor on
 	// this host). Parsed from SLACK_COMPANY_CITY_APIS as
 	// "city=http://127.0.0.1:8377,other=http://127.0.0.1:8374". The
 	// adapter's own city never needs an entry.
 	companyCityAPIs map[string]string
+	// companyLateLineReaders maps a session to the one that is mailed, and
+	// woken, when a person's line does not reach it (company_late_notice.go).
+	companyLateLineReaders map[string]string
+	// mentionOnlyOrder keeps the lines of one session in their order on the
+	// mention-only road; nil keeps none (tests).
+	mentionOnlyOrder *mentionOnlyOrder
 
 	// companySelfBotUserID is the switchboard app's own bot user id,
 	// excluded from wake routing so the switchboard never wakes itself.
@@ -838,6 +873,11 @@ type config struct {
 	// already received so thread-context preambles stop re-quoting
 	// them (item 2). Nil-safe: nil means never-seen → full quote.
 	deliveredIDs *deliveredIDs
+	// channelContext is the record the thread-context preamble collapses
+	// against, kept only while the receiving sessions keep their context
+	// (channel_context_reset.go); deliveredIDs stays the de-duplication
+	// record. Nil (bare test configs) keeps collapsing on deliveredIDs.
+	channelContext *channelContextTracker
 	// channelNames caches conversations.info name lookups backing the
 	// "#name (Cid)" rendering in pack-owned wrapper blocks (item 4).
 	// nil disables resolution — raw ids pass through, keeping
@@ -847,6 +887,11 @@ type config struct {
 	// how-to this adapter lifetime (item 3 — the per-message reminder
 	// carries only the registered one-line template). Nil-safe.
 	replyHelp *oncePerChannel
+	// channelReplyGuard checks the agent of each session a channel reminder
+	// reaches for the slack-v0 reply command, and falls back to the whole
+	// per-message Reply line when the compact one is registered and an agent
+	// lacks it (prompt_reply_check.go). Nil in bare test configs.
+	channelReplyGuard *channelReplyGuard
 	// postFailures remembers, per channel, the last coalesced-POST
 	// failure text logged, so an outage logs one line per distinct
 	// failure instead of one per attempt (gp-sgu7). Nil-safe: nil logs
@@ -894,6 +939,9 @@ type config struct {
 	// turn-dedup (item 5). Nil-safe: nil preserves the historical
 	// double-dispatch behavior.
 	bindingCheck *bindingCheckCache
+	// sessionIdentities remembers which session an id is, for posts.
+	// Nil-safe: nil asks gc every time.
+	sessionIdentities *sessionIdentities
 	// eventWG tracks the detached per-event processing goroutines
 	// spawned by handleSlackEvents so shutdown can await them BEFORE
 	// draining the coalescer: an event still in flight when flushAll
@@ -930,12 +978,19 @@ type config struct {
 	slackEnterpriseID    string
 	installCheckDir      string
 	installCheckArmRetry time.Duration
-	installCheck         *installChecker
+	// installCheckRetentionDays is how many UTC days of refusal records the
+	// install check keeps (SLACK_INSTALL_CHECK_RETENTION_DAYS, 1..365).
+	installCheckRetentionDays int
+	installCheck              *installChecker
 }
 
 func loadConfig() (config, error) {
 	return loadConfigFromLookup(os.LookupEnv)
 }
+
+// oldStoreDir is where older versions kept the identity and handle-alias
+// stores of a city. A variable for the tests only.
+var oldStoreDir = "/tmp/gc-slack-adapter"
 
 // companyStateDirDefault resolves a Phase 2 shared-state directory default:
 // <GC_CITY_PATH>/.gc/slack/<leaf> when the city path is set, else
@@ -993,9 +1048,9 @@ func loadConfigFromLookup(lookup func(string) (string, bool)) (config, error) {
 		slackSigningKey:      getenv("SLACK_SIGNING_SECRET"),
 		slackAppID:           getenv("SLACK_APP_ID"),
 		registerOnStart:      envOrFn("REGISTER_ON_START", "true") == "true",
-		identityStorePath:    envOrFn("IDENTITY_STORE_PATH", "/tmp/gc-slack-adapter/identities.json"),
+		identityStorePath:    envOrFn("IDENTITY_STORE_PATH", companyStateDirDefault(getenv("GC_CITY_PATH"), "identities.json")),
 		handlePrefix:         envOrFn("HANDLE_PREFIX", "@"),
-		handleAliasStorePath: envOrFn("HANDLE_ALIAS_STORE_PATH", "/tmp/gc-slack-adapter/handle-aliases.json"),
+		handleAliasStorePath: envOrFn("HANDLE_ALIAS_STORE_PATH", companyStateDirDefault(getenv("GC_CITY_PATH"), "handle-aliases.json")),
 		inboundFileStore:     envOrFn("INBOUND_FILE_STORE", "/tmp/gc-slack-adapter/inbound"),
 		fileUploadRoot:       getenv("FILE_UPLOAD_ROOT"),
 	}
@@ -1030,6 +1085,14 @@ func loadConfigFromLookup(lookup func(string) (string, bool)) (config, error) {
 	defaultMentionOnlyPath := "/tmp/gc-slack-adapter/mention_only_bindings.json"
 	defaultOwnThreadsPath := "/tmp/gc-slack-adapter/own_threads.json"
 	if cityPath := getenv("GC_CITY_PATH"); cityPath != "" {
+		// These two were in /tmp with a city too. A path that is given has
+		// nothing to take over.
+		if getenv("IDENTITY_STORE_PATH") == "" {
+			cfg.oldIdentityStorePath = filepath.Join(oldStoreDir, "identities.json")
+		}
+		if getenv("HANDLE_ALIAS_STORE_PATH") == "" {
+			cfg.oldHandleAliasStorePath = filepath.Join(oldStoreDir, "handle-aliases.json")
+		}
 		defaultMentionOnlyPath = filepath.Join(cityPath, ".gc", "slack", "mention_only_bindings.json")
 		defaultOwnThreadsPath = filepath.Join(cityPath, ".gc", "slack", "own_threads.json")
 		defaultMappingPath = filepath.Join(cityPath, ".gc", "slack", "channel_mappings.json")
@@ -1091,7 +1154,7 @@ func loadConfigFromLookup(lookup func(string) (string, bool)) (config, error) {
 	}
 
 	if days, err := strconv.Atoi(envOrFn("SLACK_INBOUND_JOURNAL_RETENTION_DAYS", "7")); err == nil && days > 0 && days <= 365 {
-		cfg.inboundJournal = &inboundJournal{dir: companyStateDirDefault(cfg.cityPath, "inbound-journal"), retentionDays: days}
+		cfg.inboundJournal = &inboundJournal{dir: companyStateDirDefault(cfg.cityPath, "inbound-journal"), retentionDays: days, busyEmoji: cfg.busyReaction}
 	} else {
 		return cfg, fmt.Errorf("SLACK_INBOUND_JOURNAL_RETENTION_DAYS must be 1..365")
 	}
@@ -1227,6 +1290,12 @@ func loadConfigFromLookup(lookup func(string) (string, bool)) (config, error) {
 		}
 		cfg.installCheckArmRetry = d
 	}
+	retention := strings.TrimSpace(envOrFn(installCheckRetentionEnv, strconv.Itoa(installCheckDefaultRetentionDays)))
+	if days, err := strconv.Atoi(retention); err == nil && days >= 1 && days <= 365 {
+		cfg.installCheckRetentionDays = days
+	} else {
+		return cfg, fmt.Errorf("%s %q invalid (want whole days 1..365)", installCheckRetentionEnv, retention)
+	}
 	cfg.installCheck = newInstallChecker(cfg)
 
 	// Company-rooms (Phase 1) registry + ingress paths. The two JSON
@@ -1252,6 +1321,11 @@ func loadConfigFromLookup(lookup func(string) (string, bool)) (config, error) {
 	cfg.companyAgentAppsPath = envOrFn("SLACK_COMPANY_AGENT_APPS_PATH", defaultCompanyAgentAppsPath)
 	cfg.companyIngressDir = envOrFn("SLACK_COMPANY_INGRESS_DIR", defaultCompanyIngressDir)
 	cfg.companySelfBotUserID = getenv("SLACK_SWITCHBOARD_BOT_USER_ID")
+	readers, err := parseLateLineReaders(getenv("SLACK_COMPANY_LATE_LINE_READERS"))
+	if err != nil {
+		return cfg, err
+	}
+	cfg.companyLateLineReaders = readers
 	if raw := getenv("SLACK_COMPANY_CITY_APIS"); raw != "" {
 		cfg.companyCityAPIs = make(map[string]string)
 		for _, pair := range strings.Split(raw, ",") {
@@ -1278,6 +1352,7 @@ func loadConfigFromLookup(lookup func(string) (string, bool)) (config, error) {
 	if v := strings.TrimSpace(getenv("SLACK_COMPANY_VERIFY_SESSIONS")); v != "" && v != "0" {
 		cfg.companyVerifySessions = true
 	}
+	cfg.companyPromptCheckBin = localMailBinary()
 
 	// Phase 2 shared-state directories. Same resolution precedence as the
 	// registries above, with the Python leaf names (secrets/,
@@ -1289,6 +1364,9 @@ func loadConfigFromLookup(lookup func(string) (string, bool)) (config, error) {
 	cfg.companyDelegationsDir = envOrFn("SLACK_COMPANY_DELEGATIONS_DIR", companyStateDirDefault(cfg.cityPath, "company-delegations"))
 	cfg.companyTurnsDir = envOrFn("SLACK_COMPANY_TURNS_DIR", companyStateDirDefault(cfg.cityPath, "company-current-turn"))
 	cfg.companyLocksDir = envOrFn("SLACK_COMPANY_LOCKS_DIR", companyStateDirDefault(cfg.cityPath, "locks"))
+	if home := getenv("HOME"); home != "" {
+		cfg.claudeProjectsDir = filepath.Join(home, ".claude", "projects")
+	}
 
 	// Retention controls. Defaults: keep inbound files for 7 days,
 	// sweep every hour. Setting either to "0" disables the janitor.
@@ -1492,6 +1570,7 @@ type externalInboundMessage struct {
 	ackedIncarnationKey  string
 	injectionPrepared    bool
 	injectionDirect      bool
+	injectionLane        string // see inboundJournalRecord.Lane
 	injectionRoomRetry   bool
 	injectionStartedAt   time.Time
 	injectionWindows     []injectionWindow
@@ -1528,6 +1607,12 @@ type adapterRegisterRequest struct {
 	// ReplyInstructionsProvider, gp-729 item 3). {conversation_id} is
 	// substituted per reminder.
 	ReplyInstructions string `json:"reply_instructions,omitempty"`
+	// EnvelopeFormat "short" asks gc for its short reminder labels
+	// ("Slack <C>:" and "ts=<ts> (thread=<R>)") in place of "New message in
+	// shared conversation slack/<C>:" and "Message id: <ts> (in thread <R>)":
+	// the same fields in fewer characters on every reminder. Omitted for a gc
+	// that predates the field (registerAdapterOnStart).
+	EnvelopeFormat string `json:"envelope_format,omitempty"`
 }
 
 // Slack API types
@@ -1548,6 +1633,7 @@ type slackPostMessageResp struct {
 	Error   string `json:"error,omitempty"`
 	Message struct {
 		ThreadTS string `json:"thread_ts,omitempty"`
+		AppID    string `json:"app_id,omitempty"`
 	} `json:"message,omitempty"`
 	// Slack reports non-fatal problems here instead of failing the call. The
 	// one that matters to us is "message_truncated": Slack truncates text past
@@ -1622,11 +1708,12 @@ type publishFileRequest struct {
 // instead of a chat ts. When Delivered=true, FileID is the canonical
 // reference for the uploaded file (used by tests + downstream tooling).
 type publishFileReceipt struct {
-	Conversation conversationRef `json:"conversation"`
-	FileID       string          `json:"file_id,omitempty"`
-	Delivered    bool            `json:"delivered"`
-	FailureKind  string          `json:"failure_kind,omitempty"`
-	Error        string          `json:"error,omitempty"`
+	Conversation conversationRef   `json:"conversation"`
+	FileID       string            `json:"file_id,omitempty"`
+	Delivered    bool              `json:"delivered"`
+	FailureKind  string            `json:"failure_kind,omitempty"`
+	Error        string            `json:"error,omitempty"`
+	Metadata     map[string]string `json:"metadata,omitempty"`
 }
 
 type slackReactionsAddReq struct {
@@ -1747,19 +1834,30 @@ type slackEventEnvelope struct {
 	Authorizations []slackEventAuthorization `json:"authorizations,omitempty"`
 	// IsExtSharedChannel and ContextTeamID are read from verified envelopes
 	// strictly for fields-only install-check observability logs/records; they
-	// are never used for admission decisions.
-	IsExtSharedChannel bool   `json:"is_ext_shared_channel,omitempty"`
-	ContextTeamID      string `json:"context_team_id,omitempty"`
+	// are never used for admission decisions. Like the authorization's three
+	// install fields they stay out of this struct's JSON decode: the one
+	// reader is readInstallFields, so a type Slack does not document is a
+	// verdict and never a 400 for the whole event (gp-331c item 1).
+	IsExtSharedChannel bool   `json:"-"`
+	ContextTeamID      string `json:"-"`
+	// installMalformed names each install field whose JSON type Slack does
+	// not document ("authorizations[0].team_id", "context_team_id", ...),
+	// as readInstallFields found it.
+	installMalformed []string
 }
 
 // slackEventAuthorization is one entry of an event envelope's
 // authorizations array.
+//
+// EnterpriseID, TeamID and IsEnterpriseInstall are the install check's
+// alone and are filled by readInstallFields, never by this struct's JSON
+// decode (gp-331c item 1).
 type slackEventAuthorization struct {
-	EnterpriseID        string `json:"enterprise_id,omitempty"`
-	TeamID              string `json:"team_id,omitempty"`
+	EnterpriseID        string `json:"-"`
+	TeamID              string `json:"-"`
 	UserID              string `json:"user_id,omitempty"`
 	IsBot               bool   `json:"is_bot,omitempty"`
-	IsEnterpriseInstall bool   `json:"is_enterprise_install,omitempty"`
+	IsEnterpriseInstall bool   `json:"-"`
 }
 
 // botUserID returns the adapter's own bot user id as carried in the
@@ -1829,6 +1927,22 @@ func main() {
 	if err != nil {
 		log.Fatalf("config: %v", err)
 	}
+	startup := &startupGate{}
+	publicMux, internalMux := http.NewServeMux(), http.NewServeMux()
+	publicSrv := &http.Server{Handler: startup.wrap(publicMux), ReadHeaderTimeout: 10 * time.Second}
+	internalSrv := &http.Server{Handler: startup.wrap(internalMux), ReadHeaderTimeout: 10 * time.Second}
+	// Take the ports and the spool before any state is read: until both are
+	// free, the adapter this one replaces may still write it. Health is served
+	// at once, because gc starts proxy_process services before publishing the
+	// city API route. Normal requests stay gated until registration and startup
+	// recovery finish below.
+	errCh, err := startListeners(cfg, publicSrv, internalSrv)
+	if err != nil {
+		log.Fatalf("listener: %v", err)
+	}
+	if spoolLock, err = lockSpool(cfg.coalesceSpoolPath, handoverPause, handoverWait); err != nil {
+		log.Fatalf("inbound spool: %v", err)
+	}
 	if err := startArrival(&cfg); err != nil {
 		log.Fatalf("stopwatch initialization failed: %v", err)
 	}
@@ -1865,7 +1979,7 @@ func main() {
 
 	// Tighten any pre-existing /tmp/gc-slack-adapter/* state from
 	// pre-fix installs to 0o700 dirs / 0o600 files. Must run BEFORE
-	// the public listener binds and BEFORE concurrent writers
+	// the startup gate lets requests in and BEFORE concurrent writers
 	// (registries on first save, janitor goroutine) start, so there's
 	// no race with other writers in this process. gc-ywe.6.
 	tightenStorePermissions(cfg)
@@ -1896,12 +2010,14 @@ func main() {
 	if err != nil {
 		log.Fatalf("identity registry: %v", err)
 	}
+	takeOverOldStore("identity registry", cfg.oldIdentityStorePath, cfg.identityStorePath, identityReg.takeOver)
 	log.Printf("identity registry: store=%s", cfg.identityStorePath)
 
 	aliasReg, err := newHandleAliasRegistry(cfg.handleAliasStorePath)
 	if err != nil {
 		log.Fatalf("handle alias registry: %v", err)
 	}
+	takeOverOldStore("handle alias registry", cfg.oldHandleAliasStorePath, cfg.handleAliasStorePath, aliasReg.takeOver)
 	log.Printf("handle alias registry: store=%s", cfg.handleAliasStorePath)
 	if cfg.ackedDeliveryEnabled {
 		cfg.ackedDelivery, err = newAckedDeliveryManager(cfg)
@@ -2069,16 +2185,23 @@ func main() {
 	// shares one component. It needs only gc's address, the city, the
 	// gate switch and the drain flag, all set by now.
 	cfg.receiptFollowUps = receiptFollowUpsFor(cfg)
+	cfg.sessionIdentities = newSessionIdentities()
+	cfg.mentionOnlyOrder = &mentionOnlyOrder{}
 	companyGW := newCompanyGateway(cfg, companyDirStore, companyBindStore, receipts)
 	if rerr != nil {
 		companyGW.setStoreError(rerr)
 	}
+	companyGW.sendLateNotice = lateNoticeMailer(cfg)
 	cfg.companyGateway = companyGW
 	companyHealthStatus.Store(companyGW)
 	log.Printf("company gateway: directory=%s bindings=%s dm_bindings=%s agent_apps=%s ingress=%s self_bot=%q dir_loaded=%v bindings_loaded=%v dm_bindings_loaded=%v registered_agent_apps=%d verify_sessions=%v store_ready=%v",
 		cfg.companyDirectoryPath, cfg.companyBindingsPath, cfg.companyDMBindingsPath, cfg.companyAgentAppsPath, cfg.companyIngressDir, cfg.companySelfBotUserID,
 		companyDirStore.Snapshot() != nil, companyBindStore.Snapshot() != nil,
 		companyGW.dmBindStore.Snapshot() != nil, companyGW.agentApps.Snapshot().Len(), cfg.companyVerifySessions, receipts != nil)
+	// One prompt check per bound agent, started now so each result (and the
+	// log line for an agent whose prompt lacks the reply command) lands
+	// before its first reminder where it can.
+	companyGW.promptCheck.checkAll(companyBindStore.Snapshot().boundAgents(cfg.cityName))
 
 	// Token-efficiency pass (gp-729): the per-channel delivery-policy
 	// registry, the burst coalescer, and the supporting caches must all
@@ -2097,6 +2220,12 @@ func main() {
 	cfg.channelNames = newChannelNameCache()
 	cfg.injectionParents = &injectionParents{}
 	cfg.replyHelp = newOncePerChannel()
+	contextClient := &http.Client{Timeout: companyDeliverTimeout}
+	contextAPIBase, contextCity := cfg.gcAPIBase, cfg.cityName
+	cfg.channelContext = newChannelContextTracker(func(session string) (companySessionContextRead, error) {
+		return readSessionContextMarks(contextClient, contextAPIBase, contextCity, session)
+	}, cfg.threadContextCache, cfg.replyHelp)
+	cfg.channelReplyGuard = newChannelReplyGuard(cfg)
 	cfg.postFailures = newRepeatedFailureLog()
 	cfg.bindingCheck = newBindingCheckCache()
 	cfg.coalescer = newInboundCoalescer(cfg.coalesceWindow, deliveryPolicy)
@@ -2152,6 +2281,7 @@ func main() {
 		log.Printf("inbound dead-letter dir %q could not be created at startup (%v) — writes will retry creating it", cfg.inboundDeadLetterDir, err)
 	}
 	cfg.coalescer.deadLetter = inboundDeadLetterSink(deliverCfg)
+	cfg.coalescer.stalled = stallMailer(cfg)
 	log.Printf("inbound coalescer: window=%s (0 disables) policy_channels=%d spool=%q dead_letter_dir=%q",
 		cfg.coalesceWindow, deliveryPolicy.Len(), cfg.coalesceSpoolPath, cfg.inboundDeadLetterDir)
 
@@ -2172,7 +2302,6 @@ func main() {
 	// Public mux: only /slack/events + /slack/interactions
 	// (HMAC-verified) and /healthz. Bound to 0.0.0.0 by default so
 	// Tailscale Funnel can reach it.
-	publicMux := http.NewServeMux()
 	eventsHandler := handleSlackEvents(cfg, aliasReg, threadReg, roomLaunchReg, subteamAliases, threadHandleSticky)
 	interactionsHandler := handleSlackInteractions(cfg, channelMapReg, rigMapReg)
 	publicMux.HandleFunc("/slack/events", eventsHandler)
@@ -2202,13 +2331,14 @@ func main() {
 		}
 		cfg.ackedDelivery.mu.Unlock()
 	}
-	internalMux := http.NewServeMux()
 	internalMux.HandleFunc("/publish", handlePublish(cfg, identityReg, userAliases, newPublishDedupCache(publishDedupTTL)))
 	internalMux.HandleFunc("GET /publish-receipt", handlePublishReceipt(cfg.publishReceipts))
+	internalMux.HandleFunc("POST /internal/mentions", userAliases.handleMentions)
 	internalMux.HandleFunc("/publish-file", handlePublishFile(cfg, identityReg))
 	internalMux.HandleFunc("/react", handleReact(cfg))
 	internalMux.HandleFunc("POST /open-group", handleOpenGroup(cfg))
 	internalMux.HandleFunc("GET /never-silent/status", cfg.neverSilentStatus)
+	internalMux.HandleFunc("GET /reply-check", handleReplyCheck(cfg))
 	internalMux.HandleFunc("POST /identity", handleIdentity(identityReg))
 	internalMux.HandleFunc("DELETE /identity", handleIdentityDelete(identityReg))
 	internalMux.HandleFunc("POST /handle-alias", handleHandleAlias(aliasReg))
@@ -2232,9 +2362,9 @@ func main() {
 	internalMux.HandleFunc("POST /internal/inbound/redrive", cfg.inboundRecovery.handleRedrive)
 	internalMux.HandleFunc("POST /internal/inbound/ack", cfg.ackedDelivery.handleAck)
 	internalMux.HandleFunc("POST /internal/inbound/session-start", cfg.ackedDelivery.handleSessionStart)
+	internalMux.HandleFunc("POST /internal/session/context-reset", handleContextReset(cfg))
 	internalMux.HandleFunc("GET /internal/inbound/unacked", cfg.ackedDelivery.handleUnacked)
 
-	startup := &startupGate{}
 	// A saved outage must be reported even while gc refuses registration.
 	// New work and spool replay still wait at the existing registration barrier.
 	noticeCtx, stopNotices := context.WithCancel(context.Background())
@@ -2243,42 +2373,6 @@ func main() {
 
 	if cfg.registerOnStart {
 		startup.attempt.Store(1)
-	}
-	publicSrv := &http.Server{
-		Addr:              cfg.publicListen,
-		Handler:           startup.wrap(publicMux),
-		ReadHeaderTimeout: 10 * time.Second,
-	}
-	internalSrv := &http.Server{
-		Handler:           startup.wrap(internalMux),
-		ReadHeaderTimeout: 10 * time.Second,
-	}
-
-	// Serve health before registration: gc starts proxy_process services
-	// before publishing the city API route. Normal requests stay gated
-	// until registration and startup recovery finish below.
-	errCh := make(chan error, 2)
-	go func() {
-		log.Printf("public listener serving on %s (Slack events)", cfg.publicListen)
-		errCh <- publicSrv.ListenAndServe()
-	}()
-	go func() {
-		if cfg.serviceSocket != "" {
-			log.Printf("internal listener serving on UDS %s (gc proxy_process)", cfg.serviceSocket)
-			lis, err := listenUDS(cfg.serviceSocket)
-			if err != nil {
-				errCh <- fmt.Errorf("listen unix %s: %w", cfg.serviceSocket, err)
-				return
-			}
-			errCh <- internalSrv.Serve(lis)
-		} else {
-			internalSrv.Addr = cfg.internalListen
-			log.Printf("internal listener serving on %s (gc publish only)", cfg.internalListen)
-			errCh <- internalSrv.ListenAndServe()
-		}
-	}()
-
-	if cfg.registerOnStart {
 		registerCtx, stopRegister := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 		registered := make(chan error, 1)
 		go func() {
@@ -2613,7 +2707,7 @@ func listenUDS(path string) (net.Listener, error) {
 }
 
 func registerAdapter(cfg config) error {
-	return registerAdapterRequest(cfg, registrationReplyInstructions(cfg))
+	return registerAdapterRequestContext(context.Background(), cfg, registrationReplyInstructions(cfg), extmsgEnvelopeFormatShort)
 }
 
 func registrationReplyInstructions(cfg config) string {
@@ -2628,16 +2722,13 @@ func registrationReplyInstructions(cfg config) string {
 }
 
 // registerAdapterWithoutReplyInstructions is the compatibility retry for
-// a gc predating the reply_instructions registration field (hq-fh9).
+// a gc predating the reply_instructions registration field (hq-fh9). Such a
+// gc predates envelope_format too, so neither is sent.
 func registerAdapterWithoutReplyInstructions(cfg config) error {
-	return registerAdapterRequest(cfg, "")
+	return registerAdapterRequestContext(context.Background(), cfg, "", "")
 }
 
-func registerAdapterRequest(cfg config, replyInstructions string) error {
-	return registerAdapterRequestContext(context.Background(), cfg, replyInstructions)
-}
-
-func registerAdapterRequestContext(ctx context.Context, cfg config, replyInstructions string) error {
+func registerAdapterRequestContext(ctx context.Context, cfg config, replyInstructions, envelopeFormat string) error {
 	body, _ := json.Marshal(adapterRegisterRequest{
 		Provider:    cfg.provider,
 		AccountID:   cfg.accountID,
@@ -2649,6 +2740,7 @@ func registerAdapterRequestContext(ctx context.Context, cfg config, replyInstruc
 			MaxMessageLength:           slackMaxMessageLength,
 		},
 		ReplyInstructions: replyInstructions,
+		EnvelopeFormat:    envelopeFormat,
 	})
 	// PathEscape cityName so URL-significant characters cannot alter
 	// routing on the gc API side (sec-S-06). cityName is operator-supplied
@@ -2858,30 +2950,18 @@ func handlePublish(cfg config, reg *identityRegistry, userAliases *userAliasMap,
 		// and a nil/empty map leave the text untouched, so this is a no-op
 		// for installs that haven't curated slack-user-aliases.json.
 		rewrittenText := userAliases.rewrite(req.Text)
-		post := slackPostMessageReq{
+		basePost := slackPostMessageReq{
 			Channel:  req.Conversation.ConversationID,
 			Text:     rewrittenText,
 			ThreadTS: req.ReplyToMessageID,
 		}
-		identityApplied := ""
-		if reg != nil {
-			if rec, ok := reg.Get(identitySessionID); ok {
-				post.Username = rec.Username
-				post.IconURL = rec.IconURL
-				post.IconEmoji = rec.IconEmoji
-				identityApplied = rec.Username
-			}
-		}
-		// text= is the request length; posted= includes the alias rewrite.
-		log.Printf("publish: conv=%s text=%dch posted=%dch reply_to=%s idem=%s session=%s as=%q mentions_rewritten=%t",
-			req.Conversation.ConversationID, len(req.Text), len(post.Text), req.ReplyToMessageID,
-			req.IdempotencyKey, identitySessionID, identityApplied, rewrittenText != req.Text)
+		seat, isSeat := resolvePublishSeat(cfg, identitySessionID)
 
 		// Read back the exact timestamp and the alias-rewritten text.
 		target := slackReadbackTarget{
 			channel:      req.Conversation.ConversationID,
 			threadTS:     req.ReplyToMessageID,
-			expectedText: post.Text,
+			expectedText: basePost.Text,
 		}
 
 		// Idempotent replay: if this idempotency key already produced a receipt
@@ -2923,8 +3003,86 @@ func handlePublish(cfg config, reg *identityRegistry, userAliases *userAliasMap,
 			return
 		}
 
-		slackResp, err := postToSlack(cfg.slackBotToken, post)
+		applySwitchboardIdentity := func(p slackPostMessageReq) (slackPostMessageReq, string) {
+			if reg != nil {
+				if rec, ok := reg.Get(identitySessionID); ok {
+					p.Username = rec.Username
+					p.IconURL = rec.IconURL
+					p.IconEmoji = rec.IconEmoji
+					return p, rec.Username
+				}
+			}
+			return p, ""
+		}
+
+		var (
+			post        slackPostMessageReq
+			slackResp   *slackPostMessageResp
+			err         error
+			postedAs    string
+			postedAppID string
+			ownAppErr   string
+			ownAppAgent string
+		)
+		if isSeat {
+			post = basePost
+			log.Printf("publish: conv=%s text=%dch posted=%dch reply_to=%s idem=%s session=%s seat=%s mentions_rewritten=%t",
+				req.Conversation.ConversationID, len(req.Text), len(post.Text), req.ReplyToMessageID,
+				req.IdempotencyKey, identitySessionID, seat.Agent.Name, rewrittenText != req.Text)
+			slackResp, err = postToSlack(seat.BotToken, post)
+			switch {
+			case err != nil:
+				// Outcome of the seat's post is unknown (transport error,
+				// timeout, undecodable answer): never fall back to the
+				// switchboard, so one request's text is never sent on both apps.
+			case slackResp.OK:
+				postedAs = seat.Agent.Name
+				postedAppID = seat.Agent.AppID
+			default:
+				// Slack answered ok:false — nothing was posted on the seat's
+				// app. Fall back once to the switchboard with stored overrides.
+				ownAppErr = strings.TrimSpace(slackResp.Error)
+				if ownAppErr == "" {
+					ownAppErr = "unknown"
+				}
+				ownAppAgent = seat.Agent.Name
+				if ownAppErr != "not_in_channel" && ownAppErr != "channel_not_found" {
+					log.Printf("WARN: publish: seat own-app post failed, falling back to switchboard agent=%s error=%s conv=%s session=%s",
+						seat.Agent.Name, ownAppErr, req.Conversation.ConversationID, identitySessionID)
+				}
+				var identityApplied string
+				post, identityApplied = applySwitchboardIdentity(basePost)
+				log.Printf("publish: fallback to switchboard conv=%s session=%s seat=%s own_app=%s as=%q",
+					req.Conversation.ConversationID, identitySessionID, seat.Agent.Name, ownAppErr, identityApplied)
+				slackResp, err = postToSlack(cfg.slackBotToken, post)
+				if err == nil && slackResp.OK {
+					postedAs = "switchboard"
+					postedAppID = switchboardAppID(cfg, slackResp)
+				}
+			}
+		} else {
+			if seat.LookupFailed {
+				ownAppErr = ownAppErrSessionLookup
+				log.Printf("WARN: publish: gc did not say which session %s is; posting on the switchboard app conv=%s", identitySessionID, req.Conversation.ConversationID)
+			}
+			var identityApplied string
+			post, identityApplied = applySwitchboardIdentity(basePost)
+			// text= is the request length; posted= includes the alias rewrite.
+			log.Printf("publish: conv=%s text=%dch posted=%dch reply_to=%s idem=%s session=%s as=%q mentions_rewritten=%t",
+				req.Conversation.ConversationID, len(req.Text), len(post.Text), req.ReplyToMessageID,
+				req.IdempotencyKey, identitySessionID, identityApplied, rewrittenText != req.Text)
+			slackResp, err = postToSlack(cfg.slackBotToken, post)
+			if err == nil && slackResp.OK {
+				postedAs = "switchboard"
+				postedAppID = switchboardAppID(cfg, slackResp)
+			}
+		}
+
 		receipt := publishReceipt{Conversation: req.Conversation}
+		if ownAppErr != "" {
+			setReceiptMeta(&receipt.Metadata, "own_app", ownAppErr)
+			setReceiptMeta(&receipt.Metadata, "own_app_agent", ownAppAgent)
+		}
 		switch {
 		case err != nil:
 			log.Printf("slack POST error: %v", err)
@@ -2945,6 +3103,10 @@ func handlePublish(cfg config, reg *identityRegistry, userAliases *userAliasMap,
 			}
 		default:
 			receipt.MessageID = slackResp.TS
+			if slackResp.TS != "" {
+				setReceiptMeta(&receipt.Metadata, "posted_as", postedAs)
+				setReceiptMeta(&receipt.Metadata, "posted_app_id", postedAppID)
+			}
 			// The words line carries Slack's canonical thread; the readback and
 			// the stored receipt keep the requested target, as at the base.
 			wordsThread := target.threadTS
@@ -3111,63 +3273,121 @@ func handlePublishFile(cfg config, reg *identityRegistry) http.HandlerFunc {
 			req.Conversation.ConversationID, filename, len(fileBytes),
 			req.ReplyToMessageID, identitySessionID, identityApplied)
 
+		seat, isSeat := resolvePublishSeat(cfg, identitySessionID)
 		receipt := publishFileReceipt{Conversation: req.Conversation}
 
-		// Step 1: get a pre-signed upload URL.
-		urlResp, err := slackGetUploadURL(cfg.slackBotToken, filename, len(fileBytes))
-		if err != nil {
-			log.Printf("slack files.getUploadURLExternal error: %v", err)
-			receipt.FailureKind = "transient"
-			receipt.Error = err.Error()
-			writeJSON(w, receipt)
-			return
+		type uploadAttempt struct {
+			fileID       string
+			completeResp *slackCompleteUploadResp
+			refused      bool   // Slack answered ok:false: nothing was shared
+			slackErr     string // Slack's error word for a refusal; may be empty
+			transportErr error
+			step         string
 		}
-		if !urlResp.OK {
-			log.Printf("slack files.getUploadURLExternal returned error: %s", urlResp.Error)
-			receipt.FailureKind = mapSlackError(urlResp.Error)
-			receipt.Error = urlResp.Error
-			writeJSON(w, receipt)
-			return
+		runUpload := func(token string) uploadAttempt {
+			// Step 1: get a pre-signed upload URL.
+			urlResp, err := slackGetUploadURL(token, filename, len(fileBytes))
+			if err != nil {
+				log.Printf("slack files.getUploadURLExternal error: %v", err)
+				return uploadAttempt{transportErr: err, step: "getUploadURLExternal"}
+			}
+			if !urlResp.OK {
+				log.Printf("slack files.getUploadURLExternal returned error: %s", urlResp.Error)
+				return uploadAttempt{refused: true, slackErr: urlResp.Error, step: "getUploadURLExternal"}
+			}
+			// Step 2: POST bytes (multipart) to the pre-signed URL.
+			if err := slackPutFileBytes(urlResp.UploadURL, filename, fileBytes); err != nil {
+				log.Printf("slack file upload error: %v", err)
+				return uploadAttempt{transportErr: err, step: "uploadBytes"}
+			}
+			// Step 3: complete the upload — channel posting happens here.
+			completeReq := slackCompleteUploadReq{
+				Files:          []slackCompleteUploadFile{{ID: urlResp.FileID, Title: title}},
+				ChannelID:      req.Conversation.ConversationID,
+				InitialComment: req.InitialComment,
+				ThreadTS:       req.ReplyToMessageID,
+			}
+			completeResp, err := slackCompleteUpload(token, completeReq)
+			if err != nil {
+				log.Printf("slack files.completeUploadExternal error: %v", err)
+				return uploadAttempt{transportErr: err, step: "completeUploadExternal"}
+			}
+			if !completeResp.OK {
+				log.Printf("slack files.completeUploadExternal returned error: %s", completeResp.Error)
+				return uploadAttempt{refused: true, slackErr: completeResp.Error, step: "completeUploadExternal"}
+			}
+			return uploadAttempt{fileID: urlResp.FileID, completeResp: completeResp}
 		}
 
-		// Step 2: POST bytes (multipart) to the pre-signed URL.
-		if err := slackPutFileBytes(urlResp.UploadURL, filename, fileBytes); err != nil {
-			log.Printf("slack file upload error: %v", err)
-			receipt.FailureKind = "transient"
-			receipt.Error = err.Error()
-			writeJSON(w, receipt)
-			return
+		var (
+			attempt     uploadAttempt
+			postedAs    string
+			postedAppID string
+			ownAppErr   string
+			ownAppAgent string
+		)
+		if isSeat {
+			attempt = runUpload(seat.BotToken)
+			switch {
+			case attempt.transportErr != nil:
+				// Outcome is unknown (including when step 3's outcome is not
+				// known): never fall back to the switchboard.
+			case attempt.refused:
+				ownAppErr = strings.TrimSpace(attempt.slackErr)
+				if ownAppErr == "" {
+					ownAppErr = "unknown"
+				}
+				ownAppAgent = seat.Agent.Name
+				if ownAppErr != "not_in_channel" && ownAppErr != "channel_not_found" {
+					log.Printf("WARN: publish-file: seat own-app upload failed, falling back to switchboard agent=%s step=%s error=%s conv=%s session=%s",
+						seat.Agent.Name, attempt.step, ownAppErr, req.Conversation.ConversationID, identitySessionID)
+				}
+				attempt = runUpload(cfg.slackBotToken)
+				if attempt.transportErr == nil && !attempt.refused {
+					postedAs = "switchboard"
+					postedAppID = strings.TrimSpace(cfg.slackAppID)
+				}
+			default:
+				postedAs = seat.Agent.Name
+				postedAppID = seat.Agent.AppID
+			}
+		} else {
+			if seat.LookupFailed {
+				ownAppErr = ownAppErrSessionLookup
+				log.Printf("WARN: publish-file: gc did not say which session %s is; uploading on the switchboard app conv=%s", identitySessionID, req.Conversation.ConversationID)
+			}
+			attempt = runUpload(cfg.slackBotToken)
+			if attempt.transportErr == nil && !attempt.refused {
+				postedAs = "switchboard"
+				postedAppID = strings.TrimSpace(cfg.slackAppID)
+			}
 		}
 
-		// Step 3: complete the upload — channel posting happens here.
-		completeReq := slackCompleteUploadReq{
-			Files:          []slackCompleteUploadFile{{ID: urlResp.FileID, Title: title}},
-			ChannelID:      req.Conversation.ConversationID,
-			InitialComment: req.InitialComment,
-			ThreadTS:       req.ReplyToMessageID,
+		if ownAppErr != "" {
+			setReceiptMeta(&receipt.Metadata, "own_app", ownAppErr)
+			setReceiptMeta(&receipt.Metadata, "own_app_agent", ownAppAgent)
 		}
-		completeResp, err := slackCompleteUpload(cfg.slackBotToken, completeReq)
-		if err != nil {
-			log.Printf("slack files.completeUploadExternal error: %v", err)
+		if attempt.transportErr != nil {
 			receipt.FailureKind = "transient"
-			receipt.Error = err.Error()
+			receipt.Error = attempt.transportErr.Error()
 			writeJSON(w, receipt)
 			return
 		}
-		if !completeResp.OK {
-			log.Printf("slack files.completeUploadExternal returned error: %s", completeResp.Error)
-			receipt.FailureKind = mapSlackError(completeResp.Error)
-			receipt.Error = completeResp.Error
+		if attempt.refused {
+			receipt.FailureKind = mapSlackError(attempt.slackErr)
+			receipt.Error = attempt.slackErr
 			writeJSON(w, receipt)
 			return
 		}
 
 		receipt.Delivered = true
-		receipt.FileID = urlResp.FileID
+		receipt.FileID = attempt.fileID
+		setReceiptMeta(&receipt.Metadata, "posted_as", postedAs)
+		setReceiptMeta(&receipt.Metadata, "posted_app_id", postedAppID)
 		if cfg.inboundJournal != nil && cfg.inboundJournal.watch != nil {
-			go recordUploadedFile(cfg, req.Conversation.ConversationID, urlResp.FileID, completeResp.Files)
+			go recordUploadedFile(cfg, req.Conversation.ConversationID, attempt.fileID, attempt.completeResp.Files)
 		}
-		cfg.recordNeverSilentWords(req.Conversation.ConversationID, req.ReplyToMessageID, identitySessionID, urlResp.FileID, req.InitialComment, time.Now())
+		cfg.recordNeverSilentWords(req.Conversation.ConversationID, req.ReplyToMessageID, identitySessionID, attempt.fileID, req.InitialComment, time.Now())
 		// Busy-reaction lifecycle, remove side: a threaded file upload
 		// may be the agent's entire reply — it must clear the pending
 		// busy mark exactly like a text publish (hw-94w5k codex r1).
@@ -3576,6 +3796,13 @@ func recordDeliveredPublish(cfg config, conversationID, replyTo, messageTS, sess
 	if len(incarnationKey) > 0 {
 		inc = strings.TrimSpace(incarnationKey[0])
 	}
+	// The published message's ts is the cutoff: a mark on an inbound that
+	// arrived after this reply was posted is not one this reply answers,
+	// which matters most on the replay path, where the proof can come long
+	// after the post (the lane's codex round 3). It comes before the session
+	// act: that can settle a held line of this thread, which would then get
+	// its hourglass back on the way out (gp-i9lia).
+	clearBusyReactionBefore(cfg, conversationID, replyTo, messageTS)
 	if at, ok := ingestionPublishTime(messageTS); ok && sessionID != "" {
 		cfg.noticeError(cfg.neverSilent.Act(conversationID, replyTo, sessionID, at))
 	}
@@ -3588,11 +3815,6 @@ func recordDeliveredPublish(cfg config, conversationID, replyTo, messageTS, sess
 	if cfg.ackedDelivery != nil && inc != "" {
 		cfg.ackedDelivery.AckFromSessionAct(context.Background(), conversationID, messageTS, replyTo, sessionID, inc, "reply")
 	}
-	// The published message's ts is the cutoff: a mark on an inbound that
-	// arrived after this reply was posted is not one this reply answers,
-	// which matters most on the replay path, where the proof can come long
-	// after the post (the lane's codex round 3).
-	clearBusyReactionBefore(cfg, conversationID, replyTo, messageTS)
 	root := replyTo
 	if root == "" {
 		root = messageTS
@@ -3601,6 +3823,13 @@ func recordDeliveredPublish(cfg config, conversationID, replyTo, messageTS, sess
 	// A thread a session posted in is one the liveness probe reads after an
 	// outage, whatever its parent's age (gp-y1sa).
 	cfg.inboundLiveness.rememberPublished(conversationID, root, messageTS)
+	// The session wrote this post in its current context: a later preamble
+	// counts it as delivered instead of quoting it back, but only where the
+	// session is the channel's whole audience. A mention-only session in the
+	// room gets the channel's preamble without having seen the post.
+	if len(cfg.mentionOnly.ForChannel(conversationID)) == 0 {
+		cfg.channelContext.recordOwnPost(sessionID, conversationID, messageTS)
+	}
 }
 
 // clearBusyReaction consumes pending busy mark(s) for a delivered
@@ -3613,7 +3842,9 @@ func recordDeliveredPublish(cfg config, conversationID, replyTo, messageTS, sess
 // channel-root reply — and clears every pending mark in the
 // conversation (codex r3): the agent answered in-channel, and a busy
 // emoji nothing will ever remove is worse than clearing a sibling
-// thread's affordance early. Shared by handlePublish and
+// thread's affordance early. A threaded reply also clears the older
+// messages at the top of the channel by the same person for the same
+// assistant (gp-i9lia). Shared by handlePublish and
 // handlePublishFile — either reply shape (text or file) is the
 // agent's answer (hw-94w5k codex r1).
 //
@@ -3637,6 +3868,52 @@ func clearBusyReactionBefore(cfg config, conversationID, threadKey, cutoffTS str
 	for _, tk := range taken {
 		go removeBusyReaction(cfg, conversationID, tk)
 	}
+	// A restart forgot the marks, but not the emoji on the message. The answer
+	// names that message, and removing a reaction that is not there is harmless.
+	// The session posts and reacts as the same bot, so one it placed itself
+	// must be told apart, off the caller's path: the journal can be busy.
+	if cfg.slackBotToken != "" && !busyNameShared(cfg) && cfg.busyMarks.firstAnswer(conversationID, threadKey) {
+		go func() {
+			if !cfg.inboundJournal.sessionPutBusy(conversationID, threadKey) {
+				removeBusyReaction(cfg, conversationID, busyTaken{messageTS: threadKey})
+			}
+		}()
+	}
+	clearOverdueBusyReactions(cfg)
+}
+
+// busyNameShared reports that the adapter also uses the busy emoji's name for
+// something else: then only a mark proves that the one on a message is the
+// busy reaction. ACK_REACTION cannot share it (configureArrival).
+func busyNameShared(cfg config) bool {
+	switch cfg.busyReaction {
+	case ackEmojiWarning:
+		return true
+	case ackEmojiEyes, ackEmojiCheck:
+		return cfg.companyVisibleAcks
+	}
+	return false
+}
+
+// clearOverdueBusyReactions takes the busy emoji off every message, in any
+// channel, whose mark is past busyReactionTTL. It runs whenever a message or
+// an answer passes through, so it needs no timer. The removals go one after
+// the other in their own goroutine: a night's worth of them must not spend
+// Slack's rate limit at once, nor hold up the caller.
+func clearOverdueBusyReactions(cfg config) {
+	if cfg.busyReaction == "" || cfg.slackBotToken == "" {
+		return
+	}
+	channel, tk, ok := cfg.busyMarks.nextOverdue()
+	if !ok {
+		return
+	}
+	go func() {
+		for ok {
+			removeBusyReaction(cfg, channel, tk)
+			channel, tk, ok = cfg.busyMarks.nextOverdue()
+		}
+	}()
 }
 
 // removeBusyReaction removes the busy emoji from one marked message,
@@ -3646,6 +3923,7 @@ func clearBusyReactionBefore(cfg config, conversationID, threadKey, cutoffTS str
 // logged only, and "no_reaction" is benign — the emoji already came
 // off (human removed it, or the add never landed).
 func removeBusyReaction(cfg config, channel string, tk busyTaken) {
+	cfg.busyMarks.dropSibling(channel, tk)
 	if tk.addDone != nil {
 		select {
 		case <-tk.addDone:
@@ -3769,7 +4047,6 @@ func postMessageWithClient(client *http.Client, token string, req slackPostMessa
 }
 
 func handleSlackEvents(cfg config, aliasReg *handleAliasRegistry, threadReg *threadSessionRegistry, roomLaunchReg *roomLaunchMappingRegistry, subteamMap *subteamAliasMap, threadHandleSticky *threadHandleStickiness) http.HandlerFunc {
-	cfg.installCheck.ensureHandlerArmOnce(cfg)
 	return func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodPost {
 			http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
@@ -3834,6 +4111,7 @@ func handleSlackEvents(cfg config, aliasReg *handleAliasRegistry, threadReg *thr
 			http.Error(w, fmt.Sprintf("decode: %v", err), http.StatusBadRequest)
 			return
 		}
+		readInstallFields(&env, body)
 		env.receivedAt = time.Now()
 		env.replayed = trustedTransportName(r) == "backfill"
 
@@ -4492,6 +4770,7 @@ func processSlackEvent(cfg config, aliasReg *handleAliasRegistry, threadReg *thr
 	// preamble, because the channel-claim gate below needs it.
 	botMentioned := msg.Type == "app_mention" ||
 		slackTextMentionsUser(msg.Text, env.botUserID())
+	busyBots := cfg.busyMarks.botsIn(msg.Text, env.botUserID())
 	convKind := slackKindFromChannelType(msg.ChannelType, msg.Channel)
 	// Opt-in acknowledged delivery admission check (gp-kp9y). Guaranteed lines
 	// bypass the burst coalescer so every guaranteed message writes ahead to
@@ -4627,8 +4906,21 @@ func processSlackEvent(cfg config, aliasReg *handleAliasRegistry, threadReg *thr
 	// head of the delivery and gc's "Message id: … (in thread …)" line at
 	// its tail, and the alias copy names the thread itself, so the marker
 	// was a third copy of the same ts on every thread reply.
+	// The audience's context view (channel_context_reset.go): read before
+	// every channel delivery, so a reset re-arms the once-per-run lines and a
+	// top-level line is recorded under the context that got it.
+	ctxAlias := ""
+	if target != "" {
+		ctxAlias = aliasedSessionID
+	}
+	ctxView := channelContextView{target: target, channel: msg.Channel}
+	if !skipChannelPost {
+		ctxView = cfg.channelContext.observe(target, msg.Channel, ctxAlias)
+	}
+	// parentQuoted is set when the preamble quotes the thread's parent.
+	parentQuoted := false
 	if !skipChannelPost && isThreadReply && cfg.threadContextCache != nil && !cfg.minimalInjection() {
-		sinceTS := cfg.threadContextCache.lastDeliveredFor(target, msg.Channel, msg.ThreadTS)
+		sinceTS := cfg.channelContext.sinceTS(cfg, ctxView, msg.ThreadTS)
 		fetchCtx, cancel := context.WithTimeout(context.Background(), threadContextFetchTimeout)
 		replies, err := fetchThreadReplies(fetchCtx, cfg.slackBotToken, msg.Channel, msg.ThreadTS, cfg.slackThreadContextLimit, msg.TS)
 		cancel()
@@ -4651,7 +4943,7 @@ func processSlackEvent(cfg config, aliasReg *handleAliasRegistry, threadReg *thr
 					if m.User != "" {
 						parentAuthor = resolveName(m.User)
 					}
-					parentFirstLine = rewriteSlackUserMentions(cfg, m.Text)
+					parentFirstLine = rewriteSlackAutoLinkLabels(rewriteSlackUserMentions(cfg, m.Text))
 					break
 				}
 			}
@@ -4665,8 +4957,10 @@ func processSlackEvent(cfg config, aliasReg *handleAliasRegistry, threadReg *thr
 			// same or an earlier delivery than this message (a parent
 			// still in the coalesce buffer must not be re-quoted in
 			// its own reply's preamble).
+			// The context record follows the receiving sessions' contexts
+			// (channel_context_reset.go): after a reset nothing counts.
 			alreadyDelivered := func(ts string) bool {
-				if cfg.deliveredIDs.seen(target, msg.Channel, ts) {
+				if cfg.channelContext.delivered(cfg, ctxView, ts) {
 					return true
 				}
 				return target == "" && cfg.coalescer.pendingContains(msg.Channel, ts)
@@ -4674,6 +4968,7 @@ func processSlackEvent(cfg config, aliasReg *handleAliasRegistry, threadReg *thr
 			// History includes all authors; classification changes provenance only.
 			botAuthor := newThreadBotClassifier(cfg, env).classify
 			preamble = formatThreadContextPreamble(replies, msg.ThreadTS, msg.TS, sinceTS, resolveName, alreadyDelivered, botAuthor, &contextWindow)
+			parentQuoted = preamble != "" && threadRootQuoted(replies, msg.ThreadTS, msg.TS, alreadyDelivered)
 			if err != nil {
 				preamble = threadContextIncompleteNotice + preamble
 			} else {
@@ -4694,6 +4989,9 @@ func processSlackEvent(cfg config, aliasReg *handleAliasRegistry, threadReg *thr
 	// contract, while the alias copy and the gc envelope keep the
 	// legacy preamble+body concatenation byte-for-byte.
 	text = rewriteSlackUserMentions(cfg, text)
+	// Slack's own link labels repeat the address; print it once
+	// (rewriteSlackAutoLinkLabels). A label a person chose stays.
+	text = rewriteSlackAutoLinkLabels(text)
 	if cfg.minimalInjection() {
 		if isThreadReply {
 			parentAuthor, parentFirstLine = cfg.injectionParents.get(msg.Channel, msg.ThreadTS)
@@ -4702,7 +5000,7 @@ func processSlackEvent(cfg config, aliasReg *handleAliasRegistry, threadReg *thr
 		}
 	}
 	if preamble != "" {
-		preamble = rewriteSlackUserMentions(cfg, preamble)
+		preamble = rewriteSlackAutoLinkLabels(rewriteSlackUserMentions(cfg, preamble))
 	}
 	textWithPreamble := preamble + text
 	// Thread replies lead with a protected anchor naming the thread ts
@@ -4711,9 +5009,25 @@ func processSlackEvent(cfg config, aliasReg *handleAliasRegistry, threadReg *thr
 	// it carried went unread for ~50 minutes. Computed once here so the
 	// buffered copy carries the same anchor the immediate path renders.
 	anchor := ""
+	// parentAnchored is set when the anchor carries the parent line;
+	// anchorWithParent is the anchor to fall back to when the reminder
+	// budget drops the quoted parent.
+	parentAnchored := false
+	anchorWithParent := ""
 	if isThreadReply {
+		// The parent line rides the anchor once per thread per run of the
+		// audience's context, and never beside a quote of the parent.
+		if cfg.channelContext != nil && !cfg.minimalInjection() &&
+			(parentQuoted || cfg.channelContext.parentShown(ctxView, msg.ThreadTS)) {
+			if parentQuoted {
+				anchorWithParent = formatThreadReplyAnchor(msg.ThreadTS, parentAuthor, parentFirstLine)
+			}
+			parentAuthor, parentFirstLine = "", ""
+		}
 		anchor = formatThreadReplyAnchor(msg.ThreadTS, parentAuthor, parentFirstLine)
+		parentAnchored = firstLineClipped(parentFirstLine, threadAnchorParentLineRunes) != ""
 	}
+	ctxParent := ctxParentThread(msg.ThreadTS, parentQuoted, parentAnchored)
 
 	var attachments []externalAttachment
 	if len(msg.Files) > 0 {
@@ -4808,7 +5122,8 @@ func processSlackEvent(cfg config, aliasReg *handleAliasRegistry, threadReg *thr
 	// stuck forever. The reactions.add itself still fires only after
 	// the forward succeeds (an emoji on a message no agent received
 	// would be a lie); a failed forward cancels the mark. A mark whose
-	// reply never arrives expires after busyReactionTTL. If alias
+	// reply never arrives is overdue after busyReactionTTL, and the next
+	// message or answer takes its emoji off. If alias
 	// dispatch later fails, reactAliasDispatchFailure posts ⚠️ on the
 	// same TS — semantically distinct (busy affordance vs. delivery
 	// failure). Best-effort: errors are logged and don't block the
@@ -4848,6 +5163,13 @@ func processSlackEvent(cfg config, aliasReg *handleAliasRegistry, threadReg *thr
 		}
 		cfg.eventDedup.commit(env.EventID)
 	}
+	var (
+		ownThreadPosters []string
+		ownThreadKnown   bool
+	)
+	if convKind == "room" && isThreadReply {
+		ownThreadPosters, ownThreadKnown = cfg.ownThreads.posters(msg.Channel, msg.ThreadTS)
+	}
 	if len(mentionOnlyBindings) > 0 {
 		moIn := mentionOnlyInput{
 			bindings:         mentionOnlyBindings,
@@ -4858,7 +5180,7 @@ func processSlackEvent(cfg config, aliasReg *handleAliasRegistry, threadReg *thr
 			isThreadReply:    isThreadReply,
 		}
 		if isThreadReply {
-			moIn.threadPosters, moIn.threadKnown = cfg.ownThreads.posters(msg.Channel, msg.ThreadTS)
+			moIn.threadPosters, moIn.threadKnown = ownThreadPosters, ownThreadKnown
 			if !moIn.threadKnown {
 				// Threads that predate the own-thread registry: scan
 				// the thread for the adapter's own bot user. Reuses
@@ -4888,9 +5210,92 @@ func processSlackEvent(cfg config, aliasReg *handleAliasRegistry, threadReg *thr
 			}
 		}
 		mentionOnlyTargets = selectMentionOnlyTargets(moIn)
-		if len(mentionOnlyTargets) > 0 {
-			observeSlackArrival(cfg, env, msg, true, nil)
+		if isThreadReply && cfg.companyGateway != nil {
+			for i := range mentionOnlyTargets {
+				mentionOnlyTargets[i].claimSessionID = canonicalClaimSessionID(cfg, mentionOnlyTargets[i].binding)
+			}
 		}
+	}
+	// Legacy (non-company) room seat own-thread delivery (gp-bs9bt item 5c):
+	// an untagged human thread reply reaches every session on own_threads that
+	// resolves to a seat, whether or not the channel has mention-only bindings,
+	// unless that session already receives this message via a selected binding,
+	// alias dispatch, or gc room participation. Company rooms never enter
+	// processSlackEvent (tryHandleEvent owns them).
+	if convKind == "room" && isThreadReply && !botMentioned && target == "" && ownThreadKnown && len(ownThreadPosters) > 0 && cfg.companyGateway != nil {
+		aliasDelivering := aliasedSessionID != "" && !aliasSuppressed
+		seenClaimIDs := make(map[string]bool, len(mentionOnlyTargets))
+		for _, t := range mentionOnlyTargets {
+			if t.claimSessionID != "" {
+				seenClaimIDs[t.claimSessionID] = true
+			}
+		}
+		asking := cfg
+		asking.sessionIdentities = nil // a poster may have closed since: a wake never uses the memory
+		for _, poster := range ownThreadPosters {
+			seat, ok := resolvePublishSeat(asking, poster)
+			if !ok || seat.PostsOnly {
+				continue
+			}
+			if seat.CanonicalID != "" && seenClaimIDs[seat.CanonicalID] {
+				continue
+			}
+			alreadySelected := false
+			for _, t := range mentionOnlyTargets {
+				if bindingMatchesAnyIdentifier(t.binding, seat.Identifiers) {
+					alreadySelected = true
+					break
+				}
+			}
+			if alreadySelected {
+				if seat.CanonicalID != "" {
+					seenClaimIDs[seat.CanonicalID] = true
+				}
+				continue
+			}
+			if aliasDelivering {
+				aliasMatches := false
+				aliasCanon := canonicalSessionKey(aliasedSessionID)
+				for _, id := range seat.Identifiers {
+					if id == aliasedSessionID || canonicalSessionKey(id) == aliasCanon {
+						aliasMatches = true
+						break
+					}
+				}
+				if aliasMatches {
+					continue
+				}
+			}
+			if sessionIsGCParticipantInRoom(cfg, seat.Identifiers, msg.Channel) {
+				continue
+			}
+			var targetBinding mentionOnlyBinding
+			matchedBinding := false
+			for _, b := range mentionOnlyBindings {
+				if bindingMatchesAnyIdentifier(b, seat.Identifiers) {
+					targetBinding = mergeBindingIdentifiers(b, seat.Identifiers)
+					matchedBinding = true
+					break
+				}
+			}
+			if !matchedBinding {
+				targetBinding = mergeBindingIdentifiers(mentionOnlyBinding{
+					SessionID:   poster,
+					SessionName: seat.Agent.Name,
+				}, seat.Identifiers)
+			}
+			mentionOnlyTargets = append(mentionOnlyTargets, mentionOnlyTarget{
+				binding:        targetBinding,
+				reason:         mentionOnlyReasonOwnThread,
+				claimSessionID: seat.CanonicalID,
+			})
+			if seat.CanonicalID != "" {
+				seenClaimIDs[seat.CanonicalID] = true
+			}
+		}
+	}
+	if len(mentionOnlyTargets) > 0 {
+		observeSlackArrival(cfg, env, msg, true, nil)
 	}
 	// runMentionOnly performs the injections. Called from exactly one of
 	// two places: right before a buffered channel copy is enqueued, or —
@@ -4921,18 +5326,17 @@ func processSlackEvent(cfg config, aliasReg *handleAliasRegistry, threadReg *thr
 			}
 			defer dispatchInflightWG.Done()
 			lane := mentionOnlyLaneFor(cfg, "mention-only:", nil)
-			o := deliverMentionOnlyOutcomes(cfg, targets, inbound, lane)
-			firstAttemptFailed <- len(o.failed) > 0
-			if len(o.failed)+len(o.uncertain) == 0 {
-				return
-			}
+			lane.person = true
 			// Slack got its 200 before the lane ran and owes no
 			// redelivery, and an own-thread follow-up has no app_mention
 			// twin — the forgotten event id alone lost the message on one
-			// transient gc failure (codex r6 post-cap). Retry in place on
-			// the company lane's bounded backoff; a twin arriving meanwhile
-			// takes the released claim and the retry skips on it.
-			if o = retryMentionOnlyFailed(cfg, lane, o, inbound); len(o.failed) > 0 {
+			// transient gc failure (codex r6 post-cap). The lane retries in
+			// place; a twin arriving after a rejected attempt takes the
+			// released claim and the retry skips on it.
+			o := runMentionOnlyLane(cfg, lane, targets, inbound, func(first mentionOnlyOutcomes) {
+				firstAttemptFailed <- len(first.failed) > 0
+			})
+			if len(o.failed) > 0 {
 				log.Printf("mention-only: UNDELIVERED chan=%s ts=%s %d injection(s) after %d in-place retries — message marked ⚠️; only an app_mention twin can still deliver them",
 					inbound.Conversation.ConversationID, inbound.ProviderMessageID, len(o.failed), len(companyMentionOnlyRetryBackoff))
 			}
@@ -4962,6 +5366,7 @@ func processSlackEvent(cfg config, aliasReg *handleAliasRegistry, threadReg *thr
 		// Buffered chatter takes no busy mark (untargeted, not a bot
 		// mention), so the lane runs ahead of the enqueue.
 		runMentionOnly()
+		clearOverdueBusyReactions(cfg)
 		// A ts the channel audience already received is the trailing
 		// half of a bot-mention pair (message + app_mention, same ts)
 		// whose urgent twin delivered first. Buffering it would hand
@@ -4980,11 +5385,15 @@ func processSlackEvent(cfg config, aliasReg *handleAliasRegistry, threadReg *thr
 		// delivery re-composes under the head-protection contract
 		// exactly like the immediate path (gp-0qw).
 		cfg.coalescer.enqueue(msg.Channel, pendingChannelInbound{
-			inbound:      inboundForChannel,
-			threadAnchor: anchor,
-			preamble:     preamble,
-			body:         text,
-			files:        filesBlock,
+			inbound:        inboundForChannel,
+			threadAnchor:   anchor,
+			preamble:       preamble,
+			body:           text,
+			files:          filesBlock,
+			ctxView:        ctxView,
+			parentQuoted:     parentQuotedThread(msg.ThreadTS, parentQuoted),
+			parentAnchored:   parentQuotedThread(msg.ThreadTS, parentAnchored),
+			anchorWithParent: anchorWithParent,
 		})
 		return
 	}
@@ -5075,8 +5484,9 @@ func processSlackEvent(cfg config, aliasReg *handleAliasRegistry, threadReg *thr
 	busyHeld := false
 	finishBusyRemoval := func() {}
 	if busyEligible {
-		busyAddDone, busyDisplacedMarks = cfg.busyMarks.markBoth(msg.Channel, msg.ThreadTS, msg.TS)
+		busyAddDone, busyDisplacedMarks = cfg.busyMarks.markBoth(msg.Channel, msg.ThreadTS, msg.TS, busyAskedOf(inbound, busyBots))
 	}
+	clearOverdueBusyReactions(cfg)
 	// Mention-only injections, now that the busy mark exists (codex r2
 	// P2): a session replying before the channel copy lands clears the
 	// mark instead of stranding the hourglass the add below would leave.
@@ -5092,11 +5502,10 @@ func processSlackEvent(cfg config, aliasReg *handleAliasRegistry, threadReg *thr
 		// The alias copy can target a session outside this channel, so
 		// it does not carry these entries. Failed recovery restores FIFO.
 		peerItems, peerDropped := cfg.peerContext.flush(msg.Channel)
-		// Once-per-channel full reply how-to (gp-729 item 3): the
-		// per-message reminder carries only the registered one-line
-		// template, so the first delivery for a channel this adapter
-		// lifetime appends the long form (and the channel's name+id
-		// pairing, item 4).
+		// Once-per-channel reply command (gp-729 item 3): the first
+		// delivery for a channel this adapter lifetime appends the
+		// channel-bound command line (never in minimal injection), so a
+		// session whose prompt lacks the slack-v0 fragment has it once.
 		firstHelp := injectionReplyHelp(cfg, msg.Channel)
 		helpBlock := ""
 		if firstHelp {
@@ -5107,17 +5516,30 @@ func processSlackEvent(cfg config, aliasReg *handleAliasRegistry, threadReg *thr
 		// — see reminder_budget.go for the contract. Optional blocks the
 		// composer withheld unwind their side effects here so they ride
 		// a later delivery instead of being lost.
+		lateText := markLateLine(msg.TS, text, time.Now())
 		composed, _, usedHelp, usedPreamble, _ := composeChannelReminderText(channelReminderParts{
 			anchor:    anchor,
 			preamble:  preamble,
-			body:      text,
+			body:      lateText,
 			files:     filesBlock,
 			ts:        msg.TS,
 			channelID: msg.Channel,
 		}, "", helpBlock, cfg.reminderTextBudget, cfg.reminderContextFloor)
+		if parentQuoted && anchorWithParent != "" && !rootQuoteKept(composed, preamble) {
+			// The budget dropped the quoted parent: the protected anchor
+			// carries its line instead, and the root is not recorded as
+			// shown.
+			anchor = anchorWithParent
+			composed, _, usedHelp, usedPreamble, _ = composeChannelReminderText(channelReminderParts{
+				anchor: anchor, preamble: preamble, body: lateText, files: filesBlock, ts: msg.TS, channelID: msg.Channel,
+			}, "", helpBlock, cfg.reminderTextBudget, cfg.reminderContextFloor)
+			// The context floor can let the root back in beside the anchor.
+			parentQuoted = rootQuoteKept(composed, preamble)
+			ctxParent = ctxParentThread(msg.ThreadTS, parentQuoted, true)
+		}
 		textForChannel = composed
 		if cfg.minimalInjection() {
-			textForChannel = minimalReminder(cfg, inbound, text, filesBlock, anchor)
+			textForChannel = minimalReminder(cfg, inbound, lateText, filesBlock, anchor)
 		}
 		if firstHelp && !usedHelp {
 			cfg.replyHelp.unmark(msg.Channel)
@@ -5218,7 +5640,7 @@ func processSlackEvent(cfg config, aliasReg *handleAliasRegistry, threadReg *thr
 			if busyEligible && busyAliasSession == "" {
 				finishBusyRemoval = cfg.inboundRecovery.deferBusyRestore(msg.Channel, msg.TS)
 			}
-			if err := cfg.inboundRecovery.hold(pendingChannelInbound{inbound: replayInbound}, receipt, true, busyEligible && busyAliasSession == ""); err != nil {
+			if err := cfg.inboundRecovery.hold(pendingChannelInbound{inbound: replayInbound, stall: stallOf(withheldTwins)}, receipt, true, busyEligible && busyAliasSession == ""); err != nil {
 				log.Printf("inbound HOLD retained with receipt in memory; persistence retry needed: %v", err)
 			}
 			channelHeld = true
@@ -5315,12 +5737,16 @@ func processSlackEvent(cfg config, aliasReg *handleAliasRegistry, threadReg *thr
 				// hold into inboundRecovery for bounded retry instead of dropping.
 				holdPending := pendingChannelInbound{
 					inbound:      replayInbound,
+					stall:        stallOf(withheldTwins),
 					threadAnchor: anchor,
 					preamble:     preamble,
 					body:         text,
 					files:        filesBlock,
 				}
-				if holdErr := cfg.inboundRecovery.hold(holdPending, deliveryReceipt{}, true, busyEligible && busyAliasSession == ""); holdErr != nil {
+				// gc can deliver a post that got no answer: the look has to
+				// know its text, which the held copy may not repeat.
+				posted := deliveryReceipt{submission: captureRecoverySubmission(redactInboundMessage(inboundForChannel))}
+				if holdErr := cfg.inboundRecovery.hold(holdPending, posted, true, busyEligible && busyAliasSession == ""); holdErr != nil {
 					log.Printf("inbound HOLD after POST failure retained in memory; persistence retry needed: %v", holdErr)
 				}
 				durablyHeld = true
@@ -5407,6 +5833,11 @@ func processSlackEvent(cfg config, aliasReg *handleAliasRegistry, threadReg *thr
 		cfg.channelClaims.commit(claimKey)
 		if !channelHeld {
 			cfg.deliveredIDs.record("", msg.Channel, msg.TS)
+			cfg.channelReplyGuard.observe(receipt)
+			if target == "" || aliasSuppressed {
+				cfg.channelContext.settle(ctxView, nil, ctxParent, shownTSs(msg.TS, parentQuotedThread(msg.ThreadTS, parentQuoted))...)
+			}
+			cfg.channelContext.settle(channelContextView{channel: msg.Channel}, receiptHandoffSessions(receipt), "")
 		}
 		if aliasSuppressed && !channelHeld {
 			cfg.deliveredIDs.record(target, msg.Channel, msg.TS)
@@ -5608,7 +6039,7 @@ func processSlackEvent(cfg config, aliasReg *handleAliasRegistry, threadReg *thr
 				recordAliasDeliveryForMentionOnly(cfg, mentionOnlyBindings, aliasedSessionID, inbound, true)
 				// Rendered ONCE: the in-place re-dispatch and the
 				// follow-up's recovery copy re-send these exact bytes.
-				aliasBody := renderAliasDispatch(cfg, inbound, target)
+				aliasBody := markLateLine(msg.TS, renderAliasDispatch(cfg, inbound, target), time.Now())
 				aliasReceipt, aliasOK := sendAliasDispatch(cfg, aliasedSessionID, target, aliasBody, inbound)
 				aliasVerdict := aliasReceipt.verdict(cfg.deliveryReceiptGate)
 				for attempt := 0; aliasOK && aliasVerdict == receiptUnconfirmed && cfg.inboundRecovery == nil && attempt < deliveryReceiptRepostAttempts && receiptRepostAllowed(cfg); attempt++ {
@@ -5670,6 +6101,7 @@ func processSlackEvent(cfg config, aliasReg *handleAliasRegistry, threadReg *thr
 							}
 						}
 						cfg.deliveredIDs.record(target, inbound.Conversation.ConversationID, inbound.ProviderMessageID)
+						cfg.channelContext.settle(ctxView, nil, ctxParent, shownTSs(inbound.ProviderMessageID, parentQuotedThread(msg.ThreadTS, parentQuoted))...)
 					}
 					// HOLD restored these marks: their owners remain unanswered.
 					if !aliasHeld {
@@ -6574,7 +7006,7 @@ func logSweepResult(res sweepResult) {
 //
 // gc-ywe.6.
 func tightenStorePermissions(cfg config) {
-	for _, p := range []string{cfg.identityStorePath, cfg.handleAliasStorePath, cfg.channelMappingPath, cfg.rigMappingPath, cfg.threadSessionsStorePath, cfg.roomLaunchPath} {
+	for _, p := range []string{cfg.identityStorePath, cfg.handleAliasStorePath, cfg.oldIdentityStorePath, cfg.oldHandleAliasStorePath, cfg.channelMappingPath, cfg.rigMappingPath, cfg.threadSessionsStorePath, cfg.roomLaunchPath} {
 		if p == "" {
 			continue
 		}
@@ -6726,6 +7158,27 @@ func parseHandlePrefix(text, prefix string) (handle, remainder string) {
 	return candidate, body
 }
 
+// takeOverOldStore gives a city the records an older version kept in /tmp,
+// once: only while the city has no store of its own, not even an empty one.
+// It copies. The old file stays for a way back, and for another city on this
+// host that shared it. A failure is logged and never stops the start.
+func takeOverOldStore(name, oldPath, newPath string, takeOver func(oldPath string) error) {
+	if oldPath == "" {
+		return
+	}
+	if _, err := os.Lstat(newPath); !errors.Is(err, os.ErrNotExist) {
+		return
+	}
+	if _, err := os.Lstat(oldPath); errors.Is(err, os.ErrNotExist) {
+		return
+	}
+	if err := takeOver(oldPath); err != nil {
+		log.Printf("%s: taking over the records of %s failed: %v", name, oldPath, err)
+		return
+	}
+	log.Printf("%s: took over the records of %s, which is not read again", name, oldPath)
+}
+
 // identityRegistry maps gc session ids to per-message Slack identity
 // overrides (chat:write.customize username/avatar). When a publish arrives
 // for a known session id, the adapter injects username/icon into
@@ -6784,6 +7237,19 @@ func (r *identityRegistry) Delete(sessionID string) (bool, error) {
 		return existed, err
 	}
 	return existed, nil
+}
+
+// takeOver replaces the records by those of the store at oldPath and saves
+// them. They stay in memory when only the save fails: the next one has them.
+func (r *identityRegistry) takeOver(oldPath string) error {
+	old, err := newIdentityRegistry(oldPath)
+	if err != nil {
+		return err
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.byID = old.byID
+	return r.saveLocked()
 }
 
 func (r *identityRegistry) load() error {
@@ -6923,6 +7389,18 @@ func (r *handleAliasRegistry) Delete(handle string) (bool, error) {
 		return existed, err
 	}
 	return existed, nil
+}
+
+// takeOver is identityRegistry.takeOver for the handles.
+func (r *handleAliasRegistry) takeOver(oldPath string) error {
+	old, err := newHandleAliasRegistry(oldPath)
+	if err != nil {
+		return err
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.byHandle = old.byHandle
+	return r.saveLocked()
 }
 
 func (r *handleAliasRegistry) load() error {
@@ -7110,7 +7588,8 @@ func renderAliasDispatch(cfg config, msg externalInboundMessage, handle string) 
 	// (Actor.DisplayName then equals the id or is empty). hq-uxln9.
 	sender := msg.Actor.ID
 	if msg.Actor.DisplayName != "" && msg.Actor.DisplayName != msg.Actor.ID {
-		sender = msg.Actor.DisplayName + " (" + msg.Actor.ID + ")"
+		// On one line, as in formatRoomReminder.
+		sender = strings.Join(strings.Fields(msg.Actor.DisplayName), " ") + " (" + msg.Actor.ID + ")"
 	}
 	// A thread reply names its thread alongside its own ts (gp-0qw
 	// item 2) so the addressed session can place the message without

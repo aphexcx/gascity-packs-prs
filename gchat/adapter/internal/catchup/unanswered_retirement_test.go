@@ -73,8 +73,10 @@ func TestUnansweredPostNoticeAcrossLiveFirstRead(t *testing.T) {
 				}
 			}
 			c := l.Changes[m.Name]
-			if c == nil || c.Status != "unresolved" || c.Cause != "unknown" || c.Attempts != 1 || !(c.Raised.IsZero() && c.RaisedEnd.IsZero()) {
-				t.Fatalf("missing unannounced unknown end: %+v", c)
+			// The first read ends it at once. Else it waits, in doubt.
+			waiting := name != "first_read_during_post"
+			if c == nil || (c.Status == "intent" && !c.UnansweredAt.IsZero()) != waiting || (c.Status == "unresolved" && c.Cause == "unknown") == waiting || c.Attempts != 1 || !(c.Raised.IsZero() && c.RaisedEnd.IsZero()) {
+				t.Fatalf("missing unannounced doubt or end: %+v", c)
 			}
 			if name == "first_read_before_raise" {
 				now = joined
@@ -108,6 +110,12 @@ func TestUnansweredPostNoticeAcrossLiveFirstRead(t *testing.T) {
 				t.Fatal(err)
 			}
 			c = saved.Changes[m.Name]
+			if name == "control" {
+				if notices != 0 || c.Status != "committed" || c.Reason != "delivered" || len(f.gc.Inbound()) != 2 || f.gc.Fanouts(m.Name) != 1 {
+					t.Fatalf("control: notices=%d %s %q posts=%d fan-outs=%d", notices, c.Status, c.Reason, len(f.gc.Inbound()), f.gc.Fanouts(m.Name))
+				}
+				return
+			}
 			if notices != 1 || c.RaisedEnd.IsZero() || len(f.gc.Inbound()) != 1 || f.gc.Fanouts(m.Name) != 1 {
 				t.Fatalf("notices=%d marked=%t posts=%d fan-outs=%d", notices, !c.RaisedEnd.IsZero(), len(f.gc.Inbound()), f.gc.Fanouts(m.Name))
 			}

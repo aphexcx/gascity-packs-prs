@@ -194,6 +194,19 @@ func TestCoalescer422RetriesOnceWithoutAttachmentsThenDelivers(t *testing.T) {
 	}
 }
 
+// The delivery and dead-letter hooks run before the coalescer finishes
+// the batch. Wait for the take to settle and any retries to finish before
+// counting POSTs. Below-cap reactions can stay buffered without a timer.
+func waitForLadderIdle(t *testing.T, c *inboundCoalescer, channel string) {
+	t.Helper()
+	waitFor(t, "delivery and retries to settle on "+channel, func() bool {
+		c.mu.Lock()
+		defer c.mu.Unlock()
+		return c.inflight == 0 && len(c.pending[channel]) == 0 &&
+			c.timers[channel] == nil && c.deadLetterTimers[channel] == nil
+	})
+}
+
 // Refused twice (with, then without attachments): dead-lettered after
 // exactly two POSTs, and a later message in the channel delivers.
 func TestCoalescer422DeadLettersAfterAttachmentlessRetryAndSparesLater(t *testing.T) {
@@ -227,7 +240,7 @@ func TestCoalescer422DeadLettersAfterAttachmentlessRetryAndSparesLater(t *testin
 	}
 	c.enqueue("C1", testPending("C1", "2.0", "later message"))
 	waitForCalls(t, calls, []string{"1.0", "1.0", "2.0"})
-	time.Sleep(60 * time.Millisecond)
+	waitForLadderIdle(t, c, "C1")
 	if got := calls(); len(got) != 3 {
 		t.Fatalf("want exactly 3 POSTs, got %v", got)
 	}
@@ -255,7 +268,7 @@ func TestCoalescer422WithoutAttachmentsDeadLettersAtOnce(t *testing.T) {
 	case <-time.After(3 * time.Second):
 		t.Fatal("never dead-lettered")
 	}
-	time.Sleep(60 * time.Millisecond)
+	waitForLadderIdle(t, c, "C1")
 	if got := calls(); len(got) != 1 {
 		t.Fatalf("a 4xx is never retried as-is: want 1 POST, got %v", got)
 	}
@@ -707,7 +720,7 @@ func TestStrippedProbesResumeInChronologicalOrder(t *testing.T) {
 // overflow flush honors it.
 func TestReactionsOnlyTransientFailureSetsBackoffDeadline(t *testing.T) {
 	c := newInboundCoalescer(20*time.Millisecond, nil)
-	c.noteTransientFailure("C1", errors.New("dial tcp: connection refused"), "test failure")
+	c.noteTransientFailure("C1", errors.New("dial tcp: connection refused"), "test failure", nil)
 	r := testPending("C1", "1.0", "reaction")
 	r.reaction = true
 	c.restore("C1", []pendingChannelInbound{r})
@@ -737,7 +750,7 @@ func TestReactionsOnlyBackoffHoldsAgainstRealMessages(t *testing.T) {
 	// A plain timer armed by a real message BEFORE the reaction failure.
 	c.enqueue("C1", testPending("C1", "1.0", "before"))
 	for i := 0; i < 10; i++ {
-		c.noteTransientFailure("C1", errors.New("dial tcp: connection refused"), "test failure") // a capped run
+		c.noteTransientFailure("C1", errors.New("dial tcp: connection refused"), "test failure", nil) // a capped run
 	}
 	r := testPending("C1", "0.5", "reaction")
 	r.reaction = true
@@ -1047,7 +1060,7 @@ func TestUrgentDeferLogWorthyKeyedByDelay(t *testing.T) {
 // test never hand-arms a timer the scheduler does not know about.
 func enterBackoff(c *inboundCoalescer, channel string, n int) {
 	for i := 0; i < n; i++ {
-		c.noteTransientFailure(channel, errors.New("dial tcp: connection refused"), "test failure")
+		c.noteTransientFailure(channel, errors.New("dial tcp: connection refused"), "test failure", nil)
 	}
 	c.mu.Lock()
 	c.scheduleLocked(channel, time.Time{})
@@ -1057,6 +1070,7 @@ func enterBackoff(c *inboundCoalescer, channel string, n int) {
 func TestScheduleTable(t *testing.T) {
 	const window = time.Minute
 	real := testPending("C1", "1.0", "real")
+	real.inbound.Actor.IsBot = true // a person's line pulls the deadline in: person_pace_test.go
 	riding := testPending("C1", "0.5", "reaction riding an armed window")
 	riding.reaction = true
 	rows := []struct {
@@ -1824,11 +1838,12 @@ func TestSpoolReplayRestoresTheStrippedVerdict(t *testing.T) {
 		t.Fatalf("replay admitted %d entries, want the stripped retry", n)
 	}
 	waitForCalls(t, calls2, []string{"1.0"}) // the replayed stripped copy lands, once, without its attachments
+	waitForLadderIdle(t, c2, "C1")
 	if !c2.onLadder("C1", "1.0") {
 		t.Fatal("after the replayed stripped copy lands the ladder must still own the message — the urgent twin asks next, original attachments and all")
 	}
 	c2.enqueue("C1", testPendingWithAttachment("C1", "1.0", "A with a voice memo", "/tmp/x/memo.m4a"))
-	time.Sleep(60 * time.Millisecond)
+	waitForLadderIdle(t, c2, "C1")
 	if got := calls2(); len(got) != 1 {
 		t.Fatalf("the refused bytes must never go out after the restart: %v", got)
 	}
@@ -1892,7 +1907,7 @@ func TestTerminalVerdictSurvivesRestartViaTheSpool(t *testing.T) {
 			t.Fatalf("restart %d: the dead-letter verdict must survive the restart", restart)
 		}
 		c.enqueue("C1", testPending("C1", "1.0", "a delayed redelivery after the restart"))
-		time.Sleep(60 * time.Millisecond)
+		waitForLadderIdle(t, c, "C1")
 		if got := calls(); len(got) != 0 {
 			t.Fatalf("restart %d: the refused bytes must never go out: %v", restart, got)
 		}
@@ -2484,7 +2499,10 @@ func TestOwedVerdictRecordsAreRetried(t *testing.T) {
 	failing = false
 	mu.Unlock()
 	waitFor(t, "the owed record to land once the disk recovers", func() bool { return countVerdictLines(t, spool.path, "1.0") == 1 })
-	time.Sleep(60 * time.Millisecond) // the retries stop once nothing is owed
+	// The record becomes visible before the retry pass disarms its timer.
+	// Only then watch for a duplicate write.
+	waitForLadderIdle(t, c, "C1")
+	time.Sleep(60 * time.Millisecond)
 	if n := countVerdictLines(t, spool.path, "1.0"); n != 1 {
 		t.Fatalf("one record, written once it could be, got %d", n)
 	}
@@ -2780,7 +2798,10 @@ func TestReplaySeedsARefusedReactionBeforeAdmitting(t *testing.T) {
 	c.deadLetter = func(string, []pendingChannelInbound, error) bool { return true }
 	c.recordVerdict = spool.recordVerdict
 	spool.replayInto(c)
-	time.Sleep(60 * time.Millisecond)
+	waitFor(t, "the replayed reaction's dead-letter record", func() bool {
+		return countVerdictLines(t, spool.path, "1.5") == 1
+	})
+	waitForLadderIdle(t, c, "C1")
 	for _, call := range calls() {
 		if strings.Contains(","+call+",", ",1.5(r),") { // recordingDeliver renders a reaction as "ts(r)"
 			t.Fatalf("the refused reaction's plain copy rode a POST (%q) — its verdict must be seeded before any copy is admitted", call)
@@ -3377,7 +3398,7 @@ func TestReplayedStrippedDecisionSurvivesASecondCrash(t *testing.T) {
 	}
 	c2.enqueue("C1", testPendingWithAttachment("C1", "1.0", "A with a voice memo", "/tmp/x/memo.m4a"))
 	waitForCalls(t, calls, []string{"1.0"})
-	time.Sleep(60 * time.Millisecond)
+	waitForLadderIdle(t, c2, "C1")
 	if got := calls(); len(got) != 1 {
 		t.Fatalf("the redelivered original must post once, stripped: %v", got)
 	}
@@ -3421,7 +3442,7 @@ func TestPausedIsolationIsDurable(t *testing.T) {
 	c2.enqueue("C1", testPending("C1", "1.0", "A"))
 	c2.enqueue("C1", testPending("C1", "2.0", "B"))
 	waitForCalls(t, calls2, []string{"1.0", "2.0"})
-	time.Sleep(60 * time.Millisecond)
+	waitForLadderIdle(t, c2, "C1")
 	for _, call := range calls2() {
 		if strings.Contains(call, ",") {
 			t.Fatalf("the refused batch must never be re-posted after a restart: %v", calls2())
@@ -3568,6 +3589,7 @@ func TestIsolationOwnershipIsDurableBeforeTheProbes(t *testing.T) {
 	durableAtFirstProbe := false
 	probes := 0
 	c := newInboundCoalescer(20*time.Millisecond, nil)
+	t.Cleanup(c.flushAll) // the last landing is recorded after its probe: wait for it before the folder goes
 	c.spill = spool.spillBatch
 	c.recordVerdict = spool.recordVerdict
 	c.deliver = func(_ string, batch []pendingChannelInbound) error {
@@ -3609,6 +3631,7 @@ func TestOwnedPayloadSurvivesACrashDuringUptime(t *testing.T) {
 		return errors.New("dial tcp: connection refused") // gc is down before the stripped retry lands
 	})
 	c1 := newInboundCoalescer(20*time.Millisecond, nil)
+	t.Cleanup(c1.flushAll) // after the test only: both senders write into its folder until they are stopped
 	c1.deliver = deliver1
 	c1.spill = spool.spillBatch
 	c1.recordVerdict = spool.recordVerdict
@@ -3617,6 +3640,7 @@ func TestOwnedPayloadSurvivesACrashDuringUptime(t *testing.T) {
 	// The process dies here: no flushAll, the buffer is gone.
 	deliver2, calls2 := recordingDeliver(func([]pendingChannelInbound) error { return nil })
 	c2 := newInboundCoalescer(20*time.Millisecond, nil)
+	t.Cleanup(c2.flushAll)
 	c2.deliver = deliver2
 	c2.spill = spool.spillBatch
 	c2.recordVerdict = spool.recordVerdict

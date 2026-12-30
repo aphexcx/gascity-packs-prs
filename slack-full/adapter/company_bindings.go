@@ -24,18 +24,28 @@ type CompanyBinding struct {
 	City string `json:"city,omitempty"`
 }
 
+// PostsOnlyRow names the agent whose app a session of this city posts with,
+// and nothing else: it wakes nobody. The rows have a list of their own, so an
+// adapter or a command from before them never reads one as a wake target.
+type PostsOnlyRow struct {
+	Agent   string `json:"agent"`
+	Session string `json:"session"`
+}
+
 // companyBindingsFile is the on-disk JSON envelope for
 // company_bindings.json.
 type companyBindingsFile struct {
 	SchemaVersion int              `json:"schema_version"`
 	Bindings      []CompanyBinding `json:"bindings"`
+	PostsOnly     []PostsOnlyRow   `json:"posts_only,omitempty"`
 }
 
 // CompanyBindings is a validated, normalized (room, agent) → session
 // index. Like CompanyDirectory it is immutable after parse and safe for
 // concurrent reads; the snapshot holder swaps whole values.
 type CompanyBindings struct {
-	byPair map[string]*CompanyBinding // companyBindingKey(room, agent) -> binding
+	byPair    map[string]*CompanyBinding // companyBindingKey(room, agent) -> binding
+	postsOnly map[string]string          // canonicalSessionKey(session) -> agent
 }
 
 // companyBindingsSchemaVersion is the only bindings schema this build
@@ -55,9 +65,15 @@ func companyBindingKey(room, agent string) string {
 // dropped with a warning rather than failing the whole file, since the
 // directory may have shrunk since the binding was written. An empty
 // bindings document is valid. dir may be nil (routing disabled), in which
-// case every binding drops as an unknown reference.
+// case every binding drops as an unknown reference. A faulty posts-only row or
+// list is dropped with a warning: it must not take the rooms' wakes with it.
 func ParseCompanyBindings(data []byte, dir *CompanyDirectory) (b *CompanyBindings, warnings []string, err error) {
-	var file companyBindingsFile
+	// The outer posts_only takes the list undecoded, so its type is checked
+	// apart from the rooms' rows.
+	var file struct {
+		companyBindingsFile
+		PostsOnly json.RawMessage `json:"posts_only"`
+	}
 	if err := json.Unmarshal(data, &file); err != nil {
 		return nil, nil, fmt.Errorf("decode company bindings: %w", err)
 	}
@@ -96,6 +112,26 @@ func ParseCompanyBindings(data []byte, dir *CompanyDirectory) (b *CompanyBinding
 		}
 		bound := bd
 		out.byPair[key] = &bound
+	}
+	var postsOnly []PostsOnlyRow
+	if len(file.PostsOnly) > 0 {
+		if err := json.Unmarshal(file.PostsOnly, &postsOnly); err != nil {
+			warnings = append(warnings, fmt.Sprintf("posts_only is not a list of {agent, session}: %v; dropped", err))
+			postsOnly = nil
+		}
+	}
+	out.postsOnly = make(map[string]string, len(postsOnly))
+	for i, row := range postsOnly {
+		key := canonicalSessionKey(row.Session)
+		_, known := dir.AgentByName(row.Agent)
+		switch first, taken := out.postsOnly[key]; {
+		case row.Session == "" || !known:
+			warnings = append(warnings, fmt.Sprintf("posts_only[%d] (agent=%q, session=%q) has no session or an unknown agent; dropped", i, row.Agent, row.Session))
+		case taken && first != row.Agent:
+			warnings = append(warnings, fmt.Sprintf("posts_only[%d]: session %q already posts as %q; keeping the first row", i, row.Session, first))
+		default:
+			out.postsOnly[key] = row.Agent
+		}
 	}
 	return out, warnings, nil
 }

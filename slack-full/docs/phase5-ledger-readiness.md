@@ -1,9 +1,8 @@
 # Phase 5 — Ledger Integration: Readiness Assessment and Scoped Increment
 
 Status: ACTIVE. Written 2026-07-19 against the uncommitted
-durable-request-ledger v0 drafts (`engdocs/proposals/` in the core
-checkout at `/data/projects/gascity-durable-request-ledger`, branch
-`design/durable-request-ledger-v0`) and their Slack companion docs.
+durable-request-ledger v0 drafts (`engdocs/proposals/` in a core
+checkout on the branch `design/durable-request-ledger-v0`) and their Slack companion docs.
 Full contract digest archived with the migration artifacts
 (ledger-v0-contract-digest, 2026-07-19). Both drafts are `Proposed`;
 their Slice 0 reserves re-pinning of state and error vocabularies.

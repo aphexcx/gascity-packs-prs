@@ -41,8 +41,8 @@ with no identity fields fails closed.
 2. POSTs `{session_id, username, icon_url, icon_emoji}` to the local
    adapter `/identity` endpoint.
 3. The adapter stores the override in an in-memory map and persists
-   to `${IDENTITY_STORE_PATH:-/tmp/gc-slack-adapter/identities.json}`
-   so it survives adapter restarts.
+   to `${IDENTITY_STORE_PATH:-$GC_CITY_PATH/.gc/slack/identities.json}`
+   so it survives adapter restarts and reboots.
 4. Every subsequent `/publish` for this `session_id` injects the
    stored fields into Slack's `chat.postMessage`.
 

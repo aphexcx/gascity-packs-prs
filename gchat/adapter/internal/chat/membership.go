@@ -127,12 +127,16 @@ func membershipRequest(ctx context.Context, client *http.Client, base, method, n
 	defer res.Body.Close()
 	if res.StatusCode != http.StatusOK {
 		raw, _ := io.ReadAll(io.LimitReader(res.Body, maxGoogleErrorBodyBytes))
-		ge, notMember := parseGoogleError(res.StatusCode, raw)
+		ge, sentence := parseGoogleError(res.StatusCode, raw)
 		status := ge.Status
 		if status == "" {
 			status = "UNKNOWN"
 		}
-		return &MembershipError{HTTP: res.StatusCode, Status: status, Reason: ge.Reason, notMember: notMember}
+		refusal := &MembershipError{HTTP: res.StatusCode, Status: status, Reason: ge.Reason, notMember: strings.Contains(strings.ToLower(sentence), notAMember)}
+		if refused, words := chatRefused(ge, sentence); refused {
+			return &chatRefusal{refusal, words}
+		}
+		return refusal
 	}
 	return json.NewDecoder(io.LimitReader(res.Body, 64<<10)).Decode(out)
 }

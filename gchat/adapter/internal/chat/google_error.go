@@ -53,7 +53,9 @@ func ParseGoogleError(statusCode int, rawBody []byte) GoogleError {
 	return ge
 }
 
-func parseGoogleError(statusCode int, rawBody []byte) (ge GoogleError, notMember bool) {
+// parseGoogleError also gives Google's sentence, on one line: a caller compares
+// it or masks it, and never keeps it.
+func parseGoogleError(statusCode int, rawBody []byte) (ge GoogleError, sentence string) {
 	if len(rawBody) > maxGoogleErrorBodyBytes {
 		rawBody = rawBody[:maxGoogleErrorBodyBytes]
 	}
@@ -81,9 +83,9 @@ func parseGoogleError(statusCode int, rawBody []byte) (ge GoogleError, notMember
 			items = append(items, googleapi.ErrorItem{Reason: item.Reason})
 		}
 		ge.Reason = extractGoogleReason(reply.Error.Details, items)
-		notMember = strings.Contains(strings.ToLower(reply.Error.Message), "not a member")
+		sentence = oneLine(reply.Error.Message)
 	}
-	return ge, notMember
+	return ge, sentence
 }
 
 // ExtractGoogleError extracts known-safe structured Google error fields from a

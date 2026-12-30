@@ -1,6 +1,7 @@
 #!/bin/sh
 # Shared by the service, auth and doctor. Other commands never load credentials.
 set -eu
+gchat_service=${gchat_service:-gchat}
 
 # Preserve only settings that the Go loader also accepts from the process.
 # Authentication mode and credential keys belong to the env file instead.
@@ -30,11 +31,38 @@ GC_GCHAT_ADAPTER_ENV GC_SERVICE_SECRETS_DIR GC_CITY_PATH GC_SERVICE_SOCKET GC_SE
     unset gchat_saved_value gchat_key gchat_override_keys
 }
 
+# gchat_own_paths drops every inherited path that leads into the folder of
+# another service of this city: a shell that was set up for one account must not
+# turn a command for the other one on the first one's files. In a city with one
+# account the shell's paths are the operator's own, as ever.
+gchat_own_paths() {
+    [ -n "${gchat_all:-}" ] && [ -d "${GC_CITY_PATH:-}/.gc/services" ] || return 0
+    gchat_services=$(CDPATH='' cd -- "$GC_CITY_PATH/.gc/services" && pwd -P)
+    for gchat_key in GC_GCHAT_ADAPTER_ENV GC_SERVICE_SECRETS_DIR GCHAT_STATE_FILE GCHAT_MEDIA_DIR; do
+        # The key is from the fixed list above.
+        eval "gchat_path=\${$gchat_key-}"
+        [ -n "$gchat_path" ] || continue
+        while [ ! -d "$gchat_path" ]; do gchat_path=$(dirname -- "$gchat_path"); done
+        case $(CDPATH='' cd -- "$gchat_path" && pwd -P)/ in
+            "$gchat_services/$gchat_service"/*) ;;
+            "$gchat_services"/?*) unset "$gchat_key" ;;
+        esac
+    done
+    unset gchat_services gchat_path gchat_key
+}
+
 gchat_load_env() {
+    # The second account's files are named by its service alone: a path this
+    # shell inherited is the first one's.
+    if [ "$gchat_service" != gchat ]; then
+        unset GC_GCHAT_ADAPTER_ENV GCHAT_STATE_FILE GCHAT_MEDIA_DIR
+        GC_SERVICE_SECRETS_DIR=${GC_CITY_PATH:?gc gchat: a second account needs GC_CITY_PATH; run through gc gchat}/.gc/services/$gchat_service/secrets
+        export GC_SERVICE_SECRETS_DIR
+    fi
     # Pack commands get GC_CITY_PATH, while a supervised service gets its
     # secrets directory directly. Resolve both to the same per-city file.
     if [ -z "${GC_GCHAT_ADAPTER_ENV:-}" ] && [ -z "${GC_SERVICE_SECRETS_DIR:-}" ] && [ -n "${GC_CITY_PATH:-}" ]; then
-        GC_SERVICE_SECRETS_DIR=$GC_CITY_PATH/.gc/services/gchat/secrets
+        GC_SERVICE_SECRETS_DIR=$GC_CITY_PATH/.gc/services/$gchat_service/secrets
         export GC_SERVICE_SECRETS_DIR
     fi
     if [ -n "${GC_GCHAT_ADAPTER_ENV:-}" ]; then

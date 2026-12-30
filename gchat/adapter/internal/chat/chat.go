@@ -792,8 +792,7 @@ func ResourceDenied(err error) bool {
 	if !errors.As(err, &apiErr) || apiErr.Code != http.StatusForbidden {
 		return false
 	}
-	message := strings.ToLower(apiErr.Message)
-	return strings.Contains(message, "permission denied to perform the requested action on the specified resource, or the resource doesn't exist")
+	return strings.Contains(strings.ToLower(apiErr.Message), resourceDenial)
 }
 
 func classifyAt(err error, now time.Time) (kind string, retryAfter time.Duration) {

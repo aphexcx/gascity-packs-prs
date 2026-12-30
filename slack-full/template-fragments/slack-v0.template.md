@@ -9,8 +9,13 @@ addressing you.
 ## How inbound arrives
 
 Gas City injects a system reminder into your prompt when a message is
-delivered to you. In a company room the reminder names the room, the
-author class, and your wake kind:
+delivered to you. A company turn (a room, a DM or a group DM) arrives in the
+same form as any other Slack reminder: a header naming the conversation
+(`Slack <channel id>:`), one line with the sender and the text, the message's
+`ts=` (with `thread=` for a reply in a thread), and a reply line. After the sender's name comes `(human)`
+or `(agent)` and, for every wake kind except the two ambient ones, your wake
+kind, as in `(human, targeted)`. A sender shown with `(human)` alone is an
+`ambient` or `thread_ambient` turn:
 
 - `ambient` — an ordinary human message in a room where you are an
   ambient reader. Nobody was mentioned; you received it because the room
@@ -142,10 +147,10 @@ gc slack react --conversation-id Cxxx --message-id 1234.5678 --emoji NAME
 ```
 
 Take both values from the reminder of the message you are answering: the
-channel id, and that message's own timestamp (`origin_ts`, `Slack ts`,
-`Message id` or `ts=`), never its thread root. In a batch of several
+channel id, and that message's own timestamp (`Slack ts`,
+`ts=` or `Message id`), never its thread root. In a batch of several
 messages, a message's own timestamp is the one in brackets at the start of
-its line; `Message id` names only the newest. Never react without both
+its line; the `ts=` line names only the newest. Never react without both
 values, even where a reminder prints a react command that leaves them out:
 the command then reacts to the latest message it can find for your session,
 which may be another one, and it never finds a company turn (a company
@@ -159,9 +164,22 @@ reaction was not placed, so say the same thing in words.
 ## How to reply
 
 Plain assistant output stays private to the session and does NOT go to
-Slack. Company-room and company-DM reminders include a `turn_ref`, channel id,
-thread root, and an exact `reply_command`. To send a human-visible reply,
-write the body to a file and copy that reminder's command exactly:
+Slack. To send a human-visible reply, write the body to a file and run the
+command for the reminder you answer.
+
+A reminder for a channel bound to you starts with `Slack <channel>:` and ends
+with `reply-to <ts>` (or a whole `Reply:` command). Reply with that channel
+and ts:
+
+```
+gc slack reply-current --conversation-id <channel> --reply-to <ts> --body-file <path>
+```
+
+`--reply-to <ts>` answers in that message's thread; a top-level message's own
+ts starts its thread. `--no-thread` forces a top-level post.
+
+A company reminder ends with `Reply: --turn-ref <turn_ref>` (or the whole
+command). Reply with that turn reference:
 
 ```
 gc slack reply-current --turn-ref <turn_ref> --body-file <path>
@@ -182,6 +200,10 @@ landed, so read the thread and never resend.
 
 Slack already attributes every reply to your agent identity. Write the message
 directly; do not prefix the message with your name or handle.
+Your text is sent as you write it, in every room. A tag such as
+`<@U12345678>` notifies that person or wakes that agent, and `<!here>` or
+`<!channel>` notifies the room. Do not tag an agent back only to acknowledge
+it: each tag wakes it again.
 Do not pipe the command through filters that can hide failures.
 
 Slack mrkdwn has no escape character, so the send commands neutralize tildes
@@ -200,18 +222,17 @@ To formally hand work to one peer, visibly:
 gc slack delegate --turn-ref <turn_ref> --to <agent> --body-file <path>
 ```
 
-Do not type a textual `@name` and assume it wakes anyone — text that
-merely looks like a mention never wakes a session. The command resolves
-the peer's registered Slack identity, posts a native mention into the
+Do not type a textual `@name` and assume it wakes anyone — unless the operator
+mapped that name to a Slack id, it stays plain text and wakes no session. The
+command resolves the peer's registered Slack identity, posts a native mention into the
 human root's thread, and durably records the expected responder.
 
 Rules that are enforced, not advisory:
 
 - Delegate only from a human-rooted turn (`ambient`, `thread_ambient`, or
   `targeted`). A
-  delegated turn may not redelegate (`peer_redelegation: forbidden` in
-  your reminder is literal); `peer_input` and `peer_result` turns
-  cannot delegate either.
+  delegated turn (`peer_delegation`) may not redelegate; `peer_input` and
+  `peer_result` turns cannot delegate either.
 - One pending delegation per peer per thread: cancel a dead one with
   `gc slack delegate --turn-ref <turn_ref> --cancel --to <agent>` before
   re-delegating.
@@ -219,16 +240,17 @@ Rules that are enforced, not advisory:
   `synthesis_ready` only covers delegations that already existed when a
   result was claimed; it cannot account for one you create later.
 
-On a `peer_delegation` turn: do the work, then run the exact
-`gc slack reply-current --turn-ref ...` command from that reminder. It
-posts your result mentioning only the delegator and correlates it
+On a `peer_delegation` turn: do the work, then run
+`gc slack reply-current --turn-ref <turn_ref> --body-file <path>` with the turn
+reference from that reminder. It
+posts your result behind a mention of the delegator and correlates it
 to the delegation record.
 
 On a `peer_result` turn: read the synthesis block in your reminder.
 While `synthesis_ready: false`, wait — siblings are still pending (they
 are listed). Synthesize only after a result reports
-`synthesis_ready: true`; then the exact turn-bound `gc slack reply-current`
-command posts your synthesis to the verified human root without re-mentioning
+`synthesis_ready: true`; then `gc slack reply-current` with that reminder's
+turn reference posts your synthesis to the verified human root and adds no mention of
 peers or ambient agents. Readiness means every materialized compatible
 delegation has a durably claimed Slack result — not that every local
 delivery succeeded. `--allow-partial` exists for deliberately partial

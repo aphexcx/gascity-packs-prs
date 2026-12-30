@@ -6,6 +6,7 @@ import ipaddress
 import json
 import os
 from pathlib import Path
+import re
 import socket
 import subprocess
 import sys
@@ -151,6 +152,26 @@ def _only_test_servers(item, monkeypatch, violations):
     monkeypatch.setattr(socket.socket, "connect", guard(socket.socket.connect))
     monkeypatch.setattr(socket.socket, "connect_ex", guard(socket.socket.connect_ex))
     monkeypatch.setattr(subprocess.Popen, "__init__", start_child)
+
+
+@pytest.fixture
+def adapter_handles(monkeypatch):
+    """Stand in for the adapter's own @handle rewrite: (its map, the URLs asked)."""
+    handles, asked = {}, []
+    other = urllib.request.urlopen
+
+    def urlopen(req, *args, **kwargs):
+        url = getattr(req, "full_url", req)
+        if not url.endswith("/internal/mentions"):
+            return other(req, *args, **kwargs)
+        assert req.get_method() == "POST" and req.get_header("X-gc-request")
+        asked.append(url)
+        text = re.sub(r"(^|[^A-Za-z0-9._-])@([A-Za-z0-9._-]+)",
+                      lambda m: m[1] + handles.get(m[2], "@" + m[2]), json.loads(req.data)["text"])
+        return io.BytesIO(json.dumps({"text": text}).encode())
+
+    monkeypatch.setattr(urllib.request, "urlopen", urlopen)
+    return handles, asked
 
 
 @pytest.fixture
