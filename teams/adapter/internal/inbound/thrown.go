@@ -22,14 +22,15 @@ type thrown struct {
 	Reason        string    // of the last one
 	Since         time.Time // when the first one came
 	Received, Row int64     // of the last one
+	Item          int       // its place in that row
 	By            map[string]int
 }
 
 // counts says that a notice of this box, thrown away for this reason, is a
 // sign that messages do not arrive. A lifecycle notice is no message, and
 // Microsoft's own request to confirm was seen to come without a company on a
-// box that hears well: only another company's shows. What Graph does not give
-// is one message or one chat, and others arrive.
+// box that hears well: only another company's shows. A message that Graph does
+// not give says nothing about other chats.
 func counts(kind, reason string) bool {
 	switch reason {
 	case notOurs, tokenCompany, tokenIssuer:
@@ -38,7 +39,7 @@ func counts(kind, reason string) bool {
 	return kind == "notification" && !strings.HasPrefix(reason, refusedByGraph)
 }
 
-func (t *thrown) add(v row, reason string) {
+func (t *thrown) add(v row, item int, reason string) {
 	if t.Count == 0 {
 		t.Since = time.Unix(v.Received, 0).UTC()
 	}
@@ -51,24 +52,27 @@ func (t *thrown) add(v row, reason string) {
 	t.Count++
 	t.By[reason]++
 	t.Reason = reason
-	if t.before(v) {
-		t.Received, t.Row = v.Received, v.ID
+	if t.before(v, item) {
+		t.Received, t.Row, t.Item = v.Received, v.ID, item
 	}
 }
 
 // taken forgets them at a message that came later, and says whether there were
 // any. A row that gc holds is read again at every cycle, and says nothing
 // about what came after it.
-func (t *thrown) taken(v row) bool {
-	if t.Count == 0 || !t.before(v) {
+func (t *thrown) taken(v row, item int) bool {
+	if t.Count == 0 || !t.before(v, item) {
 		return false
 	}
 	*t = thrown{}
 	return true
 }
 
-func (t *thrown) before(v row) bool {
-	return v.Received > t.Received || (v.Received == t.Received && v.ID > t.Row)
+func (t *thrown) before(v row, item int) bool {
+	if v.Received != t.Received {
+		return v.Received > t.Received
+	}
+	return v.ID > t.Row || (v.ID == t.Row && item > t.Item)
 }
 
 // copied shares nothing with the reader, which goes on counting.

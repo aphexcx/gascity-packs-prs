@@ -714,6 +714,12 @@ def test_list_takes_only_a_number_for_a_count(world, odd):
     assert run.code == 0 and "proof token, the newest" not in run.out and "\x1b" not in run.out and "does not count yet" in run.out
 
 
+def test_list_takes_only_a_time_for_the_newest(world):
+    world.cities += [tw.city(BOX, tokenless=2, last_tokenless_at="\x1b[31mnever")]
+    run = world.run("list")
+    assert run.code == 0 and "2 notifications came" in run.out and "\x1b" not in run.out and "never" not in run.out
+
+
 def test_list_of_nothing_and_list_refused(world):
     assert "No box is enrolled" in world.run("list").out
     world.faults = {CITIES: (401, {"error": "unauthorized"})}

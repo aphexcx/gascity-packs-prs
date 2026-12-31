@@ -8,7 +8,8 @@ last did so more than 45 minutes ago, there is no live subscription, or the
 box's clock was set back and the next renewal is still to come. It also stands
 there while the box does not know its company's id, while its state file
 belongs to another account, and after the notice of a message was thrown away
-because it failed a check, until the next message that gets through. The
+because it failed a check, until the next message that gets through (the
+README, "Inbound", names the few drops that do not count for this). The
 reason then has the number of such notices, the check and the time of the
 newest: "3 Teams notices came without Microsoft's proof token" for example.
 Sending goes on. `gc doctor` fails with the same reason.

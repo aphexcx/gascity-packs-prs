@@ -85,7 +85,8 @@ corner-bakery  enrolled  last notification 2030-01-02 03:04 UTC
 
 - **The count** goes from the last notification that had a token, and the next one that has one
   ends it. The gateway looks only whether there is a token. The box checks what it is worth, and
-  `gc teams status` on it says `not-hearing` with the same count and its reason.
+  `gc teams status` on it says `not-hearing` with its reason and a count of its own: the box
+  counts messages, and the gateway requests, which can hold more than one.
 - **The cause** that Microsoft names is in the customer's company: its administrator has limited
   the app to certain accounts. The step is the administrator's, and nothing has to be done on the
   box: `teams/README.md`, "Notices without a proof token". What was dropped comes in with the

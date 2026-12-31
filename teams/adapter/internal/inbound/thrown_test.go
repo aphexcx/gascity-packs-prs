@@ -2,6 +2,7 @@ package inbound
 
 import (
 	"encoding/json"
+	"fmt"
 	"os"
 	"slices"
 	"strconv"
@@ -59,11 +60,17 @@ var without = map[string]func(collection object){
 	"null as words": func(c object) { c["validationTokens"] = json.RawMessage(" null ") },
 }
 
-// tokenless is a line in the chat whose notice comes without a proof token.
+// tokenless is a line whose notice comes without a proof token. Line 3 begins
+// a chat of its own.
 func (f *fixture) tokenless(id int, list string) {
 	f.t.Helper()
 	m := f.message(strconv.Itoa(id))
-	f.messages = append(f.messages, m)
+	if id == 3 {
+		m["chatId"] = "second"
+		f.began = []object{m}
+	} else {
+		f.messages = append(f.messages, m)
+	}
 	f.notice(id, m, "created")
 	without[list](f.rows[len(f.rows)-1]["payload"].(object))
 }
@@ -107,6 +114,22 @@ func TestNoticesWithoutATokenAreSaid(t *testing.T) {
 				t.Errorf("one more cycle: %d messages at gc, %q", len(f.sent), f.r.Status().NotHearing)
 			}
 		})
+	}
+}
+
+// A good token does not make up for a null or an empty text beside it: every
+// entry of the list has to be good, as before.
+func TestAGoodTokenDoesNotCoverAnEmptyOne(t *testing.T) {
+	t.Parallel()
+	f := setup(t)
+	for i, list := range [][]any{{nil, f.jwt(nil)}, {f.jwt(nil), nil}, {"", f.jwt(nil)}, {f.jwt(nil), ""}} {
+		f.notice(i+1, f.message(strconv.Itoa(i)), "created")
+		f.rows[0]["payload"].(object)["validationTokens"] = list
+		f.poll()
+		f.red(i+1, "token unreadable")
+		if len(f.sent) != 0 || len(f.rows) != 0 {
+			t.Errorf("list %d: %d at gc, %d rows left", i, len(f.sent), len(f.rows))
+		}
 	}
 }
 
@@ -202,6 +225,9 @@ func TestWhichDropsAreSeen(t *testing.T) {
 		try("notification", reason, true, change)
 		reasons[reason] = true
 	}
+	for _, kind := range []string{"lifecycle", "notification"} {
+		try(kind, "token list shape", kind == "notification", func(_, collection object) { collection["validationTokens"] = object{marker: marker} })
+	}
 	try("notification", "item shape", false, func(item, _ object) { item["resource"], item["clientState"] = object{}, marker })
 	try("notification", "clientState", false, func(item, collection object) {
 		item["clientState"], collection["validationTokens"] = marker, object{}
@@ -243,30 +269,72 @@ func TestOneRefusedMessageIsNoSign(t *testing.T) {
 	}
 }
 
-// A box that was away finds notices whose tokens have ended meanwhile. The
-// chats' history brings those lines at once, so nothing is wrong with it. The
-// same fault on a box that was there is one: its clock is wrong, for example.
+// A box that was away finds notices whose tokens have ended meanwhile. When it
+// reads the chats' history in the same round, that brings those lines, and
+// nothing is wrong with it. The same fault on a box that was there is one: its
+// clock is wrong, for example.
 func TestTokensThatEndedWhileTheBoxWasAway(t *testing.T) {
-	t.Parallel()
-	late := func(f *fixture, id int) {
-		m := f.message(strconv.Itoa(id))
-		f.messages = append(f.messages, m)
-		f.notice(id, m, "created")
+	for _, tc := range []struct {
+		away  time.Duration
+		start bool // the service was off
+		red   bool
+	}{
+		{2 * time.Minute, false, true}, {40 * time.Minute, true, true},
+		{46 * time.Minute, false, false}, {46 * time.Minute, true, false},
+		{2 * time.Hour, false, false}, {2 * time.Hour, true, false},
+		{5 * time.Hour, false, false}, {30 * time.Hour, true, false},
+	} {
+		t.Run(fmt.Sprintf("%v, started again %v", tc.away, tc.start), func(t *testing.T) {
+			t.Parallel()
+			f := setup(t)
+			f.now = f.now.Add(time.Second)
+			m := f.message("1")
+			f.messages = append(f.messages, m)
+			f.notice(1, m, "created")
+			f.rows[0]["payload"].(object)["validationTokens"] = []string{f.jwt(object{"exp": f.now.Add(time.Minute).Unix()})}
+			received := f.now
+			f.now = f.now.Add(tc.away)
+			if tc.start {
+				f.restart()
+			}
+			f.poll()
+			want := numbers(1)
+			if tc.red {
+				want = nil
+				f.redSince(1, "token time", received)
+			} else {
+				f.red(0, "")
+			}
+			if got := f.texts(); !slices.Equal(got, want) || f.r.s.Drops["token time"] != 1 {
+				t.Errorf("gc got %v, want %v; dropped %v", got, want, f.r.s.Drops)
+			}
+		})
 	}
-	f := setup(t)
-	f.now = f.now.Add(time.Second)
-	late(f, 1)
-	f.now = f.now.Add(5 * time.Hour)
-	f.poll()
-	f.red(0, "")
-	if got := f.texts(); !slices.Equal(got, numbers(1)) || f.r.s.Drops["token time"] != 1 {
-		t.Errorf("gc got %v; dropped %v", got, f.r.s.Drops)
+}
+
+// Microsoft can put several notices into one POST. One that is taken behind a
+// bad one ends the red, and a bad one behind it does not.
+func TestABadNoticeBesideAGoodOne(t *testing.T) {
+	for _, badFirst := range []bool{true, false} {
+		f := setup(t)
+		good, bad := f.notice(1, f.message("1"), "created"), f.notice(2, f.message("2"), "created")
+		bad["resource"] = marker
+		items := []object{good, bad}
+		if badFirst {
+			items = []object{bad, good}
+		}
+		f.rows = f.rows[:1]
+		f.rows[0]["payload"].(object)["value"] = items
+		f.poll()
+		if badFirst {
+			f.red(0, "")
+		} else {
+			f.red(1, "resource")
+		}
+		if got := f.texts(); !slices.Equal(got, numbers(1)) {
+			t.Errorf("the bad one first %v: gc got %v", badFirst, got)
+		}
 	}
-	late(f, 2)
-	received := f.now
-	f.now = f.now.Add(2 * time.Hour)
-	f.poll()
-	f.redSince(1, "token time", received)
 }
 
 // Two causes at once: the more frequent one is told, and the other is named.
@@ -297,7 +365,10 @@ func TestSeveralReasonsAtOnce(t *testing.T) {
 	f.restart()
 	f.poll()
 	f.red(2, "company not ours")
-	f.foreign(6)
+	f.tokenless(6, "null")
 	f.poll()
-	f.red(3, "company not ours")
+	want = `2 Teams notices did not name the company that this box is set to ("company not ours") and were dropped, and 1 more for other reasons ("token missing"), `
+	if got := f.r.Status().NotHearing; !strings.HasPrefix(got, want) {
+		t.Errorf("the status says %q\nwant %q", got, want)
+	}
 }

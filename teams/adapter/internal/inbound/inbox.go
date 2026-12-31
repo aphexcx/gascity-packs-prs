@@ -212,10 +212,10 @@ func (r *Reader) handle(ctx context.Context, v row, batch map[string][]message) 
 		known := checked || r.matches(n.ClientState)
 		reject := func(reason string) {
 			// Without our clientState nothing shows that it was meant for this
-			// box. After a long absence the chats' history has the lines whose
-			// tokens ended meanwhile.
-			if known && counts(v.Kind, reason) && (reason != tokenTime || !r.away()) {
-				r.s.Foreign.add(v, reason)
+			// box. Lines whose tokens ended while the box was away come from
+			// the chats' history in this very cycle.
+			if known && counts(v.Kind, reason) && (reason != tokenTime || (!r.away() && !r.s.Gap)) {
+				r.s.Foreign.add(v, i, reason)
 			}
 			r.reject(v.ID, i, reason, v.about(raw)...)
 		}
@@ -248,7 +248,7 @@ func (r *Reader) handle(ctx context.Context, v row, batch map[string][]message) 
 				return err
 			}
 			if m.ID != "" {
-				if r.s.Foreign.taken(v) {
+				if r.s.Foreign.taken(v, i) {
 					r.missed() // the chats' history still has what was thrown away
 				}
 				m.row = v.ID
