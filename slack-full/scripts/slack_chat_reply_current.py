@@ -408,13 +408,20 @@ def _answer_as_mention_only(
     adapter all the same, as it answers a line that the lane brought it.
     """
     turn = outbound.room_turn_without_binding(session_name, origin_ts, turn_ref)
-    if turn is None or not common.session_is_mention_only_in(turn["session"], turn["channel_id"]):
+    if turn is None:
+        return False
+    try:
+        if not common.session_is_mention_only_in(turn["session"], turn["channel_id"], must_know=True):
+            return False
+    except (common.AdapterError, common.GCAPIError, OSError, ValueError) as exc:
+        print(f"note: the adapter did not say whether this session is mention-only in "
+              f"{turn['channel_id']} ({exc}); if the reply is refused, try again", file=sys.stderr)
         return False
     # Under the name that the turn went to: the adapter counts the line as answered
     # by that one.
     args.session, args.via = turn["session"], "adapter"
     args.conversation_id, args.reply_to = turn["channel_id"], turn["thread_root_ts"]
-    args.kind, args.turn_ts, args.thread_current, args.no_thread = "room", "", False, False
+    args.kind, args.thread_current, args.no_thread = "room", False, False
     return True
 
 
@@ -759,7 +766,9 @@ def main(argv: list[str]) -> int:
         idempotency_key = _derive_idempotency_key(
             session_id=session_id,
             conversation_id=conv["conversation_id"],
-            reply_to=reply_to,
+            # The same words to two lines of a thread are two answers, and a company
+            # turn that comes here says which line it is (_answer_as_mention_only).
+            reply_to=" ".join(filter(None, (reply_to, args.turn_ref.strip()))),
             body=body,
         )
 

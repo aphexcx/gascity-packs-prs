@@ -2421,16 +2421,18 @@ def room_turn_without_binding(
 ) -> dict[str, Any] | None:
     """This session's verified room turn, when the room binds nobody to its seat.
 
-    ``None`` when the room has a binding for the seat, which then decides alone
-    (:func:`_verify_binding`), and for a turn that only a delegation's own verbs
-    may answer.
+    ``None`` where :func:`_verify_binding` decides alone: the room has a binding for
+    the seat, or the directory has the room elsewhere by now. ``None`` too for a turn
+    that only a delegation's own verbs may answer.
     """
     turn = (read_turn_ref(session_name, turn_ref) if turn_ref
             else read_current_turn(session_name))
     if turn is None or turn["kind"] in ("peer_delegation", "peer_result"):
         return None
-    _, _, bindings = _load_context()
-    if _session_for_binding(bindings, turn["room"], turn["agent"]) is not None:
+    _, rooms, bindings = _load_context()
+    room = rooms.get(turn["room"], {})
+    if (_session_for_binding(bindings, turn["room"], turn["agent"]) is not None
+            or (room.get("team_id"), room.get("channel_id")) != (turn["team_id"], turn["channel_id"])):
         return None
     return _verify_pointer(session_name, origin_ts, turn_ref)
 

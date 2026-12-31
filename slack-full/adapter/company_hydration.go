@@ -124,10 +124,11 @@ type companyHydration struct {
 	// text-only message, keeping its reminder bytes unchanged.
 	Files []companyHydrationFile `json:"files,omitempty"`
 	// AuthorID is the Slack user id that wrote the message (a bot post's
-	// resolved bot user id), and Names maps it and every context author to
-	// the display name resolved when the hydration froze, so a redrive
-	// renders the same names. Absent on a receipt frozen before
-	// the compact form: the renderer falls back to the message's user id.
+	// resolved bot user id, or the bot id where that is all there is), and Names
+	// maps it and every context author to the display name resolved when the
+	// hydration froze, so a redrive renders the same names. Absent on a receipt
+	// frozen before the compact form: the renderer falls back to the message's
+	// user id.
 	AuthorID string            `json:"author_id,omitempty"`
 	Names    map[string]string `json:"names,omitempty"`
 }

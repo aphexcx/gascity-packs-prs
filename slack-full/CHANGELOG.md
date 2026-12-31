@@ -113,7 +113,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **A line that tags a member and a seat the roster lacks reaches both**
   (gp-cb69c), a person's line too, when Slack has that seat in the channel. Until
   now only the member got it. Where no member list is kept, the member's turn
-  waits until Slack has given the whole list: each request for it may take 15
+  waits until the look at Slack's list ends: each request for it may take 15
   seconds, and there are 20 at most, so about five minutes at the very worst. A seat
   whose session is also registered mention-only there got a line twice when it tagged
   the switchboard as well; now it gets one copy (gp-acnk1), and the reply command of

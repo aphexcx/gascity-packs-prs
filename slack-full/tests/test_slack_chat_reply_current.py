@@ -2806,7 +2806,8 @@ def test_reply_to_trims_whitespace_before_publishing(monkeypatch):
 _LIVE_REF = "gct-0123456789abcdef0123"
 
 
-def _seat_on_two_roads(monkeypatch, tmp_path, *, room_session="", listed=True, kind="targeted"):
+def _seat_on_two_roads(monkeypatch, tmp_path, *, room_session="", listed=True,
+                       kind="targeted", channel="C0AAAAAAA", down=False):
     """Riley's turn. room_session is whom the room binds to riley, if anybody."""
     rc, common = _import_modules()
     outbound = _import_outbound()
@@ -2817,7 +2818,8 @@ def _seat_on_two_roads(monkeypatch, tmp_path, *, room_session="", listed=True, k
     (tmp_path / ".gc" / "slack" / "company_bindings.json").write_text(
         json.dumps({"schema_version": 1, "bindings": rows}))
     turn = _write_turn(outbound, session="riley-main", kind=kind, agent="riley",
-                       ts="1700000000.000500", turn_ref=_LIVE_REF)
+                       ts="1700000000.000500", turn_ref=_LIVE_REF, channel_id=channel,
+                       delegation_key="made-up.json" if kind in ("peer_delegation", "peer_result") else "")
     by_ref = outbound.turns_dir() / "by-ref"
     by_ref.mkdir()
     (by_ref / f"{_LIVE_REF}.json").write_text(json.dumps(turn))
@@ -2834,8 +2836,10 @@ def _seat_on_two_roads(monkeypatch, tmp_path, *, room_session="", listed=True, k
         if method == "POST":
             posts.append((url, body))
             return {"delivered": True, "message_id": "9.000"}
+        if down:
+            raise common.GCAPIError("connection refused")
         rows = [{"session_id": "gc-riley", "session_name": "riley-main"}]
-        return {"channels": {"C0AAAAAAA": rows}} if listed and "/mention-only?" in url else {}
+        return {"channels": {channel: rows}} if listed and "/mention-only?" in url else {}
     monkeypatch.setattr(common, "_request", adapter)
     return rc, posts
 
@@ -2859,15 +2863,34 @@ def test_seat_on_two_roads_answers_through_the_adapter(
     assert json.loads(capsys.readouterr().out)["delivered"] is True
 
 
+def test_seat_answers_two_lines_of_a_thread_with_the_same_words(
+        monkeypatch: pytest.MonkeyPatch, tmp_path: pathlib.Path) -> None:
+    """The adapter takes one key for one answer, and here are two. A retry is one."""
+    rc, posts = _seat_on_two_roads(monkeypatch, tmp_path)
+    by_ref = tmp_path / ".gc" / "slack" / "company-current-turn" / "by-ref"
+    second = "gct-aaaaaaaaaaaaaaaaaaaa"
+    turn = json.loads((by_ref / f"{_LIVE_REF}.json").read_text())
+    turn.update(turn_ref=second, ts="1700000000.000600")
+    (by_ref / f"{second}.json").write_text(json.dumps(turn))
+    for ref in (_LIVE_REF, second, second):
+        assert rc.main(["--turn-ref", ref, "--body", "done"]) == 0
+    first, other, retry = [body["idempotency_key"] for _, body in posts]
+    assert first != other and other == retry
+
+
 @pytest.mark.parametrize("case", [
-    {"listed": False}, {"room_session": "riley-other"}, {"kind": "peer_delegation"}])
+    {"listed": False}, {"down": True}, {"room_session": "riley-other"},
+    {"channel": "C0BEFORE00"},  # the directory has the room elsewhere by now
+    {"kind": "peer_delegation"}, {"kind": "peer_result"},
+])
 def test_seat_without_that_right_is_refused_as_before(
-        monkeypatch: pytest.MonkeyPatch, tmp_path: pathlib.Path, case: dict[str, Any]) -> None:
+        monkeypatch: pytest.MonkeyPatch, tmp_path: pathlib.Path,
+        capsys: pytest.CaptureFixture, case: dict[str, Any]) -> None:
     rc, posts = _seat_on_two_roads(monkeypatch, tmp_path, **case)
-    with pytest.raises(SystemExit) as refused:
+    with pytest.raises(SystemExit, match="is not bound to session"):
         rc.main(["--turn-ref", _LIVE_REF, "--body", "on it"])
-    assert "is not bound to session" in str(refused.value) or case.get("kind")
     assert posts == []
+    assert ("try again" in capsys.readouterr().err) is case.get("down", False)
 
 
 def test_seat_that_the_room_binds_answers_as_before(
