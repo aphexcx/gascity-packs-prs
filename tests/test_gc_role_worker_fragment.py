@@ -440,7 +440,9 @@ RAN_AND_ARTIFACT_CLOSE = (
     "the recorder again with the unchanged `SHA256SUMS` and the same digest; do not write the "
     "sums again. An unlisted file that belongs to the work is not moved out: the work is "
     "unfinished until a new seal names it, and a new seal needs its own review. "
-    "Only to make a new seal, run this command inside the folder. "
+    "When the work was sealed before, make the new seal in a fresh folder, or first keep a copy "
+    "of the old `SHA256SUMS` under a new name beside the folder: the command writes over the old "
+    "file. Only to make a new seal, run this command inside the folder. "
     r"`find . ! -path ./SHA256SUMS \( -type f -o -type l \) -exec shasum -a 256 {} + > SHA256SUMS` "
     "Git must ignore files inside a work tree. For a shipped file, run "
     '`gc "$PROVENANCE_PACK_ALIAS" provenance record "$CLAIMED_BEAD_ID" --outcome shipped '
