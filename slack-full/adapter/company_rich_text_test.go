@@ -18,7 +18,26 @@ func TestMessageText(t *testing.T) {
 		{"the text alone has words", "hello", section(``), "hello"},
 		{"the blocks alone have words", "", section(`{"type":"text","text":"check the gate"}`), "check the gate"},
 		{"the blocks say more", "New request", section(`{"type":"text","text":"check the gate"}`), "New request\ncheck the gate"},
-		{"the text says more", "check the gate now ", section(`{"type":"text","text":"check the gate"}`), "check the gate now "},
+		{"the text says more", "check the gate now ", section(`{"type":"text","text":"check the gate"}`), "check the gate now \ncheck the gate"},
+		{"the same words in another order", "move A to B", section(`{"type":"text","text":"move B to A"}`), "move A to B\nmove B to A"},
+		{"another sign", "set 5", section(`{"type":"text","text":"set -5"}`), "set 5\nset -5"},
+		{"a sign that is no mark", "2*3", section(`{"type":"text","text":"23"}`), "2*3\n23"},
+		{"a word once more", "do it", section(`{"type":"text","text":"do it it"}`), "do it\ndo it it"},
+		{"another capital", "ask US", section(`{"type":"text","text":"ask us"}`), "ask US\nask us"},
+		{"a date without a fallback", "due", section(`{"type":"text","text":"due "},{"type":"date","timestamp":1700000000,"format":"{date}"}`),
+			"due\ndue 2023-11-14 22:13 UTC"},
+		{"the same with an address that is escaped already", "see <https://example.com/a?b=1&amp;c=2>",
+			section(`{"type":"text","text":"see "},{"type":"link","url":"https://example.com/a?b=1&amp;c=2"}`),
+			"see <https://example.com/a?b=1&amp;c=2>"},
+		{"the same with one style over several parts", "*see <@U1> now* or _~later~_",
+			section(`{"type":"text","text":"see ","style":{"bold":true}},{"type":"user","user_id":"U1","style":{"bold":true}},` +
+				`{"type":"text","text":" now","style":{"bold":true}},{"type":"text","text":" or "},` +
+				`{"type":"text","text":"later","style":{"italic":true,"strike":true}}`), "*see <@U1> now* or _~later~_"},
+		{"the same with a numbered list", "3. one\n4. two :+1::skin-tone-2:",
+			`[{"type":"rich_text","elements":[{"type":"rich_text_list","style":"ordered","offset":2,"elements":[` +
+				`{"type":"rich_text_section","elements":[{"type":"text","text":"one"}]},` +
+				`{"type":"rich_text_section","elements":[{"type":"text","text":"two "},{"type":"emoji","name":"+1","skin_tone":2}]}]}]}]`,
+			"3. one\n4. two :+1::skin-tone-2:"},
 		{"the same with Slack's marks", "*check* the <https://example.com/a?b=1&amp;c=2|gate> :wave: <@U1|riley> &lt;now&gt;",
 			section(`{"type":"text","text":"check","style":{"bold":true}},{"type":"text","text":" the "},` +
 				`{"type":"link","url":"https://example.com/a?b=1&c=2","text":"gate"},{"type":"emoji","name":"wave"},` +

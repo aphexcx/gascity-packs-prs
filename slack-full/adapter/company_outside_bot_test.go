@@ -264,7 +264,7 @@ func TestTagInBlocksArrivesWithItsWords(t *testing.T) {
 	for _, tc := range []struct{ name, text, want string }{
 		{"no text", "", "@riley please check the gate"},
 		{"a line for the notification", "New request", "New request\n@riley please check the gate"},
-		{"the same words", "<@" + botRiley + "|riley> please *check* the gate", "@riley please *check* the gate"},
+		{"the same line", "<@" + botRiley + "|riley>  please check the gate", "@riley  please check the gate"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			r := newOutsideRoom(t)
