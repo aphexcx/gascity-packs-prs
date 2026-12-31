@@ -797,6 +797,10 @@ func isCompanyMemberBinding(b mentionOnlyBinding, members map[string]bool) bool 
 func (g *companyGateway) deliverMentionOnlyForCompanyRoom(env slackEventEnvelope, ev slackMessageEvent, bindings []mentionOnlyBinding, chosen func([]mentionOnlyTarget)) {
 	cfg := g.cfg
 	isThreadReply := ev.ThreadTS != "" && ev.ThreadTS != ev.TS
+	if rest, handedOver := g.outsidersAfterHandOver(env.TeamID, ev, bindings); handedOver {
+		// The thread is no longer theirs to follow; tags and handles still count.
+		bindings, isThreadReply = rest, false
+	}
 	// The legacy dispatcher's address resolution (`@handle:` prefix, labeled
 	// and mapped User Group mentions — resolveAddressTarget), so a session
 	// is addressed the same way in either kind of room. Thread-sticky

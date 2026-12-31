@@ -179,6 +179,7 @@ func (g *companyGateway) observeArrival(env slackEventEnvelope, ev slackMessageE
 				return
 			}
 			decision = g.addThreadAmbientWakes(dir, decision.Room, &receipt, msg, decision)
+			decision = g.handOverWakes(dir, decision.Room, &receipt, msg, decision)
 			if len(decision.Wakes) == 0 && len(decision.OverlayCandidates) > 0 {
 				// Never the worker's counter, operator line or membership
 				// probe: a fresh cache entry or nothing. On a cold cache the

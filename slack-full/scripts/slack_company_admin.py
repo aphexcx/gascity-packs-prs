@@ -13,6 +13,9 @@ listener:
     (``POST /internal/company/redrive``), reusing the recorded idempotency
     keys — never reposting to Slack.
 
+One verb is a seat's own: ``gc slack hand-over-thread`` gives a thread's untagged
+lines to another seat (``POST /internal/company/thread-handover``).
+
 The Go adapter owns the receipt store. Commands use the private city service
 proxy unless an explicit adapter socket or listener selects a direct connection.
 """
@@ -543,6 +546,61 @@ def cmd_company_redact(argv: list[str]) -> int:
         return 1
 
 
+# --- hand-over-thread ------------------------------------------------------
+
+def cmd_hand_over_thread(argv: list[str]) -> int:
+    parser = argparse.ArgumentParser(prog="slack hand-over-thread")
+    parser.add_argument("--conversation-id", required=True, help="The channel's id (Cxxx)")
+    parser.add_argument("--thread-ts", required=True,
+                        help="The thread: its thread= value, or the ts of any message in it")
+    parser.add_argument("--to", required=True,
+                        help="Who takes the thread: an agent of the directory or, in a channel "
+                             "that is no company room, a session")
+    args = parser.parse_args(argv)
+    session = os.environ.get("GC_SESSION_NAME", "").strip()
+    if not session:
+        raise AdminError("GC_SESSION_NAME is not set: the seat that leaves the thread runs this command itself")
+
+    try:
+        status, data = _internal_request("POST", "/internal/company/thread-handover", {
+            "session": session,
+            "city": os.environ.get("GC_CITY_NAME", "").strip(),
+            "channel_id": args.conversation_id,
+            "thread_ts": args.thread_ts,
+            "to": args.to,
+        })
+    except AdminConnectionError as exc:
+        return _hand_over_not_known(str(exc))
+    if status == 404 and data is None:
+        return _hand_over_refused("the running Slack adapter is older than this command")
+    if 400 <= status < 500:
+        return _hand_over_refused(_redrive_reason(data, f"HTTP {status}"))
+    if status != 200:
+        return _hand_over_not_known(_redrive_reason(data, f"HTTP {status}"))
+    done = data if isinstance(data, dict) else {}
+    # A channel that is no company room has no room: its answer names the session.
+    side = "room" if done.get("room") else "to_session"
+    names = {key: done.get(key) for key in ("channel_id", "thread_ts", "from", "to", side)}
+    if (not all(isinstance(name, str) and name for name in names.values())
+            or names["channel_id"] != args.conversation_id or names["to"] != args.to):
+        return _hand_over_not_known("the adapter's answer does not name this thread and both seats")
+    names["conversation_id"] = names.pop("channel_id")
+    order = ("room", "conversation_id", "thread_ts", "from", "to", "to_session")
+    print(json.dumps({key: names[key] for key in order if key in names}, indent=2))
+    return 0
+
+
+def _hand_over_refused(reason: str) -> int:
+    print(f"hand-over-thread: nothing was changed: {reason}", file=sys.stderr)
+    return 1
+
+
+def _hand_over_not_known(reason: str) -> int:
+    print(f"hand-over-thread: the outcome is not known: {reason.rstrip('.')}. Run the same command again: "
+          "a hand-over that is already on record stays as it is.", file=sys.stderr)
+    return 1
+
+
 # --- CLI entry point -------------------------------------------------------
 
 def cmd_inbound_redrive(argv: list[str]) -> int:
@@ -574,7 +632,7 @@ def cmd_inbound_redrive(argv: list[str]) -> int:
 def main(argv: list[str]) -> int:
     if not argv:
         print("error: expected a subcommand "
-              "(company-status | company-redrive | company-redact | inbound-redrive)",
+              "(company-status | company-redrive | company-redact | hand-over-thread | inbound-redrive)",
               file=sys.stderr)
         return 2
     sub, rest = argv[0], argv[1:]
@@ -587,6 +645,8 @@ def main(argv: list[str]) -> int:
             return cmd_company_redrive(rest)
         if sub == "company-redact":
             return cmd_company_redact(rest)
+        if sub == "hand-over-thread":
+            return cmd_hand_over_thread(rest)
         print(f"error: unknown subcommand {sub!r}", file=sys.stderr)
         return 2
     except AdminError as exc:

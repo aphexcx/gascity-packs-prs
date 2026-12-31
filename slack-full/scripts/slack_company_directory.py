@@ -690,7 +690,7 @@ def cmd_bind(args: argparse.Namespace) -> int:
         if r.get("name") == room and agent not in (r.get("members") or []):
             print(
                 f"warning: agent {agent!r} is not a member of room {room!r}; "
-                f"it will never wake there",
+                f"it wakes there only while Slack's member list has its bot",
                 file=sys.stderr,
             )
             break

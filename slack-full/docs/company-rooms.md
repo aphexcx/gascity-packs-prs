@@ -43,7 +43,8 @@ rooms keeps the legacy pipeline unchanged.
   native mention of a company agent.
 - **Thread ambient wake**: an agent in the room whose authenticated identity
   has already posted in a thread, or begun it, and therefore receives later
-  untagged human turns in that same thread.
+  untagged human turns in that same thread, or the agent that a thread was
+  handed to.
 - **Mention wake**: a member that receives a message whose native mention
   tokens include that member's registered bot user ID.
 - **Delegation**: a visible, directed company-bot message created with
@@ -289,7 +290,7 @@ for that message; they do not add to it.
 | Author and message | Sessions woken |
 | --- | --- |
 | Allowed human root, no native company-agent mention | The room's `ambient_wake` members |
-| Allowed human thread reply, no native company-agent mention | The room's `ambient_wake` members plus authenticated prior agent participants in that thread |
+| Allowed human thread reply, no native company-agent mention | The room's `ambient_wake` members plus authenticated prior agent participants in that thread; in a handed-over thread, only the seat that took it |
 | Allowed human, one or more native company-agent mentions | Only the mentioned, eligible members |
 | Registered company bot, no native company-agent mention | Nobody |
 | Registered company bot with native company-agent mentions | Only the mentioned, eligible members |
@@ -337,14 +338,16 @@ live member list (`conversations.members`):
 
 A complete list is kept for five minutes and used again, whether it shows the bot
 or lacks it. When Slack gave no list, nothing is kept, and the next message that
-needs one asks again.
+needs one asks again. The looks that decide who can have a thread that is handed
+over (below) do not use the kept list; they ask afresh.
 
 One look can take several requests: one for each part of a long list, and one
 repeat when Slack asks the adapter to wait. It makes 20 at most, and a list that
 needs more counts as no list. All the requests of a look end together after 15
-seconds in two places: at the agent's own post, which counts only after the look,
-and at a reply that wakes other readers too, who wait for it. The 15 seconds are
-for the look alone; the delivery comes after it. A mention, or a reply that would
+seconds in three places: at the agent's own post, which counts only after the
+look, at a reply that wakes other readers too, who wait for it, and at a line of a
+handed-over thread that can wake others than the new seat (below). The 15 seconds
+are for the look alone; the delivery comes after it. A mention, or a reply that can
 wake nobody else, has no such limit. There each request may take 15 seconds, and
 the agent gets its turn when the list is complete.
 
@@ -352,10 +355,69 @@ Two cases are left for an agent that the roster lacks, and a directory import th
 puts it on the roster ends both:
 
 - When the list takes longer than 15 seconds, a participant does not get an
-  untagged reply that wakes other readers too. A person's mention of it alone
-  still reaches it.
+  untagged reply that wakes other readers too, and a seat that a thread was handed
+  to does not get a line of it that can wake others. A person's mention of the
+  agent alone still reaches it.
 - When the list needs more than 20 requests, neither a reply nor a mention
-  reaches the agent.
+  reaches the agent, and it can neither take a thread nor hand one over.
+
+A seat that leaves a thread hands it to another seat with `gc slack
+hand-over-thread --conversation-id <channel> --thread-ts <ts> --to <agent>`. From
+then on the thread's untagged human lines wake the new seat alone, with the wake
+kind `thread_ambient`: not the seat that left, no ambient reader, no other
+participant, and no mention-only session that posted there. A native mention
+keeps its rule: a tag of the old seat still reaches it, and does not give it the
+thread back. For a mention-only session a handle at the start of a line and a tag
+of the switchboard count as a tag: such a line wakes that session beside the new
+seat. A new seat whose session is also bound mention-only gets one copy.
+
+The command prints the thread, the seat that left and the seat that took it. It
+posts nothing and wakes nobody; the new seat hears of the thread with the next
+untagged line. A tag by the old seat's own app follows the table above: it wakes
+the new seat only when both are on the roster and the new one is in
+`mention_wake`.
+
+The first hand-over of a thread needs a sign that the caller holds it: it posted
+there, was woken there, or is one of the room's ambient readers. A thread of
+which no message is on record (they are kept seven days) is refused. After that,
+the seat that has the thread hands it on. The same command the other way gives it
+back to the old seat alone, not to all the readers it had before. The adapter
+trusts the session name that the command sends; it does not check that the caller
+is that session.
+
+The new seat must be able to answer: it is in the room, by the roster or by
+Slack's member list, and a session of this city is bound to it for the room
+(`gc slack bind-company-agent`). A direct-message binding is not enough, for
+`reply-current` refuses a room answer from such a session. A session in another
+city is refused, because its command to give the thread back would reach that
+city's adapter.
+
+When the new seat cannot get a line, the line goes to the thread's usual readers
+instead of to nobody, and any seat of the room may hand the thread on. That is so
+when the seat has left the room, when it has lost that binding, and, for the line
+alone, when Slack does not say whether a seat the roster lacks is still there.
+For such a seat Slack is asked afresh with each line. The delivery, the
+mention-only sessions and the arrival reaction go by one answer, which the line's
+receipt keeps.
+
+That look ends after 15 seconds when the line can wake somebody else: a reader on
+the roster, or a mention-only session that is on record as having posted in the
+thread or that the line names. The line then goes to the usual readers. If the
+roster lacks one of those too, a second look follows for that one, by the rule
+above, so a reader on the roster can wait for two. When the line can wake nobody
+else, the look has no such limit. Nor has the look of the command itself, for no
+line waits for it; but the command waits 15 seconds for the adapter, and then says
+that the outcome is not known.
+
+The same command works in a channel that is no company room, by other rules: both
+sides are sessions there (README.md, "Architecture", and the command's help). The
+two kinds are kept apart: when a channel becomes a company room, or stops being
+one, its hand-overs from before do not count.
+
+The adapter keeps one file per handed-over thread under
+`company-thread-handovers/`, with the newest hand-over and every earlier one, and
+reads it when it routes a line. So a hand-over counts at once, survives a restart
+and has no end date; a line routed before it keeps its recorded targets.
 
 Plain text such as `riley` is intentionally not adapter-level addressing. A
 thread participant or configured ambient reader receives that turn and applies
@@ -559,6 +621,7 @@ gc slack peers [--room <name>]
 gc slack delegate --turn-ref <ref> --to <agent> --body-file <path>
 gc slack delegate --turn-ref <ref> --cancel --to <agent>
 gc slack reply-current --turn-ref <ref> --body-file <path>
+gc slack hand-over-thread --conversation-id <channel> --thread-ts <ts> --to <agent>
 ```
 
 `import-company-directory` validates and normalizes the TOML, verifies

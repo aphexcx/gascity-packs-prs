@@ -531,6 +531,18 @@ binding to its session or to its agent, or as a group participant, gets the
 reply that way alone. A session bound with `gc slack bind-company-agent
 --posts-only` posts through the agent's app, and its threads do not wake it.
 
+Whoever holds a thread can hand it to another seat with `gc slack
+hand-over-thread`; untagged human replies there then wake that seat alone. In a
+company room that holds for as long as the seat is in the room and bound for it
+(see [docs/company-rooms.md](docs/company-rooms.md), "Routing Contract"). In any
+other channel both sides are sessions that posted in the thread or are bound to
+the channel. There the adapter also holds back the copy that it posts to gc for
+the channel, because gc wakes everybody bound to the channel with it. So a line
+of a handed-over thread is not in gc's transcript and not in `gc slack status`,
+and acknowledged delivery does not cover it. When gc has no session of the new
+seat's name, or does not answer, the line goes the usual way, that copy included.
+`gc slack hand-over-thread --help` has the rest.
+
 ### Held inbound deliveries and dead-letter replay
 
 An accepted channel, DM, peer-bot message or alias injection whose receipt does

@@ -208,6 +208,7 @@ type companyHarness struct {
 	delegationsDir string
 	turnsDir       string
 	locksDir       string
+	handOversDir   string
 }
 
 // newCompanyHarness builds a file-backed harness. df/bf nil means the
@@ -236,6 +237,7 @@ func newCompanyHarness(t *testing.T, gcURL string, df *companyDirectoryFile, bf 
 		delegationsDir: filepath.Join(root, "company-delegations"),
 		turnsDir:       filepath.Join(root, "company-current-turn"),
 		locksDir:       filepath.Join(root, "locks"),
+		handOversDir:   filepath.Join(root, "company-thread-handovers"),
 	}
 	h.reopen(t, gcURL, semCap)
 	// Ensure t.TempDir cleanup can remove a dir a test left read-only.
@@ -269,6 +271,7 @@ func (h *companyHarness) reopen(t *testing.T, gcURL string, semCap int) {
 		companyDelegationsDir: h.delegationsDir,
 		companyTurnsDir:       h.turnsDir,
 		companyLocksDir:       h.locksDir,
+		companyHandOversDir:   h.handOversDir,
 	}
 	h.receipts = receipts
 	h.dirStore = dirStore

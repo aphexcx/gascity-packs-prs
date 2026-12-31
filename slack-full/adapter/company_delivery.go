@@ -68,6 +68,13 @@ type companyGateway struct {
 	threadParticipants       map[threadParticipantKey][]threadParticipantEvent
 	threadParticipantsLoaded bool
 
+	// handOverMu makes one hand-over of a thread a single step, and lineAnswers
+	// holds, for a while, who has the thread of each untagged line
+	// (company_thread_handover.go).
+	handOverMu    sync.Mutex
+	lineAnswersMu sync.Mutex
+	lineAnswers   map[ReceiptOrigin]*lineAnswer
+
 	// peerTurnsMu makes counting a thread's peer turns and committing one more
 	// a single step (company_peer_limit.go).
 	peerTurnsMu sync.Mutex
@@ -949,6 +956,7 @@ func (g *companyGateway) deliverReceipt(origin ReceiptOrigin) deliverOutcome {
 		// human thread replies retain configured ambient wakes and add prior
 		// authenticated participants under the distinct thread_ambient kind.
 		decision = g.addThreadAmbientWakes(dir, room, r, msg, decision)
+		decision = g.handOverWakes(dir, room, r, msg, decision)
 		// A live thread participant can join configured readers. Mention
 		// candidates remain exclusive and only arise on mentioned_no_eligible.
 		if overlay := g.admitRosterDriftWakes(dir, room, decision, msg); len(overlay) > 0 {
@@ -1433,11 +1441,15 @@ func (g *companyGateway) admitRosterDriftWakes(dir *CompanyDirectory, room *Comp
 	}
 	out := rosterDriftOverlay(decision, members)
 	for _, w := range out {
-		g.rosterDriftWakes.Add(1)
-		log.Printf("company: roster-drift eligibility overlay admitted agent=%s bot_user_id=%s room=%s channel=%s (live channel member, directory roster stale — recapture declaratively)",
-			w.Agent.Name, w.Agent.BotUserID, room.Name, msg.ChannelID)
+		g.noteRosterDrift(room, &w.Agent)
 	}
 	return out
+}
+
+func (g *companyGateway) noteRosterDrift(room *CompanyRoom, agent *CompanyAgent) {
+	g.rosterDriftWakes.Add(1)
+	log.Printf("company: roster-drift eligibility overlay admitted agent=%s bot_user_id=%s room=%s channel=%s (live channel member, directory roster stale — recapture declaratively)",
+		agent.Name, agent.BotUserID, room.Name, room.ChannelID)
 }
 
 // rosterDriftOverlay is the overlay's decision alone: the candidates, tagged
@@ -1476,22 +1488,20 @@ func (g *companyGateway) cachedChannelMembers(channel string) (map[string]bool, 
 // failure is never cached (each mention re-probes until it succeeds) and returns
 // ok=false: nobody is woken on it. ctx limits the probe, never a cached answer.
 func (g *companyGateway) liveChannelMembers(ctx context.Context, channel string) (map[string]bool, bool) {
-	if channel == "" {
+	if members, ok := g.cachedChannelMembers(channel); ok {
+		return members, true
+	}
+	return g.freshChannelMembers(ctx, channel)
+}
+
+// freshChannelMembers asks Slack whatever the cache holds, and puts the answer
+// there. ctx limits the probe.
+func (g *companyGateway) freshChannelMembers(ctx context.Context, channel string) (map[string]bool, bool) {
+	probe := g.channelMembersProbe
+	if channel == "" || probe == nil {
 		return nil, false
 	}
 	now := g.now()
-	g.channelMembersMu.Lock()
-	if ent, ok := g.channelMembersCache[channel]; ok && now.Sub(ent.fetchedAt) < companyChannelMembersTTL {
-		members := ent.members
-		g.channelMembersMu.Unlock()
-		return members, true
-	}
-	g.channelMembersMu.Unlock()
-
-	probe := g.channelMembersProbe
-	if probe == nil {
-		return nil, false
-	}
 	members, ok := probe(ctx, channel)
 	if !ok {
 		return nil, false

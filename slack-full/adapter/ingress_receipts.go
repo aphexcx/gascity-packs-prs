@@ -334,6 +334,10 @@ type IngressReceipt struct {
 	// back to body-derivation there (both shapes forever).
 	ThreadRootTS string `json:"thread_root_ts,omitempty"`
 	NeverSilent  bool   `json:"never_silent,omitempty"` // enabled at fresh human admission; absent on historical receipts
+	// ThreadTaker is who has this line's thread, once somebody asked for a line of
+	// a handed-over thread: the agent, or "" for the thread's usual readers. Every
+	// road goes by it, also after a restart (company_thread_handover.go).
+	ThreadTaker *string `json:"thread_taker,omitempty"`
 	// ThreadParticipantAgent records the directory agent whose authenticated
 	// company-bot identity authored this message (as a thread root or in-thread
 	// reply). It is written only after bots.info-backed corroboration, and lets

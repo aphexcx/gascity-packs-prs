@@ -698,6 +698,10 @@ type config struct {
 	companyDelegationsDir string
 	companyTurnsDir       string
 	companyLocksDir       string
+	// companyHandOversDir holds one file per handed-over thread
+	// (company_thread_handover.go), resolved like the directories above. Only the
+	// adapter reads and writes it.
+	companyHandOversDir string
 	// claudeProjectsDir is where Claude Code keeps the conversations of this
 	// user's sessions, and gc finds them (ended_conversation.go). Empty in bare
 	// test configs, which then ask none.
@@ -1364,6 +1368,7 @@ func loadConfigFromLookup(lookup func(string) (string, bool)) (config, error) {
 	cfg.companyDelegationsDir = envOrFn("SLACK_COMPANY_DELEGATIONS_DIR", companyStateDirDefault(cfg.cityPath, "company-delegations"))
 	cfg.companyTurnsDir = envOrFn("SLACK_COMPANY_TURNS_DIR", companyStateDirDefault(cfg.cityPath, "company-current-turn"))
 	cfg.companyLocksDir = envOrFn("SLACK_COMPANY_LOCKS_DIR", companyStateDirDefault(cfg.cityPath, "locks"))
+	cfg.companyHandOversDir = envOrFn("SLACK_COMPANY_HAND_OVERS_DIR", companyStateDirDefault(cfg.cityPath, "company-thread-handovers"))
 	if home := getenv("HOME"); home != "" {
 		cfg.claudeProjectsDir = filepath.Join(home, ".claude", "projects")
 	}
@@ -2357,6 +2362,7 @@ func main() {
 		internalMux.HandleFunc("/internal/company/receipts", cfg.companyGateway.handleCompanyReceipts)
 		internalMux.HandleFunc("/internal/company/redrive", cfg.companyGateway.handleCompanyRedrive)
 		internalMux.HandleFunc("/internal/company/redact", cfg.companyGateway.handleCompanyRedact)
+		internalMux.HandleFunc("POST /internal/company/thread-handover", cfg.companyGateway.handleThreadHandOver)
 	}
 	internalMux.HandleFunc("/healthz", handleHealthz)
 	internalMux.HandleFunc("POST /internal/inbound/redrive", cfg.inboundRecovery.handleRedrive)
@@ -4703,6 +4709,13 @@ func processSlackEvent(cfg config, aliasReg *handleAliasRegistry, threadReg *thr
 		text = rest
 	}
 
+	// An untagged line of a handed-over thread is the taker's alone
+	// (channel_thread_handover.go), also when the thread began with a handle.
+	var taker *mentionOnlyTarget
+	if target == "" {
+		taker = cfg.companyGateway.channelLineTaker(cfg, env, msg)
+	}
+
 	// Thread-stickiness: if no explicit target was parsed AND this is a
 	// thread reply (msg.ThreadTS is set and points at an earlier message,
 	// not at the current message itself), inherit the target from the
@@ -4710,7 +4723,7 @@ func processSlackEvent(cfg config, aliasReg *handleAliasRegistry, threadReg *thr
 	// say `@mayor: hi` once at the top of a thread and then keep replying
 	// in the thread without re-tagging. An explicit re-tag in the thread
 	// reply still wins because this lookup runs only on parser miss.
-	if target == "" && threadHandleSticky != nil && msg.ThreadTS != "" && msg.ThreadTS != msg.TS {
+	if target == "" && taker == nil && threadHandleSticky != nil && msg.ThreadTS != "" && msg.ThreadTS != msg.TS {
 		if stickyHandle, ok := threadHandleSticky.Lookup(msg.Channel, msg.ThreadTS); ok {
 			target = stickyHandle
 			// text is unchanged: the human didn't write a prefix, so we
@@ -4821,7 +4834,7 @@ func processSlackEvent(cfg config, aliasReg *handleAliasRegistry, threadReg *thr
 	// drain must not conclude while any of them is under way.
 	skipChannelPost := false
 	var claimKey string
-	if !willBuffer {
+	if !willBuffer && taker == nil {
 		claimKey = channelDeliveryClaimKey(msg.Channel, msg.TS)
 		claimProceed, claimWait := cfg.channelClaims.begin(claimKey)
 		for !claimProceed {
@@ -4909,13 +4922,16 @@ func processSlackEvent(cfg config, aliasReg *handleAliasRegistry, threadReg *thr
 	// The audience's context view (channel_context_reset.go): read before
 	// every channel delivery, so a reset re-arms the once-per-run lines and a
 	// top-level line is recorded under the context that got it.
-	ctxAlias := ""
+	ctxTarget, ctxAlias := target, ""
 	if target != "" {
 		ctxAlias = aliasedSessionID
 	}
-	ctxView := channelContextView{target: target, channel: msg.Channel}
+	if taker != nil {
+		ctxTarget, ctxAlias = taker.claimSessionID, taker.claimSessionID
+	}
+	ctxView := channelContextView{target: ctxTarget, channel: msg.Channel}
 	if !skipChannelPost {
-		ctxView = cfg.channelContext.observe(target, msg.Channel, ctxAlias)
+		ctxView = cfg.channelContext.observe(ctxTarget, msg.Channel, ctxAlias)
 	}
 	// parentQuoted is set when the preamble quotes the thread's parent.
 	parentQuoted := false
@@ -4928,7 +4944,7 @@ func processSlackEvent(cfg config, aliasReg *handleAliasRegistry, threadReg *thr
 			threadReplies, threadRepliesFetched = replies, true
 		}
 		if err != nil {
-			log.Printf("thread context fetch failed chan=%s thread=%s target=%q: %v", msg.Channel, msg.ThreadTS, target, err)
+			log.Printf("thread context fetch failed chan=%s thread=%s target=%q: %v", msg.Channel, msg.ThreadTS, ctxTarget, err)
 		}
 		if err != nil && len(replies) == 0 {
 			preamble = "Thread parent could not be fetched.\n\n"
@@ -4963,7 +4979,7 @@ func processSlackEvent(cfg config, aliasReg *handleAliasRegistry, threadReg *thr
 				if cfg.channelContext.delivered(cfg, ctxView, ts) {
 					return true
 				}
-				return target == "" && cfg.coalescer.pendingContains(msg.Channel, ts)
+				return ctxTarget == "" && cfg.coalescer.pendingContains(msg.Channel, ts)
 			}
 			// History includes all authors; classification changes provenance only.
 			botAuthor := newThreadBotClassifier(cfg, env).classify
@@ -4973,7 +4989,7 @@ func processSlackEvent(cfg config, aliasReg *handleAliasRegistry, threadReg *thr
 				preamble = threadContextIncompleteNotice + preamble
 			} else {
 				threadCtxPrevTS, threadCtxAdvanced = sinceTS, true
-				cfg.threadContextCache.markDelivered(target, msg.Channel, msg.ThreadTS, msg.TS)
+				cfg.threadContextCache.markDelivered(ctxTarget, msg.Channel, msg.ThreadTS, msg.TS)
 			}
 		}
 	}
@@ -5083,7 +5099,7 @@ func processSlackEvent(cfg config, aliasReg *handleAliasRegistry, threadReg *thr
 		textForChannel = minimalReminder(cfg, inbound, text, filesBlock, anchor)
 	}
 	inbound.injectionWindows = []injectionWindow{contextWindow}
-	cfg.trackNeverSilent(inbound, env.EventID, convKind == "dm" || msg.ChannelType == "mpim" || target != "" || botMentioned)
+	cfg.trackNeverSilent(inbound, env.EventID, taker == nil && (convKind == "dm" || msg.ChannelType == "mpim" || target != "" || botMentioned))
 	// botMentioned/convKind/willBuffer were computed ahead of the
 	// thread-context preamble (the channel-claim gate needs them).
 	//
@@ -5167,10 +5183,12 @@ func processSlackEvent(cfg config, aliasReg *handleAliasRegistry, threadReg *thr
 		ownThreadPosters []string
 		ownThreadKnown   bool
 	)
-	if convKind == "room" && isThreadReply {
+	if taker != nil {
+		mentionOnlyTargets = []mentionOnlyTarget{*taker}
+	} else if convKind == "room" && isThreadReply {
 		ownThreadPosters, ownThreadKnown = cfg.ownThreads.posters(msg.Channel, msg.ThreadTS)
 	}
-	if len(mentionOnlyBindings) > 0 {
+	if taker == nil && len(mentionOnlyBindings) > 0 {
 		moIn := mentionOnlyInput{
 			bindings:         mentionOnlyBindings,
 			botMentioned:     botMentioned,
@@ -5340,6 +5358,11 @@ func processSlackEvent(cfg config, aliasReg *handleAliasRegistry, threadReg *thr
 				log.Printf("mention-only: UNDELIVERED chan=%s ts=%s %d injection(s) after %d in-place retries — message marked ⚠️; only an app_mention twin can still deliver them",
 					inbound.Conversation.ConversationID, inbound.ProviderMessageID, len(o.failed), len(companyMentionOnlyRetryBackoff))
 			}
+			if taker != nil && len(o.delivered)+len(o.held)+len(o.settled) > 0 {
+				cfg.channelContext.settle(ctxView, nil, ctxParent, shownTSs(msg.TS, parentQuotedThread(msg.ThreadTS, parentQuoted))...)
+			} else if taker != nil && threadCtxAdvanced {
+				cfg.threadContextCache.rollbackDelivered(ctxTarget, msg.Channel, msg.ThreadTS, msg.TS, threadCtxPrevTS)
+			}
 		}(mentionOnlyInbound(inbound, msg.Files, filesBlock))
 		select {
 		case failed := <-firstAttemptFailed:
@@ -5361,6 +5384,12 @@ func processSlackEvent(cfg config, aliasReg *handleAliasRegistry, threadReg *thr
 			log.Printf("mention-only: chan=%s ts=%s gc has not concluded the injection after %s — the lane finishes detached (it owns its retries); the channel copy proceeds",
 				inbound.Conversation.ConversationID, inbound.ProviderMessageID, mentionOnlyConfirmHold)
 		}
+	}
+	if taker != nil {
+		// No copy for the channel: gc would wake everybody bound to it.
+		runMentionOnly()
+		clearOverdueBusyReactions(cfg)
+		return
 	}
 	if willBuffer {
 		// Buffered chatter takes no busy mark (untargeted, not a bot
