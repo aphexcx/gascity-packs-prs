@@ -275,8 +275,8 @@ On first start the reader creates `inbound.json` beside `TEAMS_STATE_FILE`
 with mode 0600. It holds the notification key pair, random clientState,
 subscription, chat cursors, drop counts, the receipts of messages that gc
 is still working on, the last 16,384 delivery results, the delivery keys of
-each chat's last ten minutes and the times at which a new chat is still to be
-read again. Preserve this
+each chat's last ten minutes, the times at which a new chat is still to be
+read again and the time of the last `gc teams resubscribe`. Preserve this
 file across restarts and moves. The reader registers the clientState hash
 before subscribing to creates, edits and deletes in the signed-in user's
 chats. It requests 23 hours. A replacement keeps the old hash registered for
@@ -353,7 +353,7 @@ cycle of the renewal it reads every chat it knows, each from ten minutes
 before its newest line, or from that line itself the first time after an
 update from a version that did not go back. It lists
 the chats once more to find one that began in between, at most once
-between two daily looks. When that list fails, the messages go on and the
+between two daily looks and once after each `gc teams resubscribe`. When that list fails, the messages go on and the
 list is tried again after 30 seconds. The chats to read stay on disk until
 each is read, so a failure of gc or Graph delays a message and does not lose
 it. A message that a late notice also names is handed to gc once.

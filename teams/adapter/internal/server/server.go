@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net"
 	"net/http"
 	"os"
@@ -40,6 +41,8 @@ func WithInbound(status func() token.Status, reader func() inbound.Status, resub
 	mux := http.NewServeMux()
 	if resubscribe != nil {
 		mux.HandleFunc("POST /commands/resubscribe", func(w http.ResponseWriter, r *http.Request) {
+			// Go notices that the sender has gone only when the body was read.
+			_, _ = io.Copy(io.Discard, io.LimitReader(r.Body, 4096))
 			respond(w, resubscribe(r.Context()))
 		})
 	}

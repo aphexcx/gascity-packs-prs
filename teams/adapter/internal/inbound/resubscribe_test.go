@@ -120,7 +120,9 @@ func TestARefusedEndChangesNothing(t *testing.T) {
 			if f.onDisk() != before {
 				t.Error("the state file is another one")
 			}
+			f.mu.Lock()
 			f.drop = ""
+			f.mu.Unlock()
 			f.poll()
 			if f.onDisk() != before || f.count(create)+f.count(renew) != 0 {
 				t.Errorf("a cycle later the state is another one, or Microsoft was asked again: %v", f.events)
@@ -154,6 +156,8 @@ func TestAServiceKilledAfterTheEndMakesTheNewOneAtItsStart(t *testing.T) {
 			var disk string
 			f.events = nil
 			f.seen = func(event string) {
+				f.mu.Lock()
+				defer f.mu.Unlock()
 				if event == at && disk == "" {
 					disk = f.onDisk()
 					f.gone = true
@@ -162,11 +166,16 @@ func TestAServiceKilledAfterTheEndMakesTheNewOneAtItsStart(t *testing.T) {
 					panic(http.ErrAbortHandler)
 				}
 			}
-			if got, _ := f.resubscribe(); got.Done || disk == "" || f.count(end) != 1 {
-				t.Fatalf("not killed at %s: %+v, %v", at, got, f.events)
-			}
-			must(t, os.WriteFile(f.r.path, []byte(disk), 0600))
+			got, _ := f.resubscribe()
+			ends := f.count(end)
+			f.mu.Lock()
 			f.seen, f.events = nil, nil
+			left := disk
+			f.mu.Unlock()
+			if got.Done || left == "" || ends != 1 {
+				t.Fatalf("not killed at %s: %+v", at, got)
+			}
+			must(t, os.WriteFile(f.r.path, []byte(left), 0600))
 			f.restart()
 			f.poll()
 			if f.gone || f.count(create) != 1 || f.count(end) != 0 || f.r.s.Subscription != "sub" {
@@ -276,6 +285,46 @@ func TestResubscribeRefusesTenMinutesAfterTheLastUse(t *testing.T) {
 	}
 }
 
+// The ingress takes eight values. The command ends no subscription that it
+// could not replace, and leaves room for a replacement that comes by itself.
+func TestResubscribeLeavesRoomAtTheIngress(t *testing.T) {
+	f := setup(t)
+	f.one = true
+	first, done := f.now, 0
+	for ; done < 12; done++ {
+		f.events = nil
+		got, err := f.resubscribe()
+		must(t, err)
+		if !got.Done {
+			if got.Ended || f.count(end) != 0 || !strings.Contains(got.Reason, "nothing was changed") ||
+				!strings.Contains(got.Reason, first.Add(4*time.Hour).Format(time.RFC3339)) {
+				t.Errorf("after %d uses: %+v, the box asked %v", done, got, f.events)
+			}
+			break
+		}
+		f.now = f.now.Add(10 * time.Minute)
+	}
+	if done < 3 || done > 6 {
+		t.Errorf("%d uses in two hours", done)
+	}
+	f.lifecycle(1, "subscriptionRemoved")
+	f.gone = true
+	f.poll()
+	if f.gone || f.r.s.Subscription == "" {
+		t.Error("no room for a removal by Microsoft")
+	}
+	// That one takes a place too, so the second use has to be over as well.
+	second := first.Add(4*time.Hour + 10*time.Minute)
+	f.now = second.Add(-time.Second)
+	if got, err := f.resubscribe(); err != nil || got.Ended || !strings.Contains(got.Reason, second.Format(time.RFC3339)) {
+		t.Errorf("a second before there is room: %+v, %v", got, err)
+	}
+	f.now = second
+	if got, err := f.resubscribe(); err != nil || !got.Done {
+		t.Errorf("when there is room: %+v, %v", got, err)
+	}
+}
+
 func TestResubscribeRefusesABoxThatCannotHear(t *testing.T) {
 	f := setup(t)
 	log := slog.New(slog.DiscardHandler)
@@ -355,6 +404,21 @@ func TestANewOneThatIsRefusedIsTriedAgain(t *testing.T) {
 	f.poll()
 	if f.count(end) != 1 || f.count(create) != 2 || f.r.s.Subscription != "sub" {
 		t.Errorf("the box asked %v", f.events)
+	}
+}
+
+// The ingress is away, and Microsoft was not asked for a new one.
+func TestAnIngressThatIsAwayIsNotCalledMicrosoft(t *testing.T) {
+	f := setup(t)
+	f.fail = "GET /v1/addresses"
+	got, err := f.resubscribe()
+	if err == nil || got.Done || !got.Ended || !strings.Contains(got.Reason, "ingress") {
+		t.Errorf("%+v, %v", got, err)
+	}
+	f.fail = ""
+	f.poll()
+	if f.r.s.Subscription == "" {
+		t.Error("no new subscription after the ingress was back")
 	}
 }
 

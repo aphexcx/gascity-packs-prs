@@ -6,8 +6,8 @@ Use it when the company's administrator has just lifted a limit on the app and m
 
 The running service does the work. It asks Microsoft to end the old subscription. After HTTP 204 or 404 it makes the new one, and reads the chats for what was written meanwhile and for what was dropped before. Each line comes in once. The command prints `Ended`, then `Made new` with the time until which the new subscription runs. The service renews it as before.
 
-After any other answer nothing is changed, and the command names the HTTP status. When the old one has ended and Microsoft gives no new one yet, the command says so and exits 1. The service keeps trying by itself, and `gc teams status` shows when there is one.
+After any other answer nothing is changed on the box, and the command names the HTTP status. Should the old one have ended all the same, the service finds that out with its next renewal, within half an hour. When the old one has ended and Microsoft gives no new one yet, the command says so and exits 1. The service keeps trying by itself, and `gc teams status` shows when there is one.
 
-It refuses when the box is not signed in or not enrolled, when there is no subscription, when the service is busy reading, and for ten minutes after the last use. Nothing calls it by itself.
+It refuses when the box is not signed in or not enrolled, when there is no subscription, when the service is busy reading, for ten minutes after the last use, and after five new subscriptions within four hours. Nothing calls it by itself.
 
-Afterwards somebody writes one new line in a Teams chat. When it arrives within a minute, the notices carry the proof.
+Afterwards wait until the earlier lines are in. Then somebody writes one new line in a Teams chat. When it arrives within a minute and the service's log has no new `token missing`, the notices carry the proof.

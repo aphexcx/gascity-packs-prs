@@ -87,7 +87,7 @@ func TestResubscribeAsAPersonRunsIt(t *testing.T) {
 	mu.Lock()
 	refuse = http.StatusForbidden
 	mu.Unlock()
-	said("refused", 1, "", "gc teams: Microsoft answered HTTP 403, so nothing was changed.*\n")
+	said("refused", 1, "", "gc teams: Microsoft answered HTTP 403 .* nothing was changed on the box\n")
 	mu.Lock()
 	refuse = 0
 	mu.Unlock()

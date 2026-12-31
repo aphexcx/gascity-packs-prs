@@ -140,14 +140,15 @@ func (f *fixture) serve(w http.ResponseWriter, r *http.Request) {
 	event := r.Method + " " + p
 	f.mu.Lock()
 	f.events = append(f.events, event)
+	seen, drop := f.seen, f.drop
 	f.mu.Unlock()
-	if f.seen != nil {
-		f.seen(event)
+	if seen != nil {
+		seen(event)
 	}
 	if event == f.hold {
 		<-f.release
 	}
-	if event == f.drop {
+	if event == drop {
 		panic(http.ErrAbortHandler)
 	}
 	send := func(v any) { _ = json.NewEncoder(w).Encode(v) }
@@ -235,6 +236,10 @@ func (f *fixture) serve(w http.ResponseWriter, r *http.Request) {
 	case "PUT /v1/client-states":
 		var req struct{ SHA256 []string }
 		decode(&req)
+		if len(req.SHA256) > 8 { // MAX_CLIENT_STATES of the ingress
+			w.WriteHeader(400)
+			return
+		}
 		f.hashes = req.SHA256
 		send(object{"ok": true, "count": len(f.hashes)})
 	case "GET /v1/status":

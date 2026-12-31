@@ -1,6 +1,7 @@
 package server
 
 import (
+	"context"
 	"encoding/json"
 	"net"
 	"net/http"
@@ -149,5 +150,35 @@ func TestListenReplacesAStaleSocketButNotALiveOne(t *testing.T) {
 	}
 	if _, err := Listen(file); err == nil {
 		t.Fatal("a regular file was replaced")
+	}
+}
+
+// The command was ended before the reader took its request up. The request has
+// a body, as the command sends it.
+func TestASenderWhoGivesUpIsNoticed(t *testing.T) {
+	began, ended := make(chan struct{}), make(chan bool, 1)
+	srv := httptest.NewServer(WithInbound(nil, nil, func(ctx context.Context) inbound.Resubscribed {
+		close(began)
+		select {
+		case <-ctx.Done():
+			ended <- true
+		case <-time.After(5 * time.Second):
+			ended <- false
+		}
+		return inbound.Resubscribed{}
+	}, "", nil, nil))
+	defer srv.Close()
+	ctx, giveUp := context.WithCancel(t.Context())
+	go func() { <-began; giveUp() }()
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, srv.URL+"/commands/resubscribe", strings.NewReader("{}"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res, err := http.DefaultClient.Do(req); err == nil {
+		res.Body.Close()
+		t.Error("the request was answered")
+	}
+	if !<-ended {
+		t.Error("the service did not notice")
 	}
 }

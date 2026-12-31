@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"net/url"
+	"slices"
 	"time"
 
 	"teams-adapter/internal/token"
@@ -19,6 +20,11 @@ type Resubscribed struct {
 
 const (
 	resubscribeAfter = 10 * time.Minute // from one use to the next
+
+	// The ingress takes eight client states of a box, and each replacement
+	// keeps the old one for four hours. With five old ones there is room left
+	// for replacements that come by themselves.
+	resubscribeMost = 5
 
 	// A reader at rest takes a request up at once. One that is reading may
 	// need minutes, and nobody waits so long for a command.
@@ -77,6 +83,12 @@ func (r *Reader) resubscribe(ctx context.Context) error {
 			s.Resubscribed.Add(resubscribeAfter).Format(time.RFC3339) + " on"})
 		return nil
 	}
+	old := slices.DeleteFunc(slices.Clone(s.Retiring), func(o retiring) bool { return !r.now().Before(o.Until) })
+	if n := len(old); n >= resubscribeMost {
+		r.reply(Resubscribed{Reason: fmt.Sprintf("the box has had %d new subscriptions within four hours, and the ingress has no room for many more, so nothing was changed. It can be used again from %s on",
+			n, old[n-resubscribeMost].Until.UTC().Format(time.RFC3339))})
+		return nil
+	}
 	access, err := r.source.Token(ctx)
 	if err != nil {
 		r.reply(Resubscribed{Reason: "the key holder gave no token, so nothing was changed"})
@@ -98,7 +110,7 @@ func (r *Reader) resubscribe(ctx context.Context) error {
 	cancel()
 	if code, ok := err.(responseCode); ok && code != 404 {
 		*s = before
-		r.reply(Resubscribed{Reason: fmt.Sprintf("Microsoft answered HTTP %d, so nothing was changed. The old subscription stands", code)})
+		r.reply(Resubscribed{Reason: fmt.Sprintf("Microsoft answered HTTP %d and did not say that the old subscription has ended, so nothing was changed on the box", code)})
 		return r.save()
 	} else if err != nil && !ok {
 		// The renewal that is owed comes next, and tells whether it has ended.
@@ -106,7 +118,11 @@ func (r *Reader) resubscribe(ctx context.Context) error {
 		return nil
 	}
 	if err := r.replace(ctx); err != nil {
-		r.reply(Resubscribed{Ended: true, Reason: "there is no new subscription yet (" + failure(err) + "). The service keeps trying by itself, and gc teams status shows when there is one"})
+		why := failure(err)
+		if err == errRemote { // replace asks the ingress first
+			why = "no good answer from the ingress or from Microsoft"
+		}
+		r.reply(Resubscribed{Ended: true, Reason: "there is no new subscription yet (" + why + "). The service keeps trying by itself, and gc teams status shows when there is one"})
 		return err
 	}
 	r.reply(Resubscribed{Ended: true, Done: true, Expires: s.Expires.UTC()})
