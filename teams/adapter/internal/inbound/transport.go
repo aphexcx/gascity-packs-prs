@@ -44,15 +44,18 @@ func retryRefusal(ctx context.Context, attempts int, try func() (string, error))
 	}
 }
 
+// refusedByGraph begins the reasons below.
+const refusedByGraph = "Graph "
+
 // Apply only to individual chats and messages, never account-wide reads.
 func readResource(ctx context.Context, read func() error) (string, error) {
 	return retryRefusal(ctx, 3, func() (string, error) {
 		err := read()
 		switch err {
 		case responseCode(403):
-			return "Graph 403", nil
+			return refusedByGraph + "403", nil
 		case responseCode(404):
-			return "Graph 404", nil
+			return refusedByGraph + "404", nil
 		}
 		return "", err
 	})

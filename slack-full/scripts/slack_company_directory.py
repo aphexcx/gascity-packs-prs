@@ -634,8 +634,8 @@ def cmd_bind_posts_only(args: argparse.Namespace) -> int:
     if not session:
         raise DirectoryError("--session must be non-empty")
     if args.room.strip() or args.city.strip():
-        raise DirectoryError("--posts-only takes no --room and no --city: the row belongs to no "
-                             "room, and only this city's sessions post through this adapter")
+        raise DirectoryError("--posts-only takes no --room and no --session-city: the row belongs to "
+                             "no room, and only this city's sessions post through this adapter")
     if agent not in {a.get("name") for a in load_directory().get("agents", [])}:
         raise DirectoryError(f"unknown agent {agent!r} (not in the company directory)")
 
@@ -675,7 +675,7 @@ def cmd_bind(args: argparse.Namespace) -> int:
     # whitespace bytes fail closed (mirrors the Go loader's rule).
     if any(ch in city for ch in "/?#% \t"):
         raise DirectoryError(
-            f"--city {city!r} contains URL-significant or whitespace characters")
+            f"--session-city {city!r} contains URL-significant or whitespace characters")
 
     directory = load_directory()
     room_names = {r.get("name") for r in directory.get("rooms", [])}
@@ -783,7 +783,7 @@ def cmd_bind_dm(args: argparse.Namespace) -> int:
     # bytes fail closed (identical rule to bind-company-agent / the Go loader).
     if any(ch in city for ch in "/?#% \t"):
         raise DirectoryError(
-            f"--city {city!r} contains URL-significant or whitespace characters")
+            f"--session-city {city!r} contains URL-significant or whitespace characters")
 
     directory = load_directory()
     agent_names = {a.get("name") for a in directory.get("agents", [])}
@@ -953,6 +953,18 @@ def cmd_peers(args: argparse.Namespace) -> int:
 
 # --- entry point ----------------------------------------------------------
 
+def _add_session_city(parser: argparse.ArgumentParser) -> None:
+    # gc reads a --city behind a pack command as its own scope: gc 1.6.0 refuses
+    # one that names another city, before this script runs. The old spelling still
+    # works on an older gc.
+    parser.add_argument(
+        "--session-city", "--city", dest="city", default="", metavar="CITY",
+        help="gc city hosting the session when it differs from the adapter's "
+             "own city (city-qualified binding; the adapter needs a matching "
+             "SLACK_COMPANY_CITY_APIS entry). --city is the old spelling, which "
+             "gc 1.6.0 refuses")
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="slack_company_directory",
@@ -975,11 +987,7 @@ def build_parser() -> argparse.ArgumentParser:
                         help="Directory room name (slug); required without --posts-only")
     p_bind.add_argument("--agent", required=True, help="Directory agent name (slug)")
     p_bind.add_argument("--session", required=True, help="gc session name to bind")
-    p_bind.add_argument(
-        "--city", default="",
-        help="gc city hosting the session when it differs from the adapter's "
-             "own city (city-qualified binding; the adapter needs a matching "
-             "SLACK_COMPANY_CITY_APIS entry)")
+    _add_session_city(p_bind)
     p_bind.add_argument(
         "--posts-only", action="store_true",
         help="Only let the session post through the agent's app; the row belongs "
@@ -993,11 +1001,7 @@ def build_parser() -> argparse.ArgumentParser:
     )
     p_bind_dm.add_argument("--agent", default="", help="Directory agent name (slug)")
     p_bind_dm.add_argument("--session", default="", help="gc session name to DM-bind")
-    p_bind_dm.add_argument(
-        "--city", default="",
-        help="gc city hosting the session when it differs from the adapter's "
-             "own city (city-qualified binding; the adapter needs a matching "
-             "SLACK_COMPANY_CITY_APIS entry)")
+    _add_session_city(p_bind_dm)
     p_bind_dm.add_argument(
         "--remove", default="", metavar="AGENT",
         help="Unbind: remove AGENT's DM binding. The agent need not still be in "

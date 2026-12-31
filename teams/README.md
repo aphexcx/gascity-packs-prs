@@ -270,7 +270,9 @@ on PATH or populate the Go module cache before starting the service.
 On first start the reader creates `inbound.json` beside `TEAMS_STATE_FILE`
 with mode 0600. It holds the notification key pair, random clientState,
 subscription, chat cursors, drop counts, the receipts of messages that gc
-is still working on and the last 16,384 delivery results. Preserve this
+is still working on, the last 16,384 delivery results, the delivery keys of
+each chat's last ten minutes and the times at which a new chat is still to be
+read again. Preserve this
 file across restarts and moves. The reader registers the clientState hash
 before subscribing to creates, edits and deletes in the signed-in user's
 chats. It requests 23 hours. A replacement keeps the old hash registered for
@@ -338,8 +340,10 @@ the health header, the registration with gc and every send go by the sign-in
 alone.
 
 After such a time the reader looks for what was written meanwhile. In the
-cycle of the renewal it reads every chat it knows from its cursor, and it
-lists the chats once more to find one that began in between, at most once
+cycle of the renewal it reads every chat it knows, each from ten minutes
+before its newest line, or from that line itself the first time after an
+update from a version that did not go back. It lists
+the chats once more to find one that began in between, at most once
 between two daily looks. When that list fails, the messages go on and the
 list is tried again after 30 seconds. The chats to read stay on disk until
 each is read, so a failure of gc or Graph delays a message and does not lose
@@ -387,7 +391,12 @@ because it confirms by its own clock, and the log names the cause the next
 time.
 
 The reader drains the inbox at startup, on a WebSocket wake and every five
-minutes. It reads the affected chat from its saved cursor and discovers
+minutes. It reads the affected chat from ten minutes before its newest line,
+because Microsoft's list can have a line later than a younger one, and hands
+to gc only what it has not seen there. A chat that is new to the box is read
+twice more, about half a minute and five minutes after its first notice: the
+opening line can be written a moment before the event that announces the chat,
+and its own notice may not come. The reader discovers
 active chats once per 24 hours, and once more after a time in which the box
 may not have heard. A replacement or more than four hours without a complete
 read triggers catch-up for known chats. A new installation starts
@@ -398,7 +407,10 @@ The reader retries a gc refusal or an individual Graph 403 or 404 after
 one second and again after two seconds. If refused again it logs the
 reason (for example, `gc no_route`), counts the drop and acknowledges
 the row once every item has a durable outcome. Service outages and failed
-acknowledgements leave work for a later cycle.
+acknowledgements leave work for a later cycle. Microsoft can open the list of
+a new chat later than it sends the first notice. A line that was dropped for
+that comes with the first reading that finds the list open, whatever brings
+that reading about, and is not counted any more.
 
 gc can take a message and answer before it has finished. The reader then
 goes by gc's own word:
