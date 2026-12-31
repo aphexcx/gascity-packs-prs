@@ -117,9 +117,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   agent's post above it: the post still waited for a place, or Slack was still asked
   who wrote it or whether an agent that the saved roster lacks is in the room. Such a
   reply now waits for the post, for about five minutes as a rule, and a sweep brings it
-  to all its readers. A newer untagged reply in the thread waits behind it. Once a
-  reply waits, its wait ends also when other messages take every place for work at
-  each sweep (gp-gcwzd).
+  to all its readers. A newer untagged reply in the thread waits behind it and does not
+  pass it, also when gc takes long over the older one or a try of it fails (gp-gcwzd).
+  Once a reply waits, its wait ends also when other messages take every place for work
+  at each sweep.
 - **Of two looks at one channel's member list at once, the newer list stays**
   (gp-ey5m6). The one that ended last was kept for five minutes, also when it had
   begun first.

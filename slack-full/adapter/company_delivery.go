@@ -1001,7 +1001,7 @@ func (g *companyGateway) deliverReceiptAt(place *deliveryPlace, origin ReceiptOr
 			}
 			g.rememberThreadParticipant(r)
 		}
-		waits, err := g.waitsForPostAbove(dir, r, msg, decision)
+		waits, keepsPlace, err := g.waitsForPostAbove(dir, r, msg, decision)
 		if err != nil {
 			log.Printf("company: look at the posts above receipt %s: %v", id, err)
 			return deliverError
@@ -1101,10 +1101,18 @@ func (g *companyGateway) deliverReceiptAt(place *deliveryPlace, origin ReceiptOr
 			cur.RecoveryNextAt = time.Time{}
 			cur.RecoveryReason = ""
 			g.ensureTargets(cur, room, frozen, bindings, now)
+			for key, td := range cur.Targets {
+				if keepsPlace && td.Status == companyTargetPending && td.Attempts == 0 {
+					td.keepPlace()
+					td.RetryAt = now // its first try is due, also for the sweep if this worker fails
+					cur.Targets[key] = td
+				}
+			}
 		}); err != nil {
 			log.Printf("company: claim routing %s: %v", id, err)
 			return deliverError
 		}
+		g.noteHeldLines(r, false)
 		releaseTurns()
 		if len(withheld) > 0 {
 			logPeerTurnLimit(r, receiptRootTS(r, msg), authorAgent, withheld)
@@ -2525,8 +2533,8 @@ func (g *companyGateway) readLastRun(company func() error) ([]mentionOnlyReplay,
 // eligible non-terminal receipt for delivery (triggerScan). Per-root replay chains
 // (result-bearing receipts and correlation parks) are ordered per S5 and driven
 // sequentially by one worker chain; every other receipt keeps the store's
-// (ReceivedAt, Origin.TS) order and is triggered concurrently, except for replies
-// that wait for the post above them. It
+// (ReceivedAt, Origin.TS) order and is triggered concurrently, except in a thread
+// with replies that wait for the post above them. It
 // applies the same recoveryDue eligibility as the sweep so a restart neither
 // bypasses the S7 backoff nor bumps attempts. It does NOT open the barrier — the
 // caller does that on success — so tests can drive it directly.

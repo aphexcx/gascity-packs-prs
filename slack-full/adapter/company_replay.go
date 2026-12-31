@@ -14,8 +14,8 @@ import (
 // root triple (team, channel, thread_root_ts)) and drive each chain strictly
 // sequentially and synchronously so snapshot order at the requester equals
 // delivery order (S5). All other receipts pass through in the store's existing
-// (ReceivedAt, Origin.TS) order and are triggered concurrently, except for replies
-// that wait for the post above them (triggerScan).
+// (ReceivedAt, Origin.TS) order and are triggered concurrently, except in a thread
+// with replies that wait for the post above them (triggerScan).
 
 // replayChain is one root's ordered run of receipts. Origins are delivered in
 // slice order; the sequencer stops at the first receipt whose outcome is not

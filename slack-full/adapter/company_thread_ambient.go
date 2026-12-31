@@ -87,26 +87,30 @@ const companyReasonPostAbove = "post_above_undecided"
 // the adapter is down or asleep does not use the wait up.
 const companyPostWaitPasses = 5
 
-// waitsForPostAbove reports whether a person's untagged reply is not to be decided yet,
-// because a bot's post above it in the thread is not: whom the reply wakes hangs on
+// waitsForPostAbove reports whether a person's untagged reply is not to be decided yet
+// (waits), because a bot's post above it in the thread is not: whom the reply wakes hangs on
 // whether that post counts (verifiedThreadParticipant), and a reply that wakes nobody
 // ends for good. A reply above it that waits holds it too, or the newer one would come
 // first; that one's wait has an end, so this one's has. A reply that waits stays on its
 // receipt for the next sweep (triggerScan) and holds no place. All this goes by the
 // receipts, so it sees a post that no worker has had yet, and after a start what the
 // last run left.
-func (g *companyGateway) waitsForPostAbove(dir *CompanyDirectory, r *IngressReceipt, msg CompanyMessage, decision RouteDecision) (bool, error) {
+//
+// keepsPlace is told of a reply that is decided now and has waited, or has a newer reply
+// waiting behind it: until it lands, its targets hold the newer lines (TargetDelivery.Waited).
+func (g *companyGateway) waitsForPostAbove(dir *CompanyDirectory, r *IngressReceipt, msg CompanyMessage, decision RouteDecision) (waits, keepsPlace bool, err error) {
 	if decision.Author != AuthorHuman || !isCompanyThreadReply(msg) || len(companyMentionAgents(dir, msg)) > 0 {
-		return false, nil
+		return false, false, nil
 	}
 	store := g.store()
-	above, err := store.ThreadReceipts(r.Origin.TeamID, r.Origin.ChannelID, receiptRootTS(r, msg))
+	thread, err := store.ThreadReceipts(r.Origin.TeamID, r.Origin.ChannelID, receiptRootTS(r, msg))
 	if err != nil {
-		return false, err
+		return false, false, err
 	}
 	post, reply := "", ""
-	for _, other := range above {
-		if compareSlackTS(other.Origin.TS, r.Origin.TS) >= 0 {
+	for _, other := range thread {
+		if compareSlackTS(other.Origin.TS, r.Origin.TS) >= 0 { // this reply itself, or a newer one
+			keepsPlace = keepsPlace || other.Reason == companyReasonPostAbove
 			continue
 		}
 		if undecidedBotPost(store, other) {
@@ -124,31 +128,31 @@ func (g *companyGateway) waitsForPostAbove(dir *CompanyDirectory, r *IngressRece
 	}
 	switch {
 	case post == "" && reply == "":
-		return false, nil
+		return false, keepsPlace, nil
 	case reply == "" && passes >= companyPostWaitPasses:
 		log.Printf("company: receipt %s is decided without the post above it, %s, which is still undecided after %d passes", r.ID, post, passes)
-		return false, nil
+		return false, keepsPlace, nil
 	case post != "":
 		passes = min(passes+1, companyPostWaitPasses)
 	}
 	log.Printf("company: receipt %s waits for what stands above it: post=%s reply=%s pass=%d of %d", r.ID, post, reply, passes, companyPostWaitPasses)
-	return true, g.commitReceipt(r, func(cur *IngressReceipt) {
+	return true, false, g.commitReceipt(r, func(cur *IngressReceipt) {
 		cur.Status, cur.Reason = ingressStatusReceived, companyReasonPostAbove
 		cur.RecoveryReason, cur.RecoveryAttempts = companyReasonPostAbove, passes
 	})
 }
 
 // triggerScan starts the deliveries of a scan. A replay chain has one worker (S5), and
-// so have the replies of one thread that wait (waitsForPostAbove): each is decided and
-// posted before the next, so that they arrive in the order in which they were written.
-// Every other receipt has a worker of its own, in store order, if its thread is not one
-// whose wait is over.
+// so has a thread with replies that wait (waitsForPostAbove): all that is undecided in it
+// is decided and posted one after the other, so that the replies arrive in the order in
+// which they were written, also behind one that found no place when it came in. Every
+// other receipt has a worker of its own, in store order.
 //
 // There can be fewer places than workers, and a seat's post whose bot Slack refuses to
-// show takes one at every scan. So a scan that has no place for a reply that waits
-// counts as one of its passes, and a thread whose wait is over goes before everything
-// else. All that is undecided in it goes with its replies: a post above them may have
-// found no place either, and is tried before a reply is decided without it.
+// show takes one at every scan. So a scan that has no place for a thread counts as a pass
+// of each reply that waits there, and a thread whose wait is over goes before everything
+// else. Its replay chain goes along then: the post above may stand in it without having
+// had a place, and is tried before a reply is decided without it.
 func (g *companyGateway) triggerScan(eligible []*IngressReceipt) {
 	chains, rest := g.orderPendingForReplay(eligible)
 	var threads []threadParticipantKey // in store order
@@ -175,7 +179,7 @@ func (g *companyGateway) triggerScan(eligible []*IngressReceipt) {
 	})
 	rest = slices.DeleteFunc(rest, func(r *IngressReceipt) bool {
 		thread := receiptThread(r)
-		if r.Reason != companyReasonPostAbove && over[thread] && len(r.Targets) == 0 {
+		if r.Reason != companyReasonPostAbove && waiting[thread] != nil && len(r.Targets) == 0 {
 			waiting[thread] = append(waiting[thread], r)
 			return true
 		}

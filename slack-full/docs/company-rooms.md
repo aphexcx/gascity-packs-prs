@@ -326,8 +326,10 @@ undecided, because whom the reply wakes hangs on whether that post counts. This 
 holds for a post that the adapter has not begun on. The reply stays on its receipt
 with the reason `post_above_undecided`, and each sweep looks again. All its readers
 wait, the configured ones too. A newer untagged reply in the thread waits behind it,
-so the two arrive in their order. A reply with a native company-agent mention never
-waits, and can arrive before an older one that does.
+and when the older one is decided it keeps its place at its sessions until it lands or
+its end is known. So the two arrive in their order, also when gc takes long over the
+older one or a try of it fails. A reply with a native company-agent mention does not
+wait for the post, and can arrive before an older one that does.
 
 The wait has an end. After five looks, as a rule four to five minutes after the reply
 came in, it is decided without the post, and an agent whose post is still undecided

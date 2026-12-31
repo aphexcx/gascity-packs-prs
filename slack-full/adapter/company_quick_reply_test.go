@@ -1,8 +1,12 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
+	"io"
+	"net/http"
+	"os"
 	"slices"
 	"strings"
 	"sync/atomic"
@@ -391,6 +395,119 @@ func TestRepliesThatWaitKeepTheirOrder(t *testing.T) {
 			})
 		})
 	}
+}
+
+// A reply that has waited has its route now, and does not get to the session at once. A
+// newer reply of the thread does not pass it, and each session gets both, once.
+func TestNewerReplyDoesNotPassOneThatWaited(t *testing.T) {
+	const (
+		root   = "1700000001.136000"
+		post   = "1700000002.136000"
+		first  = "1700000003.136000"
+		second = "1700000004.136000"
+	)
+	for _, tc := range []struct {
+		name    string
+		noPlace bool          // the first reply finds no place when it comes in
+		later   time.Duration // the second comes in this long after the first
+		fails   bool          // the first cannot be written down once, after its route is
+		files   time.Duration // the first's files take this long to fetch
+		gc      time.Duration // gc takes this long over the first
+		slow    int32         // this write of the sweep that brings them takes a second
+	}{
+		{name: "its delivery fails once", later: time.Second, fails: true},
+		{name: "gc takes long over it, and a sweep comes in between", later: time.Second, gc: 90 * time.Second},
+		{name: "it found no place when it came in", later: time.Second, noPlace: true, files: 5 * time.Second},
+		{name: "it found no place when it came in, and the first write is slow", later: time.Second, noPlace: true, slow: 1},
+		{name: "it found no place when it came in, and the second write is slow", later: time.Second, noPlace: true, slow: 2},
+		{name: "it found no place when it came in, and gc takes long over it", later: time.Second, noPlace: true, gc: 90 * time.Second},
+		{name: "its files are fetched when the newer one comes in", later: time.Minute, files: 5 * time.Second},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			gc := newFakeGC(t)
+			synctest.Test(t, func(t *testing.T) {
+				h, connect := unlistedRileyHarness(t, gc.server.URL, true)
+				connect()
+				h.useInProcess(gc)
+				inner := h.gw.postClient.Transport
+				slow := &http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+					if tc.gc > 0 && r.Method == http.MethodPost {
+						body, _ := io.ReadAll(r.Body)
+						r.Body = io.NopCloser(bytes.NewReader(body))
+						if bytes.Contains(body, []byte("FIRST")) {
+							time.Sleep(tc.gc)
+						}
+					}
+					return inner.RoundTrip(r)
+				})}
+				h.gw.deliverClient, h.gw.postClient = slow, slow
+				h.gw.hydrate = func(msg CompanyMessage) companyHydration {
+					if strings.Contains(msg.Text, "FIRST") {
+						time.Sleep(tc.files)
+					}
+					return companyHydration{}
+				}
+				h.gw.channelMembersProbe = func(context.Context, string) (map[string]bool, bool) {
+					time.Sleep(10 * time.Second)
+					return map[string]bool{botRiley: true}, true
+				}
+				var written atomic.Int32
+				begun, fault := time.Now(), tc.fails
+				h.gw.beforeReceiptUpdate = func() {
+					if tc.slow > 0 && time.Since(begun) >= time.Minute && written.Add(1) == tc.slow {
+						time.Sleep(time.Second)
+					}
+					_ = os.Chmod(h.ingressDir, 0o700)
+					if !fault {
+						return
+					}
+					if r, _ := h.receipts.Get(roomOrigin(first)); r != nil && r.Status == ingressStatusRouting {
+						fault = false
+						_ = os.Chmod(h.ingressDir, 0o500)
+					}
+				}
+
+				ctx, stop := context.WithCancel(context.Background())
+				go h.gw.runSweep(ctx)
+				h.admitAndGoOn(t, rileyThreadPost(post, root, "on it"))
+				for range cap(h.gw.cfg.dispatchSem) - len(h.gw.cfg.dispatchSem) {
+					if tc.noPlace {
+						h.gw.cfg.dispatchSem <- struct{}{}
+					}
+				}
+				admitCompanyRoomMessage(t, h, replyIn(root, first, "FIRST"))
+				for tc.noPlace && len(h.gw.cfg.dispatchSem) > 0 {
+					<-h.gw.cfg.dispatchSem
+				}
+				time.Sleep(tc.later)
+				synctest.Wait()
+				admitCompanyRoomMessage(t, h, replyIn(root, second, "SECOND"))
+				time.Sleep(10 * time.Minute)
+				stop()
+				h.wait()
+				if fault {
+					t.Error("nothing failed: this case shows nothing")
+				}
+				for _, session := range []string{"ollie-main", "riley-main"} {
+					if got := linesTo(gc, session, "FIRST", "SECOND"); !slices.Equal(got, []string{"FIRST", "SECOND"}) {
+						t.Errorf("%s got %v, want the first and then the second, once each", session, got)
+					}
+				}
+			})
+		})
+	}
+}
+
+// linesTo are those of the words that a session got, in the order of their arrival.
+func linesTo(gc *fakeGC, session string, words ...string) (got []string) {
+	for _, c := range gc.sessionCalls() {
+		for _, word := range words {
+			if strings.Contains(c.path, "/session/"+session+"/") && strings.Contains(c.body, word) {
+				got = append(got, word)
+			}
+		}
+	}
+	return got
 }
 
 // Only a bot's post that stands above an untagged reply and is not decided holds it.
