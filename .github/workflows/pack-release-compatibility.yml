@@ -79,9 +79,14 @@ jobs:
         with:
           go-version: "1.22"
 
+      # A pull request and a push to main take an exact release, the one ci.yml
+      # names in GC_VERSION, so that a release upstream cannot turn them red.
+      # tests/test_ci_workflow.py holds the two equal. The nightly run and a
+      # dispatch without a ref take the latest release: they are there to find out
+      # whether a new gc still takes our newest packs, and they block nothing.
       - name: Install Gas City
         env:
-          GASCITY_REF: ${{ github.event.client_payload.gascity_ref || github.event.inputs.gascity_ref || 'latest' }}
+          GASCITY_REF: ${{ github.event.client_payload.gascity_ref || github.event.inputs.gascity_ref || ((github.event_name == 'pull_request' || github.event_name == 'push') && 'v1.5.3') || 'latest' }}
         run: |
           go install "github.com/gastownhall/gascity/cmd/gc@${GASCITY_REF}"
           "$(go env GOPATH)/bin/gc" version

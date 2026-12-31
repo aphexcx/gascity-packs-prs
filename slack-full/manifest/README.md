@@ -269,7 +269,7 @@ Replace both with the agent's directory slug before creating each app.
    ```
 
    `bind-company-dm` writes/updates one `{agent, session[, city]}` row in
-   `dm_bindings.json` (singleton per agent; omit `--city` for the
+   `dm_bindings.json` (singleton per agent; omit `--session-city` for the
    adapter's own city). To unbind — including clearing a **stale row**
    left by an agent rename so the redrive-recovery flow can rebind the
    session — use `gc slack bind-company-dm --remove <agent>` (the agent
