@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"os"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -103,6 +104,9 @@ func TestARefusalNamesItsCause(t *testing.T) {
 		switch c.kind {
 		case marker:
 			want = "reason=kind kind=other"
+		case "notification":
+			_, listed := collection["validationTokens"]
+			want += " token_list=" + strconv.FormatBool(listed) + " names_message=" + strconv.FormatBool(c.reason != "resource") + " sealed_content=true"
 		case "lifecycle":
 			event := c.event
 			if event == "" {
@@ -161,7 +165,7 @@ func TestATokenOfAnotherVersionIsNamed(t *testing.T) {
 	f.notice(1, f.message("42"), "created")
 	f.rows[0]["payload"].(object)["validationTokens"] = []string{f.jwt(object{"ver": marker})}
 	f.poll()
-	if !strings.Contains(f.log.String(), `reason="token issuer or version" kind=notification`+"\n") || len(f.sent) != 0 {
+	if !strings.Contains(f.log.String(), `reason="token issuer or version" kind=notification token_list=true names_message=true sealed_content=true`+"\n") || len(f.sent) != 0 {
 		t.Errorf("the log says %s", f.log.String())
 	}
 }
@@ -175,9 +179,36 @@ func TestAnEmptyNoticeNamesItsKind(t *testing.T) {
 	f.poll()
 	for _, want := range []string{
 		`reason="empty collection" kind=lifecycle event=other fields="" token_list=false other_fields=0` + "\n",
-		`reason="empty collection" kind=notification` + "\n",
+		`reason="empty collection" kind=notification token_list=false names_message=false sealed_content=false` + "\n",
 	} {
 		if !strings.Contains(f.log.String(), want) || strings.Contains(f.log.String(), marker) {
+			t.Errorf("the log says\n%swant\n%s", f.log.String(), want)
+		}
+	}
+}
+
+// What a notice without a token still holds, in yes and no: Microsoft may leave
+// the sealed content out too.
+func TestADroppedNoticeSaysWhatItHeld(t *testing.T) {
+	f := setup(t)
+	bare := func(id int, list any, drop ...string) {
+		item := f.notice(id, f.message(marker), "created")
+		for _, field := range drop {
+			delete(item, field)
+		}
+		f.rows[0]["payload"].(object)["validationTokens"] = list
+		f.poll()
+	}
+	f.log.Reset()
+	bare(1, nil)
+	bare(2, nil, "encryptedContent")
+	bare(3, []string{}, "encryptedContent", "resource")
+	for _, want := range []string{
+		"token_list=false names_message=true sealed_content=true\n",
+		"token_list=false names_message=true sealed_content=false\n",
+		"token_list=true names_message=false sealed_content=false\n",
+	} {
+		if strings.Count(f.log.String(), `reason="token missing" kind=notification `+want) != 1 || strings.Contains(f.log.String(), marker) {
 			t.Errorf("the log says\n%swant\n%s", f.log.String(), want)
 		}
 	}

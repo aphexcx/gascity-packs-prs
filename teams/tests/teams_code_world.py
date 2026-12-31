@@ -123,7 +123,7 @@ def make_stubs(folder):
 
 def city(name, **more):
     return {"id": "city_" + secrets.token_hex(12), "name": name, "box_name": name, "created_at": 1798000000, "last_received_at": None, "dropped": 0,
-            "last_dropped_at": None, "held": 0, "held_bytes": 0, "credentials": 1, "client_states": 0, **more}
+            "last_dropped_at": None, "held": 0, "held_bytes": 0, "credentials": 1, "client_states": 0, "tokenless": 0, "last_tokenless_at": None, **more}
 
 
 class World:

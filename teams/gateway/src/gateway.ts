@@ -6,8 +6,8 @@
  * (whatsapp/gateway at 9aed2533, and Microsoft's pages).
  *
  * No key, no decryption: Graph encrypts each message to the box's own certificate, and the Worker
- * holds nothing that opens it. It parses one field of a POST, each item's clientState, only to
- * hash it for rule A (README.md, "Rule A").
+ * holds nothing that opens it. It reads two fields of a POST: each item's clientState, only to
+ * hash it for rule A (README.md, "Rule A"), and whether the list of validation tokens has one.
  *
  * Durability: the Worker keeps nothing between requests. A notification is answered 202 only once
  * its row has committed. A failed write is answered 500, and Graph retries for up to 4 hours.
@@ -94,6 +94,12 @@ const SHA256_HEX = /^[0-9a-fA-F]{64}$/;
 /** /graph/<hook>/notifications and /graph/<hook>/lifecycle. */
 const GRAPH_PATH = /^\/graph\/([^/]+)\/(notifications|lifecycle)$/;
 const KIND = { notifications: "notification", lifecycle: "lifecycle" } as const;
+/**
+ * The rows of stats that belong to one city: this and the city's id. How many notifications came
+ * without a validation token since the last one that had one, and when the newest of them came.
+ */
+const TOKENLESS = "tokenless:";
+const TOKENLESS_AT = "tokenless_at:";
 
 function randomBytes(n: number): Uint8Array {
   return crypto.getRandomValues(new Uint8Array(n));
@@ -176,9 +182,10 @@ async function readJson(request: Request): Promise<Obj> {
 
 /**
  * Rule A's input: the distinct clientState strings of the items in value[]. Null when the body is
- * not UTF-8 JSON with a value list, which no registered clientState can match.
+ * not UTF-8 JSON with a value list, which no registered clientState can match. hasToken says that
+ * the list of validation tokens holds one, whatever it is worth: only the box checks it.
  */
-function clientStatesOf(raw: Uint8Array): { text: string; states: string[] } | null {
+function clientStatesOf(raw: Uint8Array): { text: string; states: string[]; hasToken: boolean } | null {
   let text: string;
   let payload: unknown;
   try {
@@ -192,7 +199,8 @@ function clientStatesOf(raw: Uint8Array): { text: string; states: string[] } | n
   for (const item of payload.value) {
     if (isObj(item) && typeof item.clientState === "string") states.add(item.clientState);
   }
-  return { text, states: [...states] };
+  const tokens = payload.validationTokens;
+  return { text, states: [...states], hasToken: Array.isArray(tokens) && tokens.some((t) => typeof t === "string" && t !== "") };
 }
 
 export function createGateway(deps: Deps) {
@@ -233,11 +241,12 @@ export function createGateway(deps: Deps) {
     const city = HOOK.test(hook)
       ? await db
           .prepare(
-            `SELECT c.id, (SELECT json_group_array(s.state_sha256) FROM client_states s WHERE s.city_id = c.id) AS states
-             FROM cities c WHERE c.hook = ?`,
+            `SELECT c.id, (SELECT json_group_array(s.state_sha256) FROM client_states s WHERE s.city_id = c.id) AS states,
+               EXISTS (SELECT 1 FROM stats WHERE name = ?2 || c.id) AS counting
+             FROM cities c WHERE c.hook = ?1`,
           )
-          .bind(hook)
-          .first<{ id: string; states: string }>()
+          .bind(hook, TOKENLESS)
+          .first<{ id: string; states: string; counting: number }>()
       : null;
     if (!city) {
       log({ event: "graph_refused", reason: "unknown_address" });
@@ -314,8 +323,33 @@ export function createGateway(deps: Deps) {
       return fail(503, "held_cap");
     }
     log({ event: "notification_stored", kind: KIND[kind], bytes: raw.byteLength });
+    // A lifecycle notice comes without a token by design.
+    if (kind === "notifications" && (!parsed.hasToken || city.counting)) deps.defer(countToken(city.id, parsed.hasToken, now));
     if (deps.wake) deps.defer((async () => (await import("./wake-client.js")).wakeCity(deps, city.id))());
     return new Response(null, { status: 202 });
+  }
+
+  /**
+   * Counts a stored notification that came without a validation token, or ends the count at one with
+   * a token. The box drops the first kind, and the operator's list says so. It runs after the
+   * answer, and a failure costs the count and no notification.
+   */
+  async function countToken(cityId: string, hasToken: boolean, now: number): Promise<void> {
+    const names = [TOKENLESS + cityId, TOKENLESS_AT + cityId] as const;
+    try {
+      if (hasToken) {
+        await db.prepare("DELETE FROM stats WHERE name IN (?, ?)").bind(...names).run();
+        return;
+      }
+      await db.batch([
+        db.prepare("INSERT INTO stats (name, value) VALUES (?, 1) ON CONFLICT (name) DO UPDATE SET value = value + 1").bind(names[0]),
+        db
+          .prepare("INSERT INTO stats (name, value) VALUES (?, ?) ON CONFLICT (name) DO UPDATE SET value = MAX(value, excluded.value)")
+          .bind(names[1], now),
+      ]);
+    } catch (e) {
+      log({ event: "stats_write_failed", error: errorName(e) });
+    }
   }
 
   // ---------------------------------------------------------------- City side
@@ -482,15 +516,19 @@ export function createGateway(deps: Deps) {
   async function listCities(request: Request): Promise<Response> {
     await requireAdmin(request);
     const [cities, stats] = await db.batch([
-      db.prepare(
-        `SELECT c.id, c.name, c.box_name, c.created_at, c.last_received_at, c.dropped, c.last_dropped_at,
-           (SELECT COUNT(*) FROM notifications n WHERE n.city_id = c.id) AS held,
-           (SELECT COALESCE(SUM(bytes), 0) FROM notifications n WHERE n.city_id = c.id) AS held_bytes,
-           (SELECT COUNT(*) FROM credentials k WHERE k.city_id = c.id AND k.revoked_at IS NULL) AS credentials,
-           (SELECT COUNT(*) FROM client_states s WHERE s.city_id = c.id) AS client_states
-         FROM cities c ORDER BY c.created_at, c.id`,
-      ),
-      db.prepare("SELECT name, value FROM stats ORDER BY name"),
+      db
+        .prepare(
+          `SELECT c.id, c.name, c.box_name, c.created_at, c.last_received_at, c.dropped, c.last_dropped_at,
+             COALESCE((SELECT value FROM stats WHERE name = ?1 || c.id), 0) AS tokenless,
+             (SELECT value FROM stats WHERE name = ?2 || c.id) AS last_tokenless_at,
+             (SELECT COUNT(*) FROM notifications n WHERE n.city_id = c.id) AS held,
+             (SELECT COALESCE(SUM(bytes), 0) FROM notifications n WHERE n.city_id = c.id) AS held_bytes,
+             (SELECT COUNT(*) FROM credentials k WHERE k.city_id = c.id AND k.revoked_at IS NULL) AS credentials,
+             (SELECT COUNT(*) FROM client_states s WHERE s.city_id = c.id) AS client_states
+           FROM cities c ORDER BY c.created_at, c.id`,
+        )
+        .bind(TOKENLESS, TOKENLESS_AT),
+      db.prepare("SELECT name, value FROM stats WHERE name NOT LIKE '%:%' ORDER BY name"),
     ]);
     const counters: Record<string, number> = {};
     for (const s of (stats?.results ?? []) as Array<{ name: string; value: number }>) counters[s.name] = s.value;
