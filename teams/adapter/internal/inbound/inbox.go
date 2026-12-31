@@ -425,8 +425,8 @@ func (r *Reader) reconcile(ctx context.Context, batch map[string][]message) (map
 		left := slices.DeleteFunc(slices.Clone(times), func(at time.Time) bool { return !at.After(now) })
 		if len(left) < len(times) {
 			s.Again[id], s.Unread[id] = left, true
-		} else if len(left) == 0 && !s.Cursor[id].IsZero() {
-			delete(s.Again, id)
+		} else if len(left) == 0 && !s.Cursor[id].IsZero() && !s.Unread[id] {
+			delete(s.Again, id) // the last reading was made
 		}
 	}
 	for id := range s.Unread {
