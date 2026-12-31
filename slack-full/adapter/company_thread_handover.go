@@ -1,6 +1,8 @@
 package main
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -32,11 +34,12 @@ type threadHandOver struct {
 	At           time.Time `json:"at"`
 }
 
+// threadHandOverPath names the thread's file by a digest, so that nothing a
+// request or an event says ever becomes part of a path. The file says which
+// thread it is.
 func (g *companyGateway) threadHandOverPath(key threadParticipantKey) string {
-	return filepath.Join(g.cfg.companyHandOversDir, "ho-"+
-		companySanitizeComponent(key.ChannelID)+"-"+
-		companySanitizeComponent(key.ThreadRootTS)+"-"+
-		companyTupleDigest12(key.TeamID, key.ChannelID, key.ThreadRootTS)+".json")
+	sum := sha256.Sum256([]byte(key.TeamID + "\x00" + key.ChannelID + "\x00" + key.ThreadRootTS))
+	return filepath.Join(g.cfg.companyHandOversDir, hex.EncodeToString(sum[:])+".json")
 }
 
 // readThreadHandOver returns the thread's last hand-over, nil when it has none.
