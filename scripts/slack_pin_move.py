@@ -24,8 +24,10 @@ it ends with 75; else it becomes the real adapter, which lies beside it as gc-sl
 .gitignore covers). `move` puts the real adapter in the script's place once it is up.
 WHERE IT DOES NOT GO. Later commits of the pack start an installed gc-slack-adapter first, if the service's settings or its PATH
 name one, and the gate does not stand before that one. The tool reads no settings. So between two such commits `move` and `back`
-let gc restart the service once BEFORE they touch the pin (Slack is deaf for about a second more), and go on only when it took
-the program of its own folder. Between such a commit and an earlier one the tool does not move: nothing would show it there.
+let gc restart the service once BEFORE they touch the pin (Slack is deaf for about a second more), and stop there when another
+program than that of its own folder came up. When none came up, `back` goes on: it does not need the adapter it leaves. `move`
+then has gc start the old one once more and stops, and says whether that one runs. Between such a commit and an earlier one the
+tool does not move: nothing would show it there.
 
 `move` and `back` may be run again: a second run goes on from what the files and the running adapter show. They end by
 themselves, as a rule within a minute; --minutes bounds each of the two long waits, for the old adapter's end and for gc's reload.
@@ -317,11 +319,16 @@ class PinMove:
         rc, _, said = self.gc_json(*args, **kw)
         return rc, said
 
+    def service_states(self, timeout=120):
+        """What gc's running controller calls the service, and what it calls the process behind it: that one is "ready" as long as it
+        answers gc, also when it calls itself degraded, as the pack's adapter does until gc has taken its registration."""
+        rc, got, said = self.gc_json("service", "list", "--json", timeout=timeout)
+        states = [(s.get("state"), s.get("local_state")) for s in got.get("services", []) if s.get("service_name") == SERVICE]
+        return states[0] if rc == 0 and got.get("live") and len(states) == 1 else (said[-300:] or "nothing",) * 2
+
     def service_state(self, timeout=120):
         """What gc's running controller calls the service; "ready" when the adapter it started answers."""
-        rc, got, said = self.gc_json("service", "list", "--json", timeout=timeout)
-        states = [s.get("state") for s in got.get("services", []) if s.get("service_name") == SERVICE]
-        return states[0] if rc == 0 and got.get("live") and len(states) == 1 else said[-300:] or "nothing"
+        return self.service_states(timeout)[0]
 
     def go(self):
         found = self.a.go or shutil.which("go") or next((g for g in GO_PLACES if os.access(g, os.X_OK)), None)
@@ -456,10 +463,27 @@ class PinMove:
             raise Stop("the launcher of %s starts an installed %s first, and %s is one; this tool gates only the folder's own and "
                        "does not move there" % (self.new[:8], EXE, found))
 
+    def start_anew(self, frm, why):
+        """gc ends what runs and starts the service where the pin stands, at frm. What is there then: the process of frm's adapter
+        or None, whether another program serves, and what gc calls the service."""
+        try:
+            rc, said = self.gc("service", "restart", SERVICE, timeout=120)
+        except subprocess.TimeoutExpired:
+            rc, said = 1, "no answer in two minutes"
+        say("gc service restart %s, %s, ended %d: %s" % (SERVICE, why, rc, said[-200:]))
+        try:  # before the look at the processes: gc may start the service again by itself, and what is ready is up
+            states = self.service_states()
+        except subprocess.TimeoutExpired:
+            states = ("by no name, it gave no answer",) * 2
+        got = {pid: cmd for pid, (_, cmd) in self.adapters().items()}
+        own = next((pid for pid, cmd in got.items() if cmd == self.binary(frm)), None)
+        return own, bool(set(got) - {own}) or own is None and "ready" in states, states[0]
+
     def takes_its_own(self, to):
         """The last look before the pin moves to a commit whose launcher looks for an installed adapter first. gc starts the
         service once more where the pin still stands, with the settings and the PATH of this moment, and the gate notes that it
-        was called. Stop when it was not. The program behind the gate need not work: the way back must not depend on it."""
+        was called. Stop when another program came up. When none did, the way back goes on, for it must not depend on what it
+        leaves; a move stops, and not before gc was asked to start the old adapter again, which that look has ended."""
         if not self.looks_first(to):
             return
         frm = self.other(to)
@@ -471,16 +495,36 @@ class PinMove:
             for sha in here:
                 self.gate(sha)
                 without(self.binary(sha) + CHOSEN)
-            rc, said = self.gc("service", "restart", SERVICE, timeout=120)
-            say("gc service restart %s, to see which adapter it takes, before the pin moves, ended %d: %s" % (SERVICE, rc, said[-200:]))
-            if not any(os.path.exists(self.binary(s) + CHOSEN) for s in here):
-                raise Stop("gc's service %s did not come to the adapter of its folder. As a rule the adapter's settings or the "
-                           "service's PATH then name an installed %s, and that one is started; gc calls the service %s now. The pin "
-                           "has not moved. Take the installed one out, let gc restart the service, then run this again" % (
-                               SERVICE, EXE, self.service_state()))
+            own, other, state = self.start_anew(frm, "to see which adapter it takes, before the pin moves")
+            came = any(os.path.exists(self.binary(s) + CHOSEN) for s in here)
         finally:
             for sha in bare:
                 self.ungate(sha)
+        if came and (own or to == self.old):
+            return
+        unmoved = "The pin has not moved, it stands at %s" % frm[:8]
+        log = os.path.join(self.a.city, ".gc", "services", SERVICE, "logs", "service.log")
+        if own:
+            raise Stop("gc's service %s did not come to the gate in its folder, and process %d from %s runs: which adapter gc starts "
+                       "was not seen. %s. gc's answer stands above; when gc can restart the service, run this again" % (
+                           SERVICE, own, frm[:8], unmoved))
+        if not other and to == self.old:
+            return say("nothing runs after that, and gc calls the service %s: the launcher of %s came to no adapter. The way back does "
+                       "not need it and goes on" % (state, frm[:8]))
+        if not other:
+            own, other, state = self.start_anew(frm, "to bring the old adapter back")
+        if other:
+            raise Stop("gc's service %s did not come to the adapter of its folder. As a rule the adapter's settings or the service's "
+                       "PATH then name an installed %s, and that one is started; gc calls the service %s now. %s. Take the installed "
+                       "one out, let gc restart the service, then run this again" % (SERVICE, EXE, state, unmoved))
+        if own:
+            raise Stop("gc ended the old adapter, for this tool to see which one it takes, and did not get it up again at once. Asked "
+                       "once more it did: process %d from %s runs again. %s. What kept the first start: gc's first answer above, and "
+                       "the service's log, as a rule %s. Then run check, and move again" % (own, frm[:8], unmoved, log))
+        raise Stop("NO SLACK ADAPTER RUNS, and Slack is deaf: gc ended the old adapter, for this tool to see which one it takes, and "
+                   "did not get it up again, nor when asked once more. %s. What to do: see what keeps it from starting (gc's answers "
+                   "above, and the service's log, as a rule %s), mend that, run `%s --city %s service restart %s` until that ends "
+                   "well, then check, and move again" % (unmoved, log, self.a.gc, self.a.city, SERVICE))
 
     # --- check -----------------------------------------------------------------------------------------------------
     def one_healthy(self, sha, before=None):
@@ -839,6 +883,7 @@ class PinMove:
             say("the pin stands at %s, packs.lock at %s, running: %s" % (pin[:8], ", ".join(c[:8] for c in lock) or "nothing", (
                 "; ".join("%d from %s" % (p, c.split("/")[-4][:8]) for p, (_, c) in self.adapters().items()) or "none")))
         say(ready or self.restore_old())
+        self.door = self.door or rec.get("health", {}).get("door")
         if pin != to:
             self.takes_its_own(to)
         if first:
@@ -846,7 +891,6 @@ class PinMove:
             self.write_record(rec)
         elif rec and to == self.new:  # also when this run fails: what Slack sent before it says nothing of it
             self.write_record(dict(rec, since=int(time.time())))
-        self.door = self.door or rec.get("health", {}).get("door")
         if not self.of(to):
             self.gate(to)
         trouble = []
@@ -989,10 +1033,14 @@ class PinMove:
         whole = shows_reload(lines, done)
         line(not against and whole, name, "%d session lines, %d of them not accepted or Draining%s%s" % (
             len(sessions), len(against), "".join("\n  " + l for l in against), "" if whole else
-            "\n  not in the log, whole and in one piece: the reload to rev %s that `move` saw end (gc's answer: %s), with its plan, every "
-            "session of it, the revision and the acceptance" % (done["revision"][:12], done.get("outcome", "not kept"))))
+            "\n  not in the log, whole and in one piece: the reload to rev %s that `move` saw end (gc's answer: %s, sessions accepted: %s), "
+            "with its plan, every session of it, the revision and the acceptance.\n  Lines of another reload between ours give this "
+            "result too, also after a good move, and then at every run. The lines printed below settle it by eye: that reload is whole "
+            "when each of its parts stands among them" % (
+                done["revision"][:12], done.get("outcome", "not kept"), done.get("accepted", "not kept"))))
         for l in lines:
-            if "Config reloaded" in l or "accepted config drift" in l:
+            if re.search(r"^reload plan: |(Config|Orders) reloaded: |accepted config drift", l) or (
+                    not whole and re.match(r"  session \S+: ", l)):
                 print("  " + l.strip()[:200])
 
 

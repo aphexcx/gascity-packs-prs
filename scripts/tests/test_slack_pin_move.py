@@ -100,6 +100,7 @@ __attribute__((used)) static const char stamp[] = STAMP;
 int main(void) {
   const char *path = getenv("GC_SERVICE_SOCKET");
   if (!path) { fprintf(stderr, "config: missing required env vars\n"); return 1; }
+  if (getenv("MADE_UP_ADAPTER_FAULT")) return 3;
   struct sockaddr_un a; memset(&a, 0, sizeof a); a.sun_family = AF_UNIX; strncpy(a.sun_path, path, sizeof a.sun_path - 1);
   int s = socket(AF_UNIX, SOCK_STREAM, 0);
   if (bind(s, (struct sockaddr *)&a, sizeof a) || listen(s, 8)) return 2;
@@ -170,6 +171,10 @@ def alone():
 def start(sha):
     """as gc: the new process gets a socket of its own; it counts as up when it listens, and one that comes too late is ended.
     gc gives it five seconds; a busy machine that runs the tests gets more"""
+    fails = int(told("starts-that-fail") or 0)
+    if fails:
+        open(ROOT + "/starts-that-fail", "w").write(str(fails - 1))
+        return False
     door = "%s/t/gcsvc-%d/%s" % (ROOT, os.getuid(), hashlib.sha256(CITY.encode()).hexdigest()[:8])
     os.makedirs(door, exist_ok=True)
     sock = "%s/slack-%d.sock" % (door, time.time_ns() % 10**12)
@@ -238,12 +243,17 @@ note("calls", what)
 if what == "version":
     print("dev")
 elif what == "service list":
-    print(json.dumps({"live": True, "services": [{"service_name": "slack", "state": "ready" if up() else "degraded"}]}))
+    state, local = (told("gc-calls-it") or ("ready ready" if up() else "degraded restart_failed")).split()
+    print(json.dumps({"live": True, "services": [{"service_name": "slack", "state": state, "local_state": local}]}))
 elif what == "service restart slack":
+    if told("refuses-a-restart") is not None:
+        sys.exit("gc service restart: controller is not running")
     with alone():
         stop(told("pid"))
+        if told("pid"):
+            os.unlink(ROOT + "/pid")
         up_again = start(sha)
-    sys.exit(0 if up_again else 1)
+    sys.exit(0 if up_again else 'gc service restart: restart service "slack": process exited before listener became ready')
 elif what == "import install":
     if told("no-install") is not None:
         sys.exit("gc import install: no network")
@@ -285,6 +295,7 @@ fi
 adapter_bin="$bin_dir/gc-slack-adapter"
 exec "$adapter_bin" "$@"
 '''
+ENDS_EARLY = INSTALLED_FIRST.replace("bash\n", 'bash\n[[ -z "${MADE_UP_LAUNCHER_FAULT:-}" ]] || exit 3\n', 1)
 SERVICE = '[[service]]\nname = "slack"\nkind = "proxy_process"\n\n[service.process]\ncommand = ["./adapter/run.sh"]\n'
 
 
@@ -628,6 +639,25 @@ def test_the_parts_of_two_reloads_in_gcs_log_are_not_taken_for_one(city, watcher
         assert "NOT GOOD: gc's log since the move" in out and "not in the log" in out, parts
 
 
+def test_readback_says_that_another_reloads_lines_between_ours_are_settled_by_eye(city):
+    """gc's log is one for all cities of its supervisor. The lines stay as they are, so every later run says the same."""
+    city.tool("build")
+    city.tool("move")
+    line, log = city.event(), city.text("supervisor.log")
+    assert "another reload" not in city.tool("readback", "--answered", line)
+    ours = [l for l in log.split("\n") if re.search("reload plan|session one|Config reloaded|accepted", l)]
+    assert len(ours) == 4
+    other = "reload plan: 7 service(s), 0 session(s)"
+    city.tell("supervisor.log", log.replace(ours[1], ours[1] + "\n" + other))
+    out = city.tool("readback", "--answered", line, want=1)
+    assert "by eye" in out
+    said, below = out[out.index("FAIL gc's log since the move"):].split("by eye", 1)
+    assert "not in the log" in said and "another reload" in said and "also after a good move" in said
+    shown = [l.strip() for l in below.split("\n")]
+    assert [l for l in shown if l in [o.strip() for o in ours + [other]]] == [
+        l.strip() for l in (ours[0], ours[1], other, ours[2], ours[3])]  # all that is needed, in the log's order
+
+
 def test_readback_wants_the_whole_lock_row_and_the_commit_gc_resolved(city):
     city.tool("build")
     city.tool("move")
@@ -954,6 +984,88 @@ def test_the_way_back_does_not_need_a_new_adapter_that_runs(city):
         path.unlink()
     assert "BACK" in city.tool("back")
     assert list(city.adapters().values()) == [city.old] and not city.binary(city.new).exists()
+
+
+def settings(city, **values):
+    """The service's settings from its next start on. The tool may not read them."""
+    city.tell("service-env", json.dumps(values))
+
+
+def copies(city):
+    return list((city.root / "city").glob("*.bak-slack-pin-*"))
+
+
+@pytest.mark.parametrize("city", [(INSTALLED_FIRST, ENDS_EARLY)], indirect=True)
+def test_the_way_back_does_not_need_a_new_launcher_that_comes_to_its_program(city):
+    before = city.text("city/pack.toml")
+    city.tool("build")
+    city.tool("move")
+    settings(city, MADE_UP_LAUNCHER_FAULT="1")  # only the new commit's launcher ends at this one
+    out = city.tool("back")
+    assert "BACK: one adapter runs" in out and list(city.adapters().values()) == [city.old]
+    assert city.text("city/pack.toml") == before
+    assert "process exited before listener became ready" in out and "nothing runs after that" in out  # gc's answer is shown
+
+
+@pytest.mark.parametrize("name, called", [
+    ("another-name", "degraded ready"),  # ps does not show it as an adapter. The local state is ready for all that answers gc
+    ("gc-slack-adapter", "degraded degraded"),  # it does not answer gc well, and ps shows it
+])
+@pytest.mark.parametrize("city", [(INSTALLED_FIRST, INSTALLED_FIRST)], indirect=True)
+def test_the_way_back_stops_at_an_installed_adapter_that_gc_calls_degraded(city, name, called):
+    """The pack's adapter calls itself degraded from its start until gc has taken its registration."""
+    city.tool("build")
+    city.tool("move")
+    after, kept = city.text("city/pack.toml"), copies(city)
+    name_an_installed_one(city, name)
+    city.tell("gc-calls-it", called)
+    assert "installed gc-slack-adapter" in city.tool("back", want=2)
+    assert city.text("city/pack.toml") == after and copies(city) == kept
+
+
+@pytest.mark.parametrize("fault", ["MADE_UP_LAUNCHER_FAULT", "MADE_UP_ADAPTER_FAULT"])
+@pytest.mark.parametrize("city", [(ENDS_EARLY, INSTALLED_FIRST)], indirect=True)
+def test_a_move_that_ended_the_old_adapter_and_cannot_start_it_again_says_so(city, fault):
+    """The launcher ends before its program, or the program ends at its start."""
+    city.tool("build")
+    before = city.text("city/pack.toml")
+    settings(city, **{fault: "1"})
+    out = city.tool("move", "--minutes", "1", want=2)
+    assert city.text("city/pack.toml") == before and not copies(city) and not city.adapters()
+    assert "NO SLACK ADAPTER RUNS" in out and "The pin has not moved" in out and "What to do" in out
+    assert "installed" not in out
+    assert not tool.is_script(city.binary(city.old))  # the folder is as it was, and what the message says works:
+    settings(city)
+    city.gc("service", "restart", "slack")
+    assert "MOVED" in city.tool("move")
+
+
+@pytest.mark.parametrize("city", [(INSTALLED_FIRST, INSTALLED_FIRST)], indirect=True)
+def test_a_move_whose_look_failed_once_ends_with_the_old_adapter_running(city):
+    city.tool("build")
+    before = city.text("city/pack.toml")
+    city.tell("starts-that-fail", "1")
+    out = city.tool("move", want=2)
+    pid, = city.adapters()
+    assert city.adapters() == {pid: city.old} and "process %d from %s runs again" % (pid, city.old[:8]) in out
+    assert city.text("city/pack.toml") == before and not copies(city)
+    assert "The pin has not moved" in out and "installed" not in out
+    assert "MOVED" in city.tool("move")
+
+
+@pytest.mark.parametrize("city", [(INSTALLED_FIRST, INSTALLED_FIRST)], indirect=True)
+def test_a_restart_that_gc_refuses_is_not_told_as_an_installed_adapter(city):
+    """The adapter runs on, and nothing is known of the one that gc would start."""
+    city.tool("build")
+    for command in ("move", "back"):
+        runs, before = city.adapters(), city.text("city/pack.toml")
+        city.tell("refuses-a-restart")
+        out = city.tool(command, want=2)
+        assert city.adapters() == runs and city.text("city/pack.toml") == before
+        assert "controller is not running" in out and "was not seen" in out and "The pin has not moved" in out
+        assert "installed" not in out
+        (city.root / "refuses-a-restart").unlink()
+        city.tool(command)
 
 
 # --- what the children get, and the copies ----------------------------------------------------------------------------
