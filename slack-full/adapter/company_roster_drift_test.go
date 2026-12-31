@@ -2,12 +2,9 @@ package main
 
 import (
 	"context"
-	"fmt"
 	"io"
 	"net/http"
-	"net/http/httptest"
 	"slices"
-	"strconv"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -497,32 +494,8 @@ func TestLongMemberListKeepsTheAgentsTurn(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
 				h, connect := unlistedRileyHarness(t, gc.server.URL, tc.withAmbient)
 				connect()
-				inProcess := &http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
-					if r.Body == nil {
-						r.Body = http.NoBody
-					}
-					w := httptest.NewRecorder()
-					gc.server.Config.Handler.ServeHTTP(w, r)
-					return w.Result(), nil
-				})}
-				h.gw.deliverClient, h.gw.postClient, h.gw.eventClient = inProcess, inProcess, inProcess
-				h.gw.slackToken = "test-token"
-				h.gw.slackClient = &http.Client{Timeout: companyDeliverTimeout, Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
-					if !strings.HasSuffix(r.URL.Path, "/conversations.members") {
-						t.Errorf("unexpected Slack call %s", r.URL.Path)
-					}
-					select {
-					case <-time.After(slow):
-					case <-r.Context().Done():
-						return nil, r.Context().Err()
-					}
-					page, _ := strconv.Atoi(r.URL.Query().Get("cursor"))
-					body := fmt.Sprintf(`{"ok":true,"members":["U0OTHER%02d"],"response_metadata":{"next_cursor":"%d"}}`, page, page+1)
-					if page == pages-1 {
-						body = `{"ok":true,"members":["` + botRiley + `"]}`
-					}
-					return &http.Response{StatusCode: http.StatusOK, Header: http.Header{}, Body: io.NopCloser(strings.NewReader(body)), Request: r}, nil
-				})}
+				h.useInProcess(gc)
+				h.gw.slackToken, h.gw.slackClient = "test-token", slowMemberList(t, pages, slow)
 
 				msg := humanMessage(root, driftMention(botRiley))
 				if !tc.tag {
@@ -544,18 +517,20 @@ func TestLongMemberListKeepsTheAgentsTurn(t *testing.T) {
 				if took := time.Since(begun); took > tc.limit {
 					t.Errorf("the message waited %s, want %s at most", took, tc.limit)
 				}
+				got, r := h.turns(t, msg.TS)
+				calls := gc.sessionCalls()
+				if !slices.Equal(got, tc.want) || len(calls) != len(tc.want) {
+					t.Fatalf("turns = %v with %d calls (%s %s), want %v", got, len(calls), r.Status, r.Reason, tc.want)
+				}
+				for _, want := range tc.want {
+					if agent, _, _ := strings.Cut(want, " "); !callTargets(calls)[agent] {
+						t.Errorf("the turn went to %v, want %s", callTargets(calls), agent)
+					}
+				}
 				h.gw.sweepOnce() // nothing is left over that wakes anyone a second time
 				h.wait()
-				r, err := h.receipts.Get(roomOrigin(msg.TS))
-				if err != nil || r == nil {
-					t.Fatalf("missing receipt: %v", err)
-				}
-				var got []string
-				for _, td := range r.Targets {
-					got = append(got, td.Agent+" "+td.Kind)
-				}
-				if calls := gc.sessionCalls(); !slices.Equal(got, tc.want) || len(calls) != len(tc.want) {
-					t.Fatalf("turns = %v with %d calls (%s %s), want %v", got, len(calls), r.Status, r.Reason, tc.want)
+				if after := gc.sessionCalls(); len(after) != len(calls) {
+					t.Errorf("%d session calls after a sweep, want the %d from before it", len(after), len(calls))
 				}
 			})
 		})

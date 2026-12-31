@@ -326,36 +326,53 @@ until the next directory import. For such an agent the adapter looks at Slack's
 live member list (`conversations.members`):
 
 - **At the agent's post**, the post does not count when the list lacks its bot.
-  When Slack gives no list, the post counts.
+  When Slack gives no list, the post counts. It counts already while the look runs,
+  so a reply written in that time finds the agent.
 - **At a later untagged reply**, the agent is woken only when the list shows its
   bot. When the list lacks it, or Slack gives no list, that reply wakes the
-  room's other readers without it, and no later attempt brings that reply to it.
-  The agent stays a participant.
+  room's other readers without it. The agent stays a participant.
 - **At a person's native mention** of the agent, the look is made only when the
   message tags no agent that the roster lets be woken. The agent is woken only
   when the list shows its bot.
 
+The adapter does not try again by itself when a reply or a mention has missed the
+agent. When the message woke nobody, its receipt has no targets, and an operator can
+have it routed again with `gc slack company-redrive`. When it woke other readers, its
+targets are set, and a redrive does not add the agent.
+
 A complete list is kept for five minutes and used again, whether it shows the bot
-or lacks it. When Slack gave no list, nothing is kept, and the next message that
-needs one asks again.
+or lacks it. The five minutes count from the start of the look. Of two looks at one
+channel at once, the list of the one that began last stays. When Slack gave no
+list, nothing is kept, and the next message that needs one asks again.
 
 One look can take several requests: one for each part of a long list, and one
 repeat when Slack asks the adapter to wait. It makes 20 at most, and a list that
-needs more counts as no list. All the requests of a look end together after 15
-seconds in two places: at the agent's own post, which counts only after the look,
-and at a reply that wakes other readers too, who wait for it. The 15 seconds are
-for the look alone; the delivery comes after it. A mention, or a reply that would
-wake nobody else, has no such limit. There each request may take 15 seconds, and
-the agent gets its turn when the list is complete.
+needs more counts as no list. All the requests of a new look end together after 15
+seconds in two places: at the agent's own post, and at a reply for which the saved
+roster has already chosen a reader, who waits for the look. The 15 seconds are for
+the look alone; the delivery comes after it. A mention has no such limit, and
+neither has a reply for which the roster has chosen nobody, however many
+participants that the roster lacks it could wake. There each request may take 15
+seconds, and the agent gets its turn when the list is complete.
 
-Two cases are left for an agent that the roster lacks, and a directory import that
-puts it on the roster ends both:
+A look does not hold up other channels. A delivery that needs a new one gives back
+its place among those that all inbound lines share (`SLACK_DISPATCH_CONCURRENCY`)
+and takes one of as many places kept for such deliveries. When all of those are
+taken, the message is kept and the next sweep, within a minute, tries again.
 
-- When the list takes longer than 15 seconds, a participant does not get an
-  untagged reply that wakes other readers too. A person's mention of it alone
-  still reaches it.
+Two cases are left for an agent that the roster lacks:
+
+- When a new look takes longer than 15 seconds, a participant does not get an
+  untagged reply for which the roster has already chosen another reader. A
+  person's mention of it alone still reaches it.
 - When the list needs more than 20 requests, neither a reply nor a mention
   reaches the agent.
+
+A directory import and a binding end both, and the import alone does not. As one of
+the room's `members` the agent gets thread replies without a look. A mention needs
+no look only when `mention_wake` has the agent too. In both the turn goes to the
+session that `gc slack bind-company-agent` bound the agent to in this room; its
+direct-message binding serves only an agent that Slack's list let in.
 
 Plain text such as `riley` is intentionally not adapter-level addressing. A
 thread participant or configured ambient reader receives that turn and applies

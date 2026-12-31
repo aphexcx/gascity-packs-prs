@@ -282,9 +282,10 @@ type companyGateway struct {
 	// Roster-drift live-membership eligibility overlay. channelMembersProbe
 	// fetches the LIVE conversations.members id set for a channel over the
 	// switchboard token (swappable in tests; nil or a probe failure fails the
-	// overlay closed). channelMembersCache is the positive-only per-channel cache
-	// of that set with a companyChannelMembersTTL window, so at most one Slack
-	// call fires per channel per TTL even under a burst of stale-roster mentions.
+	// overlay closed). channelMembersCache keeps the complete set of the look at a
+	// channel that began last, for companyChannelMembersTTL from that beginning.
+	// Whoever needs the set in that time does not ask Slack. Looks that begin while
+	// there is no such set run side by side, each with requests of its own.
 	// rosterDriftWakes counts the targets the overlay admitted
 	// (company_roster_drift_wakes) — the operator's signal that the declarative
 	// roster has drifted from live channel membership and should be recaptured.
@@ -292,6 +293,9 @@ type companyGateway struct {
 	channelMembersMu    sync.Mutex
 	channelMembersCache map[string]channelMemberSet
 	rosterDriftWakes    atomic.Uint64
+	// lookPlaces are the places of deliveries that had to ask Slack for a member
+	// list, as many as cfg.dispatchSem has (deliveryPlace).
+	lookPlaces chan struct{}
 
 	// mpimMembers remembers which registered agent apps are in which group
 	// DMs (key channel|api_app_id), so the switchboard's copy of a group DM
@@ -327,7 +331,8 @@ const (
 )
 
 // channelMemberSet is one cached live-membership snapshot for a channel: the
-// set of member user ids and the clock reading it was fetched at (TTL anchor).
+// set of member user ids and the clock reading at which its look began (TTL
+// anchor, and which of two sets is the newer).
 type channelMemberSet struct {
 	members   map[string]bool
 	fetchedAt time.Time
@@ -446,6 +451,7 @@ func newCompanyGateway(cfg config, dir *companyDirectoryStore, bind *companyBind
 		inflight:            make(map[string]bool),
 		chains:              newChainRegistry(),
 		channelMembersCache: make(map[string]channelMemberSet),
+		lookPlaces:          make(chan struct{}, max(1, cap(cfg.dispatchSem))),
 		visibleAcks:         cfg.companyVisibleAcks,
 		secretsDir:          cfg.companySecretsDir,
 		verifySessions:      cfg.companyVerifySessions,
@@ -806,10 +812,48 @@ func (g *companyGateway) triggerDelivery(origin ReceiptOrigin) {
 	g.deliverWG.Add(1)
 	go func() {
 		defer g.deliverWG.Done()
-		defer release()
-		g.deliverReceipt(origin)
+		place := &deliveryPlace{leave: release}
+		defer place.release()
+		g.deliverReceiptAt(place, origin)
 	}()
 }
+
+// deliveryPlace is the place that a delivery holds while it works. It begins with
+// one of the places that all inbound work shares (cfg.dispatchSem), where a line of
+// an ordinary channel that finds none is lost: it was acknowledged, and nothing
+// keeps it. A look at Slack's member list can take minutes, so a delivery moves
+// for it to a place that only such deliveries use, and stays there to its end. It
+// never waits for a place: it may hold a lock that the holder of one waits for. A
+// delivery that finds none leaves its receipt to the sweep.
+type deliveryPlace struct {
+	leave   func()
+	looking bool
+}
+
+func (p *deliveryPlace) release() { p.leave() }
+
+// moveToLook reports whether the delivery may ask Slack for a member list now. A nil
+// place is that of a caller that holds none.
+func (p *deliveryPlace) moveToLook(places chan struct{}) bool {
+	if p == nil || p.looking {
+		return true
+	}
+	select {
+	case places <- struct{}{}:
+	default:
+		return false
+	}
+	p.leave()
+	p.leave, p.looking = func() { <-places }, true
+	return true
+}
+
+// errNoLookPlace: Slack must be asked for a member list, and every place for that is
+// taken. The receipt stays as it is, and the sweep brings it again.
+var errNoLookPlace = errors.New("every place for a look at Slack's member list is taken")
+
+// errNoMemberList: Slack gave no complete member list.
+var errNoMemberList = errors.New("no complete member list from Slack")
 
 // deliverReceipt is the async delivery worker for one receipt. It holds an
 // in-process single-flight claim for the receipt id, claims the receipt by
@@ -820,6 +864,12 @@ func (g *companyGateway) triggerDelivery(origin ReceiptOrigin) {
 // room in the current snapshot is parked (never terminally resolved,
 // never legacy-delivered).
 func (g *companyGateway) deliverReceipt(origin ReceiptOrigin) deliverOutcome {
+	return g.deliverReceiptAt(nil, origin)
+}
+
+// deliverReceiptAt is deliverReceipt for a caller that holds a place, as every
+// delivery that the adapter starts does.
+func (g *companyGateway) deliverReceiptAt(place *deliveryPlace, origin ReceiptOrigin) deliverOutcome {
 	if g == nil {
 		return deliverError
 	}
@@ -934,9 +984,14 @@ func (g *companyGateway) deliverReceipt(origin ReceiptOrigin) deliverOutcome {
 		// Persist authenticated in-thread company-agent authorship before any
 		// terminalization or gc delivery. Later untagged human replies derive their
 		// ambient readers from this receipt-backed evidence, including after a
-		// restart. A failed write leaves this receipt retryable; participation must
-		// never exist only in memory.
-		if participant := g.verifiedThreadParticipant(dir, room, msg, decision, authorAgent); participant != "" && r.ThreadParticipantAgent != participant {
+		// restart. A failed write leaves this receipt retryable; participation that
+		// is decided must never exist only in memory.
+		participant, err := g.verifiedThreadParticipant(place, r, dir, room, msg, decision, authorAgent)
+		if err != nil {
+			log.Printf("company: receipt %s left pending for sweep: %v", id, err)
+			return deliverPending
+		}
+		if participant != "" && r.ThreadParticipantAgent != participant {
 			if err := g.commitReceipt(r, func(cur *IngressReceipt) {
 				cur.ThreadParticipantAgent = participant
 			}); err != nil {
@@ -951,7 +1006,12 @@ func (g *companyGateway) deliverReceipt(origin ReceiptOrigin) deliverOutcome {
 		decision = g.addThreadAmbientWakes(dir, room, r, msg, decision)
 		// A live thread participant can join configured readers. Mention
 		// candidates remain exclusive and only arise on mentioned_no_eligible.
-		if overlay := g.admitRosterDriftWakes(dir, room, decision, msg); len(overlay) > 0 {
+		overlay, err := g.admitRosterDriftWakes(place, dir, room, decision, msg)
+		if err != nil {
+			log.Printf("company: receipt %s left pending for sweep: %v", id, err)
+			return deliverPending
+		}
+		if len(overlay) > 0 {
 			if len(decision.Wakes) == 0 {
 				// The arrival task never probes; on a cold member cache it
 				// could not see this wake. Start it now (it waits on nothing);
@@ -1408,15 +1468,15 @@ func (g *companyGateway) ensureTargets(r *IngressReceipt, room *CompanyRoom, wak
 
 // admitRosterDriftWakes checks mentions or authenticated prior thread
 // participants excluded by the roster. A candidate keeps its original wake
-// kind and qualifies only if its bot_user_id is a live channel member. The
-// member set is fetched once per channel and cached (companyChannelMembersTTL);
-// any probe failure admits nobody (fail closed) so the check can only ADD
-// availability, never reduce it. Each admitted target increments
-// company_roster_drift_wakes and logs the drift so operators can recapture the
-// roster declaratively. Returns nil when the overlay admits nobody.
-func (g *companyGateway) admitRosterDriftWakes(dir *CompanyDirectory, room *CompanyRoom, decision RouteDecision, msg CompanyMessage) []WakeTarget {
+// kind and qualifies only if its bot_user_id is a live channel member
+// (liveChannelMembers). Any probe failure admits nobody (fail closed) so the
+// check can only ADD availability, never reduce it. Each admitted target
+// increments company_roster_drift_wakes and logs the drift so operators can
+// recapture the roster declaratively. Returns nil when the overlay admits
+// nobody. The one error is errNoLookPlace: nothing is decided then.
+func (g *companyGateway) admitRosterDriftWakes(place *deliveryPlace, dir *CompanyDirectory, room *CompanyRoom, decision RouteDecision, msg CompanyMessage) ([]WakeTarget, error) {
 	if g == nil || len(decision.OverlayCandidates) == 0 {
-		return nil
+		return nil, nil
 	}
 	ctx := context.Background()
 	if len(decision.Wakes) > 0 {
@@ -1427,9 +1487,12 @@ func (g *companyGateway) admitRosterDriftWakes(dir *CompanyDirectory, room *Comp
 		ctx, cancel = context.WithTimeout(ctx, companyChannelMembersMaxWait)
 		defer cancel()
 	}
-	members, ok := g.liveChannelMembers(ctx, msg.ChannelID)
-	if !ok {
-		return nil // no answer from Slack: neither a tagged agent nor a thread participant is admitted
+	members, err := g.liveChannelMembers(ctx, place, msg.ChannelID)
+	if errors.Is(err, errNoLookPlace) {
+		return nil, err
+	}
+	if err != nil {
+		return nil, nil // no answer from Slack: neither a tagged agent nor a thread participant is admitted
 	}
 	out := rosterDriftOverlay(decision, members)
 	for _, w := range out {
@@ -1437,7 +1500,7 @@ func (g *companyGateway) admitRosterDriftWakes(dir *CompanyDirectory, room *Comp
 		log.Printf("company: roster-drift eligibility overlay admitted agent=%s bot_user_id=%s room=%s channel=%s (live channel member, directory roster stale — recapture declaratively)",
 			w.Agent.Name, w.Agent.BotUserID, room.Name, msg.ChannelID)
 	}
-	return out
+	return out, nil
 }
 
 // rosterDriftOverlay is the overlay's decision alone: the candidates, tagged
@@ -1470,39 +1533,38 @@ func (g *companyGateway) cachedChannelMembers(channel string) (map[string]bool, 
 	return nil, false
 }
 
-// liveChannelMembers returns the LIVE member id set for a channel, served from a
-// positive per-channel cache with a companyChannelMembersTTL window so a burst of
-// stale-roster mentions fires at most one Slack call per channel per TTL. A probe
-// failure is never cached (each mention re-probes until it succeeds) and returns
-// ok=false: nobody is woken on it. ctx limits the probe, never a cached answer.
-func (g *companyGateway) liveChannelMembers(ctx context.Context, channel string) (map[string]bool, bool) {
-	if channel == "" {
-		return nil, false
+// liveChannelMembers returns the LIVE member id set for a channel: the kept one for
+// companyChannelMembersTTL, else a new one from Slack, for which the delivery moves to
+// a place for looks (errNoLookPlace when there is none). A failed look is never kept
+// and returns errNoMemberList: nobody is woken on it. Of two looks at once the one
+// that began last is the newer, whichever ends first: its set stays, and it is the
+// answer of the older look too. ctx limits the probe, never a kept answer.
+func (g *companyGateway) liveChannelMembers(ctx context.Context, place *deliveryPlace, channel string) (map[string]bool, error) {
+	if members, ok := g.cachedChannelMembers(channel); ok {
+		return members, nil
 	}
-	now := g.now()
-	g.channelMembersMu.Lock()
-	if ent, ok := g.channelMembersCache[channel]; ok && now.Sub(ent.fetchedAt) < companyChannelMembersTTL {
-		members := ent.members
-		g.channelMembersMu.Unlock()
-		return members, true
-	}
-	g.channelMembersMu.Unlock()
-
 	probe := g.channelMembersProbe
-	if probe == nil {
-		return nil, false
+	if channel == "" || probe == nil {
+		return nil, errNoMemberList
 	}
+	if !place.moveToLook(g.lookPlaces) {
+		return nil, errNoLookPlace
+	}
+	begun := g.now()
 	members, ok := probe(ctx, channel)
-	if !ok {
-		return nil, false
-	}
 	g.channelMembersMu.Lock()
+	defer g.channelMembersMu.Unlock()
+	if kept, found := g.channelMembersCache[channel]; found && kept.fetchedAt.After(begun) {
+		return kept.members, nil
+	}
+	if !ok {
+		return nil, errNoMemberList
+	}
 	if g.channelMembersCache == nil {
 		g.channelMembersCache = make(map[string]channelMemberSet)
 	}
-	g.channelMembersCache[channel] = channelMemberSet{members: members, fetchedAt: now}
-	g.channelMembersMu.Unlock()
-	return members, true
+	g.channelMembersCache[channel] = channelMemberSet{members: members, fetchedAt: begun}
+	return members, nil
 }
 
 // slackConversationsMembersResp is the subset of conversations.members the
@@ -2512,8 +2574,9 @@ func (g *companyGateway) triggerChain(c replayChain) {
 	g.deliverWG.Add(1)
 	go func() {
 		defer g.deliverWG.Done()
-		defer release()
-		g.deliverChain(c)
+		place := &deliveryPlace{leave: release}
+		defer place.release()
+		g.deliverChain(place, c)
 	}()
 }
 

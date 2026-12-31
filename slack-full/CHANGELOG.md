@@ -101,10 +101,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   room, takes part in a thread by its own post there. When Slack did not answer
   for the member list at that moment, the post did not count, and no later
   untagged reply reached the agent until it posted again. The post now counts,
-  and the agent must still be on the member list when a reply is to wake it. Where
-  a reply's other readers wait for the list, all the requests for it now end
-  together after 15 seconds. An agent that a person tags, or that a reply would
-  wake alone, still gets its turn from a list that takes longer.
+  and the agent must still be on the member list when a reply is to wake it. A new
+  look at the list now ends after 15 seconds, all its requests together, at the
+  agent's own post and at a reply for which the saved roster has already chosen a
+  reader. An agent that a person tags, or that a reply would wake alone, still gets
+  its turn from a list that takes longer.
+- **A long look at Slack's member list no longer costs another channel its line**
+  (gp-ey5m6). Such a look held one of the places that all inbound lines share
+  (`SLACK_DISPATCH_CONCURRENCY`, 50 unless set). With every place held, a line in an
+  ordinary channel was answered with 200 and dropped. A delivery that needs a look
+  now moves to one of as many places of its own. When those are all taken, the
+  message is kept and the next sweep tries again.
+- **A quick reply reaches the agent whose post it answers** (gp-ey5m6). While the
+  adapter still asked Slack whether an agent that the saved roster lacks is in the
+  room, an untagged reply to its post passed it by.
+- **Of two looks at one channel's member list at once, the newer list stays**
+  (gp-ey5m6). The one that ended last was kept for five minutes, also when it had
+  begun first.
 - **The first line ever written in a channel is no longer lost when it is written
   while the adapter is down.** After a start and after a socket reconnect the
   adapter now asks Slack for the rooms the bot is in and reads the ones that have

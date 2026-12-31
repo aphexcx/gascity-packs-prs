@@ -2,7 +2,9 @@ package main
 
 import (
 	"context"
+	"errors"
 	"log"
+	"slices"
 	"sort"
 	"time"
 )
@@ -47,21 +49,33 @@ func isCompanyThreadOrRoot(msg CompanyMessage) bool {
 // classify it as a company bot. An agent the roster of this room lacks does not
 // count when Slack's member list says that its bot is not in the room. When
 // Slack gives no list, the post counts: it is the one proof of authorship, while
-// membership is asked again before a later reply wakes such an agent.
-func (g *companyGateway) verifiedThreadParticipant(dir *CompanyDirectory, room *CompanyRoom, msg CompanyMessage, decision RouteDecision, author *CompanyAgent) string {
+// membership is asked again before a later reply wakes such an agent. For the same
+// reason the post counts already while Slack is asked: a person can answer it in that
+// time. The one error is errNoLookPlace: the post is not decided yet, and counts on.
+func (g *companyGateway) verifiedThreadParticipant(place *deliveryPlace, r *IngressReceipt, dir *CompanyDirectory, room *CompanyRoom, msg CompanyMessage, decision RouteDecision, author *CompanyAgent) (string, error) {
 	if dir == nil || room == nil || author == nil || decision.Author != AuthorCompanyBot || !isCompanyThreadOrRoot(msg) {
-		return ""
+		return "", nil
 	}
-	if !dir.IsMember(room, author.Name) {
-		// The post counts without a list too, but only once this look is over,
-		// so the look is a short one.
-		ctx, cancel := context.WithTimeout(context.Background(), companyChannelMembersMaxWait)
-		defer cancel()
-		if members, ok := g.liveChannelMembers(ctx, room.ChannelID); ok && !members[author.BotUserID] {
-			return ""
-		}
+	if dir.IsMember(room, author.Name) || r.ThreadParticipantAgent == author.Name {
+		return author.Name, nil
 	}
-	return author.Name
+	undecided := *r
+	undecided.ThreadParticipantAgent = author.Name
+	if g.loadThreadParticipants() { // a later scan of the receipts would drop it
+		g.rememberThreadParticipant(&undecided)
+	}
+	// The post is on record only once this look is over, so the look is a short one.
+	ctx, cancel := context.WithTimeout(context.Background(), companyChannelMembersMaxWait)
+	defer cancel()
+	members, err := g.liveChannelMembers(ctx, place, room.ChannelID)
+	if errors.Is(err, errNoLookPlace) {
+		return "", err
+	}
+	if err == nil && !members[author.BotUserID] {
+		g.forgetThreadParticipant(&undecided)
+		return "", nil
+	}
+	return author.Name, nil
 }
 
 // addThreadAmbientWakes augments an untagged human thread reply with every
@@ -110,11 +124,13 @@ func (g *companyGateway) addThreadAmbientWakes(dir *CompanyDirectory, room *Comp
 	return decision
 }
 
-// rememberThreadParticipant updates the derived index only after the caller has
-// durably committed ThreadParticipantAgent to the receipt. If the index has not
-// been hydrated yet, the later ledger scan replaces this provisional entry and
+// rememberThreadParticipant updates the derived index after the caller has durably
+// committed ThreadParticipantAgent to the receipt. If the index has not been
+// hydrated yet, the later ledger scan replaces this provisional entry and
 // includes the same receipt; if it has, this makes the new participant visible
-// without another filesystem scan.
+// without another filesystem scan. The one entry without such a commit is that of a
+// post whose author's membership is still being asked for (verifiedThreadParticipant):
+// it wakes nobody by itself, and goes when Slack's list lacks the author.
 func (g *companyGateway) rememberThreadParticipant(r *IngressReceipt) {
 	key, event, ok := threadParticipantFromReceipt(r)
 	if g == nil || !ok {
@@ -131,6 +147,24 @@ func (g *companyGateway) rememberThreadParticipant(r *IngressReceipt) {
 		}
 	}
 	g.threadParticipants[key] = append(g.threadParticipants[key], event)
+}
+
+// forgetThreadParticipant takes one post out of the derived index.
+func (g *companyGateway) forgetThreadParticipant(r *IngressReceipt) {
+	key, event, ok := threadParticipantFromReceipt(r)
+	if g == nil || !ok {
+		return
+	}
+	g.threadParticipantsMu.Lock()
+	defer g.threadParticipantsMu.Unlock()
+	kept := slices.DeleteFunc(g.threadParticipants[key], func(e threadParticipantEvent) bool {
+		return e.Agent == event.Agent && e.TS == event.TS
+	})
+	if len(kept) == 0 {
+		delete(g.threadParticipants, key)
+		return
+	}
+	g.threadParticipants[key] = kept
 }
 
 // loadThreadParticipants hydrates the process index once from retained durable
