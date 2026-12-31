@@ -46,8 +46,12 @@ func messageText(text string, blocks json.RawMessage) string {
 	return text
 }
 
+// slackMarks removes the signs of bold, italic, struck and code text, which can
+// stand inside a word.
+var slackMarks = strings.NewReplacer("*", "", "_", "", "~", "", "`", "")
+
 func messageWords(s string) []string {
-	return strings.FieldsFunc(strings.ToLower(s), func(r rune) bool { return !unicode.IsLetter(r) && !unicode.IsNumber(r) })
+	return strings.FieldsFunc(strings.ToLower(slackMarks.Replace(s)), func(r rune) bool { return !unicode.IsLetter(r) && !unicode.IsNumber(r) })
 }
 
 // richText writes the rich_text blocks of a message as Slack writes a message's

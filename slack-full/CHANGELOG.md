@@ -98,7 +98,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `peer_bots.json`. Such an author still cannot delegate or answer a delegation,
   and its untagged posts wake nobody. Two limits end two bots that tag each other:
   three posts in a row without a human in a thread, which now counts outside bots
-  too, and 20 posts an hour over all threads for every author that is no member
+  too, and 30 posts an hour over all threads for every author that is no member
   seat, a listed app included (reason `hourly_tag_limit`). A tag that a limit
   withholds from such a post writes a log line and is told in a mail to the mayor
   (`SLACK TAG NOT GIVEN TO A SEAT`). `SLACK_UNLISTED_BOT_TAGS_PER_HOUR` still
@@ -110,7 +110,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   (gp-cb69c), also when the message's text is empty or says something else.
 - **A tag not delivered in the hour after an alarm mail is told when that hour
   ends** (gp-cb69c), also when the bot never tags again. The hourly count of a
-  bot's tags survives a restart.
+  bot's tags survives a restart. Tags that an older version never told are told in
+  a mail soon after the first start.
 - **The switchboard's own posts are known by its app too** (gp-0p72s), so a post
   under another name, or without `SLACK_SWITCHBOARD_BOT_USER_ID`, ends as
   `company_self`. It ended as `unknown_bot` and woke nobody either.

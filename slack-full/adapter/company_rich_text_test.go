@@ -24,6 +24,9 @@ func TestMessageText(t *testing.T) {
 				`{"type":"link","url":"https://example.com/a?b=1&c=2","text":"gate"},{"type":"emoji","name":"wave"},` +
 				`{"type":"user","user_id":"U1"},{"type":"text","text":" <now>"}`),
 			"*check* the <https://example.com/a?b=1&amp;c=2|gate> :wave: <@U1|riley> &lt;now&gt;"},
+		{"the same with a mark inside a word", "the `seat`s are *un*bound", section(`{"type":"text","text":"the "},` +
+			`{"type":"text","text":"seat","style":{"code":true}},{"type":"text","text":"s are "},` +
+			`{"type":"text","text":"un","style":{"bold":true}},{"type":"text","text":"bound"}`), "the `seat`s are *un*bound"},
 		{"every element", "",
 			section(`{"type":"user","user_id":"U1"},{"type":"text","text":" a<b & c "},{"type":"link","url":"https://example.com"},` +
 				`{"type":"text","text":" "},{"type":"link","url":"https://example.com/x","text":"x"},{"type":"channel","channel_id":"C1"},` +

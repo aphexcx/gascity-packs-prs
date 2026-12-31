@@ -532,8 +532,8 @@ func (t *peerBotTags) alarmDone(botID string, delivered bool) {
 }
 
 // saveLocked writes the state when it has a path. A bot with nothing owed, its
-// quiet hour over and no admission in the window is dropped from the file. A failed write is
-// logged; the state in memory stands.
+// quiet hour over and no admission in the window is dropped from the file. A
+// failed write is logged; the state in memory stands.
 func (t *peerBotTags) saveLocked() {
 	if t.path == "" {
 		return

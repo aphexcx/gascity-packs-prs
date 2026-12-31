@@ -32,11 +32,12 @@ import (
 // or at the end of the hour after the author's last one.
 
 // outsideTagsPerHour is how many posts of one author that is no member seat may
-// wake seats of company rooms in an hour. It stands far above ordinary work
-// between two mayors: in the seven days before it was chosen, no such author
-// tagged seats more than four times in any hour. Two bots that answer each other
-// without end meet it within the hour when a round takes under three minutes.
-const outsideTagsPerHour = 20
+// wake seats of company rooms in an hour. Ordinary work between two mayors stays
+// far below it: in the seven days before it was chosen, one of them tagged the
+// other in at most 14 posts in any hour, one way, and in 4 the other way. Two bots
+// that answer each other without end meet it within the hour when a round takes
+// under two minutes.
+const outsideTagsPerHour = 30
 
 // outsideBotWakes routes a bot's post whose author is no member seat of the
 // room. A tag of a seat wakes it; untagged is the reason when it tags none.
@@ -132,8 +133,9 @@ func (g *companyGateway) outsideAuthor(dir *CompanyDirectory, room *CompanyRoom,
 
 // outsideBot returns a bot that is no agent of the company: by its entry in
 // peer_bots.json, which gives it one count and one name whichever of its ids a
-// post has, or by its own ids. A bot chooses its own name, so that one stands
-// behind the adapter's mark.
+// post has, or by its own ids. The bot id comes first there: every post has it,
+// while its app and its user can be missing, and Slack can refuse to tell them. A
+// bot chooses its own name, so that one stands behind the adapter's mark.
 func (g *companyGateway) outsideBot(msg CompanyMessage) tagAuthor {
 	if entry, listed := g.listedBot(msg); listed {
 		return tagAuthor{ID: cmp.Or(entry.BotID, entry.AppID, entry.BotUserID), Name: collapseLabel(entry.Label)}

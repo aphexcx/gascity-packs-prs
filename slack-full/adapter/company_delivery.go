@@ -1434,8 +1434,14 @@ func (g *companyGateway) admitRosterDriftWakes(dir *CompanyDirectory, room *Comp
 		return nil
 	}
 	members, ok := g.liveChannelMembers(msg.ChannelID)
-	if !ok {
-		return nil // probe failed — keep today's fail-closed mentioned_no_eligible
+	if !ok { // probe failed: fail closed, and say whom that cost the line
+		var names []string
+		for _, w := range decision.OverlayCandidates {
+			names = append(names, w.Agent.Name)
+		}
+		log.Printf("company: channel members unknown: channel=%s ts=%s not_woken=%s: Slack did not say who is in the channel, and the room's roster does not admit them",
+			msg.ChannelID, msg.TS, strings.Join(names, ","))
+		return nil
 	}
 	out := rosterDriftOverlay(decision, members)
 	for _, w := range out {

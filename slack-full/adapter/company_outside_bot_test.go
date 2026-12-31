@@ -242,6 +242,16 @@ func TestTagOfAMemberAndOfALiveSeatReachesBoth(t *testing.T) {
 			r.want(tc.ev, tc.woken)
 		})
 	}
+	t.Run("Slack does not say who is in the channel", func(t *testing.T) {
+		r := newLiveMemberRoom(t, nil)
+		r.gw.channelMembersProbe = func(string) (map[string]bool, bool) { return nil, false }
+		logs, restore := captureLog(t)
+		defer restore()
+		r.want(app, "ollie")
+		if want := "not_woken=riley"; !strings.Contains(logs(), want) {
+			t.Errorf("no log line with %q:\n%s", want, logs())
+		}
+	})
 }
 
 // TestTagInBlocksArrivesWithItsWords: an app can put its whole request into

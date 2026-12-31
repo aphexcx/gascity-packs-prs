@@ -405,12 +405,14 @@ Two limits bring two bots that tag each other to an end:
 - **In a thread**: three posts in a row that woke seats as `peer_input`, whoever
   wrote them, and the next one wakes nobody until a human writes there (reason
   `peer_turn_limit`, see "Trust and Authority").
-- **Over all threads**: one author wakes seats with at most 20 posts in an hour,
+- **Over all threads**: one author wakes seats with at most 30 posts in an hour,
   all company rooms together. The next one ends as `no_delivery` with the reason
   `hourly_tag_limit`. This holds when every post opens a new thread, and for every
   author that is no member seat: an entry in `peer_bots.json` gives an app a name
-  and no more places. The count survives a restart. Two bots that open a new
-  thread less often than every three minutes stay under it.
+  and no more places. The count survives a restart. An app that posts under two
+  bot ids is one author when its entry there names its `app_id`, and two
+  otherwise. Two bots that open a new thread less often than every two minutes
+  stay under the limit.
 
 A tag that a limit withholds from such an author's post is told: each one in a log
 line, and in a mail to the mayor (`SLACK TAG NOT GIVEN TO A SEAT`). The first mail
@@ -753,8 +755,10 @@ Required operator steps beyond pack install: enable Delayed Events on the
 switchboard app; add `channels:read`, `groups:read` (Phase 1) and
 `users:read` (Phase 2) to the switchboard manifest and reinstall; invite
 the switchboard bot and member agent bots to each directory room;
-optionally set `SLACK_SWITCHBOARD_BOT_USER_ID` so the switchboard can
-classify its own posts (empty is safe: it also knows them by its app).
+set `SLACK_SWITCHBOARD_BOT_USER_ID` or `SLACK_APP_ID` so the switchboard can
+classify its own posts. With neither, it knows them in its own copy of the event
+only: where an agent's app gets the room's events too, a tag in a post of the
+switchboard can then wake the tagged seat.
 
 The pilot is a three-app proof in a scratch channel: one human ambient
 request, exclusive `@riley` activation, one visible Ollie→Riley delegation

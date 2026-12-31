@@ -324,6 +324,11 @@ func TestPeerBotTags_TagOwedAtAStopIsToldAfterTheStart(t *testing.T) {
 				rec := &alarmRecorder{deliver: yes()}
 				after := loadPeerBotTags(path, 0, rec.send, nil)
 				after.resume()
+				time.Sleep(botTagStartWait - time.Second)
+				synctest.Wait()
+				if got := rec.snapshot(); len(got) != 0 {
+					t.Fatalf("alarms right after the start = %+v, want none yet", got)
+				}
 				time.Sleep(time.Hour)
 				synctest.Wait()
 				if got := rec.snapshot(); len(got) != 1 || got[0].TS != "100.2" || got[0].Held != 1 || got[0].Label != tagTestLabel {

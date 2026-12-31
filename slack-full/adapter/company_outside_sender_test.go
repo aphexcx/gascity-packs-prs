@@ -101,15 +101,15 @@ func TestEveryAuthorThatIsNoMemberSeatHasOneHourlyLimit(t *testing.T) {
 			}
 
 			// Another app has a limit of its own, and a member seat none.
-			other := outsidePost(limitTS(30), "", "<@"+botRiley+"> look")
+			other := outsidePost(limitTS(100), "", "<@"+botRiley+"> look")
 			other.BotID, other.AppID, other.User, other.BotProfile = "B0OTHER", "A0OTHER", "U0OTHER", nil
 			r.want(other, "riley")
 			for n := range outsideTagsPerHour + 1 {
-				r.want(seatPost("ollie", limitTS(40+n), "", nil, "riley"), "riley")
+				r.want(seatPost("ollie", limitTS(200+n), "", nil, "riley"), "riley")
 			}
 
 			r.clock = r.clock.Add(unlistedBotTagWindow)
-			r.want(tc.post(limitTS(90)), "riley")
+			r.want(tc.post(limitTS(300)), "riley")
 
 			// The author has places again: an operator's redrive gives the seat the
 			// line that the limit withheld.
@@ -173,6 +173,16 @@ func TestListedBotIsKnownWhateverIDSlackSends(t *testing.T) {
 			}
 		})
 	}
+	t.Run("two bots of one listed app are one author", func(t *testing.T) {
+		r := newOutsideRoom(t)
+		r.list(`"app_id":"A0OUTSIDE"`)
+		r.gw.cfg.seatTags.perHour = 1
+		r.want(outsidePost(limitTS(0), "", "<@"+botRiley+"> look"), "riley")
+		hook := outsidePost(limitTS(1), "", "<@"+botRiley+"> look")
+		hook.BotID = "B0HOOK"
+		r.want(hook, "")
+		r.wantEnded(limitTS(1), wakeReasonHourlyTagLimit)
+	})
 	t.Run("the limit of a thread holds for it", func(t *testing.T) {
 		r := newOutsideRoom(t)
 		r.list(`"bot_id":"B0OUTSIDE"`)
@@ -212,7 +222,8 @@ func TestListedNameNeedsIDsThatAgree(t *testing.T) {
 
 // TestSwitchboardPostWakesNobody: what the city itself posts through the
 // switchboard is no outside bot's line, also when it stands under another name
-// and so has no user, and when no setting names the switchboard.
+// and so has no user, and in the switchboard's own copy also when no setting names
+// it.
 func TestSwitchboardPostWakesNobody(t *testing.T) {
 	const seatApp = "A0AAAAAA1"
 	post := func(app, profile string) slackMessageEvent {
@@ -324,7 +335,7 @@ func TestSeatTagAlarmSaysWhatHoldsForASeat(t *testing.T) {
 	if !strings.Contains(subject, "second-city") || !strings.Contains(subject, outsideBot) {
 		t.Errorf("the subject does not name the author: %q", subject)
 	}
-	for _, want := range []string{"not given to riley", testChannelID, limitTS(1), "since its last alarm: 4\n", "7 of 20", "gc slack company-redrive"} {
+	for _, want := range []string{"not given to riley", testChannelID, limitTS(1), "since its last alarm: 4\n", "7 of 30", "gc slack company-redrive"} {
 		if !strings.Contains(body, want) {
 			t.Errorf("the mail does not say %q:\n%s", want, body)
 		}
