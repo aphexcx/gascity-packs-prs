@@ -74,7 +74,7 @@ func TestStatusOfABoxThatDoesNotHear(t *testing.T) {
 		{token.Initializing, inbound.Status{NotHearing: "silence", Since: late}, "initializing because", "2030-01-02T03:00:00Z", "degraded"},
 	} {
 		h := WithInbound(func() token.Status { return token.Status{State: tc.state, Reason: "because", Since: early} },
-			func() inbound.Status { return tc.in }, "", nil, nil)
+			func() inbound.Status { return tc.in }, nil, "", nil, nil)
 		for path, want := range map[string]string{"/status": tc.want, "/healthz": string(tc.state) + " because"} {
 			rec := httptest.NewRecorder()
 			h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, path, nil))

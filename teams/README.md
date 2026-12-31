@@ -76,6 +76,10 @@ is in [docs/MEASURE.md](docs/MEASURE.md).
 - `gc teams enroll --code <code> --name <box name>` exchanges a one-use
   operator code with the ingress. The command writes the returned
   credential to the configured file with mode 0600 and prints no secrets.
+- `gc teams resubscribe` ends the box's one subscription at Microsoft and makes
+  a new one, without a new sign-in. It prints what it did and until when the
+  new one runs, and never an id. Only a person starts it (see
+  [Inbound](#inbound)).
 - `gc teams auth --check` asks the key holder for a token, then asks Graph
   `GET /v1.0/me` with it, and prints `ready` with the account's id and
   principal name, plus the client id and tenant the key holder reports. On a
@@ -313,6 +317,11 @@ same. After a failed `POST` it is not read until one is good: without a
 subscription Microsoft sends nothing new. The times of the last good and the
 last failed call are in `inbound.json`, so a restart knows them. A file from
 an older version has none, and the first cycle renews at once.
+
+When the company's administrator has just lifted a limit of the app to chosen
+accounts and messages still do not arrive (`token missing` in the log), run `gc
+teams resubscribe`. It ends the box's subscription at Microsoft and makes a new
+one, and what was dropped before comes in from the chats' history.
 
 The box may not hear when
 

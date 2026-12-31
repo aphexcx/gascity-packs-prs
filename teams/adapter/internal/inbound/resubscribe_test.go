@@ -1,0 +1,399 @@
+package inbound
+
+import (
+	"context"
+	"crypto/sha256"
+	"errors"
+	"fmt"
+	"log/slog"
+	"net/http"
+	"os"
+	"slices"
+	"strconv"
+	"strings"
+	"testing"
+	"time"
+
+	"teams-adapter/internal/config"
+	"teams-adapter/internal/token"
+)
+
+const end = "DELETE /v1.0/subscriptions/sub"
+
+// unproven sends the notice of m without Microsoft's proof token, as
+// Microsoft does for an app that is limited to chosen accounts.
+func (f *fixture) unproven(id int, m object) {
+	f.notice(id, m, "created")
+	delete(f.rows[len(f.rows)-1]["payload"].(object), "validationTokens")
+}
+
+// resubscribe is one cycle that somebody has asked for.
+func (f *fixture) resubscribe() (Resubscribed, error) {
+	f.t.Helper()
+	answer := make(chan Resubscribed, 1)
+	f.r.ask = answer
+	err := f.r.cycle(f.t.Context())
+	select {
+	case got := <-answer:
+		return got, err
+	default:
+		f.t.Fatalf("the cycle gave no answer, its error is %v", err)
+		return Resubscribed{}, err
+	}
+}
+
+func (f *fixture) onDisk() string {
+	f.t.Helper()
+	data, err := os.ReadFile(f.r.path)
+	must(f.t, err)
+	return string(data)
+}
+
+// ask is somebody who runs the command while the service runs.
+func (q *quiet) ask(wait time.Duration) (got Resubscribed) {
+	q.t.Helper()
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		got = q.r.Resubscribe(context.Background())
+	}()
+	q.pass(wait)
+	select {
+	case <-done:
+	default:
+		q.t.Fatalf("no answer within %v", wait)
+	}
+	return got
+}
+
+// Microsoft allows one such subscription, so the old one ends first. What was
+// made for it is still taken for four hours.
+func TestResubscribeEndsTheOldOneAndMakesANewOne(t *testing.T) {
+	for name, gone := range map[string]bool{"204": false, "404": true} {
+		t.Run(name, func(t *testing.T) {
+			f := setup(t)
+			f.one = true
+			f.now = f.now.Add(20 * time.Minute) // nothing is due
+			f.poll()
+			old := f.r.s.ClientState
+			f.gone, f.events = gone, nil
+			got, err := f.resubscribe()
+			must(t, err)
+			if !got.Done || !got.Ended || got.Reason != "" || !got.Expires.Equal(f.now.Add(23*time.Hour)) {
+				t.Errorf("the answer is %+v", got)
+			}
+			if want := []string{end, "GET /v1/addresses", "PUT /v1/client-states", create}; len(f.events) < 4 || !slices.Equal(f.events[:4], want) {
+				t.Errorf("the box asked %v, want %v first", f.events, want)
+			}
+			if f.count(end) != 1 || f.count(create) != 1 || f.count(renew) != 0 {
+				t.Errorf("the box asked %v", f.events)
+			}
+			if s := f.r.s; s.Subscription != "sub" || s.ClientState == old || s.ClientState != f.sub["clientState"] || s.Owed ||
+				len(s.Retiring) != 1 || s.Retiring[0].State != old || !s.Retiring[0].Until.Equal(f.now.Add(4*time.Hour)) {
+				t.Error("the state does not hold the new subscription and the old value for four hours")
+			}
+			for _, state := range []string{old, f.r.s.ClientState} {
+				if !slices.Contains(f.hashes, fmt.Sprintf("%x", sha256.Sum256([]byte(state)))) {
+					t.Error("the ingress does not take both values")
+				}
+			}
+		})
+	}
+}
+
+func TestARefusedEndChangesNothing(t *testing.T) {
+	for _, code := range []int{400, 403, 429, 500, 503} {
+		t.Run(strconv.Itoa(code), func(t *testing.T) {
+			f := setup(t)
+			f.now = f.now.Add(20 * time.Minute)
+			f.poll()
+			before := f.onDisk()
+			// The ingress is away, so nothing else in the cycle saves the state.
+			f.fail, f.failCode, f.drop, f.events = end, code, "GET /v1/inbox", nil
+			got, _ := f.resubscribe()
+			if got.Done || got.Ended || !strings.Contains(got.Reason, "HTTP "+strconv.Itoa(code)) || !strings.Contains(got.Reason, "nothing was changed") {
+				t.Errorf("the answer is %+v", got)
+			}
+			if f.count(end) != 1 || f.count(create)+f.count(renew) != 0 || f.gone {
+				t.Errorf("the box asked %v", f.events)
+			}
+			if f.onDisk() != before {
+				t.Error("the state file is another one")
+			}
+			f.drop = ""
+			f.poll()
+			if f.onDisk() != before || f.count(create)+f.count(renew) != 0 {
+				t.Errorf("a cycle later the state is another one, or Microsoft was asked again: %v", f.events)
+			}
+			// It ended nothing, so it does not count as a use.
+			f.fail = ""
+			if got, err := f.resubscribe(); err != nil || !got.Done {
+				t.Errorf("the next one: %+v, %v", got, err)
+			}
+		})
+	}
+}
+
+// The service is killed after Microsoft has ended the old subscription. The
+// state file is the one of that moment, and nothing goes out any more.
+func TestAServiceKilledAfterTheEndMakesTheNewOneAtItsStart(t *testing.T) {
+	for _, at := range []string{end, "GET /v1/addresses", create} {
+		t.Run("at "+at, func(t *testing.T) {
+			f := setup(t)
+			f.one = true
+			for id := 1; id <= 3; id++ {
+				f.now = f.now.Add(time.Minute)
+				m := f.message(strconv.Itoa(id))
+				f.messages = append(f.messages, m)
+				f.unproven(id, m)
+			}
+			f.poll()
+			if len(f.sent) != 0 || f.r.s.Drops["token missing"] != 3 {
+				t.Fatalf("gc has %v, drops %v", f.arrived(), f.r.s.Drops)
+			}
+			var disk string
+			f.events = nil
+			f.seen = func(event string) {
+				if event == at && disk == "" {
+					disk = f.onDisk()
+					f.gone = true
+				}
+				if disk != "" {
+					panic(http.ErrAbortHandler)
+				}
+			}
+			if got, _ := f.resubscribe(); got.Done || disk == "" || f.count(end) != 1 {
+				t.Fatalf("not killed at %s: %+v, %v", at, got, f.events)
+			}
+			must(t, os.WriteFile(f.r.path, []byte(disk), 0600))
+			f.seen, f.events = nil, nil
+			f.restart()
+			f.poll()
+			if f.gone || f.count(create) != 1 || f.count(end) != 0 || f.r.s.Subscription != "sub" {
+				t.Errorf("after the start the box asked %v", f.events)
+			}
+			if got := f.arrived(); !slices.Equal(got, numbers(3)) {
+				t.Errorf("gc got %v", got)
+			}
+		})
+	}
+}
+
+// The chats' history has what was dropped before: in a chat that the box
+// knows, and in one that began since the day's looks at the list of chats.
+func TestDroppedLinesComeInOnceEachInOrder(t *testing.T) {
+	inNewChats(t, func(q *quiet) {
+		q.one = true
+		q.r.s.LastExtra = q.now
+		var lines []object
+		for i := range 6 {
+			m := q.message(strconv.Itoa(i + 1))
+			if i < 3 {
+				q.messages = append(q.messages, m)
+			} else {
+				m["chatId"] = "second"
+				q.began = append(q.began, m)
+			}
+			q.lines++
+			q.unproven(q.lines, m)
+			q.wake()
+			q.pass(time.Minute)
+			lines = append(lines, m)
+		}
+		q.pass(time.Hour)
+		if len(q.sent) != 0 || q.r.s.Drops["token missing"] != 6 {
+			t.Fatalf("gc has %v, drops %v", q.arrived(), q.r.s.Drops)
+		}
+		if got := q.ask(time.Second); !got.Done {
+			t.Fatalf("the answer is %+v", got)
+		}
+		q.pass(time.Minute)
+		check := func(when string) {
+			t.Helper()
+			var known, second []string
+			for _, id := range q.arrived() {
+				if late, ok := strings.CutPrefix(id, "teams:second/"); ok {
+					second = append(second, late)
+				} else {
+					known = append(known, id)
+				}
+			}
+			if !slices.Equal(known, []string{"1", "2", "3"}) || !slices.Equal(second, []string{"4", "5", "6"}) {
+				t.Errorf("%s gc had %v and %v", when, known, second)
+			}
+		}
+		check("a minute later")
+		for _, m := range lines {
+			q.tell(m)
+		}
+		q.pass(26 * time.Hour)
+		check("after late notices and a day")
+	})
+}
+
+func TestResubscribeRefusesWithoutASubscription(t *testing.T) {
+	f := setup(t)
+	f.gone, f.fail = true, create
+	f.now = f.now.Add(40 * time.Minute)
+	if f.r.cycle(t.Context()) == nil || f.r.s.Subscription != "" {
+		t.Fatal("the box still has a subscription")
+	}
+	f.events = nil
+	got, _ := f.resubscribe()
+	if got.Done || got.Ended || !strings.Contains(got.Reason, "no subscription") || f.count(end)+f.count(create) != 0 {
+		t.Errorf("%+v, the box asked %v", got, f.events)
+	}
+}
+
+// Ten minutes have to pass, over a restart too.
+func TestResubscribeRefusesTenMinutesAfterTheLastUse(t *testing.T) {
+	f := setup(t)
+	if got, err := f.resubscribe(); err != nil || !got.Done {
+		t.Fatalf("%+v, %v", got, err)
+	}
+	used, before := f.now, f.r.s.ClientState
+	f.events = nil
+	for _, passed := range []time.Duration{0, time.Minute, 10*time.Minute - time.Second} {
+		f.now = used.Add(passed)
+		f.restart()
+		got, err := f.resubscribe()
+		must(t, err)
+		if got.Done || got.Ended || !strings.Contains(got.Reason, used.Add(10*time.Minute).Format(time.RFC3339)) {
+			t.Errorf("after %v: %+v", passed, got)
+		}
+	}
+	if f.count(end)+f.count(create)+f.count(renew) != 0 || f.r.s.ClientState != before {
+		t.Errorf("the box asked %v", f.events)
+	}
+	f.now = used.Add(10 * time.Minute)
+	if got, err := f.resubscribe(); err != nil || !got.Done || f.count(end) != 1 {
+		t.Errorf("after ten minutes: %+v, %v", got, err)
+	}
+	// The clock was a day ahead at the last use. Nobody waits a day for that.
+	f.now = f.now.Add(-24 * time.Hour)
+	if got, _ := f.resubscribe(); !got.Done {
+		t.Errorf("after the clock was set back: %+v", got)
+	}
+}
+
+func TestResubscribeRefusesABoxThatCannotHear(t *testing.T) {
+	f := setup(t)
+	log := slog.New(slog.DiscardHandler)
+	away := token.New(nil, token.Options{})
+	for name, tc := range map[string]struct {
+		r    *Reader
+		want string
+	}{
+		"not signed in": {New(f.cfg, away, log), "not signed in"},
+		"inbound off":   {New(config.Config{StateFile: f.cfg.StateFile}, f.src, log), "off"},
+		"not enrolled":  {New(f.cfg, f.src, log), "not enrolled"},
+	} {
+		f.events = nil
+		got := tc.r.Resubscribe(t.Context())
+		if got.Done || got.Ended || !strings.Contains(got.Reason, tc.want) || len(f.events) != 0 {
+			t.Errorf("%s: %+v, asked %v", name, got, f.events)
+		}
+	}
+}
+
+// The reader stops before it comes to the subscription, or cannot write down
+// first what it is about to do. Microsoft is asked for nothing.
+func TestResubscribeThatCannotBeginChangesNothing(t *testing.T) {
+	for name, spoil := range map[string]func(*fixture){
+		"another account":     func(f *fixture) { f.who = "somebody else"; f.restart() },
+		"no word from Graph":  func(f *fixture) { f.fail = "GET /v1.0/me"; f.restart() },
+		"a disk that is full": func(f *fixture) { f.r.sync = func(*os.File) error { return errors.New("full") } },
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := setup(t)
+			spoil(f)
+			f.events = nil
+			got, _ := f.resubscribe()
+			if got.Done || got.Ended || !strings.Contains(got.Reason, "nothing was changed") || f.count(end)+f.count(create)+f.count(renew) != 0 {
+				t.Errorf("%+v, the box asked %v", got, f.events)
+			}
+		})
+	}
+}
+
+// Microsoft gives no answer. The box finds out by itself whether the old
+// subscription still stands.
+func TestAnEndWithoutAnAnswerIsLookedInto(t *testing.T) {
+	for name, gone := range map[string]bool{"it still stands": false, "it has ended": true} {
+		t.Run(name, func(t *testing.T) {
+			f := setup(t)
+			// The last renewal has failed, and its wait would last an hour.
+			f.r.s.RenewalFailed, f.r.s.Retry = f.now, f.now.Add(time.Hour)
+			f.one, f.gone, f.drop, f.events = true, gone, end, nil
+			got, err := f.resubscribe()
+			must(t, err)
+			if got.Done || got.Ended || !strings.Contains(got.Reason, "did not answer") || strings.Contains(got.Reason, "nothing was changed") {
+				t.Errorf("the answer is %+v", got)
+			}
+			made := 0
+			if gone {
+				made = 1
+			}
+			if f.count(renew) != 1 || f.count(create) != made || f.gone || f.r.s.Owed || f.r.s.Subscription != "sub" {
+				t.Errorf("the box asked %v", f.events)
+			}
+		})
+	}
+}
+
+// The old one has ended and Microsoft does not give a new one yet. The
+// service goes on alone.
+func TestANewOneThatIsRefusedIsTriedAgain(t *testing.T) {
+	f := setup(t)
+	f.fail, f.failCode, f.events = create, 409, nil
+	got, err := f.resubscribe()
+	if err == nil || got.Done || !got.Ended || !strings.Contains(got.Reason, "HTTP 409") || strings.Contains(got.Reason, "nothing was changed") {
+		t.Errorf("%+v, %v", got, err)
+	}
+	f.fail = ""
+	f.now = f.now.Add(31 * time.Second)
+	f.poll()
+	if f.count(end) != 1 || f.count(create) != 2 || f.r.s.Subscription != "sub" {
+		t.Errorf("the box asked %v", f.events)
+	}
+}
+
+// A request that a busy reader has not taken up is void: it does not end a
+// subscription minutes after its sender was told that nothing happened.
+func TestABusyReaderDoesNothingLater(t *testing.T) {
+	inNewChats(t, func(q *quiet) {
+		q.hang = "GET /v1/inbox"
+		q.wake()
+		q.pass(time.Second)
+		if q.hung != 1 {
+			t.Fatal("the reader is not busy")
+		}
+		if got := q.ask(9 * time.Second); got.Done || got.Ended || !strings.Contains(got.Reason, "nothing was changed") {
+			t.Errorf("the answer is %+v", got)
+		}
+		q.hang = ""
+		q.pass(10 * time.Minute)
+		if q.count(end) != 0 {
+			t.Error("the subscription was ended later")
+		}
+		if got := q.ask(time.Second); !got.Done {
+			t.Errorf("at rest the answer is %+v", got)
+		}
+	})
+}
+
+// Dropped notices alone never end a subscription.
+func TestNobodyResubscribesByItself(t *testing.T) {
+	inNewChats(t, func(q *quiet) {
+		for range 26 {
+			m := q.message(strconv.Itoa(q.lines + 1))
+			q.lines++
+			q.unproven(q.lines, m)
+			q.wake()
+			q.pass(time.Hour)
+		}
+		if q.r.s.Drops["token missing"] != 26 || q.count(end) != 0 || q.count(create) != 1 {
+			t.Errorf("drops %v, %d ended, %d made", q.r.s.Drops, q.count(end), q.count(create))
+		}
+	})
+}

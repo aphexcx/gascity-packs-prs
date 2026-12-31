@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- New: `gc teams resubscribe` ends the box's one Teams subscription at Microsoft
+  and makes a new one, without a new sign-in. It is for a company whose
+  administrator has just lifted a limit on the app, when messages still do not
+  arrive. What was dropped before comes in from the chats' history, each line
+  once. When Microsoft does not end the old one, nothing is changed and the
+  command names the HTTP status. Nothing calls it by itself, and ten minutes
+  have to pass between two uses.
 - The opening line of a new chat reaches the agent also when Microsoft sends no
   notice of it. It can be written a moment before the event that announces the
   chat, and Microsoft's list of the chat can have it later than that event.

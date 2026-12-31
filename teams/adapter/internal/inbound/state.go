@@ -44,6 +44,7 @@ type state struct {
 	Owed                                                       bool      // a renewal that has to be tried again
 	Asked                                                      bool      // Microsoft asked soon after the last good call
 	Retry                                                      time.Time // after a failed call none before this
+	Resubscribed                                               time.Time // the last use of gc teams resubscribe
 	RenewalFailed                                              time.Time
 	RenewalFailure                                             string          // fixed words
 	Began                                                      bool            // a chat can have begun in the gap

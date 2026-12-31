@@ -2,6 +2,7 @@
 package server
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -31,11 +32,17 @@ type Health struct {
 
 // New returns the service's handler, reading the state through status.
 func New(status func() token.Status, city string, sender *outbound.Sender) http.Handler {
-	return WithInbound(status, func() inbound.Status { return inbound.Status{} }, city, sender, nil)
+	return WithInbound(status, func() inbound.Status { return inbound.Status{} }, nil, city, sender, nil)
 }
 
-func WithInbound(status func() token.Status, reader func() inbound.Status, city string, sender *outbound.Sender, chats *outbound.Chats) http.Handler {
+// WithInbound also answers for the reader. resubscribe asks it for a new subscription.
+func WithInbound(status func() token.Status, reader func() inbound.Status, resubscribe func(context.Context) inbound.Resubscribed, city string, sender *outbound.Sender, chats *outbound.Chats) http.Handler {
 	mux := http.NewServeMux()
+	if resubscribe != nil {
+		mux.HandleFunc("POST /commands/resubscribe", func(w http.ResponseWriter, r *http.Request) {
+			respond(w, resubscribe(r.Context()))
+		})
+	}
 	if sender != nil {
 		routes(mux, city, sender)
 	}
