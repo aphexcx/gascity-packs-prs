@@ -271,8 +271,9 @@ On first start the reader creates `inbound.json` beside `TEAMS_STATE_FILE`
 with mode 0600. It holds the notification key pair, random clientState,
 subscription, chat cursors, drop counts, the receipts of messages that gc
 is still working on, the last 16,384 delivery results, the delivery keys of
-each chat's last ten minutes and the times at which a new chat is still to be
-read again. Preserve this
+each chat's last ten minutes, the times at which a new chat is still to be
+read again and those at which the account came into a chat or was taken out.
+Preserve this
 file across restarts and moves. The reader registers the clientState hash
 before subscribing to creates, edits and deletes in the signed-in user's
 chats. It requests 23 hours. A replacement keeps the old hash registered for
@@ -398,7 +399,13 @@ twice more, about half a minute and five minutes after its first notice: the
 opening line can be written a moment before the event that announces the chat,
 and its own notice may not come. The reader discovers
 active chats once per 24 hours, and once more after a time in which the box
-may not have heard. A replacement or more than four hours without a complete
+may not have heard. What was written while the account was not in a chat is not
+handed to gc, however much of the history was shared when it was added: the
+chat's own events name the account when it is added or taken out. In a new chat
+without such an event a line that had no notice waits for one of the two
+readings above. After the last one, what is older than the chat's first notice
+is passed over with a line in the log, unless the chat itself is not older than
+ten minutes before that notice. A replacement or more than four hours without a complete
 read triggers catch-up for known chats. A new installation starts
 at the time it first creates local state. For a retired certificate the
 reader fetches the named resource from Graph.

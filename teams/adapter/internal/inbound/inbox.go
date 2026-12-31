@@ -442,6 +442,7 @@ func (r *Reader) reconcile(ctx context.Context, batch map[string][]message) (map
 			for _, wait := range readAgain {
 				s.Again[chat] = append(s.Again[chat], now.Add(wait))
 			}
+			r.met(chat, live)
 		}
 		switch err := r.catchUp(ctx, chat, live); err {
 		case nil:
@@ -507,6 +508,8 @@ func (r *Reader) catchUp(ctx context.Context, chat string, live []message) error
 	if reason != "" {
 		// Leave the cursor in place. Do not accidentally advance it past
 		// unread pages or count an already delivered version as rejected.
+		// Who was taken out of a chat learns it by this notice alone.
+		r.learn(chat, live)
 		if len(live) == 0 {
 			r.log.Warn("Teams chat unavailable", "reason", reason)
 		}
@@ -532,22 +535,40 @@ func (r *Reader) catchUp(ctx context.Context, chat string, live []message) error
 	// sealed change (which names its change type) over the list snapshot.
 	slices.SortStableFunc(all, func(a, b message) int { return a.LastModifiedDateTime.Compare(b.LastModifiedDateTime) })
 	_, fresh := r.s.Again[chat]
-	for _, m := range all {
+	announced := map[string]bool{} // new lines, not a like or an edit
+	for _, m := range live {
+		announced[m.deliveryKey()] = m.change != "updated" && m.change != "deleted"
+	}
+	for i, m := range all {
+		all[i] = named(m)
 		// A new chat's list can open later than its first notice comes. What
 		// was refused with it is not lost any more.
 		if key := m.deliveryKey(); fresh && strings.HasPrefix(r.s.Results[key], refusedByGraph) {
 			r.s.Drops[r.s.Results[key]]--
 			r.forget(key)
+			announced[key] = true
 		}
-		if err := r.deliver(ctx, named(m)); err != nil {
-			return err
+	}
+	r.learn(chat, all)
+	waiting, err := r.waiting(ctx, chat, all, announced)
+	if err != nil {
+		return err
+	}
+	for _, m := range all {
+		if waiting[m.deliveryKey()] {
+			continue
+		}
+		if !r.s.Stay[chat].history(m) {
+			if err := r.deliver(ctx, m); err != nil {
+				return err
+			}
 		}
 		if m.LastModifiedDateTime.After(cursor) {
 			cursor = m.LastModifiedDateTime
 		}
 	}
 	r.s.Cursor[chat] = cursor
-	if back := cursor.Add(-readBack); back.After(from) {
+	if back := cursor.Add(-readBack); back.After(from) && len(waiting) == 0 {
 		from = back
 	}
 	// What was seen before stays, also when this list did not have it.
@@ -556,7 +577,7 @@ func (r *Reader) catchUp(ctx context.Context, chat string, live []message) error
 	for _, m := range all {
 		seen[m.deliveryKey()] = m.LastModifiedDateTime
 	}
-	maps.DeleteFunc(seen, func(_ string, at time.Time) bool { return !at.After(from) })
+	maps.DeleteFunc(seen, func(key string, at time.Time) bool { return waiting[key] || !at.After(from) })
 	r.s.Trail[chat] = trail{From: from, Seen: seen}
 	return r.save()
 }

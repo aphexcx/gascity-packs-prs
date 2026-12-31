@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+- Added to a group chat that is there already, the agent gets what is written
+  from then on and not the chat's history. Before, when the history was shared
+  with the account, every line since the box's first start was handed over at
+  once. The same holds for what was written while the account was taken out of
+  a chat and before it was added again. The reader goes by the chat's own
+  events, which name who was added and when. A line from before stays history
+  when somebody likes or edits it later. It is not counted as dropped.
+- A line of a new chat that Microsoft refused at first is not lost when Graph
+  fails for a moment at the second reading of that chat.
 - The opening line of a new chat reaches the agent also when Microsoft sends no
   notice of it. It can be written a moment before the event that announces the
   chat, and Microsoft's list of the chat can have it later than that event.

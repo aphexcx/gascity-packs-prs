@@ -287,11 +287,6 @@ func (f *fixture) serve(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 		send(object{"value": chats})
-	case "GET /v1.0/chats/second/members", "GET /v1.0/chats/third/members":
-		send(object{"value": []object{}})
-	case "GET /v1.0/chats/second/messages", "GET /v1.0/chats/third/messages":
-		id := strings.Split(p, "/")[3]
-		send(object{"value": slices.DeleteFunc(f.since(r, f.began), func(m object) bool { return m["chatId"] != id })})
 	case "GET /v1.0/chats/" + chat + "/members":
 		members := slices.Clone(f.members)
 		if f.own != "" {
@@ -353,9 +348,38 @@ func (f *fixture) serve(w http.ResponseWriter, r *http.Request) {
 			send(concluded(delivered))
 		}
 	default:
+		if id, what, ok := f.newChat(event); ok {
+			send(f.answer(r, id, what))
+			return
+		}
 		f.t.Errorf("unexpected %s", event)
 		w.WriteHeader(404)
 	}
+}
+
+// newChat takes a request about a chat that is not the first one apart.
+func (f *fixture) newChat(event string) (id, what string, ok bool) {
+	path, ok := strings.CutPrefix(event, "GET /v1.0/chats/")
+	id, what, _ = strings.Cut(path, "/")
+	begun := slices.ContainsFunc(f.began, func(m object) bool { return m["chatId"] == id })
+	return id, what, ok && (begun || id == "second" || id == "third") && (what == "" || what == "members" || what == "messages")
+}
+
+// answer is what Microsoft says of such a chat. It was made with the first
+// thing in it.
+func (f *fixture) answer(r *http.Request, id, what string) object {
+	own := slices.DeleteFunc(slices.Clone(f.began), func(m object) bool { return m["chatId"] != id })
+	switch what {
+	case "members":
+		return object{"value": []object{}}
+	case "messages":
+		return object{"value": f.since(r, own)}
+	}
+	made := f.now.Format(time.RFC3339Nano)
+	for _, m := range own {
+		made = min(made, m["createdDateTime"].(string))
+	}
+	return object{"id": id, "chatType": "group", "createdDateTime": made}
 }
 
 // since is Microsoft's $filter on a list of messages.
@@ -385,7 +409,8 @@ func (f *fixture) jwt(change object) string {
 }
 
 func (f *fixture) message(id string) object {
-	return object{"chatId": chat, "id": id, "messageType": "message", "lastModifiedDateTime": f.now.Format(time.RFC3339Nano),
+	now := f.now.Format(time.RFC3339Nano)
+	return object{"chatId": chat, "id": id, "messageType": "message", "createdDateTime": now, "lastModifiedDateTime": now,
 		"from": object{"user": object{"id": "member", "displayName": "Test | [member]", "tenantId": ours, "userIdentityType": "aadUser"}},
 		"body": object{"contentType": "html", "content": "<p>private &amp; <a href=\"https://example.invalid/\">link</a></p>"}}
 }

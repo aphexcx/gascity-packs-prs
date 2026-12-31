@@ -15,7 +15,7 @@ import (
 // the time are the test's own.
 func (f *fixture) event(id, messageType string) object {
 	return object{"chatId": chat, "id": id, "etag": id, "messageType": messageType, "from": nil,
-		"lastModifiedDateTime": f.now.Format(time.RFC3339Nano), "lastEditedDateTime": nil, "deletedDateTime": nil,
+		"createdDateTime": f.now.Format(time.RFC3339Nano), "lastModifiedDateTime": f.now.Format(time.RFC3339Nano), "lastEditedDateTime": nil, "deletedDateTime": nil,
 		"body":        object{"contentType": "html", "content": "<systemEventMessage/>"},
 		"attachments": []object{}, "mentions": []object{}, "reactions": []object{},
 		"eventDetail": object{"@odata.type": "#microsoft.graph.chatRenamedEventMessageDetail", "chatId": chat, "chatDisplayName": "Graph Members",

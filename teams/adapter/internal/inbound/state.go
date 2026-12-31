@@ -55,6 +55,7 @@ type state struct {
 
 	Trail map[string]trail       // by chat
 	Again map[string][]time.Time // when a new chat is still to be read again
+	Stay  map[string]stay        // by chat
 }
 
 // trail is where the next reading of a chat begins: behind From, some minutes
@@ -176,6 +177,9 @@ func (s *state) resume(now time.Time) {
 	}
 	if s.Again == nil {
 		s.Again = map[string][]time.Time{}
+	}
+	if s.Stay == nil {
+		s.Stay = map[string]stay{}
 	}
 	for key, result := range s.Results {
 		id, pending := strings.CutPrefix(result, pendingPrefix)

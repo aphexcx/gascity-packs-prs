@@ -20,6 +20,7 @@ type member struct {
 }
 type message struct {
 	ID, ChatID, MessageType, ETag       string
+	CreatedDateTime                     time.Time
 	LastModifiedDateTime                time.Time
 	LastEditedDateTime, DeletedDateTime string
 	From                                struct{ User, Application *identity }
