@@ -253,6 +253,48 @@ reader. Paths below are relative to the repository root.
   with the stand-in alone (2026-12-30). What was seen in the ten minutes is
   kept by chat, because the 16,384 results are bounded for all chats
   together and forget a quiet chat's last lines first.
+* F2a. A group's history can be shared with a member who is added. Measured
+  with a test company on 2026-12-31, read from the chat's list as another
+  member and from what reached the box:
+  - A group made with the account in it: the chat was made at .418 of a
+    second, the event `membersAddedEventMessageDetail` came at .912 with all
+    three members in `members`, the event of its name at .957, the first line
+    at 1.282. In a second group the event came 192 ms after the chat. The
+    event's `visibleHistoryStartDateTime` is the moment at which the chat was
+    made. All of them had a notice.
+  - The account taken out: `membersDeletedEventMessageDetail` with the account
+    in `members`, and no `visibleHistoryStartDateTime`.
+  - The account added again with all history: `membersAddedEventMessageDetail`
+    with the account alone in `members` and `visibleHistoryStartDateTime`
+    `0001-01-01T00:00:00Z`. The three lines written while it was out were in
+    the list, and the version before handed them over four seconds after the
+    adding.
+  - The account added once more without history: the same event, with
+    `visibleHistoryStartDateTime` 58 ms before the event's own time. The line
+    written while it was out did not reach the box.
+  - The member's own row has that moment only in the last case. In a new group
+    and with all history it says `0001-01-01T00:00:00Z`, so it does not tell
+    when the member came.
+
+  So a line is history only when these events show it: it was created while
+  the account was out, and an adding came after it. An adding counts from
+  `visibleHistoryStartDateTime` when that is less than a minute before the
+  event, and from the event otherwise. The notice of a new line goes to
+  members alone, so the line is handed on, whatever the events say. Told more
+  than a minute after a removal, it also says that the account was in the chat
+  by then. Whether Microsoft still announces a line in the first moments after
+  a removal is not known, so such a line says nothing more. The minute is this
+  pack's figure.
+
+  Without the event of the adding nothing shows which lines are old. How late
+  Microsoft's list can have it was not measured. A line that needs it waits
+  for two readings like those of F2, five minutes in all, and is handed on
+  after that: a new line that is lost is worse than an old one that is
+  answered.
+
+  `membersJoined` and `membersLeft` are taken the same way from Microsoft's
+  list of events and were not seen. Nor was a chat that shares the history of
+  some days, or an adding that is listed late.
 * F3. For a retired certificate, use the resource's chat and message ids
   to read the message directly from Graph before ack. If Graph repeatedly
   denies access or reports the resource missing, record a terminal drop

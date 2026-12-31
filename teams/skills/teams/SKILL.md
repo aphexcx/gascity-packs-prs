@@ -14,12 +14,14 @@ account, not a bot.
 
 Use the item or chat id you were given. Never guess a destination.
 
-- `gc teams reply-current --to <item> --body TEXT` answers a turn. Copy
-  the whole `teams:<chatId>/<messageId>` item. The answer goes to that
-  chat without quoting the message or starting a thread.
+- `gc teams reply-current --conversation-id <chatId> --body-file PATH`
+  answers a turn. It stands under each message with the chat's id filled
+  in: copy it and name the file with your answer. `--to` with the turn's
+  whole `teams:<chatId>/<messageId>` item does the same. The answer goes to
+  that chat without quoting the message or starting a thread.
 - `gc teams publish --conversation-id <chatId> --body TEXT` starts a
-  message in a known chat. Both commands take plain text. Use
-  `--body-file PATH` in place of `--body TEXT` for a file. If you lose
+  message in a known chat. Both commands take plain text, as `--body TEXT`
+  or from a file with `--body-file PATH`. If you lose
   the answer, repeat the same command with the printed
   `--idempotency-key KEY`. Never use a fresh key to retry an uncertain send.
   A definite refusal stays on that key, even after sign-in recovers.
@@ -36,8 +38,9 @@ Use the item or chat id you were given. Never guess a destination.
   good and you can send, but messages from people may not reach you. The
   reason says why. Mostly Microsoft has to confirm the subscription again: the
   service keeps trying, and then hands you what was written meanwhile. When
-  the reason speaks of the company that the key holder is set to, tell whoever
-  runs the box: only they can change it. The command also shows the
+  the reason says that notices were dropped, or speaks of the company that the
+  key holder is set to, tell whoever runs the box, with the reason's words: you
+  cannot mend it. The command also shows the
   account the key holder signs in as, the client id and tenant of the app
   registration it signs in through, how many sends succeeded, how many are
   waiting and the last send error.

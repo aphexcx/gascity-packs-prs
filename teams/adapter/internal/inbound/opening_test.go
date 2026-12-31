@@ -38,15 +38,18 @@ func (q *quiet) in(id, line string) object {
 	return m
 }
 
-// begins has a new chat begin: with an event of its own, which is announced
-// and listed at once. The opening line is written so long after the event, or
-// before it. It is not announced, and Microsoft's list does not have it yet.
+// begins has a new chat begin with the account in it: with the event that names
+// its members, half a second after the chat was made, as a test box had it. The
+// event is announced and listed at once. The opening line is written so long
+// after the event, or before it. It is not announced, and Microsoft's list does
+// not have it yet.
 func (q *quiet) begins(id string, after time.Duration) (line object) {
 	q.t.Helper()
-	event := q.event("1", "unknownFutureValue")
+	event := q.added("1", q.now.Add(-500*time.Millisecond))
 	event["chatId"] = id
 	line = q.in(id, "2")
-	line["lastModifiedDateTime"] = q.now.Add(after).Format(time.RFC3339Nano)
+	line["createdDateTime"] = q.now.Add(after).Format(time.RFC3339Nano)
+	line["lastModifiedDateTime"] = line["createdDateTime"]
 	q.pass(time.Second)
 	q.began = append(q.began, event)
 	q.tell(event)
@@ -189,7 +192,7 @@ func TestAChatIsReadAgainTwiceAndOnlyWhenItIsNew(t *testing.T) {
 		q.sent = nil
 		line := q.begins("second", 200*time.Millisecond)
 		q.began = append(q.began, line)
-		q.events = slices.DeleteFunc(q.events, func(e string) bool { return e != readNew })
+		q.events = slices.DeleteFunc(q.events, func(e string) bool { return e != readNew && e != askNew })
 		q.tell(line)
 		q.pass(4 * time.Minute)
 		// For the notice and for the first reading. The second one is not due.
@@ -197,6 +200,9 @@ func TestAChatIsReadAgainTwiceAndOnlyWhenItIsNew(t *testing.T) {
 			t.Errorf("the box looked %d times in four minutes, want 2", n)
 		}
 		q.pass(3 * time.Hour)
+		if n := q.count(askNew); n != 0 {
+			t.Errorf("nothing waits, and Microsoft was asked for the chat %d times", n)
+		}
 		if n := q.count(readNew); n != 4 || len(q.sent) != 1 {
 			t.Errorf("after two notices the new chat was read %d times, want 4; gc got %v", n, q.arrived())
 		}
@@ -229,49 +235,133 @@ func TestAReadingThatFailsIsNotSpent(t *testing.T) {
 }
 
 // The opening line has its notice, and Microsoft does not know the chat's list
-// yet. The line comes with the next reading and does not count as lost.
+// yet. The line comes with the first or the second reading after that and does
+// not count as lost.
 func TestAListThatOpensLate(t *testing.T) {
 	for _, code := range []int{403, 404} {
-		inNewChats(t, func(q *quiet) {
-			line := q.in("second", "1")
-			q.began = append(q.began, line)
-			q.fail, q.failCode = readNew, code
-			q.tell(line)
-			q.pass(10 * time.Second)
-			if st := q.r.Status(); len(q.sent) != 0 || st.Rejected != 1 {
-				t.Fatalf("HTTP %d: gc got %v, %d dropped", code, q.arrived(), st.Rejected)
-			}
-			q.fail = ""
-			q.pass(time.Minute)
-			if st := q.r.Status(); !slices.Equal(q.arrived(), []string{"teams:second/1"}) || st.Rejected != 0 {
-				t.Errorf("HTTP %d: gc got %v, %d dropped", code, q.arrived(), st.Rejected)
-			}
-			q.pass(3 * time.Hour)
-			if len(q.sent) != 1 {
-				t.Errorf("HTTP %d: three hours later gc had %v", code, q.arrived())
-			}
-		})
+		for _, closed := range []time.Duration{10 * time.Second, 4 * time.Minute} {
+			inNewChats(t, func(q *quiet) {
+				line := q.in("second", "1")
+				q.began = append(q.began, line)
+				q.fail, q.failCode = readNew, code
+				q.tell(line)
+				q.pass(closed)
+				if st := q.r.Status(); len(q.sent) != 0 || st.Rejected != 1 {
+					t.Fatalf("HTTP %d for %v: gc got %v, %d dropped", code, closed, q.arrived(), st.Rejected)
+				}
+				q.fail = ""
+				q.pass(2 * time.Minute)
+				if st := q.r.Status(); !slices.Equal(q.arrived(), []string{"teams:second/1"}) || st.Rejected != 0 {
+					t.Errorf("HTTP %d for %v: gc got %v, %d dropped", code, closed, q.arrived(), st.Rejected)
+				}
+				q.pass(3 * time.Hour)
+				if len(q.sent) != 1 {
+					t.Errorf("HTTP %d for %v: three hours later gc had %v", code, closed, q.arrived())
+				}
+			})
+		}
 	}
 }
 
-// A chat that the box knows is refused for a while. What was dropped then
-// stays dropped, as before.
-func TestARefusedLineOfAKnownChatStaysDropped(t *testing.T) {
-	f := setup(t)
-	f.now = f.now.Add(time.Second)
-	for i := range 2 {
-		m := f.message(strconv.Itoa(i + 1))
-		f.messages = append(f.messages, m)
-		f.fail, f.failCode = "", 403
-		if i == 0 {
-			f.fail = read
+// The list opens at the first reading and does not have the line yet, and
+// Graph fails when the second one is due. That one is still owed when Graph is
+// back.
+func TestAListThatOpensInPart(t *testing.T) {
+	inNewChats(t, func(q *quiet) {
+		line := q.in("second", "2")
+		q.fail, q.failCode = readNew, 403
+		q.tell(line)
+		q.pass(10 * time.Second)
+		event := q.event("1", "unknownFutureValue")
+		event["chatId"] = "second"
+		q.began, q.fail = append(q.began, event), ""
+		q.pass(time.Minute)
+		if q.r.s.Cursor["second"].IsZero() || q.r.Status().Rejected != 1 {
+			t.Fatalf("the list was not read: drops %v", q.r.s.Drops)
 		}
-		f.notice(i+1, m, "created")
+		q.began = append(q.began, line)
+		q.fail, q.failCode = readNew, 503
+		q.pass(6 * time.Minute)
+		q.fail = ""
+		q.pass(time.Minute)
+		if st := q.r.Status(); !slices.Equal(q.arrived(), []string{"teams:second/2"}) || st.Rejected != 0 {
+			t.Errorf("gc got %v, %d dropped", q.arrived(), st.Rejected)
+		}
+	})
+}
+
+// A chat that the box knows is refused for a while. What was dropped then
+// stays dropped, as before, also when the chat was a new one hours ago.
+func TestARefusedLineOfAKnownChatStaysDropped(t *testing.T) {
+	inNewChats(t, func(q *quiet) {
+		first := q.in("second", "1")
+		q.began = append(q.began, first)
+		q.tell(first)
+		q.pass(time.Hour)
+		for i := range 2 {
+			line := q.in("second", strconv.Itoa(i+2))
+			q.began = append(q.began, line)
+			q.fail, q.failCode = "", 403
+			if i == 0 {
+				q.fail = readNew
+			}
+			q.tell(line)
+			q.pass(time.Minute)
+		}
+		if got := q.arrived(); !slices.Equal(got, []string{"teams:second/1", "teams:second/3"}) || q.r.Status().Rejected != 1 {
+			t.Errorf("gc got %v, %d dropped", got, q.r.Status().Rejected)
+		}
+	})
+}
+
+// A notice comes a second time, when the history of results has forgotten its
+// line. While the chat is refused it does not count as lost, and while the chat
+// waits behind a draft its row does not wait with it.
+func TestARepeatedNoticeOfAForgottenLine(t *testing.T) {
+	for _, refused := range []bool{true, false} {
+		f := setup(t)
+		f.now = f.now.Add(time.Second)
+		line := f.message("1")
+		f.messages = append(f.messages, line)
+		f.notice(1, line, "created")
 		f.poll()
-		f.now = f.now.Add(time.Minute)
+		f.full()
+		f.now = f.now.Add(time.Second)
+		rows := 0
+		if refused {
+			f.fail, f.failCode = read, 403
+		} else {
+			next := f.message("2")
+			f.messages = append(f.messages, next)
+			f.notice(2, next, "created")
+			f.delivery, rows = held, 1
+		}
+		f.notice(3, line, "created")
+		f.poll()
+		if f.r.Status().Rejected != 0 || len(f.rows) != rows {
+			t.Errorf("refused %v: %d dropped, %d rows wait, want %d", refused, f.r.Status().Rejected, len(f.rows), rows)
+		}
 	}
-	if got := f.texts(); !slices.Equal(got, []string{"2"}) || f.r.Status().Rejected != 1 {
-		t.Errorf("gc got %v, %d dropped", got, f.r.Status().Rejected)
+}
+
+// A message without a time is held after a while. The chat is not read from
+// before the box began for it.
+func TestAHeldMessageWithoutATime(t *testing.T) {
+	f := setup(t)
+	old := f.message("old")
+	old["lastModifiedDateTime"] = f.now.Add(-time.Hour).Format(time.RFC3339Nano)
+	f.messages = append(f.messages, old)
+	f.now = f.now.Add(time.Second)
+	m := f.message("1")
+	delete(m, "lastModifiedDateTime")
+	m["etag"] = "1"
+	f.delivery, f.receipt = taken, running
+	f.notice(1, m, "created")
+	f.expect("gc at work", 1, 1, 0, 0, 0)
+	f.delivery, f.receipt = nil, concluded(held)
+	f.expect("held, and sent again", 0, 0, 0, 0, 0)
+	if got := f.texts(); !slices.Equal(got, []string{"1", "1"}) {
+		t.Errorf("gc got %v", got)
 	}
 }
 

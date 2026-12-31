@@ -13,6 +13,7 @@ import (
 	"encoding/json"
 	"errors"
 	"math/big"
+	"slices"
 	"strings"
 	"time"
 
@@ -72,8 +73,12 @@ type claims struct {
 
 // validate returns the check that failed, in fixed words, or "" for good
 // tokens. Every token must verify against the same account used to create the
-// subscription.
-func (r *Reader) validate(ctx context.Context, tokens []string) (string, error) {
+// subscription. For a token whose only fault is its end, it returns that too.
+func (r *Reader) validate(ctx context.Context, tokens []string) (fault string, ended time.Time, err error) {
+	// A null in the list is read as an empty text.
+	if !slices.ContainsFunc(tokens, func(raw string) bool { return raw != "" }) {
+		return tokenMissing, ended, nil
+	}
 	for _, raw := range tokens {
 		c := &claims{}
 		_, err := jwt.ParseWithClaims(raw, c, func(t *jwt.Token) (any, error) {
@@ -85,13 +90,16 @@ func (r *Reader) validate(ctx context.Context, tokens []string) (string, error) 
 		}, jwt.WithValidMethods([]string{"RS256"}), jwt.WithExpirationRequired(), jwt.WithTimeFunc(r.now), jwt.WithAudience(r.account.ClientID))
 		// Keep the row on a signing-key server outage.
 		if errors.Is(err, errRemote) {
-			return "", errRemote
+			return "", ended, errRemote
 		}
 		if err != nil {
-			return tokenFault(err, c), nil
+			if errors.Is(err, jwt.ErrTokenExpired) && !errors.Is(err, jwt.ErrTokenNotValidYet) && !errors.Is(err, jwt.ErrTokenInvalidAudience) {
+				ended = c.ExpiresAt.Time
+			}
+			return tokenFault(err, c), ended, nil
 		}
 		if !r.ours(c.Tenant) {
-			return tokenCompany, nil
+			return tokenCompany, ended, nil
 		}
 		var publisher, issuer string
 		switch c.Version {
@@ -101,16 +109,13 @@ func (r *Reader) validate(ctx context.Context, tokens []string) (string, error) 
 			publisher, issuer = c.Authorized, "https://login.microsoftonline.com/"+r.company+"/v2.0"
 		}
 		if issuer == "" || !strings.EqualFold(c.Issuer, issuer) {
-			return tokenIssuer, nil
+			return tokenIssuer, ended, nil
 		}
 		if publisher != graphPublisher {
-			return "token publisher", nil
+			return "token publisher", ended, nil
 		}
 	}
-	if len(tokens) == 0 {
-		return "token missing", nil
-	}
-	return "", nil
+	return "", ended, nil
 }
 
 // tokenFault names the check of the library that failed. Its own words may
@@ -122,7 +127,7 @@ func tokenFault(err error, c *claims) string {
 	case errors.Is(err, jwt.ErrTokenMalformed):
 		return "token unreadable"
 	case errors.Is(err, jwt.ErrTokenExpired), errors.Is(err, jwt.ErrTokenNotValidYet), c.ExpiresAt == nil:
-		return "token time"
+		return tokenTime
 	}
 	return "token audience"
 }

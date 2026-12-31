@@ -238,8 +238,8 @@ func (q *quiet) line() {
 }
 
 // arrived lists the lines gc got, in order.
-func (q *quiet) arrived() (ids []string) {
-	for _, m := range q.sent {
+func (f *fixture) arrived() (ids []string) {
+	for _, m := range f.sent {
 		item, _, _ := strings.Cut(m["provider_message_id"].(string), "#")
 		ids = append(ids, strings.TrimPrefix(item, "teams:"+chat+"/"))
 	}

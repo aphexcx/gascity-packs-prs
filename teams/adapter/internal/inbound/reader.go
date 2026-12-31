@@ -41,7 +41,7 @@ type Status struct {
 	Rejected    int       `json:"rejected"`    // not delivered, or a notice that failed a check
 	Stalled     bool      `json:"retrying"`
 	lost        string    // why no message is read, in plain words
-	foreign     foreign
+	thrown      drops
 }
 
 // pause is the longest wait before the next read. A wake can end it sooner.
@@ -69,6 +69,8 @@ type Reader struct {
 	top              int64                // the highest row that was read from the inbox
 	answered         int64                // top at the last good POST or PATCH, -1 before the first one of this process
 	relist           time.Duration        // no list of chats before up is this, after one that failed
+	asks             chan chan Resubscribed
+	ask              chan Resubscribed // whom this cycle has to answer
 	isRoot           func(fs.FileInfo) bool
 	sync             func(*os.File) error // tests of many hours leave it out
 	s                state
@@ -82,10 +84,12 @@ type Reader struct {
 func New(cfg config.Config, source *token.Source, log *slog.Logger) *Reader {
 	start := time.Now()
 	return &Reader{cfg: cfg, source: source, log: log, now: time.Now, up: func() time.Duration { return time.Since(start) },
-		answered: -1, isRoot: ownedByRoot, sync: (*os.File).Sync,
+		answered: -1, asks: make(chan chan Resubscribed), isRoot: ownedByRoot, sync: (*os.File).Sync,
 		path: filepath.Join(filepath.Dir(cfg.StateFile), "inbound.json"), keys: keySet{endpoint: signingKeys}, signIn: signInService, lost: unsettled,
 		status: Status{Enabled: cfg.GatewayURL != "" && cfg.Credential != "", Gateway: origin(cfg.GatewayURL), lost: unsettled}}
 }
+
+const hasEnded = "The subscription with Microsoft has ended and there is no new one yet; messages may not arrive"
 
 // Status is worked out when it is asked for, so that a reader at a standstill
 // does not go on saying that it hears.
@@ -99,13 +103,16 @@ func (r *Reader) Status() Status {
 		// Before the enrolment too: such a box could not hear after it.
 		st.NotHearing = st.lost
 	case !st.Enabled || !st.Enrolled:
-	case st.foreign.Count > 0:
-		st.NotHearing, st.Since = st.foreign.String(), st.foreign.Since
+	case st.thrown.Count > 0:
+		st.NotHearing, st.Since = st.thrown.String(), st.thrown.Since
+		if !st.Expires.After(r.now()) {
+			st.NotHearing += ". " + hasEnded
+		}
 	case st.Confirmed.IsZero():
 		st.NotHearing = "Microsoft has not confirmed a subscription yet; messages may not arrive"
 	case !st.Expires.After(r.now()):
 		// However fresh the last good call is.
-		st.NotHearing = "The subscription with Microsoft has ended and there is no new one yet; messages may not arrive"
+		st.NotHearing = hasEnded
 		st.Since = st.Expires
 	case st.Confirmed.After(r.now()):
 		st.NotHearing = "The box's clock was set back, so the age of Microsoft's last confirmation is not known; messages may not arrive"
@@ -125,7 +132,7 @@ func (r *Reader) cycle(ctx context.Context) (err error) {
 		st.Confirmed, st.FailedAt, st.Failure = r.s.Confirmed, r.s.RenewalFailed, r.s.RenewalFailure
 		st.LastNotice, st.LastAck, st.Expires = r.s.LastNotice, r.s.LastAck, r.s.Expires
 		st.Waiting, st.Kept, st.Unconfirmed = len(r.s.Waiting), len(r.s.Kept), r.s.Unconfirmed
-		st.lost, st.foreign = r.lost, r.s.Foreign
+		st.lost, st.thrown = r.lost, r.s.Foreign.all()
 		st.Rejected = 0
 		for reason, count := range r.s.Drops {
 			// Nobody lost the box's own answers or Teams' system events.
@@ -140,6 +147,7 @@ func (r *Reader) cycle(ctx context.Context) (err error) {
 	defer func() {
 		st.Stalled = err != nil || r.s.Owed || r.wanted()
 		show()
+		r.reply(Resubscribed{Reason: "the service could not begin, so nothing was changed. gc teams status and the service's log say more"})
 	}()
 	cred, err := credential(r.cfg)
 	st.Enrolled = err == nil
@@ -162,6 +170,11 @@ func (r *Reader) cycle(ctx context.Context) (err error) {
 	if err = r.tell(r.identify(ctx)); err != nil {
 		return err
 	}
+	if r.ask != nil {
+		if err = r.resubscribe(ctx); err != nil {
+			return err
+		}
+	}
 	if err = r.maintain(ctx); err != nil {
 		return err
 	}
@@ -175,7 +188,7 @@ func (r *Reader) cycle(ctx context.Context) (err error) {
 	if err = r.retire(ctx); err != nil {
 		return err
 	}
-	r.s.LastRead = r.now()
+	r.s.LastRead = r.wall()
 	if err = r.save(); err != nil {
 		return err
 	}
@@ -246,8 +259,9 @@ func (r *Reader) Run(ctx context.Context) {
 	}
 }
 
-// rest waits for the next cycle: a wake, the pause, or a renewal or another
-// reading of a new chat that is due. One that has failed waits for the pause.
+// rest waits for the next cycle: a wake, the pause, somebody who asks for a new
+// subscription, or a renewal or another reading of a new chat that is due. One
+// that has failed waits for the pause.
 func (r *Reader) rest(ctx context.Context, wake <-chan struct{}) {
 	pause := time.After(r.Status().pause())
 	ticker := time.NewTicker(look)
@@ -257,6 +271,8 @@ func (r *Reader) rest(ctx context.Context, wake <-chan struct{}) {
 		case <-ctx.Done():
 			return
 		case <-wake:
+			return
+		case r.ask = <-r.asks:
 			return
 		case <-pause:
 			return

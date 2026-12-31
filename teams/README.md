@@ -43,10 +43,12 @@ hands incoming messages to gc.
   `teams` and the signed-in user's Graph id. It tells gc that it sends text
   only, without attachments or threads, and that a message holds up to 80 KB
   ([Microsoft's advice](https://learn.microsoft.com/microsoftteams/limits-specifications-teams#chat)
-  for a chat message). gc sends routed messages to `/publish`. Both commands
-  reach `/commands/publish` through the city API. All three paths share one
-  queue. A refusal stops it immediately. Signing back in never releases old
-  messages.
+  for a chat message). It also gives gc the reply line that stands under each
+  message. A gc older than that field gets the registration without it and
+  prints its own general line, which the command takes as well. gc sends
+  routed messages to `/publish`. Both commands reach `/commands/publish`
+  through the city API. All three paths share one queue. A refusal stops it
+  immediately. Signing back in never releases old messages.
 - For inbound, the adapter keeps a notification RSA private key on the
   box. It opens only messages the account can already read through Graph.
   The Microsoft refresh token stays with the key holder.
@@ -56,10 +58,12 @@ is in [docs/MEASURE.md](docs/MEASURE.md).
 
 ## Commands
 
-- `gc teams reply-current --to <item> --body TEXT` answers the
-  `teams:<chatId>/<messageId>` item in its chat, without a quote or thread.
+- `gc teams reply-current --conversation-id <chatId> --body-file PATH` answers
+  in the chat, without a quote or thread. It is the line that stands under
+  each message, and `--to` with the turn's `teams:<chatId>/<messageId>` item
+  does the same.
 - `gc teams publish --conversation-id <chatId> --body TEXT` sends a new
-  message. Both verbs accept `--body-file PATH` instead of `--body TEXT`.
+  message. Both verbs accept `--body TEXT` or `--body-file PATH`.
   Text is escaped for Teams HTML and line breaks are kept. Both print an
   idempotency key before sending and the message id on success. Supply
   `--idempotency-key KEY` to retry the same message after a lost answer.
@@ -76,6 +80,10 @@ is in [docs/MEASURE.md](docs/MEASURE.md).
 - `gc teams enroll --code <code> --name <box name>` exchanges a one-use
   operator code with the ingress. The command writes the returned
   credential to the configured file with mode 0600 and prints no secrets.
+- `gc teams resubscribe` ends the box's one subscription at Microsoft and makes
+  a new one, without a new sign-in. It prints what it did and until when the
+  new one runs, and never an id. Only a person starts it (see
+  [Notices without a proof token](#notices-without-a-proof-token)).
 - `gc teams auth --check` asks the key holder for a token, then asks Graph
   `GET /v1.0/me` with it, and prints `ready` with the account's id and
   principal name, plus the client id and tenant the key holder reports. On a
@@ -271,8 +279,10 @@ On first start the reader creates `inbound.json` beside `TEAMS_STATE_FILE`
 with mode 0600. It holds the notification key pair, random clientState,
 subscription, chat cursors, drop counts, the receipts of messages that gc
 is still working on, the last 16,384 delivery results, the delivery keys of
-each chat's last ten minutes and the times at which a new chat is still to be
-read again. Preserve this
+each chat's last ten minutes, the times at which a chat is still to be
+read again and those at which the account came into a chat or was taken out,
+with the ids of the lines that count as written in between, and the time of
+the last `gc teams resubscribe`. Preserve this
 file across restarts and moves. The reader registers the clientState hash
 before subscribing to creates, edits and deletes in the signed-in user's
 chats. It requests 23 hours. A replacement keeps the old hash registered for
@@ -325,14 +335,23 @@ The box may not hear when
   back. The reader sees that at its next look and renews;
 - the company's id is not known, or `inbound.json` belongs to another account
   or app (above);
-- a notice was thrown away because it is not for the box's company: `company
-  not ours`, `token company` or `token issuer or version` (below). Microsoft
-  then sends and the box refuses, so the times in the status look well. The
-  reason has the count since the last message that was taken, also after a
-  restart. The next message that passes the checks ends it. The reader then
+- a notice of a message was thrown away because it failed a check (below), and
+  no message was taken since. Microsoft then sends and the box refuses, so the
+  times in the status look well. The reason has the count since the last
+  message that was taken, also after a restart, and the time of the newest
+  drop. The next message that passes the checks ends it. The reader then
   looks for what was thrown away before, as after a time without notices (see
   below): in every chat it knows, and in one that began since, for which the
   line can wait for the next daily look.
+
+These drops do not count there. An item without the box's `clientState`:
+nothing shows that it was meant for this box. A message that Graph refuses
+with 403 or 404, or that gc refuses: it is in the number `dropped` alone,
+because it says nothing about other chats. In a box with one chat that can be
+every message. And a lifecycle notice, which is no message, unless it is not for
+the box's company. A token that ended while the box was away, for ten minutes or
+more, counts only until the chat's history was read, mostly in the same cycle:
+then the line has come. When Graph refuses that chat, it goes on counting.
 
 `gc teams status` then says `not-hearing` in place of `ready`, with the
 reason, and `gc doctor` fails with the same words. Sending does not change:
@@ -344,10 +363,11 @@ cycle of the renewal it reads every chat it knows, each from ten minutes
 before its newest line, or from that line itself the first time after an
 update from a version that did not go back. It lists
 the chats once more to find one that began in between, at most once
-between two daily looks. When that list fails, the messages go on and the
-list is tried again after 30 seconds. The chats to read stay on disk until
-each is read, so a failure of gc or Graph delays a message and does not lose
-it. A message that a late notice also names is handed to gc once.
+between two daily looks and once after each `gc teams resubscribe`. When that
+list fails, the messages go on and the list is tried again after 30 seconds.
+The chats to read stay on disk until each is read, so a failure of gc or Graph
+delays a message and does not lose it. A message that a late notice also names
+is handed to gc once.
 
 One case the reader cannot see: the clock was set back while the service was
 off, and the last good call looks less than 45 minutes old although it is
@@ -378,17 +398,17 @@ fixed words. `reason` names the check, among them `item shape`, `clientState`,
 `company absent`, `company not ours`, `token list shape`, `token missing`, `token
 unreadable`, `token key or signature`, `token time`, `token audience`, `token
 company`, `token issuer or version` and `token publisher`. `kind` is
-`lifecycle`, `notification` or `other`. A lifecycle line also names the
-event, says which of the five fields on Microsoft's page were there, in any
-capitals, and whether a token list was, and counts the other fields. No value
-from the notice is logged, and no name of a field that is not one of the five.
+`lifecycle`, `notification` or `other`. A notification's line also says whether
+there was a token list, whether the notice named a message and whether it held
+sealed content. A lifecycle line also names the event, says which of the five
+fields on Microsoft's page were there, in any capitals, and whether a token
+list was, and counts the other fields. No value from the notice is logged, and
+no name of a field that is not one of the five.
 
-On a test box a notice that was most likely Microsoft's request to confirm
-failed one of these checks, twice, in a version that did not log which. The
-code leaves four causes: no company, another spelling of it, the shape of the
-token list, or a token that fails. The reader does not need that request,
-because it confirms by its own clock, and the log names the cause the next
-time.
+On a test box Microsoft's request to confirm (`reauthorizationRequired`) came
+without a company, so it is dropped as `company absent`. The reader does not
+need that request, because it confirms by its own clock, and the status does
+not count it.
 
 The reader drains the inbox at startup, on a WebSocket wake and every five
 minutes. It reads the affected chat from ten minutes before its newest line,
@@ -398,7 +418,14 @@ twice more, about half a minute and five minutes after its first notice: the
 opening line can be written a moment before the event that announces the chat,
 and its own notice may not come. The reader discovers
 active chats once per 24 hours, and once more after a time in which the box
-may not have heard. A replacement or more than four hours without a complete
+may not have heard. What was written while the account was not in a chat is not
+handed to gc, however much of the history was shared when it was added: the
+chat's own events name the account when it is added or taken out, and only they
+make a line history. A line that Microsoft announces as new is always handed
+on, and so is a later version of a line that was. Microsoft can list the event
+of an adding late. Lines that need it then wait for two readings like those of
+a new chat. If it is not there at the last one, they are handed on, old ones
+too, with a line in the log: a new line can be among them. A replacement or more than four hours without a complete
 read triggers catch-up for known chats. A new installation starts
 at the time it first creates local state. For a retired certificate the
 reader fetches the named resource from Graph.
@@ -429,6 +456,42 @@ a message unacknowledged, for up to 72 hours. After that the reader finds a
 kept message in the chat's history. See
 [T4 measurements](docs/MEASURE.md#t4-inbound) for the recovery rules.
 
+### Notices without a proof token
+
+`gc teams status` says that notices came without Microsoft's proof token, and
+the log has `token missing`. The list `validationTokens` was absent, null or
+empty then. The box cannot tell such a notice from one that somebody made up,
+so it drops it.
+
+Microsoft names one cause, in "Application configuration for notifications" on
+its page about
+[change notifications with resource data](https://learn.microsoft.com/graph/change-notifications-with-resource-data#application-configuration-for-notifications)
+(read 2026-12-31). The app is limited to assigned accounts in the company:
+"Assignment required?" is on for it, which is `appRoleAssignmentRequired`. One
+of two steps ends that. Both are the company's administrator's, and nothing
+has to be done on the box:
+
+- Turn it off. Microsoft recommends this. In the Entra admin center: Enterprise
+  apps, All applications, the app, Properties, "Assignment required?", No,
+  Save. Other people of the company can then sign in to the app with their own
+  accounts.
+- Leave it on, and give Microsoft's service "Microsoft Graph Change Tracking"
+  (`0bf30f3b-4a52-48df-9a82-234910c4a086`) an app role. Microsoft shows how to
+  assign one service to another under "Restrict access to an app (resource) by
+  assigning other services" on its page about
+  [restricting an app to a set of users](https://learn.microsoft.com/entra/identity-platform/howto-restrict-your-app-to-a-set-of-users):
+  by a command, not in the admin center. This pack has not tried it.
+
+Then one line from a person shows whether it helped. When that one gets
+through, the dropped lines come in with it, as above.
+
+When the status still says so after that line, run `gc teams resubscribe`. It
+ends the box's subscription at Microsoft and makes a new one, and the dropped
+lines come in from the chats' history. They are no sign that it helped. The
+next line from a person can be one. Before it, note `Last notice` and the
+reader's `dropped` in `gc teams status`. It helped when the status then says
+`ready`, `Last notice` has moved and `dropped` has not grown.
+
 ## What the customer's admin does
 
 1. Create the work account the box will use, and assign it a licence that
@@ -437,7 +500,9 @@ kept message in the chat's history. See
 2. Consent, for that account, to `offline_access`, `User.Read`, `Chat.Read`
    and `ChatMessage.Send` on the app registration the box signs in through.
    None needs admin consent under Microsoft's default policy; a tenant on the
-   "microsoft-user-default-low" policy needs the admin to grant it.
+   "microsoft-user-default-low" policy needs the admin to grant it. Whoever
+   limits the app to certain accounts reads "Notices without a proof token"
+   above first: messages may not arrive then.
 3. Sign in as that account once, on the box's connect step. The admin holds
    the account's password and second factor; the box never sees them.
 4. Start the group chat in the customer's own tenant, with the account in

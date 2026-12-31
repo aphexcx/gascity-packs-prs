@@ -64,6 +64,8 @@ type fixture struct {
 	drop                          string        // the connection ends without an answer
 	grant                         time.Duration // Microsoft allows no more than this
 	gone                          bool          // Microsoft does not know the subscription any more
+	one                           bool          // Microsoft refuses a second subscription while the first one lives
+	seen                          func(string)  // is told of each request before it is answered
 	began                         []object      // the messages of new chats, once there is one
 	torn                          bool          // the chat's list has a second page, and that one is refused
 	refusal                       string
@@ -138,11 +140,15 @@ func (f *fixture) serve(w http.ResponseWriter, r *http.Request) {
 	event := r.Method + " " + p
 	f.mu.Lock()
 	f.events = append(f.events, event)
+	seen, drop := f.seen, f.drop
 	f.mu.Unlock()
+	if seen != nil {
+		seen(event)
+	}
 	if event == f.hold {
 		<-f.release
 	}
-	if event == f.drop {
+	if event == drop {
 		panic(http.ErrAbortHandler)
 	}
 	send := func(v any) { _ = json.NewEncoder(w).Encode(v) }
@@ -230,6 +236,10 @@ func (f *fixture) serve(w http.ResponseWriter, r *http.Request) {
 	case "PUT /v1/client-states":
 		var req struct{ SHA256 []string }
 		decode(&req)
+		if len(req.SHA256) > 8 { // MAX_CLIENT_STATES of the ingress
+			w.WriteHeader(400)
+			return
+		}
 		f.hashes = req.SHA256
 		send(object{"ok": true, "count": len(f.hashes)})
 	case "GET /v1/status":
@@ -259,7 +269,11 @@ func (f *fixture) serve(w http.ResponseWriter, r *http.Request) {
 	case "GET /v1.0/me":
 		send(object{"id": f.who, "userPrincipalName": "box@example.invalid"})
 	case "POST /v1.0/subscriptions":
-		f.sub = object{}
+		if f.one && f.sub != nil && !f.gone {
+			w.WriteHeader(409)
+			return
+		}
+		f.sub, f.gone = object{}, false
 		decode(&f.sub)
 		if !slices.Contains(f.hashes, fmt.Sprintf("%x", sha256.Sum256([]byte(f.sub["clientState"].(string))))) {
 			f.t.Error("subscription before registration")
@@ -279,6 +293,13 @@ func (f *fixture) serve(w http.ResponseWriter, r *http.Request) {
 			patch["expirationDateTime"] = f.now.Add(f.grant).Format(time.RFC3339)
 		}
 		send(object{"id": "sub", "expirationDateTime": patch["expirationDateTime"]})
+	case "DELETE /v1.0/subscriptions/sub":
+		if f.gone {
+			w.WriteHeader(404)
+			return
+		}
+		f.gone = true
+		w.WriteHeader(204)
 	case "GET /v1.0/me/chats":
 		chats := []object{{"id": chat}}
 		for _, m := range f.began {
@@ -287,11 +308,6 @@ func (f *fixture) serve(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 		send(object{"value": chats})
-	case "GET /v1.0/chats/second/members", "GET /v1.0/chats/third/members":
-		send(object{"value": []object{}})
-	case "GET /v1.0/chats/second/messages", "GET /v1.0/chats/third/messages":
-		id := strings.Split(p, "/")[3]
-		send(object{"value": slices.DeleteFunc(f.since(r, f.began), func(m object) bool { return m["chatId"] != id })})
 	case "GET /v1.0/chats/" + chat + "/members":
 		members := slices.Clone(f.members)
 		if f.own != "" {
@@ -353,9 +369,29 @@ func (f *fixture) serve(w http.ResponseWriter, r *http.Request) {
 			send(concluded(delivered))
 		}
 	default:
+		if id, what, ok := f.newChat(event); ok {
+			send(f.answer(r, id, what))
+			return
+		}
 		f.t.Errorf("unexpected %s", event)
 		w.WriteHeader(404)
 	}
+}
+
+// newChat takes a request about a chat that is not the first one apart.
+func (f *fixture) newChat(event string) (id, what string, ok bool) {
+	path, ok := strings.CutPrefix(event, "GET /v1.0/chats/")
+	id, what, _ = strings.Cut(path, "/")
+	begun := slices.ContainsFunc(f.began, func(m object) bool { return m["chatId"] == id })
+	return id, what, ok && (begun || id == "second" || id == "third") && (what == "members" || what == "messages")
+}
+
+// answer is what Microsoft says of such a chat.
+func (f *fixture) answer(r *http.Request, id, what string) object {
+	if what == "members" {
+		return object{"value": []object{}}
+	}
+	return object{"value": f.since(r, slices.DeleteFunc(slices.Clone(f.began), func(m object) bool { return m["chatId"] != id }))}
 }
 
 // since is Microsoft's $filter on a list of messages.
@@ -385,7 +421,8 @@ func (f *fixture) jwt(change object) string {
 }
 
 func (f *fixture) message(id string) object {
-	return object{"chatId": chat, "id": id, "messageType": "message", "lastModifiedDateTime": f.now.Format(time.RFC3339Nano),
+	now := f.now.Format(time.RFC3339Nano)
+	return object{"chatId": chat, "id": id, "messageType": "message", "createdDateTime": now, "lastModifiedDateTime": now,
 		"from": object{"user": object{"id": "member", "displayName": "Test | [member]", "tenantId": ours, "userIdentityType": "aadUser"}},
 		"body": object{"contentType": "html", "content": "<p>private &amp; <a href=\"https://example.invalid/\">link</a></p>"}}
 }

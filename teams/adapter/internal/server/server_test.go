@@ -1,7 +1,9 @@
 package server
 
 import (
+	"context"
 	"encoding/json"
+	"io"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -74,7 +76,7 @@ func TestStatusOfABoxThatDoesNotHear(t *testing.T) {
 		{token.Initializing, inbound.Status{NotHearing: "silence", Since: late}, "initializing because", "2030-01-02T03:00:00Z", "degraded"},
 	} {
 		h := WithInbound(func() token.Status { return token.Status{State: tc.state, Reason: "because", Since: early} },
-			func() inbound.Status { return tc.in }, "", nil, nil)
+			func() inbound.Status { return tc.in }, nil, "", nil, nil)
 		for path, want := range map[string]string{"/status": tc.want, "/healthz": string(tc.state) + " because"} {
 			rec := httptest.NewRecorder()
 			h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, path, nil))
@@ -149,5 +151,64 @@ func TestListenReplacesAStaleSocketButNotALiveOne(t *testing.T) {
 	}
 	if _, err := Listen(file); err == nil {
 		t.Fatal("a regular file was replaced")
+	}
+}
+
+// The command was ended before the reader took its request up. The request has
+// a body, as the command sends it.
+func TestASenderWhoGivesUpIsNoticed(t *testing.T) {
+	began, ended := make(chan struct{}), make(chan bool, 1)
+	srv := httptest.NewServer(WithInbound(nil, nil, func(ctx context.Context) inbound.Resubscribed {
+		close(began)
+		select {
+		case <-ctx.Done():
+			ended <- true
+		case <-time.After(5 * time.Second):
+			ended <- false
+		}
+		return inbound.Resubscribed{}
+	}, "", nil, nil))
+	defer srv.Close()
+	ctx, giveUp := context.WithCancel(t.Context())
+	go func() { <-began; giveUp() }()
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, srv.URL+"/commands/resubscribe", strings.NewReader("{}"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res, err := http.DefaultClient.Do(req); err == nil {
+		res.Body.Close()
+		t.Error("the request was answered")
+	}
+	if !<-ended {
+		t.Error("the service did not notice")
+	}
+}
+
+// The sender is gone before its request was whole, or it sent something else
+// than the command does. The reader is not asked.
+func TestARequestThatIsNotWholeIsNotTakenUp(t *testing.T) {
+	for name, request := range map[string]string{
+		"broken off": "Content-Length: 2\r\n\r\n{",
+		"too long":   "Content-Length: 5000\r\n\r\n" + strings.Repeat(" ", 5000),
+	} {
+		asked := false
+		srv := httptest.NewServer(WithInbound(nil, nil, func(context.Context) inbound.Resubscribed {
+			asked = true
+			return inbound.Resubscribed{}
+		}, "", nil, nil))
+		conn, err := net.Dial("tcp", srv.Listener.Addr().String())
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := io.WriteString(conn, "POST /commands/resubscribe HTTP/1.1\r\nHost: service\r\n"+request); err != nil {
+			t.Fatal(err)
+		}
+		_ = conn.(*net.TCPConn).CloseWrite()
+		answer, _ := io.ReadAll(conn)
+		conn.Close()
+		srv.Close() // waits for the request
+		if asked || !strings.Contains(string(answer), " 400 ") {
+			t.Errorf("%s: asked %v, answer %q", name, asked, answer)
+		}
 	}
 }

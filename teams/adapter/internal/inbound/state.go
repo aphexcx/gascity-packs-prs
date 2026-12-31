@@ -44,17 +44,20 @@ type state struct {
 	Owed                                                       bool      // a renewal that has to be tried again
 	Asked                                                      bool      // Microsoft asked soon after the last good call
 	Retry                                                      time.Time // after a failed call none before this
+	Resubscribed                                               time.Time // the last use of gc teams resubscribe
 	RenewalFailed                                              time.Time
 	RenewalFailure                                             string          // fixed words
 	Began                                                      bool            // a chat can have begun in the gap
 	LastExtra                                                  time.Time       // the last discovery for such a chat
+	Look                                                       bool            // gc teams resubscribe wants a discovery of its own
 	Unread                                                     map[string]bool // chats to read again, after a gap or a discovery
 	Domain, Company                                            string          // the domain that was last looked up, and its company's id
 	Person                                                     string          // whose state this is: the app and the user
-	Foreign                                                    foreign         // the notices thrown away as another company's
+	Foreign                                                    thrown          // the notices thrown away; once only another company's counted
 
 	Trail map[string]trail       // by chat
-	Again map[string][]time.Time // when a new chat is still to be read again
+	Again map[string][]time.Time // when a chat is still to be read again
+	Stay  map[string]stay        // by chat
 }
 
 // trail is where the next reading of a chat begins: behind From, some minutes
@@ -176,6 +179,9 @@ func (s *state) resume(now time.Time) {
 	}
 	if s.Again == nil {
 		s.Again = map[string][]time.Time{}
+	}
+	if s.Stay == nil {
+		s.Stay = map[string]stay{}
 	}
 	for key, result := range s.Results {
 		id, pending := strings.CutPrefix(result, pendingPrefix)
