@@ -6,7 +6,7 @@ or were never marked for profiling. Every source is read-only; failures are
 recorded in the manifest, never fatal.
 
 Usage:
-  profile_collect.py <root-bead-id> [--rig <path|name>] [--city <path>] [--out <dir>]
+  profile_collect.py <root-bead-id> [--rig <name|path>] [--city <path>] [--out <dir>]
 
 Env (provided by the gc pack-command harness):
   GC_CITY_PATH  city directory (fallback for --city)
@@ -74,11 +74,11 @@ def bd_json(args, cwd):
 def find_rig(given, city):
     """The rig to profile, as (folder, name): `gc bd --rig` takes a name alone.
 
-    `given` is a folder or a rig's name. Without it the rig comes from
-    GC_RIG_ROOT, where gc puts a --rig that stood in front of the command, and
-    then from the working folder. A GC_RIG_ROOT that is no rig of this city was
-    left by another one and is passed over. The name is None for a folder that
-    lies in no rig of the city.
+    `given` is a rig's name or a folder, in the order gc tries them. Without it
+    the rig comes from GC_RIG_ROOT, where gc puts a --rig that stood in front of
+    the command, and then from the working folder. A GC_RIG_ROOT that is no rig
+    of this city was left by another one and is passed over. The name is None
+    for a folder that belongs to no rig of the city.
     """
     rigs = [r for r in run_json(["gc", "--city", city, "rig", "list", "--json"])["rigs"]
             if not r.get("hq") and os.path.isdir(r.get("path") or "")]
@@ -94,14 +94,26 @@ def find_rig(given, city):
                 return None
             here = os.path.dirname(here)
 
+    def rig_of(folder):
+        """The rig that holds the folder, or the checkout it is a git worktree of."""
+        if not os.path.isdir(folder):
+            return None
+        rig = holder(folder)
+        if rig:
+            return rig
+        git = subprocess.run(["git", "-C", folder, "rev-parse", "--git-common-dir"],
+                             capture_output=True, text=True, timeout=60)
+        if git.returncode != 0:
+            return None
+        return holder(os.path.dirname(os.path.realpath(os.path.join(folder, git.stdout.strip()))))
+
     folder = given or os.getcwd()
-    if given and not os.path.isdir(given):
-        rig = next((r for r in rigs if r["name"] == given), None)
-        if not rig:
-            raise SystemExit(f"--rig {given}: no such folder, and no rig of {city} has that name")
-    else:
-        root = "" if given else os.environ.get("GC_RIG_ROOT", "")
-        rig = (os.path.isdir(root) and holder(root)) or holder(folder)
+    rig = next((r for r in rigs if r["name"] == given), None)
+    if given and not rig and not os.path.isdir(given):
+        raise SystemExit(f"--rig {given}: no such folder, and no rig of {city} with that name has a folder here")
+    if not given:
+        rig = rig_of(os.environ.get("GC_RIG_ROOT", ""))
+    rig = rig or rig_of(folder)
     return (rig["path"], rig["name"]) if rig else (os.path.abspath(folder), None)
 
 
@@ -308,7 +320,7 @@ def main():
     else:
         rig_store, store = city_store, "the city's own store"
         if not os.path.samefile(rig, city):
-            store += f" ({rig} lies in no rig of {city})"
+            store += f" ({rig} belongs to no rig of {city})"
             manifest["gaps"].append(f"beads come from {store}")
     all_beads = bd_json([*rig_store, "list", "--all", "--limit", "0", "--flat", "--json"], cwd=rig)
     run_beads = closure(all_beads, args.root, store)

@@ -13,7 +13,7 @@ same way the other derived packs in this repo do.
 ## Commands
 
 ```
-gc profiler collect <root-bead-id> [--rig <path|name>] [--out <dir>]
+gc profiler collect <root-bead-id> [--rig <name|path>] [--out <dir>]
 gc profiler report  <root-bead-id> [--json] [--html] [--out <dir>]
 gc profiler compare <root-a> <root-b>
 ```

@@ -597,7 +597,7 @@ class NamedStoreTests(unittest.TestCase):
         cls.elsewhere = base / "elsewhere"
         for d in (cls.city / ".gc", cls.product / "src", cls.nested, cls.other, cls.elsewhere, base / "bin"):
             d.mkdir(parents=True)
-        cls.rigs(product=cls.product, other=cls.other)
+        cls.rigs()
         gc = base / "bin" / "gc"
         gc.write_text(ROUTING_GC, encoding="utf-8")
         gc.chmod(0o755)
@@ -622,7 +622,9 @@ class NamedStoreTests(unittest.TestCase):
         cls.tmp.cleanup()
 
     @classmethod
-    def rigs(cls, **rigs) -> None:
+    def rigs(cls, **more) -> None:
+        # A rig whose folder is not on this machine must not get in the way.
+        rigs = {"gone": cls.base / "gone", "product": cls.product, "other": cls.other, **more}
         (cls.city / "rigs.json").write_text(json.dumps({n: str(p) for n, p in rigs.items()}), encoding="utf-8")
 
     def gc(self, *args, front="keeps", cwd=None, **env):
@@ -680,14 +682,43 @@ class NamedStoreTests(unittest.TestCase):
     def test_a_folder_below_a_rig_means_the_deepest_rig_that_holds_it(self) -> None:
         self.assertEqual(self.capture("profiler", "collect", "product-root", "--rig", self.product / "src"),
                          self.of("product", self.product))
-        self.addCleanup(self.rigs, product=self.product, other=self.other)
-        self.rigs(product=self.product, nested=self.nested)
+        self.addCleanup(self.rigs)
+        self.rigs(nested=self.nested)
         self.assertEqual(self.capture("profiler", "collect", "nested-root", "--rig", self.nested),
                          self.of("nested", self.nested))
 
+    def test_a_rigs_name_comes_before_a_folder_of_that_name(self) -> None:
+        # As in gc: a checkout may hold a folder that is called like another rig.
+        (self.product / "other").mkdir()
+        self.addCleanup((self.product / "other").rmdir)
+        for front in ("hands-on", "keeps"):
+            with self.subTest(gc=front):
+                want = self.of("other", self.other)
+                self.assertEqual(self.capture("--rig", "other", "profiler", "collect", "other-root",
+                                              front=front, cwd=self.product), want)
+                self.assertEqual(self.capture("profiler", "collect", "other-root", "--rig", "other",
+                                              front=front, cwd=self.product), want)
+
+    def test_a_link_and_a_git_worktree_mean_the_rig_they_belong_to(self) -> None:
+        want = self.of("product", self.product)
+        link, lane = self.base / "link", self.base / "lane"
+        link.symlink_to(self.product / "src")
+        subprocess.run(["git", "-C", str(self.product), "worktree", "add", "-q", "--detach", str(lane)], check=True)
+        self.assertEqual(self.capture("profiler", "collect", "product-root", "--rig", link), want)
+        self.assertEqual(self.capture("profiler", "collect", "product-root", "--rig", ".", cwd=lane), want)
+        self.assertEqual(self.capture("profiler", "collect", "product-root", cwd=lane, GC_RIG="other"), want)
+        # The city may know the rig by a link too.
+        by_link = self.base / "code-link"
+        by_link.symlink_to(self.product)
+        self.addCleanup(self.rigs)
+        self.rigs(product=by_link)
+        self.assertEqual(self.capture("profiler", "collect", "product-root", "--rig", self.product),
+                         {**want, "rig": str(by_link)})
+
     def test_the_citys_own_folder_means_the_citys_own_store(self) -> None:
-        self.assertEqual(self.capture("profiler", "collect", "town-root", "--rig", self.city, GC_RIG="product"),
-                         self.of("town", self.city))
+        for args, cwd in ((("--rig", self.city), None), ((), self.city)):
+            self.assertEqual(self.capture("profiler", "collect", "town-root", *args, cwd=cwd, GC_RIG="product"),
+                             self.of("town", self.city))
 
     def test_a_folder_in_no_rig_reads_the_citys_own_store_and_says_so(self) -> None:
         got = self.capture("profiler", "collect", "town-root", GC_RIG="product")
@@ -696,16 +727,14 @@ class NamedStoreTests(unittest.TestCase):
         self.assertIn(str(self.elsewhere), got["strays"][0])
         proc, _ = self.gc("profiler", "collect", "product-root", GC_RIG="product")
         self.assertEqual(proc.returncode, 1)
-        self.assertIn(f"{self.elsewhere} lies in no rig", proc.stderr)
+        self.assertIn(f"{self.elsewhere} belongs to no rig", proc.stderr)
 
     def test_an_unknown_rig_is_one_plain_error(self) -> None:
         # From inside a rig a mistyped name must not pass for a folder below it.
-        for front in (("--rig", "prodct"), ()):
-            behind = () if front else ("--rig", "prodct")
-            proc, out = self.gc(*front, "profiler", "collect", "product-root", *behind,
-                                front="hands-on", cwd=self.product)
+        for name in ("prodct", "gone"):
+            proc, out = self.gc("profiler", "collect", "product-root", "--rig", name, cwd=self.product)
             self.assertEqual(proc.returncode, 1)
-            self.assertIn("prodct", proc.stderr)
+            self.assertIn(name, proc.stderr)
             self.assertEqual(len(proc.stderr.splitlines()), 1, proc.stderr)
             self.assertFalse((out / "manifest.json").exists())
 
