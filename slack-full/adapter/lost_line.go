@@ -433,8 +433,8 @@ func (o *ingestionObserver) arrivedMeanwhile(ctx context.Context, r inboundJourn
 	if has, _ := line.givenIn(messages); has {
 		return true
 	}
-	proof, _, err := o.cfg.inboundJournal.sessionActProof(r)
-	return err != nil || proof != nil
+	proof, missing, err := o.cfg.inboundJournal.sessionActProof(r)
+	return err != nil || proof != nil || len(missing) < len(r.UnseenWindows)
 }
 
 // answeredText goes on looking for the text of a line that its session answered

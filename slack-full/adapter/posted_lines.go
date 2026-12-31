@@ -89,13 +89,30 @@ func (p *carriedPart) row(r inboundJournalRecord) inboundJournalRecord {
 	return r
 }
 
+func partOf(c inboundHandoffCarry) *carriedPart {
+	return &carriedPart{MessageTS: c.MessageTS, ThreadTS: c.ThreadTS, PayloadSHA256: lineDigest(ingestionSanitize(redactInboundMessage(c.Inbound).Text))}
+}
+
+// lastPart is the last second copy of a post, when it was not the post itself.
+func (r *inboundRecovery) lastPart(rec inboundJournalRecord) *carriedPart {
+	if r == nil || len(rec.TargetSessions) == 0 {
+		return nil
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.state.HandoffCarry[ingestionKey(rec, rec.TargetSessions[0])].Part
+}
+
 // open is what a second copy still has to say. A line that was deleted or answered since is
 // not in it, and the copy has the number and the sender of the newest line that is left.
 // left is false when no line is.
 func (c inboundHandoffCarry) open(cfg config, r inboundJournalRecord) (open inboundHandoffCarry, left bool) {
 	c.Part = nil
-	if len(c.PostLines) == 0 {
-		return c, true
+	if deleted := c.Inbound.Text == deletedBySenderNotice; len(c.PostLines) == 0 {
+		if deleted && c.ProofKind == "extmsg" {
+			c.Part = partOf(c) // one line, and the notice goes out in its place
+		}
+		return c, !deleted || len(ingestionMessageWindows(r)) == 1
 	}
 	lines := slices.DeleteFunc(slices.Clone(c.PostLines), func(l postedLine) bool {
 		return len(r.UnseenWindows) > 0 && !slices.ContainsFunc(r.UnseenWindows, func(w injectionWindow) bool { return w.MessageTS == l.MessageTS })
@@ -110,7 +127,6 @@ func (c inboundHandoffCarry) open(cfg config, r inboundJournalRecord) (open inbo
 	c.PostLines, c.MessageTS, c.ThreadTS = lines, last.MessageTS, last.ThreadTS
 	c.Inbound.ProviderMessageID, c.Inbound.ReplyToMessageID, c.Inbound.Actor = last.MessageTS, last.ThreadTS, last.Actor
 	c.Inbound.Text = textOfLines(cfg, c.Channel, lines)
-	c.Part = &carriedPart{MessageTS: last.MessageTS, ThreadTS: last.ThreadTS,
-		PayloadSHA256: lineDigest(ingestionSanitize(redactInboundMessage(c.Inbound).Text))}
+	c.Part = partOf(c)
 	return c, true
 }

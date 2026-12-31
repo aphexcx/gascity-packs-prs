@@ -307,6 +307,26 @@ func TestALineThatGCTypesLateHasItsThreeMinutes(t *testing.T) {
 	}
 }
 
+// The session began its conversation between gc's quick answer and its conclusion. It is
+// the one that was given the line, and no next one.
+func TestAConversationThatBeganBeforeTheLineWasTypedIsNoNextOne(t *testing.T) {
+	rig := quickRoom(t, quickAnswer)
+	rig.atWork("s1")
+	rig.talk["s1"] = nil
+	rig.landedFor = map[string]time.Time{}
+	rig.send()
+	rig.walk(0, 15*time.Second, 5*time.Second)
+	rig.talk["s1"] = []json.RawMessage{fakeUserEntry("conv-s1", "boot", rig.start.Add(20*time.Second), "a new start"),
+		fakeAssistantEntry("conv-s1", "at-work", rig.start.Add(22*time.Second), "tool_use")}
+	rig.inQueue("s1", gcExtmsgReminder("C1", rig.ts, "Example Person", rig.posted[0].Text), rig.start.Add(50*time.Second))
+	rig.walk(20*time.Second, 55*time.Second, 5*time.Second)
+	rig.conclude("concluded", quickConclusion("delivered", quickMember("s1", "delivered", 90)))
+	rig.walk(time.Minute, 10*time.Minute, 5*time.Second)
+	if got := rig.direct["s1"]; len(got) != 0 {
+		t.Fatalf("copies %q beside the first one, which waits in the session's queue", got)
+	}
+}
+
 // One line, two sessions of the room: s1 has it in its queue, s2 lost it. The mail about
 // s1 says nothing of s2, so that one is told when its line is given up, and once.
 func TestEverySessionThatLosesALineIsTold(t *testing.T) {

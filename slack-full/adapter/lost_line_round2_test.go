@@ -226,6 +226,66 @@ func TestFoldedPostOfWhichNothingIsLeftIsNotSentAgain(t *testing.T) {
 	r.mustSay("delivered_unseen", "answered or deleted")
 }
 
+// Number 2. Every line was deleted. A line alone goes out as the notice of that, and is
+// known as read.
+func TestDeletedLinesLeaveNoFalseMail(t *testing.T) {
+	r, older := newFoldedRig(t, "full")
+	r.until(time.Minute)
+	r.cfg.coalescer.markDeleted(lostRoom, older)
+	r.cfg.coalescer.markDeleted(lostRoom, r.ts)
+	r.restart()
+	r.until(40 * time.Minute)
+	if got := r.copies(); len(got) != 0 {
+		t.Fatalf("a second copy of nothing went out: %q", got)
+	}
+	r.mustSay("delivered_unseen", "answered or deleted")
+
+	r = newLostLineRig(t, "room")
+	r.until(time.Minute)
+	r.cfg.inboundRecovery.redact(lostRoom, lostTS)
+	r.until(4 * time.Minute)
+	if got := r.copies(); len(got) != 1 {
+		t.Fatalf("%d copies of the notice, want 1", len(got))
+	}
+	r.entry(fakeQueuedCommandEntry(lostConv, "second", r.now, r.copies()[0]))
+	r.until(40 * time.Minute)
+	r.mustHaveMailed(0)
+}
+
+// Number 2. The session read the part of the post that was left, and began its next
+// conversation before the adapter looked.
+func TestPartOfAPostIsKnownInTheConversationThatEnded(t *testing.T) {
+	r, older := newFoldedRig(t, "full")
+	r.until(time.Minute)
+	r.cfg.coalescer.markDeleted(lostRoom, older)
+	r.until(ingestionWindow + ingestionPollInterval)
+	copied := r.oneCopyOf(r.ts, []string{lostWords}, []string{olderWords})
+	r.queue = append(r.queue, fakeUserEntry(lostConv, "second", r.now, copied), fakeAssistantEntry(lostConv, "done", r.now.Add(time.Second), "end_turn"))
+	keepRaw(t, r.cfg.claudeProjectsDir, r.queue)
+	r.city.setActiveConv("conv-lost-2")
+	r.city.appendEntry("conv-lost-2", fakeUserEntry("conv-lost-2", "boot", r.now.Add(2*time.Second), "a new start"))
+	r.until(20 * time.Minute)
+	r.oneCopyOf(r.ts, []string{lostWords}, []string{olderWords})
+	if r.last("ingested") == nil {
+		t.Error("the copy that the ended conversation read is not on record")
+	}
+}
+
+// Number 2. The session answers a line while the adapter looks for the first copy.
+func TestLineThatIsAnsweredDuringTheLookDoesNotGoOut(t *testing.T) {
+	r, older := newFoldedRig(t, "full")
+	r.until(ingestionWindow - time.Second)
+	fetch, reads := r.obs.fetch, 0
+	r.obs.fetch = func(ctx context.Context, session string) ([]json.RawMessage, error) {
+		if reads++; reads == 2 {
+			r.answered(older)
+		}
+		return fetch(ctx, session)
+	}
+	r.until(5 * time.Minute)
+	r.oneCopyOf(r.ts, []string{lostWords}, []string{olderWords})
+}
+
 // Number 2 and number 6. What is left of the post is a reaction.
 func TestFoldedPostOfWhichAReactionIsLeftIsNotSentAgain(t *testing.T) {
 	now := time.Now().UTC().Truncate(time.Microsecond)

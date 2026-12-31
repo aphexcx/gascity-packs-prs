@@ -697,7 +697,7 @@ func (r *inboundRecovery) observeHandoffCarry(rec inboundJournalRecord, info tra
 	if !ok {
 		return inboundHandoffCarry{}, false
 	}
-	startedAfterDelivery := info.convID != "" && !info.earliestTS.IsZero() && info.earliestTS.After(rec.DeliveredAt)
+	startedAfterDelivery := info.convID != "" && !info.earliestTS.IsZero() && info.earliestTS.After(rec.handedOff())
 	changed := false
 	if carry.ObservedConvID == "" && info.convID != "" && !startedAfterDelivery {
 		carry.ObservedConvID = info.convID
@@ -956,7 +956,7 @@ func (o *ingestionObserver) maybeCarryAcrossHandoff(ctx context.Context, r inbou
 		return cmp.Or(carry.NotPosted, whyRefused), false
 	}
 	convChanged := carry.ObservedConvID != "" && info.convID != carry.ObservedConvID
-	startedAfterDelivery := carry.ObservedConvID == "" && !info.earliestTS.IsZero() && info.earliestTS.After(r.DeliveredAt)
+	startedAfterDelivery := carry.ObservedConvID == "" && !info.earliestTS.IsZero() && info.earliestTS.After(r.handedOff())
 	next := convChanged || startedAfterDelivery
 	owed, left := carry.open(o.cfg, r)
 	if !left {

@@ -241,15 +241,16 @@ began since, no record holds a line.
 
 Several lines can go out as one post. The second copy has those that are still open, each
 as the post showed it, and the number of the newest of them. A line that was deleted or
-answered since is not in it. When no line is left, none goes out.
+answered since is not in it. When no line is left, none goes out. A single line that was
+deleted goes out as the notice of its deletion.
 
 No second copy goes to the same conversation in these cases, and the mail says which it is:
 
 - The post holds no person's line, such as another bot's line. A reaction alone goes to no
   later conversation either: it rides behind a line, so that it never wakes a session.
 - The line is almost two hours old. The adapter looks for proof for two hours, and a copy
-  needs its three minutes, so the last one goes out 1 hour and 57 minutes after the
-  hand-off. This holds for the next conversation too, and after a stop of the adapter.
+  needs its three minutes, so the last one goes out 1 hour and 57 minutes after gc first
+  named the session for the line. This holds for the next conversation too, and after a stop of the adapter.
 
 So the words are with the session three minutes and one look after the hand-off, or
 half an hour after it when nobody can tell. Just before the post the transcript and the

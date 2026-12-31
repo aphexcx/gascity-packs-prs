@@ -952,12 +952,15 @@ func (o *ingestionObserver) conversation(session string, messages []json.RawMess
 // endedProof asks a conversation that is over whether it answered the lines of r.
 func (o *ingestionObserver) endedProof(r inboundJournalRecord, ended string) *ingestionEvidence {
 	var proof *ingestionEvidence
+	part := o.cfg.inboundRecovery.lastPart(r)
 	var lines [][]string
 	for _, w := range ingestionMessageWindows(r) {
 		lines = append(lines, []string{w.MessageTS, w.ThreadTS})
 	}
 	if !answeredInEnded(o.cfg.claudeProjectsDir, ended, func(entry json.RawMessage) bool {
-		proof = ingestionProof(entry, r)
+		if proof = ingestionProof(entry, r); proof == nil && part != nil {
+			proof = ingestionProof(entry, part.row(r))
+		}
 		return proof != nil
 	}, lines...) {
 		return nil
