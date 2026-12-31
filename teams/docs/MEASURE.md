@@ -280,11 +280,13 @@ reader. Paths below are relative to the repository root.
   events. An adding counts from `visibleHistoryStartDateTime` when that is
   less than a minute before the event, and from the event otherwise. The
   notice of a new line goes to members alone, so one that is told within a
-  minute before an adding, or after a removal, says that the account was in
-  the chat by then. The minute is this pack's figure. `membersJoined`
-  and `membersLeft` are taken the same way from Microsoft's list of events and
-  were not seen. Nor was a chat that shares the history of some days, or an
-  adding that is listed late.
+  minute before an adding, or more than a minute after a removal, says that
+  the account was in the chat by then. Whether Microsoft still announces a
+  line in the first moments after a removal is not known, so such a line is
+  handed on and says nothing more. The minute is this pack's figure.
+  `membersJoined` and `membersLeft` are taken the same way from Microsoft's
+  list of events and were not seen. Nor was a chat that shares the history of
+  some days, or an adding that is listed late.
 * F3. For a retired certificate, use the resource's chat and message ids
   to read the message directly from Graph before ack. If Graph repeatedly
   denies access or reports the resource missing, record a terminal drop

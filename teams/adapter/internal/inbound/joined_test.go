@@ -194,6 +194,67 @@ func TestSomebodyElseIsAddedAndTakenOut(t *testing.T) {
 	})
 }
 
+// Microsoft still announces a line to the account just after it was taken out.
+// That line is handed on, and it does not say that the account is back: the
+// lines of its absence stay history when it is added again.
+func TestALineAnnouncedJustAfterTheRemoval(t *testing.T) {
+	inNewChats(t, func(q *quiet) {
+		q.happens(q.added("joined", q.now))
+		q.happens(q.in("second", "1"))
+		q.pass(10 * time.Minute)
+		q.happens(q.membership("membersDeleted", "removed", nil, "self"))
+		q.pass(300 * time.Millisecond)
+		q.happens(q.in("second", "edge"))
+		q.pass(time.Minute)
+		q.began = append(q.began, q.writes(30)...)
+		q.happens(q.added("again", all))
+		q.pass(time.Second)
+		q.happens(q.in("second", "new"))
+		q.pass(25 * time.Hour)
+		q.want("in the end", "1", "edge", "new")
+	})
+}
+
+// Nothing told of the adding. The account is taken out, and only then comes the
+// notice of its first line, minutes late. It was in the chat by then.
+func TestALateNoticeFromBeforeTheRemoval(t *testing.T) {
+	inNewChats(t, func(q *quiet) {
+		q.began = q.writes(50)
+		q.pass(time.Second)
+		first := q.in("second", "first")
+		q.pass(2 * time.Minute)
+		q.happens(q.in("second", "second"))
+		q.pass(2 * time.Minute)
+		q.happens(q.membership("membersDeleted", "removed", nil, "self"))
+		q.pass(10 * time.Second)
+		q.happens(first)
+		q.pass(25 * time.Hour)
+		q.want("a day later", "second", "first")
+	})
+}
+
+// While the chat is refused two new lines are announced in one go, the younger
+// one first. Both count as dropped, and none is passed over without a word.
+func TestRefusedLinesInTheWrongOrder(t *testing.T) {
+	inNewChats(t, func(q *quiet) {
+		q.happens(q.added("joined", q.now))
+		q.pass(10 * time.Minute)
+		q.happens(q.membership("membersDeleted", "removed", nil, "self"))
+		q.pass(10 * time.Minute)
+		one := q.in("second", "one")
+		q.pass(2 * time.Minute)
+		two := q.in("second", "two")
+		q.fail, q.failCode = readNew, 403
+		q.lines++
+		q.notice(q.lines, two, "created")
+		q.tell(one)
+		q.pass(time.Hour)
+		if n := q.r.Status().Rejected; n != 2 || len(q.sent) != 0 {
+			t.Errorf("%d dropped, gc got %v", n, q.arrived())
+		}
+	})
+}
+
 // Two people add the account in the same moment, so Microsoft has two events.
 // A line between them was written while it was in the chat.
 func TestAddedByTwoAtOnce(t *testing.T) {
@@ -297,6 +358,40 @@ func TestTheFirstNoticeCountsAlsoWithoutAList(t *testing.T) {
 			q.want("an hour later", "new")
 		})
 	}
+}
+
+// The notices of the first two lines come in the wrong order, and Microsoft
+// never lists the adding. Both were announced, so both are handed on.
+func TestTheFirstNoticesChangePlaces(t *testing.T) {
+	inNewChats(t, func(q *quiet) {
+		q.began = q.writes(50)
+		q.pass(time.Second)
+		first := q.in("second", "first")
+		q.pass(2 * time.Minute)
+		q.happens(q.in("second", "second"))
+		q.pass(time.Minute)
+		q.happens(first)
+		q.pass(25 * time.Hour)
+		q.want("a day later", "second", "first")
+	})
+}
+
+// A line is written in the half second between the adding and its event, and
+// Microsoft refuses the list when it is announced. By the time that the list
+// opens, the event has been told too.
+func TestALineJustBeforeTheEventOfTheAdding(t *testing.T) {
+	inNewChats(t, func(q *quiet) {
+		q.began = q.writes(50)
+		q.pass(time.Second)
+		q.fail, q.failCode = readNew, 403
+		q.happens(q.in("second", "new"))
+		q.pass(500 * time.Millisecond)
+		q.happens(q.added("joined", all))
+		q.pass(10 * time.Second)
+		q.fail = ""
+		q.pass(25 * time.Hour)
+		q.want("a day later", "new")
+	})
 }
 
 // The account was added while Microsoft sent nothing. The next look finds the
@@ -426,26 +521,35 @@ func TestARemovalDoesNotOpenTheHistory(t *testing.T) {
 	}
 }
 
-// Graph has no answer for the chat itself. The new line does not wait for that,
-// and nothing else does.
+// Graph has no good answer for the chat itself, or none at all. The new line
+// does not wait for that, and nothing else does.
 func TestAFailingLookAtTheChatHoldsNothingUp(t *testing.T) {
-	inNewChats(t, func(q *quiet) {
-		q.began = q.writes(50)
-		q.pass(time.Second)
-		q.fail, q.failCode = askNew, 503
-		q.happens(q.in("second", "new"))
-		q.pass(20 * time.Minute)
-		q.want("while Graph fails", "new")
-		if len(q.rows) != 0 || q.words()["retrying"] != false {
-			t.Errorf("%d rows wait, status %v", len(q.rows), q.words())
-		}
-		q.fail = ""
-		q.began = append(q.began, q.in("second", "silent"))
-		q.pass(time.Second)
-		q.happens(q.in("second", "next"))
-		q.pass(25 * time.Hour)
-		q.want("a day later", "new", "silent", "next")
-	})
+	for _, hangs := range []bool{false, true} {
+		inNewChats(t, func(q *quiet) {
+			q.began = q.writes(50)
+			q.pass(time.Second)
+			if hangs {
+				q.hang = askNew
+			} else {
+				q.fail, q.failCode = askNew, 503
+			}
+			q.happens(q.in("second", "new"))
+			q.pass(31 * time.Second) // the first look is due
+			q.happens(q.in("second", "next"))
+			q.pass(30 * time.Second)
+			q.want("while Graph fails", "new", "next")
+			if len(q.rows) != 0 || q.words()["retrying"] != false {
+				t.Errorf("hangs %v: %d rows wait, status %v", hangs, len(q.rows), q.words())
+			}
+			q.pass(20 * time.Minute)
+			q.hang, q.fail = "", ""
+			q.began = append(q.began, q.in("second", "silent"))
+			q.pass(time.Second)
+			q.happens(q.in("second", "last"))
+			q.pass(25 * time.Hour)
+			q.want("a day later", "new", "next", "silent", "last")
+		})
+	}
 }
 
 // A one-to-one chat's own event names both people, and says nothing about the

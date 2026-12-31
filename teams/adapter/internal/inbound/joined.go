@@ -93,7 +93,10 @@ func (s stay) next(at time.Time) int {
 func (s stay) history(m message) bool {
 	at := m.written()
 	if i := s.next(at); i > 0 {
-		return !s.Turns[i-1].In
+		// A line can still be announced to somebody who was just taken out. It
+		// is handed on, and it does not say that the account is back.
+		last := s.Turns[i-1]
+		return !last.In && !(m.change == "created" && at.Sub(last.At) < atOnce)
 	}
 	came := s.Since
 	if len(s.Turns) > 0 && s.Turns[0].In && (came.IsZero() || s.Turns[0].At.Before(came)) {
@@ -128,7 +131,7 @@ func (r *Reader) learn(chat string, messages []message) {
 		}
 		at := m.written()
 		switch i := s.next(at); {
-		case i < len(s.Turns) && s.Turns[i].At.Sub(at) >= atOnce:
+		case i < len(s.Turns) && s.Turns[i].In && s.Turns[i].At.Sub(at) >= atOnce:
 			// Told as new long before the account came. The event counts.
 		case i == 0:
 			s.Since = at
@@ -154,11 +157,14 @@ func (r *Reader) open(ctx context.Context, chat string, all []message) (bool, er
 	if left == len(readAgain) {
 		return true, nil
 	}
+	// New lines and their acks stand behind this look, so it gets ten seconds.
 	var made struct{ CreatedDateTime time.Time }
-	if _, err := readResource(ctx, func() error {
-		return r.graph(ctx, "GET", "chats/"+url.PathEscape(chat), nil, &made)
+	look, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+	if _, err := readResource(look, func() error {
+		return r.graph(look, "GET", "chats/"+url.PathEscape(chat), nil, &made)
 	}); err != nil {
-		return true, ctx.Err() // the new lines do not wait for this
+		return true, ctx.Err()
 	}
 	switch {
 	case !made.CreatedDateTime.Before(s.Since.Add(-atOnce)):

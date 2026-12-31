@@ -403,9 +403,9 @@ may not have heard. What was written while the account was not in a chat is not
 handed to gc, however much of the history was shared when it was added: the
 chat's own events name the account when it is added or taken out. In a chat
 that is new to the box and has no such event yet, what is older than the first
-notice waits for the two readings above. It is handed on at the first of them
-when the chat was made less than a minute before that notice, because such a
-chat was made with the account in it. Else it is passed over after the last
+notice waits for the two readings above. A chat that was made less than a
+minute before that notice counts as made with the account in it, and its lines
+are handed on at the first of them. Else they are passed over after the last
 one, with a line in the log. A replacement or more than four hours without a complete
 read triggers catch-up for known chats. A new installation starts
 at the time it first creates local state. For a retired certificate the

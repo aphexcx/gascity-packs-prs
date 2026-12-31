@@ -46,7 +46,8 @@ func (q *quiet) begins(id string, after time.Duration) (line object) {
 	event := q.event("1", "unknownFutureValue")
 	event["chatId"] = id
 	line = q.in(id, "2")
-	line["lastModifiedDateTime"] = q.now.Add(after).Format(time.RFC3339Nano)
+	line["createdDateTime"] = q.now.Add(after).Format(time.RFC3339Nano)
+	line["lastModifiedDateTime"] = line["createdDateTime"]
 	q.pass(time.Second)
 	q.began = append(q.began, event)
 	q.tell(event)
@@ -189,7 +190,7 @@ func TestAChatIsReadAgainTwiceAndOnlyWhenItIsNew(t *testing.T) {
 		q.sent = nil
 		line := q.begins("second", 200*time.Millisecond)
 		q.began = append(q.began, line)
-		q.events = slices.DeleteFunc(q.events, func(e string) bool { return e != readNew })
+		q.events = slices.DeleteFunc(q.events, func(e string) bool { return e != readNew && e != askNew })
 		q.tell(line)
 		q.pass(4 * time.Minute)
 		// For the notice and for the first reading. The second one is not due.
@@ -197,6 +198,9 @@ func TestAChatIsReadAgainTwiceAndOnlyWhenItIsNew(t *testing.T) {
 			t.Errorf("the box looked %d times in four minutes, want 2", n)
 		}
 		q.pass(3 * time.Hour)
+		if n := q.count(askNew); n != 0 {
+			t.Errorf("nothing waits, and Microsoft was asked for the chat %d times", n)
+		}
 		if n := q.count(readNew); n != 4 || len(q.sent) != 1 {
 			t.Errorf("after two notices the new chat was read %d times, want 4; gc got %v", n, q.arrived())
 		}
