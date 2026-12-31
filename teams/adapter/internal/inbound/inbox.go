@@ -195,11 +195,12 @@ func (r *Reader) handle(ctx context.Context, v row, batch map[string][]message) 
 	// A row can stay longer than its tokens live. What was good once stays good.
 	checked := r.s.Checked[v.ID]
 	var fault string
+	var ended time.Time
 	if unread {
 		fault = "token list shape"
 	} else if !checked {
 		var err error
-		if fault, err = r.validate(ctx, tokens); err != nil {
+		if fault, ended, err = r.validate(ctx, tokens); err != nil {
 			return err
 		}
 	}
@@ -213,7 +214,7 @@ func (r *Reader) handle(ctx context.Context, v row, batch map[string][]message) 
 		reject := func(reason string) {
 			// Without our clientState nothing shows that it was meant for this box.
 			if known && counts(v.Kind, reason) {
-				if reason == tokenTime && r.now().Sub(r.s.LastRead) > away {
+				if last := r.s.LastRead; reason == tokenTime && ended.After(last) && r.now().Sub(last) >= away {
 					chat, _ := resource(n.Resource)
 					r.s.Foreign.late(chat, v, i)
 				} else {
@@ -254,7 +255,7 @@ func (r *Reader) handle(ctx context.Context, v row, batch map[string][]message) 
 				if r.s.Foreign.taken(v, i) {
 					r.missed() // the chats' history still has what was thrown away
 				}
-				m.row = v.ID
+				m.row, m.told = v.ID, n.ChangeType == "created"
 				batch[m.ChatID] = append(batch[m.ChatID], m)
 			}
 		default:
@@ -372,7 +373,15 @@ const readBack = 10 * time.Minute
 // did not have it yet at the first reading, only these two find it.
 var readAgain = []time.Duration{30 * time.Second, 5 * time.Minute}
 
-// again says that a new chat has to be read again now.
+// twice has a chat read again two times from now.
+func (r *Reader) twice(chat string) {
+	r.s.Again[chat] = nil
+	for _, wait := range readAgain {
+		r.s.Again[chat] = append(r.s.Again[chat], r.now().Add(wait))
+	}
+}
+
+// again says that one of these readings is due.
 func (r *Reader) again() bool {
 	for _, times := range r.s.Again {
 		for _, at := range times {
@@ -448,10 +457,7 @@ func (r *Reader) reconcile(ctx context.Context, batch map[string][]message) (map
 		// A chat that cannot be read stays without a cursor. It is a new one
 		// only once.
 		if _, ok := s.Again[chat]; !ok && len(live) > 0 && s.Cursor[chat].IsZero() {
-			for _, wait := range readAgain {
-				s.Again[chat] = append(s.Again[chat], now.Add(wait))
-			}
-			r.met(chat, live)
+			r.twice(chat)
 		}
 		switch err := r.catchUp(ctx, chat, live); err {
 		case nil:
@@ -526,8 +532,9 @@ func (r *Reader) catchUp(ctx context.Context, chat string, live []message) error
 			live[i] = named(m)
 		}
 		// Who was taken out of a chat learns it by this notice alone.
-		slices.SortStableFunc(live, older)
-		r.learn(chat, live)
+		stay := r.stayed(chat)
+		stay.learn(r.me, live)
+		r.s.Stay[chat] = stay
 		for _, m := range live {
 			key := m.deliveryKey()
 			if r.known(chat, key) || m.event() {
@@ -538,7 +545,7 @@ func (r *Reader) catchUp(ctx context.Context, chat string, live []message) error
 				}
 				continue
 			}
-			if r.s.Stay[chat].history(m) {
+			if stay.place(m) == history {
 				continue // a like on an old line is no lost message
 			}
 			r.drop(reason)
@@ -554,11 +561,29 @@ func (r *Reader) catchUp(ctx context.Context, chat string, live []message) error
 	for i, m := range all {
 		all[i] = named(m)
 	}
-	r.learn(chat, all)
-	open, err := r.open(ctx, chat, all)
-	if err != nil {
-		return err
+	stay := r.stayed(chat)
+	stay.learn(r.me, all)
+	// A chat that no notice told of was found by a look, and is read at once
+	// also without an event. In one that a notice told of, a line can wait.
+	_, met := r.s.Stay[chat]
+	if len(stay.Turns) == 0 && (!met && len(live) == 0 || !stay.waits(all)) {
+		stay.Turns = []turn{always}
 	}
+	// Microsoft can list the event of an adding later than the lines around it.
+	// A line that needs it waits for the two readings of a new chat, and no
+	// longer: it may be a new one.
+	switch waits := stay.waits(all); {
+	case !waits:
+		stay.Waits = false
+	case !stay.Waits:
+		stay.Waits = true
+		r.twice(chat)
+	case len(r.s.Again[chat]) == 0:
+		stay.Waits = false
+		stay.giveUp(all)
+		r.log.Warn("Teams does not say since when the account is in a chat; the lines that waited for it are handed on")
+	}
+	r.s.Stay[chat] = stay
 	_, fresh := r.s.Again[chat]
 	for _, m := range all {
 		// A new chat's list can open later than its first notice comes. What
@@ -567,9 +592,12 @@ func (r *Reader) catchUp(ctx context.Context, chat string, live []message) error
 			r.s.Drops[r.s.Results[key]]--
 			r.forget(key)
 		}
-		if !r.s.Stay[chat].history(m) {
+		if stay.place(m) == mine {
 			if err := r.deliver(ctx, m); err != nil {
 				return err
+			}
+			if !m.event() {
+				stay.Ours[m.ID] = m.written()
 			}
 		}
 		if m.LastModifiedDateTime.After(cursor) {
@@ -577,20 +605,23 @@ func (r *Reader) catchUp(ctx context.Context, chat string, live []message) error
 		}
 	}
 	r.s.Cursor[chat] = cursor
-	if back := cursor.Add(-readBack); back.After(from) && !open {
+	if back := cursor.Add(-readBack); back.After(from) && !stay.Waits {
 		from = back
 	}
-	// What was seen before stays, also when this list did not have it. History
-	// is not kept: an event that is listed late can show that it is none.
+	// What was seen before stays, also when this list did not have it. What was
+	// not handed on is not kept: an event that is listed late can change that.
 	seen := map[string]time.Time{}
 	maps.Copy(seen, r.s.Trail[chat].Seen)
 	for _, m := range all {
-		if !r.s.Stay[chat].history(m) {
+		if stay.place(m) == mine {
 			seen[m.deliveryKey()] = m.LastModifiedDateTime
 		}
 	}
 	maps.DeleteFunc(seen, func(_ string, at time.Time) bool { return !at.After(from) })
 	r.s.Trail[chat] = trail{From: from, Seen: seen}
+	// The event of a removal can be told after a line that came later. An older
+	// line needs a word of its own only where the events speak against it.
+	maps.DeleteFunc(stay.Ours, func(_ string, at time.Time) bool { return !at.After(from) && stay.in(at) })
 	r.s.Foreign.caughtUp(chat)
 	return r.save()
 }

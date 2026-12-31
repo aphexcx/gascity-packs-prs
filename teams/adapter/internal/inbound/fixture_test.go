@@ -362,24 +362,15 @@ func (f *fixture) newChat(event string) (id, what string, ok bool) {
 	path, ok := strings.CutPrefix(event, "GET /v1.0/chats/")
 	id, what, _ = strings.Cut(path, "/")
 	begun := slices.ContainsFunc(f.began, func(m object) bool { return m["chatId"] == id })
-	return id, what, ok && (begun || id == "second" || id == "third") && (what == "" || what == "members" || what == "messages")
+	return id, what, ok && (begun || id == "second" || id == "third") && (what == "members" || what == "messages")
 }
 
-// answer is what Microsoft says of such a chat. It was made with the first
-// thing in it.
+// answer is what Microsoft says of such a chat.
 func (f *fixture) answer(r *http.Request, id, what string) object {
-	own := slices.DeleteFunc(slices.Clone(f.began), func(m object) bool { return m["chatId"] != id })
-	switch what {
-	case "members":
+	if what == "members" {
 		return object{"value": []object{}}
-	case "messages":
-		return object{"value": f.since(r, own)}
 	}
-	made := f.now.Format(time.RFC3339Nano)
-	for _, m := range own {
-		made = min(made, m["createdDateTime"].(string))
-	}
-	return object{"id": id, "chatType": "group", "createdDateTime": made}
+	return object{"value": f.since(r, slices.DeleteFunc(slices.Clone(f.began), func(m object) bool { return m["chatId"] != id }))}
 }
 
 // since is Microsoft's $filter on a list of messages.

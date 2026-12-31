@@ -271,9 +271,9 @@ On first start the reader creates `inbound.json` beside `TEAMS_STATE_FILE`
 with mode 0600. It holds the notification key pair, random clientState,
 subscription, chat cursors, drop counts, the receipts of messages that gc
 is still working on, the last 16,384 delivery results, the delivery keys of
-each chat's last ten minutes, the times at which a new chat is still to be
-read again and those at which the account came into a chat or was taken out.
-Preserve this
+each chat's last ten minutes, the times at which a chat is still to be
+read again and those at which the account came into a chat or was taken out,
+with the ids of the lines that count as written in between. Preserve this
 file across restarts and moves. The reader registers the clientState hash
 before subscribing to creates, edits and deletes in the signed-in user's
 chats. It requests 23 hours. A replacement keeps the old hash registered for
@@ -410,12 +410,12 @@ and its own notice may not come. The reader discovers
 active chats once per 24 hours, and once more after a time in which the box
 may not have heard. What was written while the account was not in a chat is not
 handed to gc, however much of the history was shared when it was added: the
-chat's own events name the account when it is added or taken out. In a chat
-that is new to the box and has no such event yet, what is older than the first
-notice waits for the two readings above. A chat that was made less than a
-minute before that notice counts as made with the account in it, and its lines
-are handed on at the first of them. Else they are passed over after the last
-one, with a line in the log. A replacement or more than four hours without a complete
+chat's own events name the account when it is added or taken out, and only they
+make a line history. A line that Microsoft announces as new is always handed
+on, and so is a later version of a line that was. Microsoft can list the event
+of an adding late. Lines that need it then wait for two readings like those of
+a new chat. If it is not there at the last one, they are handed on, old ones
+too, with a line in the log: a new line can be among them. A replacement or more than four hours without a complete
 read triggers catch-up for known chats. A new installation starts
 at the time it first creates local state. For a retired certificate the
 reader fetches the named resource from Graph.

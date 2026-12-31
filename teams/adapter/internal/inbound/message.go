@@ -30,6 +30,7 @@ type message struct {
 	EventDetail                         json.RawMessage // only a chat's own event has it
 	change                              string
 	row                                 int64 // at the ingress; 0 for one from the chat's history
+	told                                bool  // Microsoft's notice says that it is new
 }
 
 // event says that this is an event of the chat, such as a new member or a new

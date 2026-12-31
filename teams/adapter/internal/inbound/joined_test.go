@@ -52,19 +52,9 @@ func (q *quiet) writes(n int) (lines []object) {
 	return lines
 }
 
-// liked is the line with somebody's like on it, given now and announced.
-func (q *quiet) liked(line object) object {
-	liked := maps.Clone(line)
-	liked["lastModifiedDateTime"] = q.now.Format(time.RFC3339Nano)
-	liked["reactions"] = []object{{"reactionType": "like"}}
-	q.lines++
-	q.notice(q.lines, liked, "updated")
-	q.wake()
-	return liked
-}
-
 func (q *quiet) want(when string, lines ...string) {
 	q.t.Helper()
+	lines = slices.Clone(lines)
 	for i := range lines {
 		lines[i] = "teams:second/" + lines[i]
 	}
@@ -98,6 +88,9 @@ func TestAnOldChatsHistoryIsNotHandedOn(t *testing.T) {
 				q.happens(q.in("second", "next"))
 				q.pass(25 * time.Hour)
 				q.want("a day later", "new", "next")
+				if n := len(q.r.s.Stay["second"].Ours); n != 1 {
+					t.Errorf("%d lines have a word of their own, want 1: the last ten minutes'", n)
+				}
 			})
 		})
 	}
@@ -139,7 +132,6 @@ func TestRemovedAndAddedAgain(t *testing.T) {
 		away := q.writes(3)
 		q.began = append(append(q.began, away...), late)
 		q.happens(q.added("again", all))
-		q.tell(away[0]) // as if it were new
 		q.pass(time.Minute)
 		q.want("after the second adding", "1", "2")
 		q.happens(q.in("second", "3"))
@@ -205,8 +197,8 @@ func TestALineAnnouncedJustAfterTheRemoval(t *testing.T) {
 		q.happens(q.membership("membersDeleted", "removed", nil, "self"))
 		q.pass(300 * time.Millisecond)
 		q.happens(q.in("second", "edge"))
-		q.pass(time.Minute)
-		q.began = append(q.began, q.writes(30)...)
+		q.pass(time.Second)
+		q.began = append(q.began, q.writes(30)...) // nobody announces these
 		q.happens(q.added("again", all))
 		q.pass(time.Second)
 		q.happens(q.in("second", "new"))
@@ -228,8 +220,10 @@ func TestALateNoticeFromBeforeTheRemoval(t *testing.T) {
 		q.happens(q.membership("membersDeleted", "removed", nil, "self"))
 		q.pass(10 * time.Second)
 		q.happens(first)
+		q.pass(time.Second)
+		q.want("a second later", "second", "first")
 		q.pass(25 * time.Hour)
-		q.want("a day later", "second", "first")
+		q.want("a day later", append([]string{"second", "first"}, old(50)...)...)
 	})
 }
 
@@ -301,25 +295,29 @@ func TestTheAddingIsListedLate(t *testing.T) {
 	}
 }
 
-// Microsoft never lists the adding. The chat is older than its first notice by
-// far, so its lines from before that notice are history. The log says it.
+// Microsoft never lists the adding. Nothing shows then that the lines from
+// before the first notice are history, and a new one can be among them. So they
+// are handed on, but not before the last of the two readings. The log says it.
 func TestTheAddingIsNeverListed(t *testing.T) {
 	inNewChats(t, func(q *quiet) {
 		q.began = q.writes(50)
 		q.pass(time.Second)
 		q.happens(q.in("second", "new"))
+		q.pass(5*time.Minute - 10*time.Second)
+		q.want("before the last reading", "new")
+		if strings.Contains(q.log.String(), "since when the account is in a chat") {
+			t.Error("the log says too early that no event came")
+		}
 		q.pass(time.Hour)
-		q.want("an hour later", "new")
+		want := append([]string{"new"}, old(50)...)
+		q.want("an hour later", want...)
 		q.began = append(q.began, q.in("second", "silent"))
 		q.pass(time.Second)
 		q.happens(q.in("second", "next"))
 		q.pass(25 * time.Hour)
-		q.want("a day later", "new", "silent", "next")
-		if n := q.count(askNew); n != 2 {
-			t.Errorf("Microsoft was asked for the chat %d times, want 2: once at each of the two readings", n)
-		}
+		q.want("a day later", append(want, "silent", "next")...)
 		if !strings.Contains(q.log.String(), "since when the account is in a chat") {
-			t.Error("the log does not say that lines were passed over")
+			t.Error("the log does not say that no event came")
 		}
 	})
 }
@@ -336,8 +334,10 @@ func TestTheFirstNoticeWaitedForTheBox(t *testing.T) {
 		q.began = append(q.began, q.in("second", "silent"))
 		q.pass(10 * time.Minute)
 		q.start()
+		q.pass(time.Minute)
+		q.want("a minute after the start", "new", "silent")
 		q.pass(time.Hour)
-		q.want("an hour after the start", "new", "silent")
+		q.want("an hour after the start", append([]string{"new", "silent"}, old(20)...)...)
 	})
 }
 
@@ -355,7 +355,7 @@ func TestTheFirstNoticeCountsAlsoWithoutAList(t *testing.T) {
 			q.pass(2 * time.Minute) // the next reading, and not one more
 			q.want("refused for "+closed.String()+", two minutes later", "new")
 			q.pass(time.Hour)
-			q.want("an hour later", "new")
+			q.want("an hour later", append([]string{"new"}, old(50)...)...)
 		})
 	}
 }
@@ -371,8 +371,10 @@ func TestTheFirstNoticesChangePlaces(t *testing.T) {
 		q.happens(q.in("second", "second"))
 		q.pass(time.Minute)
 		q.happens(first)
+		q.pass(time.Second)
+		q.want("a second later", "second", "first")
 		q.pass(25 * time.Hour)
-		q.want("a day later", "second", "first")
+		q.want("a day later", append([]string{"second", "first"}, old(50)...)...)
 	})
 }
 
@@ -435,12 +437,14 @@ func TestAHistoryTakesNoPlaceInTheResults(t *testing.T) {
 
 // The group is only minutes old when the account is added, and the adding is
 // told or listed a little late. That it is young does not make it a chat that
-// was made with the account in it, neither at once nor for a later like.
+// was made with the account in it, neither at once nor for a later like. When
+// the event comes after the last reading, the old lines have been handed on, and
+// a like on one of them is too.
 func TestAYoungChatHasAHistoryToo(t *testing.T) {
 	for _, late := range []time.Duration{0, time.Second, 2 * time.Minute, 20 * time.Minute} {
 		inNewChats(t, func(q *quiet) {
-			old := q.writes(5)
-			q.began = old
+			lines := q.writes(5)
+			q.began = lines
 			adding := q.added("joined", all)
 			q.pass(time.Second)
 			if late == 0 {
@@ -452,16 +456,21 @@ func TestAYoungChatHasAHistoryToo(t *testing.T) {
 				q.happens(adding)
 			}
 			q.pass(time.Hour)
-			q.began = append(q.began, q.liked(old[2]))
+			q.likes(lines[2])
 			q.pass(time.Hour)
-			q.want("the adding told after "+late.String()+",", "new")
+			want := []string{"new"}
+			if late > 5*time.Minute {
+				want = append(append(want, old(5)...), "old2")
+			}
+			q.want("the adding told after "+late.String()+",", want...)
 		})
 	}
 }
 
 // After a removal the next adding is told late or never. The first new line
 // that is announced says that the account is back: an edit of it is handed on,
-// and so is a line without a notice, as soon as the adding is known.
+// and so is a line without a notice, as soon as the adding is known. When it
+// never is, that line comes after the last reading, with those of the absence.
 func TestTheSecondAddingIsToldLate(t *testing.T) {
 	for _, told := range []bool{true, false} {
 		inNewChats(t, func(q *quiet) {
@@ -479,13 +488,15 @@ func TestTheSecondAddingIsToldLate(t *testing.T) {
 			q.began = append(q.began, silent)
 			q.happens(line)
 			q.pass(2 * time.Second)
-			q.liked(line)
+			q.likes(line)
 			q.pass(2 * time.Second)
 			want := []string{"1", "new", "new"}
 			if told {
 				q.happens(adding)
-				want = append(want, "silent")
+			} else {
+				want = append(want, old(30)...)
 			}
+			want = append(want, "silent")
 			q.pass(time.Hour)
 			q.began = append(q.began, q.in("second", "later"))
 			q.pass(time.Second)
@@ -496,59 +507,47 @@ func TestTheSecondAddingIsToldLate(t *testing.T) {
 	}
 }
 
-// Nothing told of the adding, and minutes later the account is taken out
-// again. What was written before its first notice stays history, also when it
-// is added once more.
+// The adding is listed late, and before that the account is taken out again.
+// What was written before the first notice stays history, also when it is added
+// once more. When that adding is never listed, those lines come in the end.
 func TestARemovalDoesNotOpenTheHistory(t *testing.T) {
-	for _, refused := range []bool{false, true} {
-		inNewChats(t, func(q *quiet) {
-			q.began = q.writes(50)
-			q.pass(time.Second)
-			q.happens(q.in("second", "new"))
-			q.pass(10 * time.Second)
-			if refused {
-				q.fail, q.failCode = readNew, 403
-			}
-			q.happens(q.membership("membersDeleted", "removed", nil, "self"))
-			q.pass(time.Hour)
-			q.want("after the removal", "new")
-			q.fail = ""
-			q.happens(q.added("again", all))
-			q.happens(q.in("second", "next"))
-			q.pass(25 * time.Hour)
-			q.want("a day after the next adding", "new", "next")
-		})
-	}
-}
-
-// Graph has no good answer for the chat itself, or none at all. The new line
-// does not wait for that, and nothing else does.
-func TestAFailingLookAtTheChatHoldsNothingUp(t *testing.T) {
-	for _, hangs := range []bool{false, true} {
-		inNewChats(t, func(q *quiet) {
-			q.began = q.writes(50)
-			q.pass(time.Second)
-			if hangs {
-				q.hang = askNew
-			} else {
-				q.fail, q.failCode = askNew, 503
-			}
-			q.happens(q.in("second", "new"))
-			q.pass(31 * time.Second) // the first look is due
-			q.happens(q.in("second", "next"))
-			q.pass(30 * time.Second)
-			q.want("while Graph fails", "new", "next")
-			if len(q.rows) != 0 || q.words()["retrying"] != false {
-				t.Errorf("hangs %v: %d rows wait, status %v", hangs, len(q.rows), q.words())
-			}
-			q.pass(20 * time.Minute)
-			q.hang, q.fail = "", ""
-			q.began = append(q.began, q.in("second", "silent"))
-			q.pass(time.Second)
-			q.happens(q.in("second", "last"))
-			q.pass(25 * time.Hour)
-			q.want("a day later", "new", "next", "silent", "last")
-		})
+	for _, listed := range []bool{true, false} {
+		for _, refused := range []bool{false, true} {
+			inNewChats(t, func(q *quiet) {
+				q.began = q.writes(50)
+				adding := q.added("joined", all)
+				q.pass(time.Second)
+				q.happens(q.in("second", "new"))
+				q.pass(10 * time.Second)
+				if refused {
+					q.fail, q.failCode = readNew, 403
+				}
+				q.happens(q.membership("membersDeleted", "removed", nil, "self"))
+				q.pass(time.Minute)
+				if listed {
+					q.began = append(q.began, adding)
+				}
+				q.want("after the removal", "new")
+				q.pass(time.Hour)
+				q.fail = ""
+				q.happens(q.added("again", all))
+				q.happens(q.in("second", "next"))
+				q.pass(25 * time.Hour)
+				want := []string{"new", "next"}
+				if !listed {
+					want = append(want, old(50)...)
+				}
+				got := q.arrived()
+				for i, line := range want {
+					want[i] = "teams:second/" + line
+				}
+				slices.Sort(got)
+				slices.Sort(want)
+				if !slices.Equal(got, want) {
+					t.Errorf("listed %v, refused %v: a day after the next adding gc had %v, want %v", listed, refused, got, want)
+				}
+			})
+		}
 	}
 }
 
@@ -572,20 +571,26 @@ func TestAnEventOfAOneToOneChatHidesNothing(t *testing.T) {
 }
 
 // Microsoft refuses the chat for a while. A like on an old line in that time is
-// no lost message, and it does not make the line a new one.
+// no lost message, and it does not make the line a new one. It can be the very
+// first notice of the chat, and the adding is listed a minute after the list
+// opens.
 func TestALikeWhileTheChatIsRefused(t *testing.T) {
 	for _, first := range []bool{false, true} {
 		inNewChats(t, func(q *quiet) {
-			old := q.writes(50)
-			q.began = append(q.began, old...)
+			q.began = q.writes(50)
+			adding := q.added("joined", all)
 			if !first {
-				q.happens(q.added("joined", all))
+				q.happens(adding)
 				q.pass(time.Hour)
 			}
 			q.fail, q.failCode = readNew, 403
-			q.began[1] = q.liked(old[1])
+			q.likes(q.began[1])
 			q.pass(10 * time.Second)
 			q.fail = ""
+			q.pass(time.Minute)
+			if first {
+				q.began = append(q.began, adding)
+			}
 			q.pass(time.Hour)
 			q.happens(q.in("second", "new"))
 			q.pass(25 * time.Hour)
@@ -599,19 +604,22 @@ func TestALikeWhileTheChatIsRefused(t *testing.T) {
 func TestTheFirstNoticeIsALike(t *testing.T) {
 	for _, listed := range []bool{true, false} {
 		inNewChats(t, func(q *quiet) {
-			old := q.writes(50)
+			q.began = q.writes(50)
 			adding := q.added("joined", all)
 			q.pass(time.Second)
-			q.liked(old[10])
-			q.began = append(q.began, old...)
+			q.likes(q.began[10])
 			q.pass(time.Minute)
 			q.want("after the like")
+			want := []string{"new"}
 			if listed {
 				q.began = append(q.began, adding)
+			} else {
+				want = append(want, slices.Delete(old(50), 10, 11)...)
+				want = append(want, "old10")
 			}
 			q.happens(q.in("second", "new"))
 			q.pass(25 * time.Hour)
-			q.want("a day later", "new")
+			q.want("a day later", want...)
 		})
 	}
 }
@@ -627,8 +635,7 @@ func TestALikeOnAnOldLine(t *testing.T) {
 		q.happens(later)
 		q.pass(time.Hour)
 		for _, line := range []object{q.began[1], later} {
-			q.began = slices.DeleteFunc(q.began, func(m object) bool { return m["id"] == line["id"] })
-			q.began = append(q.began, q.liked(line))
+			q.likes(line)
 			q.pass(time.Minute)
 		}
 		q.want("after both likes", "new", "new")
@@ -650,10 +657,12 @@ func TestAOneToOneChatHasNoHistoryToKeepBack(t *testing.T) {
 }
 
 // The state file is from the version before, which kept no word about when the
-// account was in a chat. A chat that it knows goes on as before.
+// account was in a chat. A chat that it knows goes on as before. When the event
+// of an adding is the first that is told, its older lines still are the agent's.
 func TestAChatOfAnOlderVersionGoesOn(t *testing.T) {
 	inNewChats(t, func(q *quiet) {
-		q.happens(q.in("second", "1"))
+		line := q.in("second", "1")
+		q.happens(line)
 		q.pass(10 * time.Minute)
 		q.stop()
 		data, err := os.ReadFile(q.r.path)
@@ -674,5 +683,9 @@ func TestAChatOfAnOlderVersionGoesOn(t *testing.T) {
 		q.happens(q.in("second", "3"))
 		q.pass(time.Hour)
 		q.want("after the update", "1", "2", "3")
+		q.happens(q.added("again", all))
+		q.likes(line)
+		q.pass(time.Hour)
+		q.want("after the adding", "1", "2", "3", "1")
 	})
 }

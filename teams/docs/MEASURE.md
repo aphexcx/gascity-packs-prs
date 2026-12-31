@@ -276,14 +276,22 @@ reader. Paths below are relative to the repository root.
     and with all history it says `0001-01-01T00:00:00Z`, so it does not tell
     when the member came.
 
-  So a line is history when it was created while the account was out by these
-  events. An adding counts from `visibleHistoryStartDateTime` when that is
-  less than a minute before the event, and from the event otherwise. The
-  notice of a new line goes to members alone, so one that is told within a
-  minute before an adding, or more than a minute after a removal, says that
-  the account was in the chat by then. Whether Microsoft still announces a
-  line in the first moments after a removal is not known, so such a line is
-  handed on and says nothing more. The minute is this pack's figure.
+  So a line is history only when these events show it: it was created while
+  the account was out, and an adding came after it. An adding counts from
+  `visibleHistoryStartDateTime` when that is less than a minute before the
+  event, and from the event otherwise. The notice of a new line goes to
+  members alone, so the line is handed on, whatever the events say. Told more
+  than a minute after a removal, it also says that the account was in the chat
+  by then. Whether Microsoft still announces a line in the first moments after
+  a removal is not known, so such a line says nothing more. The minute is this
+  pack's figure.
+
+  Without the event of the adding nothing shows which lines are old. How late
+  Microsoft's list can have it was not measured. A line that needs it waits
+  for two readings like those of F2, five minutes in all, and is handed on
+  after that: a new line that is lost is worse than an old one that is
+  answered.
+
   `membersJoined` and `membersLeft` are taken the same way from Microsoft's
   list of events and were not seen. Nor was a chat that shares the history of
   some days, or an adding that is listed late.

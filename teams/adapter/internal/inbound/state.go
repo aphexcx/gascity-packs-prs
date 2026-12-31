@@ -54,7 +54,7 @@ type state struct {
 	Foreign                                                    thrown          // the notices thrown away; once only another company's counted
 
 	Trail map[string]trail       // by chat
-	Again map[string][]time.Time // when a new chat is still to be read again
+	Again map[string][]time.Time // when a chat is still to be read again
 	Stay  map[string]stay        // by chat
 }
 
