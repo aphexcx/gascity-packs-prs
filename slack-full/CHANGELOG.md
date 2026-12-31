@@ -93,15 +93,24 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **A native tag of a seat reaches that seat whoever wrote it** (gp-0p72s). In a
   company room a tag by an app outside the company directory was dropped with the
   reason `unknown_bot`, and one by an agent that is no member of the room with
-  `company_bot_not_member`. Both now wake the tagged seat as `peer_input`, and the
-  reminder shows an outside app as `unlisted bot <name>`. Such an author still
-  cannot delegate or answer a delegation, and its untagged posts wake nobody. Two
-  bots that tag each other come to an end in two ways: the limit of three posts in
-  a row without a human in a thread now counts outside bots too, and
-  `SLACK_UNLISTED_BOT_TAGS_PER_HOUR` (default 6) holds for each outside bot's tags
-  of seats, reason `bot_tag_cap`. Such a bot's tag withheld from a seat writes a
-  log line each time and is in the hourly alarm mail. With the cap set to `0`,
-  such tags are still not delivered.
+  `company_bot_not_member`. Both now wake the tagged seat as `peer_input`. The
+  reminder shows an outside app as `unlisted bot <name>`, or by its label in
+  `peer_bots.json`. Such an author still cannot delegate or answer a delegation,
+  and its untagged posts wake nobody. Two limits end two bots that tag each other:
+  three posts in a row without a human in a thread, which now counts outside bots
+  too, and 20 posts an hour over all threads for every author that is no member
+  seat, a listed app included (reason `hourly_tag_limit`). A tag that a limit
+  withholds from such a post writes a log line and is told in a mail to the mayor
+  (`SLACK TAG NOT GIVEN TO A SEAT`). `SLACK_UNLISTED_BOT_TAGS_PER_HOUR` still
+  counts only tags of the adapter's own bot user.
+- **A line that tags a member and a seat the roster lacks reaches both**
+  (gp-cb69c), a person's line too, when Slack has that seat in the channel. Until
+  now only the member got it.
+- **A request that stands in a message's `rich_text` blocks reaches the seat**
+  (gp-cb69c), also when the message's text is empty or says something else.
+- **A tag not delivered in the hour after an alarm mail is told when that hour
+  ends** (gp-cb69c), also when the bot never tags again. The hourly count of a
+  bot's tags survives a restart.
 - **The switchboard's own posts are known by its app too** (gp-0p72s), so a post
   under another name, or without `SLACK_SWITCHBOARD_BOT_USER_ID`, ends as
   `company_self`. It ended as `unknown_bot` and woke nobody either.

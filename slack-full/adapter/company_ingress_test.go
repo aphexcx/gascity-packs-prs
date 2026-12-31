@@ -270,6 +270,7 @@ func (h *companyHarness) reopen(t *testing.T, gcURL string, semCap int) {
 		companyTurnsDir:       h.turnsDir,
 		companyLocksDir:       h.locksDir,
 		peerBotTags:           newPeerBotTags(defaultUnlistedBotTagsPerHour, nil),
+		seatTags:              newPeerBotTags(outsideTagsPerHour, nil),
 	}
 	h.receipts = receipts
 	h.dirStore = dirStore

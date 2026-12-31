@@ -466,8 +466,8 @@ func TestOwnBotsLookupIsTriedUntilSlackAnswers(t *testing.T) {
 
 // TestEndedLookupsAreToldAsTheyWere — company-status reads a receipt over this
 // listing. A post whose lookups are over says how many were refused and names no
-// next one. This one tagged a seat and found no place under the cap of the outside
-// bots. The way back is an operator's redrive: it looks the bot up again and
+// next one. This one tagged a seat and found no place under the hourly limit of
+// outsideTagsPerHour. The way back is an operator's redrive: it looks the bot up again and
 // delivers.
 func TestEndedLookupsAreToldAsTheyWere(t *testing.T) {
 	const refused = `{"ok":false,"error":"access_denied"}`
@@ -481,7 +481,7 @@ func TestEndedLookupsAreToldAsTheyWere(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			h, gc, lookups, sweeps := newBotRoom(t, refused)
-			h.gw.cfg.peerBotTags.perHour = 0
+			h.gw.cfg.seatTags.perHour = 0
 			origin := baseOrigin()
 			ev := botEvent("B0OLLIE", "", "", origin.TS, humanRootTS,
 				"<@"+botRiley+"> please review", delegationMetadata(fixtureNonce, humanRootTS))
@@ -503,9 +503,9 @@ func TestEndedLookupsAreToldAsTheyWere(t *testing.T) {
 				t.Fatalf("listing = %s, err %v", w.Body, err)
 			}
 			got := listing.Receipts[0]
-			if got.Status != ingressStatusNoDelivery || got.Reason != wakeReasonBotTagCap || got.RecoveryReason != peerParkResolutionPending {
+			if got.Status != ingressStatusNoDelivery || got.Reason != wakeReasonHourlyTagLimit || got.RecoveryReason != peerParkResolutionPending {
 				t.Errorf("receipt = %q (%q, recovery %q), want %q (%q, recovery %q)", got.Status, got.Reason, got.RecoveryReason,
-					ingressStatusNoDelivery, wakeReasonBotTagCap, peerParkResolutionPending)
+					ingressStatusNoDelivery, wakeReasonHourlyTagLimit, peerParkResolutionPending)
 			}
 			if got.RecoveryAttempts != tc.refusals {
 				t.Errorf("recovery_attempts = %d, want the %d refused lookups", got.RecoveryAttempts, tc.refusals)

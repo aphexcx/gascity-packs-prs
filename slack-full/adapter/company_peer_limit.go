@@ -50,8 +50,8 @@ func (g *companyGateway) limitPeerInput(dir *CompanyDirectory, r *IngressReceipt
 // holdPeerTurns makes counting the turns of a thread and committing one more a
 // single step, so that posts handled side by side cannot all find room under
 // the limit. The returned release may be called more than once. Nothing else is
-// locked while it is held, except the receipt store and the count of the outside
-// bots' tags, each for one call.
+// locked while it is held, except the receipt store and the count of the hourly
+// limit (config.seatTags), each for one call.
 func (g *companyGateway) holdPeerTurns(frozen []frozenWake) (release func()) {
 	if !hasPeerInput(frozen) {
 		return func() {}
@@ -133,7 +133,7 @@ func (g *companyGateway) isHumanTurn(dir *CompanyDirectory, store *IngressReceip
 }
 
 // logPeerTurnLimit writes the one line about the seats a post did not wake.
-// author is a seat's name or an outside bot's id.
+// author is a seat's name or the id of a bot that is none.
 func logPeerTurnLimit(r *IngressReceipt, rootTS, author string, withheld []frozenWake) {
 	log.Printf("company: peer turn limit: thread=%s/%s author=%s not_woken=%s receipt=%s: bots woke seats %d times with no human turn between",
 		r.Origin.ChannelID, rootTS, author, wakeAgents(withheld), r.ID, peerTurnLimit)

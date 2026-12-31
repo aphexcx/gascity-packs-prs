@@ -363,9 +363,10 @@ with `SLACK_PEER_BOTS_PATH`) supplies the allowlist and friendly labels:
   below and rides the channel's next delivery without a wake. In a room
   with mention-only sessions it also rides the room's next bot-tag injection
   into them, again without a wake of its own (gp-00be).
-- In a company room the same cap, one count for both, holds for an outside
-  bot's native tags of a seat. The seat gets the line as a `peer_input` turn. See
-  "Tags by outside bots" in [company-rooms.md](../docs/company-rooms.md).
+- In a company room a bot's native tag of a seat, from a listed peer or not,
+  gives that seat a `peer_input` turn, under a limit and a mail of its own. This
+  cap is not the one that counts there. See "Tags by outside bots" in
+  [company-rooms.md](../docs/company-rooms.md).
 - A delivered bot tag of the bot user, from a listed peer or not, also
   reaches the room's mention-only sessions by injection, as a person's tag
   does; they are not gc members and never see the channel copy. A thread
@@ -380,13 +381,16 @@ with `SLACK_PEER_BOTS_PATH`) supplies the allowlist and friendly labels:
   failed forward, or lost for a mention-only session) logs
   `peer-bot: tag of our bot user …` every time. A `SLACK BOT TAG NOT DELIVERED`
   mail names the bot and the counts. The bot's quiet hour starts when the
-  adapter receives confirmation. The adapter keeps each reason for the
+  adapter receives confirmation; what is not delivered in that hour is told in
+  one mail when it ends. The adapter keeps each reason for the
   first 1,000 outstanding tags and remembers the most recent 1,000 overflow
   origins to count repeated reports once. A repeat beyond that window can
   count again. Retries of an unchanged alarm use its original dedup key.
   A later tag after a failed send raises an updated alarm with a fresh key
-  so that the mailbox can receive it even if the first send landed.
-  The quiet hour, outstanding counts and pending alarm survive a restart in
+  so that the mailbox can receive it even if the first send landed. Without a
+  later tag the adapter tries again an hour after the failure.
+  The admissions of the hour, the quiet hour, outstanding counts and pending
+  alarm survive a restart in
   `SLACK_PEER_BOT_TAG_STATE_PATH` (default
   `<GC_CITY_PATH>/.gc/slack/peer_bot_tag_alarms.json`); an alarm in flight
   at the stop is sent again with its key. The `app_mention` twin of a bot's tag

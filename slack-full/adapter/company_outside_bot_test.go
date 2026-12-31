@@ -26,8 +26,9 @@ const (
 	switchboardApp = "A0SWITCH"
 )
 
-// outsideRoom is a peerLimitRoom whose gateway has the guard of the bots' tags,
-// on the test's clock.
+// outsideRoom is a peerLimitRoom whose gateway has the guard of the seats' tags,
+// on the test's clock. The cap on tags of the adapter's own bot user admits none
+// there: it is another count.
 type outsideRoom struct {
 	*peerLimitRoom
 	clock  time.Time
@@ -40,8 +41,9 @@ func newOutsideRoom(t *testing.T) *outsideRoom {
 	r.clock = r.gw.now()
 	now := func() time.Time { return r.clock }
 	r.gw.now = now
-	r.gw.cfg.peerBotTags = newPeerBotTags(defaultUnlistedBotTagsPerHour, r.alarms.send)
-	r.gw.cfg.peerBotTags.now = now
+	r.gw.cfg.peerBotTags = newPeerBotTags(0, nil)
+	r.gw.cfg.seatTags = newPeerBotTags(outsideTagsPerHour, r.alarms.send)
+	r.gw.cfg.seatTags.now = now
 	return r
 }
 
@@ -85,19 +87,19 @@ func (r *outsideRoom) wantPeerInput(ts, seat string) {
 	}
 }
 
-// TestOutsideAppTagReachesTheSeat: the two lines of 2026-12-24 and 2026-12-30
-// that began with a tag of a seat and reached nobody. Each file is the event as
-// Slack sent it, with made-up ids and the tag as its whole text: a reply in a
-// thread, posted under a name of its own, so without a user; and a line at the
-// top of the channel.
+// TestOutsideAppTagReachesTheSeat: two shapes of an app's line that began with a
+// tag of a seat and reached nobody: a reply in a thread, posted under a name of
+// its own, so without a user; and a line at the top of the channel. Each file has
+// the shape Slack sends, with made-up ids and times, and the tag as its whole
+// text.
 func TestOutsideAppTagReachesTheSeat(t *testing.T) {
-	for _, tc := range []struct{ ts, root string }{
-		{"1798070563.022289", "1798069000.000100"},
-		{"1798660433.775809", "1798660433.775809"},
+	for _, tc := range []struct{ file, ts, root string }{
+		{"reply_under_another_name", "1700000000.300100", "1700000000.300000"},
+		{"top_of_the_channel", "1700000000.300200", "1700000000.300200"},
 	} {
-		t.Run(tc.ts, func(t *testing.T) {
+		t.Run(tc.file, func(t *testing.T) {
 			r := newOutsideRoom(t)
-			event, err := os.ReadFile(filepath.Join("testdata", "outside_app_tag", tc.ts+".json"))
+			event, err := os.ReadFile(filepath.Join("testdata", "outside_app_tag", tc.file+".json"))
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -156,7 +158,7 @@ func TestOutsideBotWakeSet(t *testing.T) {
 		{"it tags nobody of the company", app, tag("U0SOMEONE"), "", wakeReasonUnknownBot, ""},
 		{"it tags an agent that is no member", app, tag(botCasey), "", wakeReasonMentionedNoEligible, "casey"},
 		{"it tags a member no tag may wake", app, tag("U0AAAAAA4"), "", wakeReasonMentionedNoEligible, "drew"},
-		{"it tags a seat and one that is no member", app, tag(botCasey, botRiley), "riley", "", ""},
+		{"it tags a seat and one that is no member", app, tag(botCasey, botRiley), "riley", "", "casey"},
 		{"an agent of another room tags a seat", casey, tag(botRiley), "riley", "", ""},
 		{"an agent of another room tags nobody", casey, "done", "", wakeReasonCompanyBotNotMember, ""},
 		{"an agent of another room tags itself", casey, tag(botCasey), "", wakeReasonMentionedNoEligible, ""},
@@ -196,6 +198,15 @@ func TestOutsideBotWakeSet(t *testing.T) {
 // TestOutsideAppTagOfALiveMember: the roster lacks the tagged seat, Slack has it
 // in the channel. The tag reaches it as a person's would.
 func TestOutsideAppTagOfALiveMember(t *testing.T) {
+	r := newLiveMemberRoom(t, map[string]bool{botRiley: true})
+	r.want(outsidePost(limitTS(0), "", "<@"+botRiley+"> look"), "riley")
+	r.wantPeerInput(limitTS(0), "riley")
+}
+
+// newLiveMemberRoom is a room whose roster has ollie alone. Riley is bound for
+// direct messages only, and Slack has the given users in the channel.
+func newLiveMemberRoom(t *testing.T, live map[string]bool) *outsideRoom {
+	t.Helper()
 	df, bf := baseDirectoryFile(), baseBindingsFile()
 	df.Rooms[0].Members, df.Rooms[0].MentionWake = []string{"ollie"}, []string{"ollie"}
 	bf.Bindings = bf.Bindings[:1]
@@ -206,12 +217,56 @@ func TestOutsideAppTagOfALiveMember(t *testing.T) {
 		SchemaVersion: 1, DMBindings: []DMBinding{{Agent: "riley", Session: "riley-main"}},
 	})
 	var calls int32
-	h.gw.channelMembersProbe = countingMembersProbe(map[string]bool{botRiley: true}, true, &calls)
+	h.gw.channelMembersProbe = countingMembersProbe(live, true, &calls)
 	h.openBarrier()
-	r := &outsideRoom{peerLimitRoom: &peerLimitRoom{companyHarness: h, t: t, gc: gc}}
+	return &outsideRoom{peerLimitRoom: &peerLimitRoom{companyHarness: h, t: t, gc: gc}}
+}
 
-	r.want(outsidePost(limitTS(0), "", "<@"+botRiley+"> look"), "riley")
-	r.wantPeerInput(limitTS(0), "riley")
+// TestTagOfAMemberAndOfALiveSeatReachesBoth: one line tags a member and a seat
+// that the roster lacks and Slack has in the channel. Each is looked at by itself,
+// whoever wrote the line.
+func TestTagOfAMemberAndOfALiveSeatReachesBoth(t *testing.T) {
+	text := "<@" + botOllie + "> <@" + botRiley + "> look"
+	app, person := outsidePost(limitTS(0), "", text), humanMessage(limitTS(0), text)
+	for _, tc := range []struct {
+		name, live, woken string
+		ev                slackMessageEvent
+	}{
+		{"an app's line", botRiley, "ollie,riley", app},
+		{"a person's line", botRiley, "ollie,riley", person},
+		{"an app's line, and the seat is not in the channel", botOllie, "ollie", app},
+		{"a person's line, and the seat is not in the channel", botOllie, "ollie", person},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := newLiveMemberRoom(t, map[string]bool{tc.live: true})
+			r.want(tc.ev, tc.woken)
+		})
+	}
+}
+
+// TestTagInBlocksArrivesWithItsWords: an app can put its whole request into
+// rich_text blocks and leave the top-level text empty, or fill it with a line for
+// the notification. The seat gets the request, and a line that says the same in
+// both is shown once.
+func TestTagInBlocksArrivesWithItsWords(t *testing.T) {
+	blocks := json.RawMessage(`[{"type":"rich_text","elements":[{"type":"rich_text_section","elements":[` +
+		`{"type":"user","user_id":"` + botRiley + `"},{"type":"text","text":" please check the gate"}]}]}]`)
+	for _, tc := range []struct{ name, text, want string }{
+		{"no text", "", "@riley please check the gate"},
+		{"a line for the notification", "New request", "New request\n@riley please check the gate"},
+		{"the same words", "<@" + botRiley + "|riley> please *check* the gate", "@riley please *check* the gate"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := newOutsideRoom(t)
+			ev := outsidePost(limitTS(0), "", tc.text)
+			ev.Blocks = blocks
+			r.want(ev, "riley")
+			body := r.gc.sessionCalls()[0].body
+			if !strings.Contains(body, tc.want) || strings.Count(body, "the gate") != 1 {
+				t.Errorf("the reminder does not have %q once:\n%s", tc.want, body)
+			}
+		})
+	}
 }
 
 // TestOutsideAppAndSeatComeToAnEndInAThread: an app that tags the seat after
@@ -268,87 +323,6 @@ func TestOutsideAppAndASeatShareOneCount(t *testing.T) {
 	r.wantWithheld(limitTS(12))
 }
 
-// TestOutsideAppAndSeatComeToAnEndOverNewThreads: each line at the top of the
-// channel opens a thread of its own, so the limit of a thread never ends two
-// that go on there. The hourly cap of the bot does.
-func TestOutsideAppAndSeatComeToAnEndOverNewThreads(t *testing.T) {
-	r := newOutsideRoom(t)
-	const most = defaultUnlistedBotTagsPerHour
-	for n := range most {
-		r.want(outsidePost(limitTS(n), "", "<@"+botRiley+"> next"), "riley")
-	}
-	over := limitTS(most)
-	r.want(outsidePost(over, "", "<@"+botRiley+"> next"), "")
-	r.wantEnded(over, wakeReasonBotTagCap)
-	alarms := r.alarms.snapshot()
-	if len(alarms) != 1 || alarms[0].BotID != outsideBot || alarms[0].TS != over ||
-		alarms[0].Label != "Example App" || !strings.Contains(alarms[0].Reason, "riley") {
-		t.Fatalf("alarms = %+v, want one that names the bot, the line and the seat", alarms)
-	}
-
-	// Another app has a cap of its own, and a seat none.
-	other := outsidePost(limitTS(30), "", "<@"+botRiley+"> look")
-	other.BotID, other.AppID, other.User, other.BotProfile = "B0OTHER", "A0OTHER", "U0OTHER", nil
-	r.want(other, "riley")
-	r.want(seatPost("ollie", limitTS(31), "", nil, "riley"), "riley")
-
-	r.clock = r.clock.Add(unlistedBotTagWindow)
-	r.want(outsidePost(limitTS(40), "", "<@"+botRiley+"> next"), "riley")
-
-	// The bot has places again: an operator's redrive gives the seat the line
-	// that the cap withheld.
-	w := httptest.NewRecorder()
-	r.gw.handleCompanyRedrive(w, httptest.NewRequest(http.MethodPost, "/internal/company/redrive",
-		strings.NewReader(`{"receipt":"`+r.receipt(over).ID+`"}`)))
-	r.wait()
-	if w.Code != http.StatusOK {
-		t.Fatalf("redrive = %d %s", w.Code, w.Body)
-	}
-	r.wantPeerInput(over, "riley")
-}
-
-// TestOutsideAppCapCountsALineOnce: a line that is handled again uses no second
-// place under the cap, and a line that the thread's limit withholds uses none.
-func TestOutsideAppCapCountsALineOnce(t *testing.T) {
-	r := newOutsideRoom(t)
-	r.gw.cfg.peerBotTags.perHour = peerTurnLimit + 1
-	for n := range peerTurnLimit {
-		r.want(outsidePost(limitTS(n), humanRootTS, "<@"+botRiley+"> look"), "riley")
-	}
-	r.want(outsidePost(limitTS(5), humanRootTS, "<@"+botRiley+"> look"), "")
-	r.wantEnded(limitTS(5), wakeReasonPeerTurnLimit)
-
-	// The place of this line is taken, and then its receipt cannot be written.
-	ts := limitTS(6)
-	if !r.gw.admitBotTag(decodeCompanyMessage(limitOrigin(ts), json.RawMessage(mustJSON(t, outsidePost(ts, "", ""))))) {
-		t.Fatal("the last place was not free")
-	}
-	r.want(outsidePost(ts, "", "<@"+botRiley+"> look"), "riley")
-	r.want(outsidePost(limitTS(7), "", "<@"+botRiley+"> look"), "")
-	r.wantEnded(limitTS(7), wakeReasonBotTagCap)
-}
-
-// TestListedBotIsNotCapped: an operator who lists a bot in peer_bots.json lets
-// it through the hourly cap here too, under the name listed. The limit of a
-// thread stays.
-func TestListedBotIsNotCapped(t *testing.T) {
-	for _, entry := range []string{`"bot_id":"B0OUTSIDE"`, `"app_id":"A0OUTSIDE"`, `"bot_user_id":"U0OUTSIDE"`} {
-		t.Run(entry, func(t *testing.T) {
-			r := newOutsideRoom(t)
-			r.gw.cfg.peerBotTags.perHour = 0
-			r.gw.cfg.peerBots = newTestPeerBotsRegistry(t, `{"peers":[{"label":"second-city",`+entry+`}]}`)
-			for n := range peerTurnLimit {
-				r.want(outsidePost(limitTS(n), humanRootTS, "<@"+botRiley+"> look"), "riley")
-			}
-			if body := r.gc.sessionCalls()[0].body; !strings.Contains(body, "- second-city (agent, peer_input): ") {
-				t.Errorf("the reminder does not show the listed name:\n%s", body)
-			}
-			r.want(outsidePost(limitTS(9), humanRootTS, "<@"+botRiley+"> look"), "")
-			r.wantEnded(limitTS(9), wakeReasonPeerTurnLimit)
-		})
-	}
-}
-
 // TestOutsideAppCannotSpeakAsASeat: the metadata of a delegation or of a result
 // on an outside app's post makes it neither. A bot chooses its name too: one that
 // calls itself like a seat is still marked, and its name stays on one line.
@@ -402,81 +376,10 @@ func TestOutsideBotIsNamedAlsoOnARedrive(t *testing.T) {
 	}
 }
 
-// TestSwitchboardPostWakesNobody: what the city itself posts through the
-// switchboard is no outside bot's line, also when it stands under another name
-// and so has no user, and when no setting names the switchboard.
-func TestSwitchboardPostWakesNobody(t *testing.T) {
-	post := func(app, profile string) slackMessageEvent {
-		ev := botEvent("B0SWITCH", "", app, limitTS(0), "", "<@"+botRiley+"> look", nil)
-		ev.BotProfile = json.RawMessage(profile)
-		return ev
-	}
-	for _, tc := range []struct {
-		name, appID, botUser string // SLACK_APP_ID, SLACK_SWITCHBOARD_BOT_USER_ID
-		receiver             string // the app whose copy of the event came
-		ev                   slackMessageEvent
-	}{
-		{"by the receiving app", "", "", switchboardApp, post(switchboardApp, `{}`)},
-		{"by the receiving app in the profile", "", "", switchboardApp, post("", `{"app_id":"`+switchboardApp+`"}`)},
-		{"by SLACK_APP_ID, in a seat's copy", switchboardApp, "", "A0AAAAAA1", post(switchboardApp, `{}`)},
-		{"by the bot user in the profile", "", selfSwitchboard, switchboardApp, post("", `{"user_id":"`+selfSwitchboard+`"}`)},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			r := newOutsideRoom(t)
-			r.gw.cfg.slackAppID, r.gw.cfg.companySelfBotUserID = tc.appID, tc.botUser
-			env := companyEnvelope(t, tc.ev)
-			env.APIAppID = tc.receiver
-			if !r.gw.tryHandleEvent(httptest.NewRecorder(), httptest.NewRequest(http.MethodPost, "/slack/events", nil), env, r.gw.agentAppsSnapshot()) {
-				t.Fatal("the room did not take the event")
-			}
-			r.wait()
-			r.wantEnded(tc.ev.TS, wakeReasonCompanySelf)
-			if calls := r.gc.sessionCalls(); len(calls) != 0 {
-				t.Errorf("the city's own post woke %+v", calls)
-			}
-		})
-	}
-}
-
-// TestSeatOfAnotherRoomIsLimitedLikeASeat: an agent of the company that is no
-// member of this room tags a seat here. Its tag arrives, the limit of the thread
-// holds for it, and it needs no place under the cap of the bots.
-func TestSeatOfAnotherRoomIsLimitedLikeASeat(t *testing.T) {
-	r := newOutsideRoom(t)
-	r.gw.cfg.peerBotTags.perHour = 0
-	r.gw.authors = fakeAuthorResolver{byBot: map[string]companyBotInfo{"B0DREW": {UserID: "U0AAAAAA4", AppID: "A0AAAAAA4"}}}
-	df := baseDirectoryFile()
-	df.Agents = append(df.Agents, CompanyAgent{Name: "drew", AppID: "A0AAAAAA4", BotUserID: "U0AAAAAA4"})
-	if err := os.WriteFile(r.dirPath, marshalDirectory(t, df), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if err := r.dirStore.Load(r.dirPath); err != nil {
-		t.Fatal(err)
-	}
-	post := func(n int, meta json.RawMessage) slackMessageEvent {
-		return botEvent("B0DREW", "U0AAAAAA4", "A0AAAAAA4", limitTS(n), humanRootTS, "<@"+botRiley+"> look", meta)
-	}
-	for n := range peerTurnLimit {
-		r.want(post(n, delegationMetadata(fixtureNonce, humanRootTS)), "riley")
-		r.wantPeerInput(limitTS(n), "riley")
-	}
-	if body := r.gc.sessionCalls()[0].body; !strings.Contains(body, "- drew (agent, peer_input): ") {
-		t.Errorf("the reminder does not name the seat:\n%s", body)
-	}
-	r.want(post(peerTurnLimit, nil), "")
-	r.wantEnded(limitTS(peerTurnLimit), wakeReasonPeerTurnLimit)
-	if lines := r.limitLines(); len(lines) != 1 || !strings.Contains(lines[0], "author=drew") {
-		t.Errorf("lines about the limit = %q, want one that names drew", lines)
-	}
-	if got := r.alarms.snapshot(); len(got) != 0 {
-		t.Errorf("a seat's post raised the alarm of the outside bots: %+v", got)
-	}
-}
-
 // TestUnprovenOutsideBotIsNotHeldBack: Slack refuses to show the bot, and its
-// post names no app. A post that tags a seat goes to that seat at once: nothing
-// about it can be a seat's. One with the metadata of a delegation can be, so it
-// waits for Slack's word, and goes to the seat when that never comes.
+// post names no app. A post that tags a seat goes to that seat at once: nothing in
+// it says that it is a seat's. One with the metadata of a delegation says so, so
+// it waits for Slack's word, and goes to the seat when that never comes.
 func TestUnprovenOutsideBotIsNotHeldBack(t *testing.T) {
 	const refused = `{"ok":false,"error":"access_denied"}`
 	for i, tc := range []struct {

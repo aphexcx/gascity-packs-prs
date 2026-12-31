@@ -290,10 +290,12 @@ for that message; they do not add to it.
 | --- | --- |
 | Allowed human root, no native company-agent mention | The room's `ambient_wake` members |
 | Allowed human thread reply, no native company-agent mention | The room's `ambient_wake` members plus authenticated prior agent participants in that thread |
-| Allowed human, one or more native company-agent mentions | Only the mentioned, eligible members |
+| Allowed human, one or more native company-agent mentions | Only the mentioned agents: each that is an eligible member, or that Slack has in the channel |
 | Registered company bot, no native company-agent mention | Nobody |
 | Registered company bot with native company-agent mentions | Only the mentioned, eligible members |
-| Unknown bot, webhook/integration, or the switchboard itself | Nobody |
+| Unknown bot, webhook/integration, or registered agent outside the room, no native company-agent mention | Nobody |
+| The same authors with native company-agent mentions | The same agents as for a human, within the limits of [Tags by outside bots](#tags-by-outside-bots) |
+| The switchboard itself | Nobody |
 
 The native mention set of a message is the union of `<@U…>` user elements
 in its `rich_text` blocks and canonical `<@U…>` / `<@U…|label>` tokens in
@@ -333,8 +335,13 @@ corroboration when present. Workspace webhooks, unregistered integrations and
 bots whose identity is ambiguous are outside bots: they resolve to no agent, and
 all they can do is tag a seat (see "Tags by outside bots"). The switchboard's own
 posts are ignored except for delegation-intent echo reconciliation. The adapter
-knows them by `SLACK_SWITCHBOARD_BOT_USER_ID`, by `SLACK_APP_ID` and by the app
-that received the event, also when they stand under another name.
+knows them by `SLACK_SWITCHBOARD_BOT_USER_ID` and by `SLACK_APP_ID`, also when
+they stand under another name. Without `SLACK_APP_ID`, a post by the app that got
+the event is the switchboard's, unless that app is a directory agent's, is
+registered in `agent_apps.json`, or posts as another bot user than
+`SLACK_SWITCHBOARD_BOT_USER_ID`. A city with an app of its own beside these sets
+`SLACK_APP_ID`: otherwise that app's own tag of a seat can be taken for the
+switchboard's.
 
 A lookup without a result leaves the post parked (`author_resolution_pending`).
 There are two kinds:
@@ -354,8 +361,10 @@ There are two kinds:
   delegation or a result. Lookups of the first kind do not count.
 
 `gc slack company-status` shows the refused lookups of such a receipt as
-`recovery_attempts`; one that has ended names no next lookup. While the receipt
-is kept (seven days), `gc slack company-redrive` has the bot looked up afresh.
+`recovery_attempts` while it waits and when it ended without waking anyone; one
+that has ended names no next lookup. A receipt whose post was given to a seat no
+longer shows them. While the receipt is kept (seven days), `gc slack
+company-redrive` of a post that woke nobody has the bot looked up afresh.
 
 Suppression is deterministic and adapter-side: the switchboard computes the
 wake set from the directory and delivers only to sessions bound in the
@@ -367,35 +376,49 @@ receive no session turn.
 
 ## Tags by outside bots
 
-A native tag of a seat reaches that seat whoever wrote it. The author may be an
-app outside the directory, a webhook, or an agent of the company that is no member
-of this room. The tag follows the rules of a person's tag: it wakes the tagged
-seats that are members and mention-eligible, or else those that Slack has in the
-channel. It wakes them as `peer_input`, and nobody else. Without a tag the post
-ends as `no_delivery` with the reason `unknown_bot` (or `company_bot_not_member`).
+A native tag of a seat reaches that seat whoever wrote it, within the two limits
+below. The author may be an app outside the directory, a webhook, or an agent of
+the company that is no member of this room. The tag follows the rules of a
+person's tag: it wakes each tagged seat that is a member and mention-eligible, or
+that Slack has in the channel. It wakes them as `peer_input`, and nobody else.
+Without a tag the post ends as `no_delivery` with the reason `unknown_bot` (or
+`company_bot_not_member`). The switchboard's own tags wake nobody.
+
+A tag can stand in the message's text or in its `rich_text` blocks. The seat gets
+the text, and below it the words of those blocks when the text lacks any of them.
 
 Such an author gets no more than that. Metadata on its post starts no delegation
 and settles none, an app outside the directory never becomes a thread reader, and
 a post never wakes the seat it names as its author. The reminder shows an app
 outside the directory as `unlisted bot <name>`, or by its label when
-`peer_bots.json` lists it. A bot chooses its own name; the mark comes from the
-adapter.
+`peer_bots.json` lists it, and an agent by its directory name. A bot chooses its
+own name; the mark comes from the adapter. An entry finds its app by any of its
+ids, also when Slack sends the bot id alone: the adapter then asks Slack for the
+others.
+
+A tagged seat that is missing from the roster and bound for direct messages only
+gets the turn in that session, but `gc slack reply-current` refuses its reply.
+Bind it to the room to let it answer.
 
 Two limits bring two bots that tag each other to an end:
 
 - **In a thread**: three posts in a row that woke seats as `peer_input`, whoever
   wrote them, and the next one wakes nobody until a human writes there (reason
   `peer_turn_limit`, see "Trust and Authority").
-- **Over all threads**: each outside bot has `SLACK_UNLISTED_BOT_TAGS_PER_HOUR`
-  tags an hour (default 6), one count with its tags of the adapter's own bot user.
-  This holds when every post opens a new thread. The next tag ends as
-  `no_delivery` with the reason `bot_tag_cap`. A bot listed in `peer_bots.json`
-  has no such cap.
+- **Over all threads**: one author wakes seats with at most 20 posts in an hour,
+  all company rooms together. The next one ends as `no_delivery` with the reason
+  `hourly_tag_limit`. This holds when every post opens a new thread, and for every
+  author that is no member seat: an entry in `peer_bots.json` gives an app a name
+  and no more places. The count survives a restart. Two bots that open a new
+  thread less often than every three minutes stay under it.
 
-An outside bot's tag that a limit withholds is told each time in one log line,
-and at most once an hour per bot in a mail to the mayor
-(`SLACK BOT TAG NOT DELIVERED`). After a `bot_tag_cap`,
-`gc slack company-redrive` gives the line to the seat when the bot has a place
+A tag that a limit withholds from such an author's post is told: each one in a log
+line, and in a mail to the mayor (`SLACK TAG NOT GIVEN TO A SEAT`). The first mail
+about an author goes out at once. What is withheld in the hour after it is told in
+one mail when that hour ends, and a mail that could not be sent is tried again an
+hour later. What is still to be told survives a restart, unless
+`SLACK_PEER_BOT_TAG_STATE_PATH` is set but empty. After an `hourly_tag_limit`,
+`gc slack company-redrive` gives the line to the seat when the author has a place
 again.
 
 ## Context Hydration

@@ -925,6 +925,9 @@ func (g *companyGateway) deliverReceipt(origin ReceiptOrigin) deliverOutcome {
 				g.recordCompanyWords(msg, authorAgent)
 			}
 			// botResolveUnknown: leave ResolvedBotUserID empty.
+			if res.Outcome == botResolveUnknown && len(companyMentionAgents(dir, msg)) > 0 {
+				msg = g.withBotInfo(msg)
+			}
 		}
 
 		decision := g.wakeSet(dir, r, msg)
@@ -951,8 +954,8 @@ func (g *companyGateway) deliverReceipt(origin ReceiptOrigin) deliverOutcome {
 		// human thread replies retain configured ambient wakes and add prior
 		// authenticated participants under the distinct thread_ambient kind.
 		decision = g.addThreadAmbientWakes(dir, room, r, msg, decision)
-		// A live thread participant can join configured readers. Mention
-		// candidates remain exclusive and only arise on mentioned_no_eligible.
+		// A live thread participant can join configured readers, and a tagged
+		// seat that the roster does not admit the tagged members.
 		if overlay := g.admitRosterDriftWakes(dir, room, decision, msg); len(overlay) > 0 {
 			if len(decision.Wakes) == 0 {
 				// The arrival task never probes; on a cold member cache it
@@ -988,26 +991,26 @@ func (g *companyGateway) deliverReceipt(origin ReceiptOrigin) deliverOutcome {
 			log.Printf("company: count peer turns %s: %v", id, err)
 			return deliverError
 		}
-		author, limit := outsideBotKey(msg), wakeReasonPeerTurnLimit
-		if authorAgent != nil {
-			author = authorAgent.Name
+		limit := wakeReasonPeerTurnLimit
+		author, outside := g.outsideAuthor(dir, room, msg, decision.Author, authorAgent)
+		if !outside && authorAgent != nil {
+			author.ID = authorAgent.Name
 		}
-		// All wakes of an outside bot's post are peer_input: one limit withholds
+		// All wakes of such an author's post are peer_input: one limit withholds
 		// them all or none.
-		if msg.OutsideBot && len(withheld) == 0 && !g.admitBotTag(msg) {
-			frozen, withheld, limit = nil, frozen, wakeReasonBotTagCap
+		if outside && len(withheld) == 0 && !g.cfg.seatTags.admit(author.ID, msg.ChannelID, msg.TS) {
+			frozen, withheld, limit = nil, frozen, wakeReasonHourlyTagLimit
 		}
 		if len(withheld) > 0 && len(frozen) == 0 {
 			releaseTurns() // a post that wakes nobody adds nothing to the count
+			if outside {
+				// Before the receipt ends: a stop in between tells it twice, and
+				// the other way round never.
+				g.tellTagWithheld(r, msg, author, limit, withheld)
+			}
 			outcome := g.finalizeNoDelivery(r, limit, lookups)
-			if outcome != deliverTerminal {
-				return outcome
-			}
-			if limit == wakeReasonPeerTurnLimit {
-				logPeerTurnLimit(r, receiptRootTS(r, msg), author, withheld)
-			}
-			if msg.OutsideBot {
-				g.tellBotTagWithheld(r, msg, limit, withheld)
+			if outcome == deliverTerminal && limit == wakeReasonPeerTurnLimit {
+				logPeerTurnLimit(r, receiptRootTS(r, msg), author.ID, withheld)
 			}
 			return outcome
 		}
@@ -1055,7 +1058,7 @@ func (g *companyGateway) deliverReceipt(origin ReceiptOrigin) deliverOutcome {
 		}
 		releaseTurns()
 		if len(withheld) > 0 {
-			logPeerTurnLimit(r, receiptRootTS(r, msg), author, withheld)
+			logPeerTurnLimit(r, receiptRootTS(r, msg), author.ID, withheld)
 		}
 	}
 
@@ -2169,7 +2172,7 @@ func decodeCompanyMessage(origin ReceiptOrigin, event json.RawMessage) CompanyMe
 		UserID:          ev.User,
 		BotID:           ev.BotID,
 		Subtype:         ev.Subtype,
-		Text:            ev.Text,
+		Text:            messageText(ev.Text, ev.Blocks),
 		Blocks:          ev.Blocks,
 		Files:           ev.Files,
 	}

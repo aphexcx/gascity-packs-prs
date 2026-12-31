@@ -68,7 +68,7 @@ const (
 	wakeReasonNoAmbientMembers     = "no_ambient_members"     // unmentioned human, room has no ambient wake set
 	wakeReasonMentionedNoEligible  = "mentioned_no_eligible"  // mentioned agents are not member+eligible
 	wakeReasonPeerTurnLimit        = "peer_turn_limit"        // bots woke seats peerTurnLimit times in the thread with no human turn between
-	wakeReasonBotTagCap            = "bot_tag_cap"            // an outside bot's tags used up its places of the hour (company_outside_bot.go)
+	wakeReasonHourlyTagLimit       = "hourly_tag_limit"       // the author is no member seat and had its tags of the hour (company_outside_bot.go)
 	// DM no-delivery reasons (Phase 4). A DM that wakes nobody carries one
 	// of these on the terminal receipt so the denial is machine-readable
 	// (policy denials must never be silent drops).
@@ -97,6 +97,7 @@ func AdmissibleSubtype(subtype string) bool {
 }
 
 // CompanyMessage is the minimal decoded inner Slack event the router needs.
+// Text is what the message says, with the words of its blocks (messageText).
 // Blocks is the raw `blocks` array so the mention extractor can walk
 // rich_text without the router committing to Slack's full block schema.
 type CompanyMessage struct {
@@ -113,6 +114,7 @@ type CompanyMessage struct {
 	// BotProfileUser is the bot user that the event's bot_profile names. It only
 	// says whose post an unresolved one claims to be (parkUnresolvedAuthor,
 	// saysItIsBy). BotProfileName is the name the bot gave itself, for display.
+	// Where the event is silent, all three can be Slack's word (withBotInfo).
 	BotProfileUser string
 	BotProfileName string
 	// BySwitchboard says that the city's own switchboard app wrote the post
@@ -156,9 +158,9 @@ type RouteDecision struct {
 	Wakes  []WakeTarget
 	Reason string
 	// OverlayCandidates require live channel membership before delivery.
-	// ComputeWakeSet proposes otherwise ineligible mentions only when no
-	// mention qualified. Untagged replies can instead propose authenticated
-	// prior participants in that exact thread. Neither changes room defaults.
+	// ComputeWakeSet proposes the mentions that the roster does not admit, beside
+	// those it does. Untagged replies can instead propose authenticated prior
+	// participants in that exact thread. Neither changes room defaults.
 	OverlayCandidates []WakeTarget
 }
 
@@ -348,11 +350,11 @@ func ComputeWakeSet(dir *CompanyDirectory, msg CompanyMessage, selfBotUserID str
 }
 
 // mentionWakes returns a wake of the given kind for each mentioned agent that the
-// room's roster lets a mention wake. When there is none, candidates holds the
-// mentioned agents: only roster membership or mention_wake excludes them, and
-// they are directory agents, so this is exactly the set that the delivery
-// worker's live-membership overlay may admit when the roster has drifted from
-// live channel state.
+// room's roster lets a mention wake, and as candidates the other mentioned
+// agents: only roster membership or mention_wake excludes them, and they are
+// directory agents, so this is exactly the set that the delivery worker's
+// live-membership overlay may admit when the roster has drifted from live channel
+// state.
 func mentionWakes(dir *CompanyDirectory, room *CompanyRoom, mentioned []*CompanyAgent, kind string) (wakes, candidates []WakeTarget) {
 	seen := make(map[string]bool)
 	for _, a := range mentioned {
@@ -366,9 +368,6 @@ func mentionWakes(dir *CompanyDirectory, room *CompanyRoom, mentioned []*Company
 		} else {
 			candidates = append(candidates, wake)
 		}
-	}
-	if len(wakes) > 0 {
-		candidates = nil
 	}
 	return wakes, candidates
 }
