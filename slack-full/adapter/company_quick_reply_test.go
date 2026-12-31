@@ -183,7 +183,7 @@ func TestWaitForThePostAboveEnds(t *testing.T) {
 }
 
 // Replies of one thread come to each session in the order in which they were written,
-// also when one of them has waited for the post above it.
+// also when one of them has waited for the post above it. One sweep brings them all.
 func TestRepliesThatWaitKeepTheirOrder(t *testing.T) {
 	const (
 		root   = "1700000001.135000"
@@ -197,12 +197,13 @@ func TestRepliesThatWaitKeepTheirOrder(t *testing.T) {
 		then     time.Duration // between the first reply and the second
 		mute     bool          // Slack never says who wrote the post
 		fullOnce bool          // the first reply finds no place when it comes in
+		within   time.Duration // the sweep that brings them has run by then
 		readers  []string
 	}{
-		{name: "all are written during the look", then: time.Second, readers: []string{"ollie-main", "riley-main"}},
-		{name: "the second is written after the look", then: 15 * time.Second, readers: []string{"ollie-main", "riley-main"}},
-		{name: "the wait comes to its end", then: time.Second, mute: true, readers: []string{"ollie-main"}},
-		{name: "the wait comes to its end, and the first began it late", then: time.Second, mute: true, fullOnce: true, readers: []string{"ollie-main"}},
+		{name: "all are written during the look", then: time.Second, within: time.Minute, readers: []string{"ollie-main", "riley-main"}},
+		{name: "the second is written after the look", then: 15 * time.Second, within: time.Minute, readers: []string{"ollie-main", "riley-main"}},
+		{name: "the wait comes to its end", then: time.Second, mute: true, within: companyPostWaitPasses * time.Minute, readers: []string{"ollie-main"}},
+		{name: "the wait comes to its end, and the first began it late", then: time.Second, mute: true, fullOnce: true, within: (companyPostWaitPasses + 1) * time.Minute, readers: []string{"ollie-main"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			gc := newFakeGC(t)
@@ -231,7 +232,7 @@ func TestRepliesThatWaitKeepTheirOrder(t *testing.T) {
 				synctest.Wait()
 				h.admitAndGoOn(t, replyIn(root, second, "SECOND"))
 				h.admitAndGoOn(t, replyIn(root, third, "THIRD"))
-				h.sweepsFor(8 * time.Minute)
+				h.sweepsFor(tc.within + 30*time.Second)
 				for _, session := range tc.readers {
 					var got []string
 					for _, c := range gc.sessionCalls() {

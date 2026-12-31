@@ -2534,7 +2534,8 @@ func (g *companyGateway) readLastRun(company func() error) ([]mentionOnlyReplay,
 // eligible non-terminal receipt for delivery. Per-root replay chains
 // (result-bearing receipts and correlation parks) are ordered per S5 and driven
 // sequentially by one worker chain; every other receipt keeps the store's
-// (ReceivedAt, Origin.TS) order and is triggered concurrently as before. It
+// (ReceivedAt, Origin.TS) order and is triggered concurrently, except for replies
+// that wait for the post above them (triggerRest). It
 // applies the same recoveryDue eligibility as the sweep so a restart neither
 // bypasses the S7 backoff nor bumps attempts. It does NOT open the barrier — the
 // caller does that on success — so tests can drive it directly.
@@ -2645,7 +2646,8 @@ func (g *companyGateway) sweepOnce() {
 	}
 	g.companyCorrelationParked.Store(int64(parked))
 	// Per-root replay chains (S5) are driven sequentially; every other eligible
-	// receipt keeps store order and is triggered concurrently as before.
+	// receipt keeps store order and is triggered concurrently, except for replies
+	// that wait for the post above them (triggerRest).
 	chains, rest := g.orderPendingForReplay(eligible)
 	for _, c := range chains {
 		g.triggerChain(c)

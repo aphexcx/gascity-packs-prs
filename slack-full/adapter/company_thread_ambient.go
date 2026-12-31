@@ -73,7 +73,8 @@ func (g *companyGateway) verifiedThreadParticipant(place *deliveryPlace, r *Ingr
 }
 
 // companyReasonPostAbove is the state of an untagged reply that waits for a post above
-// it (waitsForPostAbove). RecoveryAttempts counts its passes.
+// it, or behind an older reply that does (waitsForPostAbove). RecoveryAttempts counts
+// its passes with such a post.
 const companyReasonPostAbove = "post_above_undecided"
 
 // companyPostWaitPasses is how many passes of such a reply end with it still waiting:
