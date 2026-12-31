@@ -32,7 +32,7 @@ whatever name the city imports it under (`[imports.profiler]` here).
 | `transcripts/*.jsonl.gz` | provider transcripts resolved via session `work_dir` + `session_key` |
 | `usage.window.jsonl` | usage facts (tokens / wall / cost) for the run |
 | `formula-provenance.json` | formula identity, runtime vars, packs.lock |
-| `git.json` | commit timestamps from the rig, or from the checkout inside it that `collect` was given |
+| `git.json` | commit timestamps from the rig, or from a checkout of its own that `collect` was given |
 
 `report` derives step spans (ready → started → closed, with dispatch waits
 computed from blocker-close times), session lanes by role, totals, a

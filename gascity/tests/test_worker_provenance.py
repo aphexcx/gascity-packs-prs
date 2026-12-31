@@ -1309,7 +1309,10 @@ def test_docs_say_what_a_flag_in_front_means_for_both_kinds_of_gc(doc):
     assert ('A --city or --rig before the binding, used alone, names one store for summary and for record: '
             'a bead that lies in another store is not found, and nothing is recorded for it.') in text
     assert ('With --city before the binding and --rig before record or summary, the store is that '
-            "rig's in that city. gc 1.6.0 refuses this pair when the city is another than the caller's.") in text
+            "rig's in that city. For another city than the caller's, gc 1.6.0 takes this pair only when "
+            'that city is registered and no other registered city has a rig of that name.') in text
+    assert ("Do not put --city behind the command: gc 1.6.0 refuses it for another city than the caller's. "
+            'It takes --city and --rig together before the binding as it takes the pair above.') in text
     assert ('The command refuses the same flag with two values before it reads anything. A newer gc '
             'takes the last of two before the binding itself, and the command sees that one alone.') in text
     assert ('The command refuses a GC_FRONT_SCOPE with any other word than city and rig, an empty word '

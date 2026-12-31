@@ -124,13 +124,16 @@ def find_rig(given, city):
         rig = holder(folder)
         if rig or os.path.samefile(folder, city):
             return rig
+        unknown = f"cannot tell whether {folder} is a git worktree of a rig"
         try:
             git = subprocess.run(["git", "-C", folder, "rev-parse", "--git-common-dir"],
-                                 capture_output=True, text=True, timeout=60)
+                                 env={**os.environ, "LC_ALL": "C"}, capture_output=True, text=True, timeout=60)
         except (OSError, subprocess.SubprocessError) as e:
-            raise SystemExit(f"cannot tell whether {folder} is a git worktree of a rig: {one_line(e)}")
+            raise SystemExit(f"{unknown}: {one_line(e)}")
         if git.returncode != 0:
-            return None
+            if git.stderr.startswith("fatal: not a git repository (or any "):
+                return None
+            raise SystemExit(f"{unknown}: {one_line(git.stderr)}")
         return holder(os.path.dirname(os.path.realpath(os.path.join(folder, git.stdout.strip()))))
 
     if not given and "rig" in os.environ.get("GC_FRONT_SCOPE", "").split(","):
@@ -146,7 +149,10 @@ def find_rig(given, city):
     elif os.path.isdir(root) and (rig := rig_of(root)):
         asked = root
     else:
-        asked = os.getcwd()
+        try:
+            asked = os.getcwd()
+        except OSError:
+            raise SystemExit("cannot tell which rig is meant: there is no --rig, and the working folder is gone")
         rig = rig_of(asked)
     if not rig:
         return os.path.abspath(asked), None, os.path.realpath(asked)

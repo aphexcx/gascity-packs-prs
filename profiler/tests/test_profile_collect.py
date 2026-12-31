@@ -41,8 +41,9 @@ esac
 #   a rig that was given by name is on this machine.
 # - One that hands the flag on passes the word as it was typed.
 # - One that keeps it takes the rig that lies deepest around the folder. It tells
-#   the command that rig (GC_RIG, GC_RIG_ROOT, GC_FRONT_SCOPE) and not the folder
-#   that was typed.
+#   the command that rig (GC_RIG, GC_RIG_ROOT) and not the folder that was typed,
+#   and in GC_FRONT_SCOPE which flags stood in front. A real one also clears
+#   GC_RIG when a --city alone names another city than that rig's.
 ROUTING_GC = f"#!{sys.executable}\n" + r"""
 import json, os, sys
 
@@ -85,8 +86,10 @@ elif argv[:2] == ["profiler", "collect"]:
     name = chosen(front["--rig"]) if "--rig" in front else None
     if os.environ["FAKE_GC_FRONT"] == "hands-on":
         handed = [word for pair in front.items() for word in pair]
-    elif name:
-        env.update(GC_RIG=name, GC_RIG_ROOT=rigs[name], GC_FRONT_SCOPE="city,rig" if "--city" in front else "rig")
+    else:
+        env["GC_FRONT_SCOPE"] = ",".join(flag[2:] for flag in sorted(front))
+        if name:
+            env.update(GC_RIG=name, GC_RIG_ROOT=rigs[name])
     script = os.path.join(env["GC_PACK_DIR"], "commands", "collect.sh")
     os.execve(script, [script, *handed, *argv[2:]], env)
 elif argv[:1] == ["bd"]:
@@ -695,6 +698,9 @@ class NamedStoreTests(unittest.TestCase):
                     with self.subTest(gc=front, ambient=ambient.get("GC_RIG"), rig=str(rig)):
                         self.assertEqual(self.capture("--rig", rig, *collect_root, front=front, **ambient), want)
                         self.assertEqual(self.capture(*collect_root, "--rig", rig, front=front, **ambient), want)
+            with self.subTest(gc=front, city="in front too"):
+                self.assertEqual(self.capture("--city", self.city, "--rig", "product", *collect_root, front=front), want)
+                self.assertEqual(self.capture("--city", self.city, *collect_root, "--rig", "product", front=front), want)
 
     def test_without_a_flag_the_rig_of_the_environment_comes_before_the_folder(self) -> None:
         product = {"GC_RIG": "product", "GC_RIG_ROOT": self.product}
@@ -834,6 +840,14 @@ class NamedStoreTests(unittest.TestCase):
         proc, _ = self.gc("profiler", "collect", "product-root", GC_RIG="product")
         self.assertEqual(proc.returncode, 1)
         self.assertIn(f"{self.elsewhere} belongs to no rig", proc.stderr)
+        # The Git history is the folder's own here too.
+        stranger = self.base / "stranger"
+        git = ["git", "-C", str(stranger), "-c", "user.email=t@example.com", "-c", "user.name=T"]
+        stranger.mkdir()
+        subprocess.run([*git, "init", "-q"], check=True)
+        subprocess.run([*git, "commit", "-q", "--allow-empty", "-m", "history of stranger"], check=True)
+        got = self.capture("profiler", "collect", "town-root", "--rig", stranger)
+        self.assertEqual((got["beads"], got["git"]), (["town-root"], ["history of stranger"]))
 
     def test_an_unknown_rig_is_one_plain_error(self) -> None:
         # From inside a rig a mistyped name must not pass for a folder below it.
@@ -922,6 +936,19 @@ esac
     def test_without_git_a_folder_in_no_rig_is_one_plain_line(self) -> None:
         # It may be a git worktree of a rig, so its store is not known.
         self.refused(self.collect(self.away, path=str(self.bin)), str(self.away), "No such file or directory: 'git'")
+        (self.bin / "git").write_text("#!/bin/sh\necho 'fatal: detected dubious ownership' >&2\nexit 128\n", encoding="utf-8")
+        (self.bin / "git").chmod(0o755)
+        self.refused(self.collect(self.away), str(self.away), "fatal: detected dubious ownership")
+
+    def test_a_working_folder_that_is_gone_is_one_plain_line(self) -> None:
+        lost = self.base / "lost"
+        lost.mkdir()
+        proc = subprocess.run(
+            ["/bin/sh", "-c", 'rmdir "$PWD" && exec "$0" "$@"', sys.executable, str(SCRIPTS / "profile_collect.py"), ROOT,
+             "--city", str(self.city), "--out", str(self.out)], capture_output=True, text=True, cwd=lost,
+            env={"PATH": f"{self.bin}:{os.environ.get('PATH', '/usr/bin:/bin')}", "HOME": str(self.base),
+                 "FAKE_ANSWER": json.dumps({"rigs": self.rows}), "FAKE_STDERR": "", "FAKE_EXIT": "0"})
+        self.refused(proc, "no --rig, and the working folder is gone")
 
     def test_a_git_that_refuses_the_folder_is_named_in_the_gaps(self) -> None:
         gaps = self.gaps(self.collect(self.rig))
