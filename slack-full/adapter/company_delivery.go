@@ -2573,9 +2573,7 @@ func (g *companyGateway) recoverPending() error {
 	for _, c := range chains {
 		g.triggerChain(c)
 	}
-	for _, rec := range rest {
-		g.triggerDelivery(rec.Origin)
-	}
+	g.triggerRest(rest)
 	return nil
 }
 
@@ -2652,9 +2650,7 @@ func (g *companyGateway) sweepOnce() {
 	for _, c := range chains {
 		g.triggerChain(c)
 	}
-	for _, rec := range rest {
-		g.triggerDelivery(rec.Origin)
-	}
+	g.triggerRest(rest)
 	// Terminal-ack sweep-healing (Phase 3b): a terminal receipt stranded on
 	// AckState=="eyes"/"warned" (its terminal ack was rate-limited or the process
 	// crashed between finalize and the ack commit) is healed here, within

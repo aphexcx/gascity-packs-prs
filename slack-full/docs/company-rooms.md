@@ -325,12 +325,16 @@ An untagged reply is not decided while a bot's post above it in the thread is
 undecided, because whom the reply wakes hangs on whether that post counts. This also
 holds for a post that the adapter has not begun on. The reply stays on its receipt
 with the reason `post_above_undecided`, and each sweep looks again. All its readers
-wait, the configured ones too. The wait has an end: the fifth sweep, four to five
-minutes after the reply came in, decides it without the post, and an agent whose post
-is still undecided then misses that reply. Time in which the adapter is down does not
-count. A post whose bot Slack has refused to show, and that names no app or bot user
-of the directory, holds no reply. A reply with a native company-agent mention never
-waits.
+wait, the configured ones too. A newer untagged reply in the thread waits behind it,
+so the two arrive in their order. A reply with a native company-agent mention never
+waits, and can arrive before an older one that does.
+
+The wait has an end. After five looks, as a rule four to five minutes after the reply
+came in, it is decided without the post, and an agent whose post is still undecided
+then misses that reply. Time in which the adapter is down does not count. As long as
+Slack does not let the adapter decide the post, each further untagged reply waits that
+long too. A post whose bot Slack has refused to show, and that names no app or bot
+user of the directory, holds no reply.
 
 The roster can lack an agent whose bot is already in the channel, for example
 until the next directory import. For such an agent the adapter looks at Slack's

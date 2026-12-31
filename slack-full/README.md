@@ -768,7 +768,9 @@ A person's line that could not go to the session when it came keeps its place in
 company rooms, DMs and group DMs: the newer ones wait until it is typed or its end
 is known, also while it has no session yet and while gc has a post of it. A line
 that goes out at once holds nothing. If gc takes a newer one and then refuses the older, the
-older lands later and says when it was written.
+older lands later and says when it was written. A reply in a company room that waits
+for the post above it holds only the newer untagged replies of its thread: whom it
+wakes is not known yet (docs/company-rooms.md).
 
 A look reads gc's own queue (`.gc/nudges/state.json`), then the session's input
 line, then its transcript. Found in the transcript, the line is delivered. Found

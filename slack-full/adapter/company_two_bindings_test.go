@@ -179,6 +179,28 @@ func TestTwoRoadsAndAStop(t *testing.T) {
 	})
 }
 
+// The gateway gave the line, and the lane had it on record from an earlier run. The lane
+// posts nothing, and leaves nothing on record that a newer line or a start would find.
+func TestLaneIsDoneWithALineThatTheGatewayGave(t *testing.T) {
+	const ts = "1700000001.195000"
+	gc := newFakeGC(t)
+	h := twoBindingsHarness(t, gc, false, false)
+	r := &IngressReceipt{Origin: roomOrigin(ts), Status: ingressStatusDelivered,
+		Targets:            map[string]TargetDelivery{companyBoundTargetKeyPrefix + "riley-main": {Session: "riley-main", Status: companyTargetDelivered}},
+		MentionOnlyPending: []MentionOnlyPendingTarget{{SessionID: "gc-riley", Run: "an earlier run"}}}
+	if _, _, err := h.receipts.Admit(r); err != nil {
+		t.Fatal(err)
+	}
+	h.gw.cfg.mentionOnlyOrder.set("gc-riley", ts, true) // as the start does
+	targets := []mentionOnlyTarget{{binding: h.gw.cfg.mentionOnly.ForChannel(testChannelID)[0], reason: mentionOnlyReasonBotMention}}
+	h.gw.runMentionOnlyTargets(r.Origin, humanMessage(ts, "any update?"), "", targets, false)
+	_, r = h.turns(t, ts)
+	holds, _ := h.gw.cfg.mentionOnlyOrder.older("gc-riley", "1700000009.195000")
+	if _, riley := arrivals(gc); riley != 0 || holds || len(r.MentionOnlyPending) != 0 {
+		t.Errorf("riley got %d lines, a newer line waits: %t, on record: %+v; want none, false and nothing", riley, holds, r.MentionOnlyPending)
+	}
+}
+
 // Who has the claim of a line for riley's session has the line.
 func TestGatewayTakesALineFromTheLane(t *testing.T) {
 	origin := roomOrigin("1700000001.200000")

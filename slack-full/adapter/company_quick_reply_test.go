@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"slices"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"testing/synctest"
@@ -181,6 +182,74 @@ func TestWaitForThePostAboveEnds(t *testing.T) {
 	}
 }
 
+// Replies of one thread come to each session in the order in which they were written,
+// also when one of them has waited for the post above it.
+func TestRepliesThatWaitKeepTheirOrder(t *testing.T) {
+	const (
+		root   = "1700000001.135000"
+		post   = "1700000002.135000"
+		first  = "1700000003.135000"
+		second = "1700000004.135000"
+		third  = "1700000005.135000"
+	)
+	for _, tc := range []struct {
+		name     string
+		then     time.Duration // between the first reply and the second
+		mute     bool          // Slack never says who wrote the post
+		fullOnce bool          // the first reply finds no place when it comes in
+		readers  []string
+	}{
+		{name: "all are written during the look", then: time.Second, readers: []string{"ollie-main", "riley-main"}},
+		{name: "the second is written after the look", then: 15 * time.Second, readers: []string{"ollie-main", "riley-main"}},
+		{name: "the wait comes to its end", then: time.Second, mute: true, readers: []string{"ollie-main"}},
+		{name: "the wait comes to its end, and the first began it late", then: time.Second, mute: true, fullOnce: true, readers: []string{"ollie-main"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			gc := newFakeGC(t)
+			synctest.Test(t, func(t *testing.T) {
+				h, connect := unlistedRileyHarness(t, gc.server.URL, true)
+				connect()
+				h.useInProcess(gc)
+				h.gw.channelMembersProbe = func(context.Context, string) (map[string]bool, bool) {
+					time.Sleep(10 * time.Second)
+					return map[string]bool{botRiley: true}, true
+				}
+				if tc.mute {
+					h.gw.authors = fakeAuthorResolver{transient: map[string]bool{"B0RILEY": true}}
+				}
+				h.admitAndGoOn(t, rileyThreadPost(post, root, "on it"))
+				for range cap(h.gw.cfg.dispatchSem) {
+					if tc.fullOnce {
+						h.gw.cfg.dispatchSem <- struct{}{}
+					}
+				}
+				admitCompanyRoomMessage(t, h, replyIn(root, first, "FIRST"))
+				for len(h.gw.cfg.dispatchSem) > 0 && tc.fullOnce {
+					<-h.gw.cfg.dispatchSem
+				}
+				time.Sleep(tc.then)
+				synctest.Wait()
+				h.admitAndGoOn(t, replyIn(root, second, "SECOND"))
+				h.admitAndGoOn(t, replyIn(root, third, "THIRD"))
+				h.sweepsFor(8 * time.Minute)
+				for _, session := range tc.readers {
+					var got []string
+					for _, c := range gc.sessionCalls() {
+						for _, word := range []string{"FIRST", "SECOND", "THIRD"} {
+							if strings.Contains(c.path, "/session/"+session+"/") && strings.Contains(c.body, word) {
+								got = append(got, word)
+							}
+						}
+					}
+					if !slices.Equal(got, []string{"FIRST", "SECOND", "THIRD"}) {
+						t.Errorf("%s got %v, want all three in their order", session, got)
+					}
+				}
+			})
+		})
+	}
+}
+
 // Only a bot's post that stands above an untagged reply and is not decided holds it.
 func TestWhatDoesNotHoldAReply(t *testing.T) {
 	const (
@@ -208,6 +277,8 @@ func TestWhatDoesNotHoldAReply(t *testing.T) {
 		{name: "a post that waits for the record of its task", other: outside(above), change: func(r *IngressReceipt) {
 			r.Reason, r.RecoveryReason = peerParkCorrelationPending, peerParkCorrelationPending
 		}},
+		{name: "a post that has ended", other: outside(above), change: func(r *IngressReceipt) { r.Status = ingressStatusNoDelivery }},
+		{name: "a post whose author counts", other: outside(above), change: func(r *IngressReceipt) { r.ThreadParticipantAgent = "ollie" }},
 		{name: "a post that has its targets", other: outside(above), change: func(r *IngressReceipt) {
 			r.Status = ingressStatusRouting
 			r.Targets = map[string]TargetDelivery{"s": {Session: "s", Status: companyTargetPending}}
