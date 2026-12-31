@@ -237,6 +237,10 @@ jobs:
         if: steps.subset.outputs.run_gate == 'true'
         run: python3 -m pip install PyYAML pytest
 
+      # The default stays gc's main. This run is there to meet a change in Gas City
+      # before it is in a release, and it blocks no pull request. Whoever needs one
+      # exact gc names it in gascity_ref; the end of the step prints the version
+      # that was taken.
       - name: Install Gas City
         if: steps.subset.outputs.run_gate == 'true'
         env:

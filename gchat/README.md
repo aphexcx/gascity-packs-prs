@@ -174,10 +174,11 @@ To enable accepting room invitations, add one permission only when this
 feature is needed. This box cannot accept invitations yet. A Workspace super administrator must open Google Admin console > Security > Access and data control > API controls > Manage Domain Wide Delegation, edit this client's entry, add https://www.googleapis.com/auth/chat.memberships beside the existing permissions, and click Authorize; changes can take up to 24 hours.
 Google describes this permission as "View, add, update, and remove members
 from conversations in Chat." The adapter uses it only to join one invited
-conversation: a room after the owner's yes, or a teammate's direct chat as
-described below. The box's key holder must also hand out that
-permission. If it refuses the scope: "This box is not set up to hand out
-that permission yet. Whoever runs the box updates it or turns the permission
+conversation: a room after the owner's yes, or, by the rule described below, a
+teammate's direct chat that Google shows as an invitation, with no owner's yes.
+A person's first direct chat that stays closed is no reason to add it: this
+permission does not open one. The box's key holder must also hand out that permission. If it refuses the scope:
+"This box is not set up to hand out that permission yet. Whoever runs the box updates it or turns the permission
 on; the admin's step alone will not help." Only `delegation_not_authorized`
 means the admin's step above. Other permanent refusals name their code in
 `permission_error` and say: "The permission could not be given for another
@@ -207,16 +208,29 @@ A create answered HTTP 403 PERMISSION_DENIED or HTTP 400 FAILED_PRECONDITION
 reports Google's answer and says the cause is not known yet; it does not
 promise that an organization setting will fix it.
 
-A teammate's direct chat needs no code. After Google shows the identity
-INVITED, and only then, `gc gchat join --space spaces/ID` with no other flag
-joins when all five of these hold: Google types the conversation
-DIRECT_MESSAGE; one read of its members gives exactly one member who is not
-the identity, and that member is a human; that member's domain id, as Google
+`gc gchat join` does not open a person's first direct chat with the identity.
+Measured on 2026-12-30 with two accounts of one Workspace: Google refused the
+read of the identity's own membership there (403 PERMISSION_DENIED), where the
+command stops, and also the one write (400 INVALID_ARGUMENT, "Can't create
+memberships in direct messages between human users or with an app.").
+
+What opens such a chat is one press on Accept in Google Chat, signed in as the
+identity. Before the press, check the person's address; for a person outside
+the organization, ask the owner and press only after a clear yes. The steps are
+in the google-chat skill, under "A person's first direct chat".
+
+The command keeps a rule for a teammate's direct chat, should Google ever show
+one as an invitation. By the answer above, Google would refuse that join too.
+After Google shows the identity INVITED, and only then, `gc gchat join --space
+spaces/ID` with no other flag tries the join, with no owner's code, when all
+five of these hold: Google types the conversation DIRECT_MESSAGE; one read of its
+members gives exactly one member who is not the identity, and that member is a
+human; that member's domain id, as Google
 gives it, is not empty; the identity's own domain id, as the adapter learned
 it from Google on the identity's own messages, is not empty; the two are
 equal. The permission is asked for and the one write is made as for a room,
 with no request and no owner's message, and the identity is read again just
-before the write. A box with no owner joins such a chat too. With `--request`
+before the write. A box with no owner tries it too. With `--request`
 or `--yes` there, nothing is minted, used or sent, and the answer is
 `no_code_needed`. In every other case the join above is unchanged and the
 owner's code decides: a room, a group chat, a direct chat with a person
@@ -226,20 +240,19 @@ alone decides; `GCHAT_ORGANIZATION_DOMAIN` and addresses play no part. The
 join's attempt record and its `gchat join` log line carry `basis`:
 `owner_yes` once an owner's yes was used, `teammate_direct` once the bare
 form met the five conditions. Other attempts carry none, a `no_code_needed`
-answer included, and the command's answer never carries it. UNPROVEN: that a
-teammate's new direct chat shows the identity INVITED, that one read of its
-members answers an invited identity and carries the other member's domain
-id, and that a box has learned its own domain id. If Google does not show
+answer included, and the command's answer never carries it. UNPROVEN: that one
+read of its members answers an invited identity and carries the other member's
+domain id, and that a box has learned its own domain id. If Google does not show
 such a chat INVITED, this rule never fires. If the read of its members fails
 or gives no domain id, or the box has not learned its own, the chat needs the
 owner's code.
 
 UNPROVEN: Google's pages do not say that creating one's own membership
-accepts an invitation. This command has only fake coverage and awaits a real
-proof call. Updating the pack alone preserves the permissions requested at
-start, all existing commands, inbound delivery, health, and existing ledger
-fields. The only new command is `join`; until both the admin and key holder
-allow the permission, it explains what is missing and joins nothing. Its
+accepts an invitation to a room. For a room, this command has only fake
+coverage and awaits a real proof call. Updating the pack alone preserves the
+permissions requested at start, all existing commands, inbound delivery,
+health, and existing ledger fields. The only new command is `join`; until both
+the admin and key holder allow the permission, it explains what is missing and joins nothing. Its
 optional approval and attempt records are dropped by the released adapter
 on rollback, leaving its existing records intact. The pack version is unchanged.
 
@@ -659,9 +672,35 @@ returned, the adapter keeps only a digest of its text. A retry that still has
 something to post or record then takes the text from its own request; if that is
 another text, it is refused as `permanent`, with nothing posted or recorded. So
 is a text of several parts that an updated adapter would cut in another way.
-JSON output reports `delivered` and `recorded` separately. Delivery failure
-exits nonzero; delivery without transcript recording exits zero with a warning.
-Inspect `reason`, `failure_kind` and `retry_after` (nanoseconds) before retrying.
+JSON output reports `delivered` and `recorded` separately, and the last line on
+stderr says the outcome:
+
+| Exit | Last line | Meaning and next step |
+|---:|---|---|
+| 0 | `Delivered and recorded.` | Done. |
+| 3 | `Delivered, not recorded: do not send it again.` | The message is in the room, but gc did not confirm a transcript entry. Unless gc refused to record it, or the session has no binding for the room, the adapter keeps trying. |
+| 1 | `Not delivered: safe to send again ...` | Nothing was posted. Inspect `reason`, `failure_kind` and `retry_after` (nanoseconds), then retry with the printed key. |
+| 4 | `Unknown: look in the room first. ...` | Nothing proves that the message was not posted: gc or Google took the send and its end was not seen, the adapter stopped in the middle, or part of a long message is in the room. `failure_kind` is `unknown`. If the message is not there after two minutes, retry with the printed key. |
+
+The two minutes are gc's: it holds the key of a send whose end it did not see
+that long, and answers a retry with `unknown` without sending. An unknown
+outcome stays unknown until a later try with its key delivers; a try that is
+refused does not settle it. A try with the same key never posts a second
+message. One without it does.
+
+The root-level `send_budget` setting is how long one send may take, from its
+command to gc's record of it: a Go duration string from `"25s"` to `"10m"`,
+default `"5m"`. An upload gets its transfer time on top. gc needs minutes when
+the city's store is slow, so give the command that long: if a shell ends it
+sooner, the outcome is unknown. The send commands wait up to 20 seconds more
+than the longest budget. gc's own callback to the adapter keeps a bound of 25
+seconds, below the 30 after which gc hangs up. When the adapter must replace
+its clients (new credentials or settings, or a lost connection), it waits 25
+seconds for sends in flight, then ends the text sends, and the uploads waiting
+for gc, so that messages come in again. A settings change reloads the key.
+Remove it before rolling back to a version without it, whose settings loader
+refuses unknown keys.
+
 Every result also includes `conversation_id`, `space_name` (when known),
 `thread`, and `in_reply_to` (empty for a new topic). A delivered send writes
 one INFO line with its operation, destination ids, answered message, key,
@@ -1223,8 +1262,9 @@ Use unquoted fenced blocks and simple emphasis when exact presentation matters.
 | `state restore/reset requires recovery-required health` | The live service is not in recovery mode; do not overwrite its ledger offline while it runs. |
 | `reply-current requires --to MESSAGE` | Use the Message id line or the `gchat:` item in the first line of the turn being answered. |
 | `This chat waits for your Accept in Google Chat. ...` | A person's first direct chat with this account is still a request. Press Accept once at chat.google.com, signed in as the account, after checking the person's address; the sign-in is not broken. |
-| `delivery failed` | Inspect the JSON reason and retry hint; retry the same send with the printed key. |
-| `Delivered, but not recorded in gc` | Inspect binding/session and gc health; retry recording with the same key. |
+| `Not delivered: safe to send again` | Inspect the JSON reason and retry hint; retry the same send with the printed key. |
+| `Delivered, not recorded: do not send it again` | Inspect binding/session and gc health; the message is in the room. |
+| `Unknown: look in the room first` | Look in the room. If the message is not there after two minutes, retry the same send with the printed key; inspect gc health. |
 
 From the repository root, validate source changes with `gc lint gchat`, shellcheck and `bash -n`
 on every shell script, and the Python wrapper tests in `tests/`. From `adapter/`,

@@ -13,13 +13,17 @@ staged is not a closing word: it records finished work handed back open, and gc 
 waits is not a closing word either: it records work handed over and a bead given back open, blocked by a gate until an event that is not the worker's to make.
 
 Use the binding the worker close discovery selects (README, Worker close provenance).
-Optional --city PATH / --city=PATH and --rig NAME / --rig=NAME go before
-record or summary and are preserved for every nested gc bd call.
-An explicit --city alone selects that city's own store, as gc --city PATH bd
-does, disabling rig auto-detection by bead prefix, GC_RIG, and working directory.
-A rig bead also needs --rig NAME; for example, for a bead in the repo rig:
-  gc <binding> provenance --city /path/to/city --rig repo summary BEAD
-Without explicit flags, the dispatcher's city environment and normal rig routing apply.
+Optional --rig NAME / --rig=NAME goes before record or summary and is preserved
+for every nested gc bd call. For a bead in another city, name the city in GC_CITY;
+it wins over GC_CITY_PATH and GC_CITY_ROOT. For a bead in that city's repo rig:
+  GC_CITY=/path/to/city gc <binding> provenance --rig repo summary BEAD
+The working folder selects the city only where no GC_ variable does, so not in a
+worker's session.
+Without --rig, normal rig routing applies: bead prefix, GC_RIG, and working directory.
+To select a city's own store and disable that routing, put --city before the binding:
+  gc --city /path/to/city <binding> provenance summary BEAD
+Do not put --city behind the command, or --city and --rig together before the binding:
+gc 1.6.0 refuses both when they select another city than the caller's.
 For shipped, staged or ran, pair --artifact with --sha256 and omit --commit.
 Supply the absolute path to a regular file and the SHA-256 of its contents in
 64 lowercase hex digits. For a staged directory, pass the path to SHA256SUMS
