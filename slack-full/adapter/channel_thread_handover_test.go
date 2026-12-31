@@ -39,6 +39,7 @@ type ordinaryRoom struct {
 
 	mu     sync.Mutex
 	live   map[string]string // the sessions gc has, id by name
+	loose  map[string]string // names gc finds a session by that are not its own
 	bound  map[string]bool   // the names gc binds to the channel
 	silent bool              // gc does not answer about sessions
 	slack  []slackThreadMessage
@@ -107,6 +108,9 @@ func (r *ordinaryRoom) answersAbout(w http.ResponseWriter, req *http.Request) bo
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	named := func(who string) (id, name string) {
+		if own, ok := r.loose[who]; ok {
+			who = own
+		}
 		for name, id := range r.live {
 			if who == id || who == name {
 				return id, name
@@ -350,15 +354,30 @@ func TestChannelThreadHandOver_TagsGoTheOldWay(t *testing.T) {
 // A thread that began with a handle sends its later lines to that handle. They
 // carry no tag, so they are the taker's.
 func TestChannelThreadHandOver_AThreadThatBeganWithAHandle(t *testing.T) {
-	r := newOrdinaryRoom(t)
-	if err := r.aliases.Set("boxes", "ci-boxes"); err != nil {
-		t.Fatal(err)
+	for name, tc := range map[string]struct {
+		bound  bool
+		before []string
+	}{
+		"its session gets a copy of its own": {before: []string{"boxes", "channel"}},
+		"the channel's copy reaches it":      {bound: true, before: []string{"channel"}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			r := newOrdinaryRoom(t)
+			r.change(func() { r.bound["boxes-intake"] = tc.bound })
+			if err := r.aliases.Set("boxes", "ci-boxes"); err != nil {
+				t.Fatal(err)
+			}
+			r.sticky.Bind(ordinaryChannel, handOverRoot, "boxes")
+			wantWoken(t, r.says(t, handOverRoot, "any update?"), tc.before...)
+			r.mustHandOver(t, "mayor", "cards")
+			wantWoken(t, r.says(t, handOverRoot, "any update now?"), "cards")
+			_, direct := r.gc.snapshot()
+			if body := direct[len(direct)-1].body; strings.Contains(body, "@boxes: any update now?") {
+				t.Errorf("the taker's line has a handle that nobody wrote: %s", body)
+			}
+			wantWoken(t, r.says(t, handOverRoot, "@boxes: and you?"), tc.before...)
+		})
 	}
-	r.sticky.Bind(ordinaryChannel, handOverRoot, "boxes")
-	wantWoken(t, r.says(t, handOverRoot, "any update?"), "boxes", "channel")
-	r.mustHandOver(t, "boxes-intake", "cards")
-	wantWoken(t, r.says(t, handOverRoot, "any update now?"), "cards")
-	wantWoken(t, r.says(t, handOverRoot, "@boxes: and you?"), "boxes", "channel")
 }
 
 // When the taker's session is not found the line goes the old way, the channel's
@@ -421,6 +440,13 @@ func TestChannelThreadHandOver_Refusals(t *testing.T) {
 	r.mustRefuse(t, "mayor", "cards", "Slack did not show message 1600000000.000001", with(func(q *threadHandOverRequest) { q.ThreadTS = "1600000000.000001" }))
 	r.mustRefuse(t, "mayor", "nobody", `gc has no session "nobody"`)
 	r.mustRefuse(t, "nobody", "cards", `gc has no session "nobody"`)
+	r.change(func() {
+		r.live[""] = "ci-ended" // gc keeps the record of a session that ended, without its names
+		r.loose = map[string]string{"helper": "cards"}
+	})
+	r.cfg.ownThreads.record(ordinaryChannel, handOverRoot, "ci-ended")
+	r.mustRefuse(t, "mayor", "ci-ended", `gc has no session "ci-ended"`)
+	r.mustRefuse(t, "mayor", "helper", `gc has no session "helper"`)
 	r.mustRefuse(t, "mayor", "mayor", "is the calling session")
 	r.mustRefuse(t, "cards", "ci-cards", "is the calling session")
 	wantWoken(t, r.says(t, handOverRoot, "any update?"), "boxes", "cards", "channel")

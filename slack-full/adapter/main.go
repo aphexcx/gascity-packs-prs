@@ -4733,7 +4733,7 @@ func processSlackEvent(cfg config, aliasReg *handleAliasRegistry, threadReg *thr
 	}
 	// Use the resolved target, including thread stickiness. Known own-thread
 	// bindings are local, so acknowledgement can start before hydration.
-	arrivalAddressed := slackKindFromChannelType(msg.ChannelType, msg.Channel) == "dm" || msg.ChannelType == "mpim" || target != "" || taker != nil || msg.Type == "app_mention" || slackTextMentionsUser(msg.Text, env.botUserID())
+	arrivalAddressed := slackKindFromChannelType(msg.ChannelType, msg.Channel) == "dm" || msg.ChannelType == "mpim" || target != "" || msg.Type == "app_mention" || slackTextMentionsUser(msg.Text, env.botUserID())
 	if !arrivalAddressed && msg.ThreadTS != "" && msg.ThreadTS != msg.TS {
 		posters, known := cfg.ownThreads.posters(msg.Channel, msg.ThreadTS)
 		arrivalAddressed = len(selectMentionOnlyTargets(mentionOnlyInput{bindings: cfg.mentionOnly.ForChannel(msg.Channel), isThreadReply: true, threadPosters: posters, threadKnown: known})) > 0
@@ -4806,7 +4806,7 @@ func processSlackEvent(cfg config, aliasReg *handleAliasRegistry, threadReg *thr
 	// willBuffer mirrors the coalescer-branch condition below: buffered
 	// chatter takes no per-ts claim here — its claim happens at batch-
 	// delivery time (deliverCoalescedBatch).
-	willBuffer := cfg.coalescer.enabled() && target == "" && taker == nil && !botMentioned && convKind == "room" && !ackedGuaranteed
+	willBuffer := cfg.coalescer.enabled() && target == "" && !botMentioned && convKind == "room" && !ackedGuaranteed
 
 	// Channel-audience claim (gp-ios, pc_c920ff5fe90c live shape): a
 	// bot-mention twin pair races BOTH copies down this urgent path
