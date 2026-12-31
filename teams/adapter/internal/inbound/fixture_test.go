@@ -64,7 +64,7 @@ type fixture struct {
 	drop                          string        // the connection ends without an answer
 	grant                         time.Duration // Microsoft allows no more than this
 	gone                          bool          // Microsoft does not know the subscription any more
-	began                         []object      // the messages of a second chat, once there is one
+	began                         []object      // the messages of new chats, once there is one
 	torn                          bool          // the chat's list has a second page, and that one is refused
 	refusal                       string
 	pending                       bool
@@ -281,14 +281,17 @@ func (f *fixture) serve(w http.ResponseWriter, r *http.Request) {
 		send(object{"id": "sub", "expirationDateTime": patch["expirationDateTime"]})
 	case "GET /v1.0/me/chats":
 		chats := []object{{"id": chat}}
-		if f.began != nil {
-			chats = append(chats, object{"id": "second"})
+		for _, m := range f.began {
+			if !slices.ContainsFunc(chats, func(c object) bool { return c["id"] == m["chatId"] }) {
+				chats = append(chats, object{"id": m["chatId"]})
+			}
 		}
 		send(object{"value": chats})
-	case "GET /v1.0/chats/second/members":
+	case "GET /v1.0/chats/second/members", "GET /v1.0/chats/third/members":
 		send(object{"value": []object{}})
-	case "GET /v1.0/chats/second/messages":
-		send(object{"value": append([]object{}, f.began...)})
+	case "GET /v1.0/chats/second/messages", "GET /v1.0/chats/third/messages":
+		id := strings.Split(p, "/")[3]
+		send(object{"value": slices.DeleteFunc(f.since(r, f.began), func(m object) bool { return m["chatId"] != id })})
 	case "GET /v1.0/chats/" + chat + "/members":
 		members := slices.Clone(f.members)
 		if f.own != "" {
@@ -300,15 +303,7 @@ func (f *fixture) serve(w http.ResponseWriter, r *http.Request) {
 			w.WriteHeader(403)
 			return
 		}
-		after, ok := strings.CutPrefix(r.URL.Query().Get("$filter"), "lastModifiedDateTime gt ")
-		cursor, err := time.Parse(time.RFC3339Nano, after)
-		if !ok || err != nil {
-			f.t.Error("missing cursor")
-		}
-		list := object{"value": slices.DeleteFunc(slices.Clone(f.messages), func(m object) bool {
-			at, err := time.Parse(time.RFC3339Nano, m["lastModifiedDateTime"].(string))
-			return err != nil || !at.After(cursor)
-		})}
+		list := object{"value": f.since(r, f.messages)}
 		if f.torn {
 			list["@odata.nextLink"] = f.cfg.GraphBase + p + "?$skiptoken=2"
 		}
@@ -361,6 +356,19 @@ func (f *fixture) serve(w http.ResponseWriter, r *http.Request) {
 		f.t.Errorf("unexpected %s", event)
 		w.WriteHeader(404)
 	}
+}
+
+// since is Microsoft's $filter on a list of messages.
+func (f *fixture) since(r *http.Request, messages []object) []object {
+	after, ok := strings.CutPrefix(r.URL.Query().Get("$filter"), "lastModifiedDateTime gt ")
+	cursor, err := time.Parse(time.RFC3339Nano, after)
+	if !ok || err != nil {
+		f.t.Error("missing cursor")
+	}
+	return slices.DeleteFunc(slices.Clone(messages), func(m object) bool {
+		at, err := time.Parse(time.RFC3339Nano, m["lastModifiedDateTime"].(string))
+		return err != nil || !at.After(cursor)
+	})
 }
 
 func (f *fixture) jwt(change object) string {

@@ -216,7 +216,7 @@ func (r *Reader) deliver(ctx context.Context, m message) error {
 		r.s.Waiting[key] = w
 		return nil
 	}
-	if _, ok := r.s.Results[key]; ok {
+	if r.known(m.ChatID, key) {
 		return nil
 	}
 	if m.event() {

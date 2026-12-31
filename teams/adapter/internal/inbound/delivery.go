@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"net/url"
-	"slices"
 	"time"
 )
 
@@ -184,10 +183,16 @@ func (r *Reader) release(key string) error {
 	if w.Modified.Before(r.s.Cursor[w.Chat]) {
 		r.s.Cursor[w.Chat] = w.Modified
 	}
+	if t, ok := r.s.Trail[w.Chat]; ok {
+		delete(t.Seen, key)
+		if from := w.Modified.Add(-time.Millisecond); from.Before(t.From) && !w.Modified.IsZero() {
+			t.From = from
+			r.s.Trail[w.Chat] = t
+		}
+	}
 	r.s.Kept[w.Chat] = true
 	delete(r.s.Waiting, key)
-	delete(r.s.Results, key)
-	r.s.Order = slices.DeleteFunc(r.s.Order, func(k string) bool { return k == key })
+	r.forget(key)
 	if err := r.save(); err != nil {
 		return err
 	}
