@@ -3,14 +3,17 @@
 
 Retroactive: works on any workflow root bead id, including runs that crashed
 or were never marked for profiling. Every source is read-only; failures are
-recorded in the manifest, never fatal.
+recorded in the manifest and not fatal, save those of the rig lookup and the
+bead store, without which there is no run to profile.
 
 Usage:
   profile_collect.py <root-bead-id> [--rig <name|path>] [--city <path>] [--out <dir>]
 
 Env (provided by the gc pack-command harness):
-  GC_CITY_PATH  city directory (fallback for --city)
-  GC_RIG_ROOT   rig directory (fallback for --rig, before the working folder)
+  GC_CITY_PATH    city directory (fallback for --city)
+  GC_FRONT_SCOPE  lists "rig" when gc kept a --rig from in front of the command;
+                  GC_RIG is then its name (fallback for --rig)
+  GC_RIG_ROOT     rig directory (the next fallback, before the working folder)
 
 Output: <city>/.gc/runtime/profiles/<root-id>/ with manifest.json,
 beads.json, session-beads.json, events.window.jsonl.gz, transcripts/*.jsonl.gz,
@@ -71,17 +74,39 @@ def bd_json(args, cwd):
     return run_json(["gc", "bd", *args], cwd)
 
 
+def one_line(text):
+    return " ".join(str(text).split())[:400]
+
+
+def list_rigs(city):
+    """The rigs of the city that have a folder here, as rows of name and path."""
+    try:
+        answer = run_json(["gc", "--city", city, "rig", "list", "--json"])
+    except ValueError as e:
+        raise SystemExit(f"cannot read the rigs of {city}: gc rig list --json is not JSON: {one_line(e)}")
+    except (OSError, RuntimeError, subprocess.SubprocessError) as e:
+        raise SystemExit(f"cannot read the rigs of {city}: {one_line(e)}")
+    rows = answer.get("rigs") if isinstance(answer, dict) else None
+    if not isinstance(rows, list):
+        raise SystemExit(f"cannot read the rigs of {city}: gc rig list --json has no list of rigs")
+    return [r for r in rows if isinstance(r, dict) and not r.get("hq")
+            and isinstance(r.get("path"), str) and os.path.isdir(r["path"])]
+
+
 def find_rig(given, city):
-    """The rig to profile, as (folder, name): `gc bd --rig` takes a name alone.
+    """The rig to profile, as (folder, name, asked): `gc bd --rig` takes a name alone.
 
     `given` is a rig's name or a folder, in the order gc tries them. Without it
-    the rig comes from GC_RIG_ROOT, where gc puts a --rig that stood in front of
-    the command, and then from the working folder. A GC_RIG_ROOT that is no rig
-    of this city was left by another one and is passed over. The name is None
-    for a folder that belongs to no rig of the city.
+    the rig is the one that gc says stood in front of the command (GC_RIG, when
+    GC_FRONT_SCOPE lists a rig), then the one of GC_RIG_ROOT, and then the one of
+    the working folder. A GC_RIG_ROOT that is no rig of this city was left by
+    another one and is passed over. The name is None for a folder that belongs to
+    no rig of the city.
+
+    `asked` is the folder that led to the rig. It may be a checkout of its own
+    inside the rig's folder, so the Git history is read there.
     """
-    rigs = [r for r in run_json(["gc", "--city", city, "rig", "list", "--json"])["rigs"]
-            if not r.get("hq") and os.path.isdir(r.get("path") or "")]
+    rigs = list_rigs(city)
 
     def holder(folder):
         """The deepest rig that holds the folder."""
@@ -96,25 +121,38 @@ def find_rig(given, city):
 
     def rig_of(folder):
         """The rig that holds the folder, or the checkout it is a git worktree of."""
-        if not os.path.isdir(folder):
-            return None
         rig = holder(folder)
-        if rig:
+        if rig or os.path.samefile(folder, city):
             return rig
-        git = subprocess.run(["git", "-C", folder, "rev-parse", "--git-common-dir"],
-                             capture_output=True, text=True, timeout=60)
+        try:
+            git = subprocess.run(["git", "-C", folder, "rev-parse", "--git-common-dir"],
+                                 capture_output=True, text=True, timeout=60)
+        except (OSError, subprocess.SubprocessError) as e:
+            raise SystemExit(f"cannot tell whether {folder} is a git worktree of a rig: {one_line(e)}")
         if git.returncode != 0:
             return None
         return holder(os.path.dirname(os.path.realpath(os.path.join(folder, git.stdout.strip()))))
 
-    folder = given or os.getcwd()
-    rig = next((r for r in rigs if r["name"] == given), None)
-    if given and not rig and not os.path.isdir(given):
-        raise SystemExit(f"--rig {given}: no such folder, and no rig of {city} with that name has a folder here")
-    if not given:
-        rig = rig_of(os.environ.get("GC_RIG_ROOT", ""))
-    rig = rig or rig_of(folder)
-    return (rig["path"], rig["name"]) if rig else (os.path.abspath(folder), None)
+    if not given and "rig" in os.environ.get("GC_FRONT_SCOPE", "").split(","):
+        given = os.environ.get("GC_RIG", "")
+    root = os.environ.get("GC_RIG_ROOT", "")
+    rig = next((r for r in rigs if r.get("name") == given), None) if given else None
+    if rig:
+        asked = rig["path"]
+    elif given:
+        if not os.path.isdir(given):
+            raise SystemExit(f"--rig {given}: no such folder, and no rig of {city} with that name has a folder here")
+        asked, rig = given, rig_of(given)
+    elif os.path.isdir(root) and (rig := rig_of(root)):
+        asked = root
+    else:
+        asked = os.getcwd()
+        rig = rig_of(asked)
+    if not rig:
+        return os.path.abspath(asked), None, os.path.realpath(asked)
+    if not isinstance(rig.get("name"), str) or not rig["name"]:
+        raise SystemExit(f"cannot read the rigs of {city}: gc rig list --json has no name for the rig at {rig['path']}")
+    return rig["path"], rig["name"], os.path.realpath(asked)
 
 
 def closure(all_beads, root_id, store="rig store"):
@@ -298,7 +336,7 @@ def main():
     if not args.city:
         raise SystemExit("no city: pass --city or run via gc (GC_CITY_PATH)")
     city = os.path.abspath(args.city)
-    rig, rig_name = find_rig(args.rig, city)
+    rig, rig_name, checkout = find_rig(args.rig, city)
     out = args.out or os.path.join(city, ".gc", "runtime", "profiles", args.root)
     os.makedirs(out, exist_ok=True)
     os.makedirs(os.path.join(out, "transcripts"), exist_ok=True)
@@ -461,12 +499,14 @@ def main():
     try:
         log = subprocess.run(
             ["git", "log", "--all", "--format=%H|%aI|%cI|%s"],
-            cwd=rig, capture_output=True, text=True, timeout=60)
+            cwd=checkout, capture_output=True, text=True, timeout=60)
+        if log.returncode != 0:
+            manifest["gaps"].append(f"git: {checkout}: {one_line(log.stderr)}")
         commits = [dict(zip(("hash", "author_at", "commit_at", "subject"), l.split("|", 3)))
                    for l in log.stdout.strip().splitlines() if l]
         with open(os.path.join(out, "git.json"), "w") as f:
             json.dump({"commits": commits}, f, indent=1)
-        manifest["sources"]["git"] = {"commits": len(commits)}
+        manifest["sources"]["git"] = {"commits": len(commits), "path": checkout}
     except Exception as e:  # noqa: BLE001
         manifest["gaps"].append(f"git: {e}")
 

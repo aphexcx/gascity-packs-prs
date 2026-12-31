@@ -22,6 +22,14 @@ store, run the command in the city's folder with `GC_RIG_ROOT` empty. A folder
 that belongs to no rig of the city reads the city's own store too, and the
 manifest's `gaps` say so.
 
+A checkout of its own inside a rig, or a worktree of another repository there,
+keeps its own Git history: the beads come from the rig that holds the folder,
+`git.json` from the folder. The manifest names that folder under `sources.git`.
+A gc that keeps a `--rig` in front of the command names the rig alone and not the
+folder that was typed, and `GC_RIG_ROOT` is the rig's folder too: the capture then
+holds the Git history of the rig's own folder. For the inner checkout's, put
+`--rig` behind the command.
+
 ## What it captures
 
 `manifest.json` (schema `gc.profile.capture.v1`) plus the run's bead closure,
@@ -33,8 +41,9 @@ usage sink, formula provenance, and rig git evidence.
 
 Every source is read only; nothing about the profiled run is mutated. A source
 that is missing, unreadable, or unresolvable is recorded in the manifest's
-`gaps` list rather than failing the capture — the one exception is the rig bead
-store, without which there is no run to profile.
+`gaps` list rather than failing the capture. The exceptions are the rig bead
+store and the lookup of the rig (`gc rig list`, and git for a folder that lies in
+no rig), without which there is no run to profile.
 
 Two collects of the same closed run produce byte-identical `beads.json`, so the
 per-file hashes in the manifest are comparable.
