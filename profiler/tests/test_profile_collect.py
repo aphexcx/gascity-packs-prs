@@ -734,7 +734,8 @@ class NamedStoreTests(unittest.TestCase):
         for name in ("prodct", "gone"):
             proc, out = self.gc("profiler", "collect", "product-root", "--rig", name, cwd=self.product)
             self.assertEqual(proc.returncode, 1)
-            self.assertIn(name, proc.stderr)
+            self.assertIn(f"--rig {name}: no such folder, and no rig of", proc.stderr)
+            self.assertIn("with that name has a folder here", proc.stderr)
             self.assertEqual(len(proc.stderr.splitlines()), 1, proc.stderr)
             self.assertFalse((out / "manifest.json").exists())
 

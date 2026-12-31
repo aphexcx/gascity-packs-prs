@@ -16,10 +16,11 @@ one in `GC_RIG_ROOT`, as in an agent's session, and then the one that holds the
 working folder. The root bead must be in that rig's store. Output defaults to
 `<city>/.gc/runtime/profiles/<root-bead-id>/`.
 
-A git worktree of a rig counts as that rig. For a run in the city's own store,
-run the command in the city's folder with `GC_RIG_ROOT` empty: `--rig` is for a
-rig, and gc 1.6.0 refuses any other folder there. A folder that belongs to no
-rig of the city reads the city's own store too, and the manifest's `gaps` say so.
+Run in a git worktree of a rig, the command reads that rig. As `--rig`, gc 1.6.0
+takes only a rig's name or a folder inside the rig. For a run in the city's own
+store, run the command in the city's folder with `GC_RIG_ROOT` empty. A folder
+that belongs to no rig of the city reads the city's own store too, and the
+manifest's `gaps` say so.
 
 ## What it captures
 
