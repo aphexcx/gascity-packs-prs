@@ -18,10 +18,7 @@ import (
 	"teams-adapter/internal/token"
 )
 
-const (
-	end       = "DELETE /v1.0/subscriptions/sub"
-	listChats = "GET /v1.0/me/chats"
-)
+const end = "DELETE /v1.0/subscriptions/sub"
 
 // unproven sends the notice of m without Microsoft's proof token, as
 // Microsoft does for an app that is limited to chosen accounts.
@@ -296,7 +293,7 @@ func TestTheCommandLeavesTheAutomaticLookAsItWas(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			inNewChats(t, func(q *quiet) {
 				q.one = true
-				extra, looks := q.r.s.LastExtra, q.count(listChats)
+				extra, looks := q.r.s.LastExtra, q.count(list)
 				q.gone = tc.gone
 				if tc.silent {
 					q.hang = end
@@ -306,8 +303,8 @@ func TestTheCommandLeavesTheAutomaticLookAsItWas(t *testing.T) {
 				}
 				q.hang = ""
 				q.pass(time.Minute)
-				if q.count(listChats) != looks+1 || !q.r.s.LastExtra.Equal(extra) || q.r.s.Look {
-					t.Errorf("%d looks by the command, the automatic one was at %v and is at %v", q.count(listChats)-looks, extra, q.r.s.LastExtra)
+				if q.count(list) != looks+1 || !q.r.s.LastExtra.Equal(extra) || q.r.s.Look {
+					t.Errorf("%d looks by the command, the automatic one was at %v and is at %v", q.count(list)-looks, extra, q.r.s.LastExtra)
 				}
 				line := q.in("second", "1")
 				line["body"] = object{"contentType": "text", "content": "as first written"}
@@ -331,8 +328,8 @@ func TestTheCommandLeavesTheAutomaticLookAsItWas(t *testing.T) {
 				if !slices.ContainsFunc(q.sent, func(m object) bool { return strings.Contains(fmt.Sprint(m["text"]), "as first written") }) {
 					t.Errorf("gc did not get the line as it was first written: %v", q.sent)
 				}
-				if q.count(listChats) != looks+2 {
-					t.Errorf("%d looks, want the command's and the automatic one", q.count(listChats)-looks)
+				if q.count(list) != looks+2 {
+					t.Errorf("%d looks, want the command's and the automatic one", q.count(list)-looks)
 				}
 			})
 		})
@@ -345,7 +342,7 @@ func TestTheCommandsLookIsTriedAgain(t *testing.T) {
 		q.r.s.LastExtra = q.now // the automatic one is spent
 		line := q.in("second", "1")
 		q.began = append(q.began, line)
-		q.fail = listChats
+		q.fail = list
 		if got := q.ask(time.Second); !got.Done {
 			t.Fatalf("the answer is %+v", got)
 		}
