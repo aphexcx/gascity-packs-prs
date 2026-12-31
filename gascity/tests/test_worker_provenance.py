@@ -804,29 +804,41 @@ SEALED_FOLDER_RULE = (
     'review. When the work was sealed before, make the new seal in a fresh folder, or first '
     'keep a copy of the old SHA256SUMS under a new name beside the folder: the command writes '
     f'over the old file. Only to make a new seal, run this command inside the folder. {SUMS_COMMAND}')
+# The rule as a README writes it. The cases below change this sample, never the README's own spelling.
+SEALED_FOLDER_SAMPLE = SEALED_FOLDER_RULE.replace(SUMS_COMMAND, f'\n\n```sh\n{SUMS_COMMAND}\n```\n')
 
 
 def visible_words(text):
-    # Only a line that is nothing but a shell fence goes: help and prompt are read as plain text,
-    # so a word in backticks, or behind any other fence, is a word that somebody reads.
-    without_fences = re.sub(r'(?m)^ {0,3}```[ \t]*(?:sh|bash)?[ \t]*$', '', text)
-    return ' '.join(without_fences.replace('`', '').split())
+    # Only the two lines around a shell block go: help and prompt are read as plain text, so a word
+    # in backticks, or behind any other fence, is a word that somebody reads. A fence line inside a
+    # block, around nothing, or without its pair is read too, so three backticks that are left stay.
+    def content(block):
+        shell = block[2].strip() in ('', 'sh', 'bash') and block[3].strip()
+        return block[3] if shell else block[0]
+    without_fences = re.sub(r'(?ms)^ {0,3}(`{3,})([^`\n]*)\n(.*?)^ {0,3}\1`*[ \t]*$', content, text)
+    return ' '.join(re.sub(r'(?<!`)`{1,2}(?!`)', '', without_fences).split())
 
 
 @pytest.mark.parametrize('word', ['not', '`not`', '```not```', '``` not ```', '\n```not\n', '\n```not```\n'])
 def test_sealed_folder_rule_sees_every_visible_word(word):
-    text = (PACK / 'README.md').read_text(encoding='utf-8')
-    changed = text.replace('must name files relative', f'must {word} name files relative')
-    assert changed != text and SEALED_FOLDER_RULE in visible_words(text)
+    changed = SEALED_FOLDER_SAMPLE.replace('must name files relative', f'must {word} name files relative')
+    assert changed != SEALED_FOLDER_SAMPLE and SEALED_FOLDER_RULE in visible_words(SEALED_FOLDER_SAMPLE)
     assert SEALED_FOLDER_RULE not in visible_words(changed)
 
 
 @pytest.mark.parametrize('fence', ['```', '``` sh', '```sh ', '  ```sh', '```bash'])
 def test_sealed_folder_rule_ignores_how_the_fence_is_written(fence):
-    text = (PACK / 'README.md').read_text(encoding='utf-8')
-    changed = text.replace(f'```sh\n{SUMS_COMMAND}\n```\n', f'{fence}\n{SUMS_COMMAND}\n```\n')
-    assert changed != text
+    changed = SEALED_FOLDER_SAMPLE.replace('```sh', fence)
+    assert changed != SEALED_FOLDER_SAMPLE
     assert SEALED_FOLDER_RULE in visible_words(changed)
+
+
+@pytest.mark.parametrize('fence', [
+    '```sudo', '```sh\n```sh', '``` sh\n```sh', '```bash\n```sh', '```\n```sh', '````\n```sh',
+    '```sh\n\n```sh', '```sh\n```', '```\n```'])
+def test_sealed_folder_rule_sees_another_fence_word_and_a_second_opening_fence(fence):
+    changed = SEALED_FOLDER_SAMPLE.replace('```sh', fence)
+    assert SEALED_FOLDER_RULE not in visible_words(changed)
 
 
 def test_documented_sums_command_records_nested_files(fixture, artifact):
