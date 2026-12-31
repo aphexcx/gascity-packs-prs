@@ -1,6 +1,7 @@
 package main
 
 import (
+	"cmp"
 	"context"
 	"crypto/rand"
 	"encoding/json"
@@ -8,6 +9,7 @@ import (
 	"fmt"
 	"log"
 	"os"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -26,7 +28,11 @@ import (
 // No tag is dropped or held silently: whatever the admission rule, every
 // tag that is not delivered at once writes its own log line (the hourly
 // limit of peerBotDropLogs stays for untagged lines). A confirmed alarm
-// starts the bot's quiet hour.
+// starts the bot's quiet hour, and what is not delivered in that hour is told
+// when it ends.
+//
+// A second guard of the same type, with its own number, count and mail, holds
+// for tags of seats in company rooms (config.seatTags, company_outside_bot.go).
 
 const (
 	// defaultUnlistedBotTagsPerHour is SLACK_UNLISTED_BOT_TAGS_PER_HOUR's
@@ -34,7 +40,10 @@ const (
 	defaultUnlistedBotTagsPerHour = 6
 	unlistedBotTagWindow          = time.Hour
 	botTagAlarmInterval           = time.Hour
-	botTagAlarmTimeout            = 60 * time.Second
+	// botTagStartWait is how long after a start an alarm that was owed at the
+	// stop waits at least, so an adapter that starts over and over sends none.
+	botTagStartWait    = time.Minute
+	botTagAlarmTimeout = 60 * time.Second
 
 	// unlistedBotLabelPrefix and unlistedBotTagMarker mark an admitted
 	// unlisted bot's line in what the session is shown: its sender, and a
@@ -51,7 +60,11 @@ const unlistedBotLabelMax = 64
 // adapter's mark, then the bot's own name on one line, clipped. A bot picks
 // its name, so a newline or a long name must not forge a reminder line.
 func unlistedBotLabel(msg slackMessageEvent, botID string, info companyBotInfo) string {
-	name := strings.Join(strings.Fields(unknownBotLabel(msg, botID, info)), " ")
+	return markUnlistedBot(unknownBotLabel(msg, botID, info))
+}
+
+func markUnlistedBot(name string) string {
+	name = collapseLabel(name)
 	if r := []rune(name); len(r) > unlistedBotLabelMax {
 		name = string(r[:unlistedBotLabelMax]) + "…"
 	}
@@ -96,8 +109,25 @@ type botTagOutstanding struct {
 	Reasons []string `json:"reasons"`
 }
 
-// botTagBotState is one bot's alarm state.
+// botTagAdmission is one tag that took a place under the hourly cap.
+type botTagAdmission struct {
+	Origin string    `json:"origin"` // botTagOriginKey
+	At     time.Time `json:"at"`
+}
+
+// botTagBotState is one bot's alarm state and its admissions of the hour.
 type botTagBotState struct {
+	// IDs are the ids that were seen together for this author (oneAuthor); none for
+	// a bot that is counted by its bot id alone.
+	IDs []string `json:"ids,omitempty"`
+	// Admitted: the tags admitted inside the window. A second
+	// copy of one tag (another app's) reuses its admission (gp-00be item 4).
+	// Kept on disk, so a restart gives no new places.
+	Admitted []botTagAdmission `json:"admitted,omitempty"`
+	// Label is the name of the bot's last alarm, for one that a timer sends.
+	Label string `json:"label,omitempty"`
+	// timer sends what is owed when no tag comes to do it (armLocked).
+	timer *time.Timer
 	// Outstanding: the bot's tags not delivered at once since its last
 	// delivered alarm, oldest first; Overflow counts those past the bound.
 	Outstanding []botTagOutstanding `json:"outstanding,omitempty"`
@@ -131,14 +161,9 @@ type botTagStateFile struct {
 }
 
 type peerBotTags struct {
-	mu       sync.Mutex
-	perHour  int
-	now      func() time.Time
-	admitted map[string][]time.Time // bot id -> admissions inside the window
-	// origins: bot|channel|ts of each admission inside the window, so a
-	// second copy of one tag (another app's) reuses its admission
-	// (gp-00be item 4).
-	origins map[string]time.Time
+	mu      sync.Mutex
+	perHour int
+	now     func() time.Time
 	// heldForSessions: per channel, tags held over the cap in a room with
 	// mention-only sessions, for the room's next bot-tag injection
 	// (gp-00be item 8). In memory: a restart loses them, as it loses the
@@ -162,13 +187,12 @@ type heldSessionTag struct {
 
 func newPeerBotTags(perHour int, send botTagAlarmSend) *peerBotTags {
 	return &peerBotTags{perHour: perHour, now: time.Now, send: send,
-		admitted: map[string][]time.Time{}, origins: map[string]time.Time{},
 		heldForSessions: map[string][]heldSessionTag{}, bots: map[string]*botTagBotState{}}
 }
 
-// loadPeerBotTags is newPeerBotTags whose alarm state lives at path: a
-// restart keeps each bot's quiet hour, its outstanding tags and its
-// outstanding alarm's identity. An unreadable file is logged and the guard
+// loadPeerBotTags is newPeerBotTags whose state lives at path: a restart keeps
+// each bot's admissions of the hour, its quiet hour, its outstanding tags and
+// its outstanding alarm's identity. An unreadable file is logged and the guard
 // starts empty; it never stops the adapter. now nil is the wall clock.
 func loadPeerBotTags(path string, perHour int, send botTagAlarmSend, now func() time.Time) *peerBotTags {
 	t := newPeerBotTags(perHour, send)
@@ -188,7 +212,7 @@ func loadPeerBotTags(path string, perHour int, send botTagAlarmSend, now func() 
 		err = json.Unmarshal(data, &state)
 	}
 	if err != nil {
-		log.Printf("peer-bot: tag alarm state %s unreadable (%v) — starting empty: quiet hours and held counts from before this start are lost", path, err)
+		log.Printf("peer-bot: tag alarm state %s unreadable (%v) — starting empty: the admissions, quiet hours and held counts from before this start are lost", path, err)
 		return t
 	}
 	for botID, b := range state.Bots {
@@ -199,8 +223,18 @@ func loadPeerBotTags(path string, perHour int, send botTagAlarmSend, now func() 
 	return t
 }
 
+// seatTagStatePath is where the guard of the seats' tags keeps its state: beside
+// that of the bot user's tags, and in memory only when that one is.
+func seatTagStatePath(botTagPath string) string {
+	if botTagPath == "" {
+		return ""
+	}
+	return strings.TrimSuffix(botTagPath, ".json") + ".seats.json"
+}
+
 // resume sends again every alarm that was in flight when the adapter
-// stopped, with its saved key. Called once at startup.
+// stopped, with its saved key, and sets the timer of every bot that is owed
+// one. Called once at startup.
 func (t *peerBotTags) resume() {
 	if t == nil {
 		return
@@ -213,6 +247,7 @@ func (t *peerBotTags) resume() {
 	var alarms []botTagAlarm
 	for botID, b := range t.bots {
 		if !b.InFlight || b.Pending == nil {
+			t.armLocked(botID, b, max(t.quietLocked(b), botTagStartWait))
 			continue
 		}
 		if len(b.Carried) == 0 && b.CarriedOverflow == 0 {
@@ -233,6 +268,61 @@ func (t *peerBotTags) resume() {
 	}
 }
 
+// oneAuthor returns the count that all the given ids share. A post can name its
+// author by some of its ids only, so ids that came together once belong together
+// from then on, and counts that were apart until now become one.
+func (t *peerBotTags) oneAuthor(ids []string) string {
+	if t == nil {
+		return ids[0]
+	}
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	var counts []string
+	for key, b := range t.bots {
+		if slices.ContainsFunc(ids, func(id string) bool { return id == key || slices.Contains(b.IDs, id) }) {
+			counts = append(counts, key)
+		}
+	}
+	if len(counts) == 0 {
+		counts = ids[:1]
+	}
+	slices.Sort(counts)
+	key, b := counts[0], t.botLocked(counts[0])
+	had := len(b.IDs)
+	for _, other := range counts[1:] {
+		b.take(t.bots[other])
+		delete(t.bots, other)
+	}
+	for _, id := range ids {
+		if !slices.Contains(b.IDs, id) {
+			b.IDs = append(b.IDs, id)
+		}
+	}
+	if len(b.IDs) > had {
+		t.armLocked(key, b, t.quietLocked(b)) // for what the others still owed
+		t.saveLocked()
+	}
+	return key
+}
+
+// take moves all of o, another state of the same author, into b. What a mail of
+// o's that is still on its way counts is told once more with b's next one.
+func (b *botTagBotState) take(o *botTagBotState) {
+	b.IDs = append(b.IDs, o.IDs...)
+	b.Admitted = append(b.Admitted, o.Admitted...)
+	b.Outstanding = append(b.Outstanding, o.Outstanding...)
+	b.Overflow += o.Overflow
+	b.OverflowOrigins = append(b.OverflowOrigins, o.OverflowOrigins...)
+	if o.LastAlarm.After(b.LastAlarm) {
+		b.LastAlarm = o.LastAlarm
+	}
+	b.Label = cmp.Or(b.Label, o.Label)
+	if o.timer != nil {
+		o.timer.Stop()
+	}
+	*o = botTagBotState{} // a timer of o's that runs already finds nothing owed
+}
+
 // admit records one more unlisted tag by botID, the line (channel, ts),
 // when it fits the hourly cap. A line already admitted is admitted again
 // without a second charge: another app's copy of one tag is the same tag.
@@ -246,13 +336,12 @@ func (t *peerBotTags) admit(botID, channel, ts string) bool {
 	if t.admittedLocked(botID, channel, ts) {
 		return true
 	}
-	recent := t.recentLocked(botID)
-	if len(recent) >= t.perHour {
+	b := t.botLocked(botID)
+	if len(b.Admitted) >= t.perHour {
 		return false
 	}
-	now := t.now()
-	t.admitted[botID] = append(recent, now)
-	t.origins[botID+"|"+botTagOriginKey(channel, ts)] = now
+	b.Admitted = append(b.Admitted, botTagAdmission{Origin: botTagOriginKey(channel, ts), At: t.now()})
+	t.saveLocked()
 	return true
 }
 
@@ -268,14 +357,8 @@ func (t *peerBotTags) admittedOrigin(botID, channel, ts string) bool {
 }
 
 func (t *peerBotTags) admittedLocked(botID, channel, ts string) bool {
-	now := t.now()
-	for k, at := range t.origins {
-		if now.Sub(at) >= unlistedBotTagWindow {
-			delete(t.origins, k)
-		}
-	}
-	_, ok := t.origins[botID+"|"+botTagOriginKey(channel, ts)]
-	return ok
+	origin := botTagOriginKey(channel, ts)
+	return slices.ContainsFunc(t.recentLocked(botID), func(a botTagAdmission) bool { return a.Origin == origin })
 }
 
 // holdForSessions keeps a tag held over the cap for the room's next bot-tag
@@ -312,20 +395,25 @@ func (t *peerBotTags) takeHeldForSessions(channel string) []heldSessionTag {
 	return held
 }
 
-func (t *peerBotTags) recentLocked(botID string) []time.Time {
-	now := t.now()
-	kept := t.admitted[botID][:0]
-	for _, at := range t.admitted[botID] {
-		if now.Sub(at) < unlistedBotTagWindow {
-			kept = append(kept, at)
-		}
-	}
-	if len(kept) == 0 {
-		delete(t.admitted, botID)
+// recentLocked returns the bot's admissions inside the window and forgets the
+// older ones.
+func (t *peerBotTags) recentLocked(botID string) []botTagAdmission {
+	b := t.bots[botID]
+	if b == nil {
 		return nil
 	}
-	t.admitted[botID] = kept
-	return kept
+	now := t.now()
+	b.Admitted = slices.DeleteFunc(b.Admitted, func(a botTagAdmission) bool { return now.Sub(a.At) >= unlistedBotTagWindow })
+	return b.Admitted
+}
+
+func (t *peerBotTags) botLocked(botID string) *botTagBotState {
+	b := t.bots[botID]
+	if b == nil {
+		b = &botTagBotState{}
+		t.bots[botID] = b
+	}
+	return b
 }
 
 // notDelivered records a tag of our bot user that was not delivered at once:
@@ -335,34 +423,45 @@ func (t *peerBotTags) recentLocked(botID string) []time.Time {
 func (t *peerBotTags) notDelivered(reason string, msg slackMessageEvent, botID, label string) {
 	log.Printf("peer-bot: tag of our bot user %s chan=%q ts=%q bot_id=%q label=%q",
 		reason, msg.Channel, msg.TS, botID, label)
+	t.alarm(reason, msg.Channel, msg.TS, botID, label)
+}
+
+// alarm is notDelivered without the log line, also for a tag of a seat in a
+// company room (tellTagWithheld).
+func (t *peerBotTags) alarm(reason, channel, ts, botID, label string) {
 	if t == nil {
 		return
 	}
 	t.mu.Lock()
-	b := t.bots[botID]
-	if b == nil {
-		b = &botTagBotState{}
-		t.bots[botID] = b
+	b := t.botLocked(botID)
+	b.Label = label
+	latest := botTagOutstanding{Channel: channel, TS: ts, Reasons: []string{reason}}
+	if origin := b.outstandingFor(channel, ts); origin != nil {
+		if !containsString(origin.Reasons, reason) {
+			origin.Reasons = append(origin.Reasons, reason)
+		}
+		latest = *origin
 	}
-	origin := b.outstandingFor(msg.Channel, msg.TS)
-	if origin != nil && !containsString(origin.Reasons, reason) {
-		origin.Reasons = append(origin.Reasons, reason)
-	}
-	if t.send == nil || b.InFlight {
+	t.raiseLocked(botID, b, latest)()
+}
+
+// raiseLocked raises the alarm over everything the bot is owed, latest first by
+// name, unless one is in flight or the quiet hour runs: then a timer is set for
+// it. It saves the state. The caller holds the lock and calls the returned
+// function, which gives it back and sends.
+func (t *peerBotTags) raiseLocked(botID string, b *botTagBotState, latest botTagOutstanding) (release func()) {
+	quiet := t.quietLocked(b)
+	if t.send == nil || b.InFlight || quiet > 0 {
+		t.armLocked(botID, b, quiet)
 		t.saveLocked()
-		t.mu.Unlock()
-		return
+		return t.mu.Unlock
 	}
-	if !b.LastAlarm.IsZero() && t.now().Sub(b.LastAlarm) < botTagAlarmInterval {
-		t.saveLocked()
-		t.mu.Unlock()
-		return
+	if b.timer != nil {
+		b.timer.Stop()
+		b.timer = nil
 	}
-	reasons := []string{reason}
-	if origin != nil {
-		reasons = origin.Reasons
-	}
-	alarm := botTagAlarm{BotID: botID, Label: label, Reason: strings.Join(reasons, "; "), Channel: msg.Channel, TS: msg.TS,
+	alarm := botTagAlarm{BotID: botID, Label: cmp.Or(b.Label, botID), Reason: strings.Join(latest.Reasons, "; "),
+		Channel: latest.Channel, TS: latest.TS,
 		Held: b.held(), Admitted: len(t.recentLocked(botID)), Cap: t.perHour}
 	if p := b.Pending; p != nil && p.Key != "" && p.Channel == alarm.Channel && p.TS == alarm.TS &&
 		p.Held == alarm.Held && p.Reason == alarm.Reason {
@@ -376,8 +475,36 @@ func (t *peerBotTags) notDelivered(reason string, msg slackMessageEvent, botID, 
 	b.carry()
 	t.saveLocked()
 	send := t.send
-	t.mu.Unlock()
-	send(alarm, func(delivered bool) { t.alarmDone(botID, delivered) })
+	return func() {
+		t.mu.Unlock()
+		send(alarm, func(delivered bool) { t.alarmDone(botID, delivered) })
+	}
+}
+
+// quietLocked is what is left of the bot's quiet hour.
+func (t *peerBotTags) quietLocked(b *botTagBotState) time.Duration {
+	if b.LastAlarm.IsZero() {
+		return 0
+	}
+	return max(0, botTagAlarmInterval-t.now().Sub(b.LastAlarm))
+}
+
+// armLocked sets the timer of a bot that is owed an alarm which nothing sends
+// now. Without it a tag of the quiet hour, or one whose mail failed, was told
+// only when the bot tagged again.
+func (t *peerBotTags) armLocked(botID string, b *botTagBotState, wait time.Duration) {
+	if t.send == nil || b.InFlight || b.held() == 0 || b.timer != nil {
+		return
+	}
+	b.timer = time.AfterFunc(wait, func() {
+		t.mu.Lock()
+		b.timer = nil
+		if b.held() == 0 {
+			t.mu.Unlock()
+			return
+		}
+		t.raiseLocked(botID, b, b.last())()
+	})
 }
 
 // carry records what an alarm raised now counts: every outstanding tag.
@@ -387,6 +514,18 @@ func (b *botTagBotState) carry() {
 		b.Carried = append(b.Carried, botTagOriginKey(o.Channel, o.TS))
 	}
 	b.CarriedOverflow = b.Overflow
+}
+
+// last is the bot's newest outstanding tag, for an alarm that no tag raises.
+func (b *botTagBotState) last() botTagOutstanding {
+	if n := len(b.OverflowOrigins); n > 0 {
+		channel, ts, _ := strings.Cut(b.OverflowOrigins[n-1], "|")
+		return botTagOutstanding{Channel: channel, TS: ts, Reasons: []string{"not delivered at once"}}
+	}
+	if n := len(b.Outstanding); n > 0 {
+		return b.Outstanding[n-1]
+	}
+	return botTagOutstanding{}
 }
 
 // outstandingFor is the bot's outstanding entry for (channel, ts), added
@@ -446,19 +585,20 @@ func (t *peerBotTags) alarmDone(botID string, delivered bool) {
 		}
 	}
 	b.Carried, b.CarriedOverflow = nil, 0
+	t.armLocked(botID, b, botTagAlarmInterval)
 	t.saveLocked()
 }
 
-// saveLocked writes the alarm state when it has a path. A bot with nothing
-// owed and its quiet hour over is dropped from the file. A failed write is
-// logged; the state in memory stands.
+// saveLocked writes the state when it has a path. A bot with nothing owed, its
+// quiet hour over and no admission in the window is dropped from the file. A
+// failed write is logged; the state in memory stands.
 func (t *peerBotTags) saveLocked() {
 	if t.path == "" {
 		return
 	}
 	state := botTagStateFile{Version: 1, Bots: map[string]*botTagBotState{}}
 	for botID, b := range t.bots {
-		if b.held() == 0 && b.Pending == nil && (b.LastAlarm.IsZero() || t.now().Sub(b.LastAlarm) >= botTagAlarmInterval) {
+		if b.held() == 0 && b.Pending == nil && t.quietLocked(b) == 0 && len(t.recentLocked(botID)) == 0 {
 			continue
 		}
 		state.Bots[botID] = b
@@ -468,7 +608,7 @@ func (t *peerBotTags) saveLocked() {
 		err = writeFile0600WithSync(t.path, data)
 	}
 	if err != nil {
-		log.Printf("peer-bot: tag alarm state write %s failed: %v — a restart now may lose quiet hours and held counts", t.path, err)
+		log.Printf("peer-bot: tag alarm state write %s failed: %v — a restart now may lose admissions, quiet hours and held counts", t.path, err)
 	}
 }
 
@@ -485,10 +625,11 @@ func containsString(list []string, s string) bool {
 // same dedup key, so a send that landed but read as failed is not doubled.
 var botTagAlarmRetry = []time.Duration{0, 30 * time.Second, 2 * time.Minute, 10 * time.Minute, 30 * time.Minute}
 
-// botTagAlarmMail sends each alarm as a notifying mail to the mayor.
-func botTagAlarmMail(cfg config) botTagAlarmSend {
+// botTagAlarmMail sends each alarm as a notifying mail to the mayor, in the
+// words of text.
+func botTagAlarmMail(cfg config, text func(botTagAlarm) (subject, body string)) botTagAlarmSend {
 	bin, city := localMailBinary(), cfg.operatorMailCity()
-	return botTagAlarmSender(func(key, subject, body string) error {
+	return botTagAlarmSender(text, func(key, subject, body string) error {
 		ctx, cancel := context.WithTimeout(context.Background(), botTagAlarmTimeout)
 		defer cancel()
 		return sendOperatorMail(ctx, bin, city, key, subject, body, true)
@@ -497,13 +638,13 @@ func botTagAlarmMail(cfg config) botTagAlarmSend {
 
 // botTagAlarmSender runs one alarm's ladder off the event path and reports
 // the outcome once. Every attempt carries the alarm's key.
-func botTagAlarmSender(mail func(key, subject, body string) error, ladder []time.Duration) botTagAlarmSend {
+func botTagAlarmSender(text func(botTagAlarm) (subject, body string), mail func(key, subject, body string) error, ladder []time.Duration) botTagAlarmSend {
 	return func(a botTagAlarm, done func(bool)) {
 		key := a.Key
 		if key == "" {
 			key = "slack-bot-tag:" + a.BotID + ":" + rand.Text()
 		}
-		subject, body := botTagAlarmText(a)
+		subject, body := text(a)
 		go func() {
 			for i, wait := range ladder {
 				time.Sleep(wait)
@@ -529,6 +670,24 @@ func botTagAlarmText(a botTagAlarm) (subject, body string) {
 		fmt.Sprintf("tags of this bot admitted in the last hour (unlisted): %d of %d (SLACK_UNLISTED_BOT_TAGS_PER_HOUR)", a.Admitted, a.Cap),
 		"Held lines ride the channel's next delivery; a restart loses them. Every such line is in the adapter log.",
 		"To let this bot through, list it in peer_bots.json and SIGHUP the adapter.",
+	}, "\n")
+	return subject, body
+}
+
+// seatTagAlarmText is the mail about a tag of a seat in a company room that a
+// limit withheld (tellTagWithheld).
+func seatTagAlarmText(a botTagAlarm) (subject, body string) {
+	subject = fmt.Sprintf("SLACK TAG NOT GIVEN TO A SEAT: %s (%s)", a.Label, a.BotID)
+	body = strings.Join([]string{
+		"A tag of a seat in a company room was not given to the seat. Its author is no member seat of the room.",
+		fmt.Sprintf("author=%q id=%s", a.Label, a.BotID),
+		fmt.Sprintf("latest: %s chan=%s ts=%s", a.Reason, a.Channel, a.TS),
+		fmt.Sprintf("tags of this author withheld since its last alarm: %d", a.Held),
+		fmt.Sprintf("tags of this author given to seats in the last hour: %d of %d, over all threads", a.Admitted, a.Cap),
+		"The adapter log has a line for each withheld tag, with its receipt. The line itself stands in Slack and is not given to the seat later by itself.",
+		"Over the hourly limit: gc slack company-redrive --origin <team>:<chan>:<ts> gives it to the seat when the author has a place again.",
+		"In a thread at its limit: a person's line in that thread lets the next tag through.",
+		"When two bots only answer each other, stop one of them.",
 	}, "\n")
 	return subject, body
 }

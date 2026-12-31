@@ -484,11 +484,13 @@ func TestLongMemberListKeepsTheAgentsTurn(t *testing.T) {
 	for _, tc := range []struct {
 		name             string
 		tag, withAmbient bool
+		beside           string // a tag of another agent in the same message
 		want             []string
 		limit            time.Duration // the longest that the message may wait
 	}{
 		{name: "a tag", tag: true, want: []string{"riley " + wakeKindTargeted}, limit: pages * slow},
 		{name: "a tag in a room with a configured reader", tag: true, withAmbient: true, want: []string{"riley " + wakeKindTargeted}, limit: pages * slow},
+		{name: "a tag beside a member's", tag: true, beside: "<@" + botOllie + "> ", want: []string{"ollie " + wakeKindTargeted, "riley " + wakeKindTargeted}, limit: pages * slow},
 		{name: "a lone participant", want: []string{"riley " + wakeKindThreadAmbient}, limit: pages * slow},
 		{name: "a participant beside a configured reader", withAmbient: true, want: []string{"ollie " + wakeKindAmbient}, limit: 15 * time.Second},
 	} {
@@ -524,7 +526,7 @@ func TestLongMemberListKeepsTheAgentsTurn(t *testing.T) {
 					return &http.Response{StatusCode: http.StatusOK, Header: http.Header{}, Body: io.NopCloser(strings.NewReader(body)), Request: r}, nil
 				})}
 
-				msg := humanMessage(root, driftMention(botRiley))
+				msg := humanMessage(root, tc.beside+driftMention(botRiley))
 				if !tc.tag {
 					begun := time.Now()
 					admitCompanyRoomMessage(t, h, rileyThreadPost("1700000001.060000", root, "on it"))
@@ -554,6 +556,7 @@ func TestLongMemberListKeepsTheAgentsTurn(t *testing.T) {
 				for _, td := range r.Targets {
 					got = append(got, td.Agent+" "+td.Kind)
 				}
+				slices.Sort(got)
 				if calls := gc.sessionCalls(); !slices.Equal(got, tc.want) || len(calls) != len(tc.want) {
 					t.Fatalf("turns = %v with %d calls (%s %s), want %v", got, len(calls), r.Status, r.Reason, tc.want)
 				}

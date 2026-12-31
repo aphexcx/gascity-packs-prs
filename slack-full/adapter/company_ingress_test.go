@@ -180,11 +180,15 @@ func (f *fakeGC) inboundCalls() int {
 type fakeAuthorResolver struct {
 	byBot     map[string]companyBotInfo
 	transient map[string]bool // bot ids that report a transient failure
+	refused   map[string]bool // bot ids that Slack refuses to show
 }
 
 func (f fakeAuthorResolver) Resolve(botID string) (companyBotInfo, botResolveOutcome) {
 	if f.transient[botID] {
 		return companyBotInfo{}, botResolveTransient
+	}
+	if f.refused[botID] {
+		return companyBotInfo{}, botResolveRefused
 	}
 	if info, ok := f.byBot[botID]; ok {
 		return info, botResolveOK
@@ -269,6 +273,8 @@ func (h *companyHarness) reopen(t *testing.T, gcURL string, semCap int) {
 		companyDelegationsDir: h.delegationsDir,
 		companyTurnsDir:       h.turnsDir,
 		companyLocksDir:       h.locksDir,
+		peerBotTags:           newPeerBotTags(defaultUnlistedBotTagsPerHour, nil),
+		seatTags:              newPeerBotTags(outsideTagsPerHour, nil),
 	}
 	h.receipts = receipts
 	h.dirStore = dirStore

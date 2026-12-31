@@ -47,7 +47,8 @@ def _derive_idempotency_key(
     *same* logical reply (same session, conversation, thread anchor and
     body) must reuse the same key so the adapter replays the original
     receipt instead of posting a duplicate after a delivered-but-timed-out
-    POST (gpk-lbhl). The fingerprint is deterministic, matching the bead's
+    POST (gpk-lbhl). The answer to a company turn has the turn's reference in its
+    thread anchor. The fingerprint is deterministic, matching the bead's
     "client-supplied idempotency key / message fingerprint" contract.
     """
     fingerprint = "\x00".join((session_id, conversation_id, reply_to, body))
@@ -396,6 +397,35 @@ def _explicit_target_uses_ordinary_route(
     return True
 
 
+def _answer_as_mention_only(
+    args: argparse.Namespace, outbound: Any, session_name: str,
+    origin_ts: str, turn_ref: str,
+) -> bool:
+    """Send the answer to a room's turn the way of the mention-only lane.
+
+    A seat that the roster lacks gets the turn in the session it is bound to for
+    direct messages, and no binding of the room lets that session answer. When it
+    is also registered mention-only in the channel, it may post there through the
+    adapter all the same, as it answers a line that the lane brought it.
+    """
+    turn = outbound.room_turn_without_binding(session_name, origin_ts, turn_ref)
+    if turn is None:
+        return False
+    try:
+        if not common.session_is_mention_only_in(turn["session"], turn["channel_id"], must_know=True):
+            return False
+    except (common.AdapterError, common.GCAPIError, OSError, ValueError) as exc:
+        print(f"note: the adapter did not say whether this session is mention-only in "
+              f"{turn['channel_id']} ({exc}); if the reply is refused, try again", file=sys.stderr)
+        return False
+    # Under the name that the turn went to: the adapter counts the line as answered
+    # by that one.
+    args.session, args.via = turn["session"], "adapter"
+    args.conversation_id, args.reply_to = turn["channel_id"], turn["thread_root_ts"]
+    args.kind, args.thread_current, args.no_thread = "room", False, False
+    return True
+
+
 def _maybe_company_reply(args: argparse.Namespace) -> int | None:
     """Company-context path: post via the acting agent's own token.
 
@@ -406,7 +436,9 @@ def _maybe_company_reply(args: argparse.Namespace) -> int | None:
         thread (``gc_delegation_result`` gate, behind a mention of the requester);
       * ``peer_result`` → post a synthesis into the root;
       * ``ambient`` / ``thread_ambient`` / ``targeted`` / ``peer_input`` →
-        post an ordinary reply into the room's thread root.
+        post an ordinary reply into the room's thread root. Where the room binds
+        nobody to the seat, a session registered mention-only in the channel
+        posts it through the adapter.
 
     Explicit targets outside that pointer use ordinary resolution when bound
     to this session, and fail with both destinations otherwise. Implicit
@@ -477,6 +509,9 @@ def _maybe_company_reply(args: argparse.Namespace) -> int | None:
                 "turn — resolving it instead of the company dispatch",
                 file=sys.stderr,
             )
+            return None
+        if source == "room" and _answer_as_mention_only(
+                args, outbound, session_name, origin_ts, turn_ref):
             return None
         body = _load_body(args)
         if source == "dm":
@@ -594,7 +629,7 @@ def main(argv: list[str]) -> int:
     parser.add_argument("--idempotency-key", default="",
                         help=("Caller-supplied idempotency key. When omitted, a "
                               "deterministic key is derived from the session, "
-                              "conversation, thread anchor and body so a retry of "
+                              "conversation, thread anchor, --turn-ref and body so a retry of "
                               "the same reply dedupes instead of double-posting."))
     parser.add_argument("--body", default="")
     parser.add_argument("--body-file", default="")
@@ -732,7 +767,9 @@ def main(argv: list[str]) -> int:
         idempotency_key = _derive_idempotency_key(
             session_id=session_id,
             conversation_id=conv["conversation_id"],
-            reply_to=reply_to,
+            # The same words to two lines of a thread are two answers, and a company
+            # turn that comes here says which line it is (_answer_as_mention_only).
+            reply_to=" ".join(filter(None, (reply_to, args.turn_ref.strip()))),
             body=body,
         )
 

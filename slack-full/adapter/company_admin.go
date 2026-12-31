@@ -419,6 +419,7 @@ func (g *companyGateway) applyRedrive(r *IngressReceipt, body companyRedriveRequ
 	// on failure. An empty reset that still has unresolvable unbound targets is a
 	// 422 (never a silent success).
 	leg := "targets"
+	g.rekeyTargets(r)
 	targetFilter := map[string]bool{}
 	for _, s := range body.Targets {
 		targetFilter[s] = true
@@ -509,17 +510,22 @@ func (g *companyGateway) applyRedrive(r *IngressReceipt, body companyRedriveRequ
 
 	if cerr := g.commitReceipt(r, func(cur *IngressReceipt) {
 		now := g.now().UTC()
-		for key, pt := range plan {
-			td, ok := cur.Targets[key]
-			if !ok {
-				continue
+		// Every planned target comes out before one goes back, so none is written
+		// over by another that takes the session it leaves.
+		taken := make(map[string]TargetDelivery, len(plan))
+		for key := range plan {
+			if td, ok := cur.Targets[key]; ok {
+				taken[key] = td
+				delete(cur.Targets, key)
 			}
+		}
+		for key, td := range taken {
+			pt := plan[key]
 			if td.Session != pt.Session {
 				// The session changed — a newly re-resolved unbound target (Session
 				// was ""), or a bound target whose live binding now names a different
 				// session (petra). Adopt the new session + city, re-derive the
-				// idempotency key (a new session is a genuinely new delivery), and
-				// relocate to the bound key namespace under the new session.
+				// idempotency key (a new session is a genuinely new delivery).
 				td.Session = pt.Session
 				td.City = pt.City
 				td.forgetSession() // the other session had the copies
@@ -527,8 +533,6 @@ func (g *companyGateway) applyRedrive(r *IngressReceipt, body companyRedriveRequ
 				// A view frozen for the old session never describes the new one;
 				// the next POST freezes a view of its own.
 				td.View = nil
-				delete(cur.Targets, key)
-				key = companyBoundTargetKeyPrefix + pt.Session
 			} else if td.City != pt.City {
 				// Same session, city qualifier moved: update the city but keep the
 				// key and IdempotencyKey (gc dedups a re-post to the same session).
@@ -556,7 +560,7 @@ func (g *companyGateway) applyRedrive(r *IngressReceipt, body companyRedriveRequ
 			td.forgetPost()
 			td.FirstPostAt, td.MayBeInPane, td.Unsure, td.Waited = time.Time{}, false, false, false
 			td.UpdatedAt = now
-			cur.Targets[key] = td
+			cur.Targets[g.boundTargetKey(pt.City, pt.Session)] = td
 		}
 		cur.Status = ingressStatusRouting
 		cur.Reason = ""

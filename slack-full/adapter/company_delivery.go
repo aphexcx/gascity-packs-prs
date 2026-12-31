@@ -127,6 +127,9 @@ type companyGateway struct {
 	// authors resolves bot_id -> registered directory agent (Phase 2c).
 	// Swappable in tests; the production value is an HTTP botInfoResolver.
 	authors companyAuthorResolver
+	// switchboard is what Slack says of the app behind slackToken; nil until it
+	// has said it (startSwitchboard).
+	switchboard atomic.Pointer[switchboardIDs]
 	// hydrate fetches the frozen context bundle for one message. Swappable in
 	// tests; the production value calls Slack conversations.* with the
 	// switchboard token (room deliveries only).
@@ -317,8 +320,8 @@ const sessionCacheTTL = 10 * time.Minute
 // follows conversations.members cursor pages to a bounded cap so a pathological
 // channel cannot wedge the delivery worker, and honors at most one Retry-After
 // no longer than companyChannelMembersRetryCap before failing closed. Where
-// others wait for the probe, all of it together, the pages and the wait before
-// the repeat, ends within companyChannelMembersMaxWait.
+// others wait for the probe and no agent is tagged, all of it together, the pages
+// and the wait before the repeat, ends within companyChannelMembersMaxWait.
 const (
 	companyChannelMembersTTL      = 5 * time.Minute
 	companyChannelMembersMaxPages = 20
@@ -399,14 +402,46 @@ const (
 	// target cannot keep a receipt non-terminal (and immortal) forever.
 	companyMaxDeliveryAttempts     = 12
 	companyReasonAttemptsExhausted = "attempts_exhausted"
-	// Target map key prefixes. Bound and unbound targets live under
-	// disjoint namespaces (first byte '!' vs 's') separated from the value
-	// by NUL, so a session literally named "<agent>" — or even
-	// "!unbound:<agent>" — can never collide with a failed-unbound record's
-	// key. The Idempotency-Key header still derives from the raw session.
-	companyBoundTargetKeyPrefix   = "s\x00"
-	companyUnboundTargetKeyPrefix = "!unbound\x00"
+	// Target map key prefixes. Bound and unbound targets live under disjoint
+	// namespaces (first byte 's' or 'c' vs '!') separated from the value by NUL,
+	// so a session literally named "<agent>" — or even "!unbound:<agent>" — can
+	// never collide with a failed-unbound record's key. boundTargetKey makes
+	// every bound key. The Idempotency-Key header still derives from the raw
+	// session: gc keeps it apart for each city.
+	companyBoundTargetKeyPrefix     = "s\x00" // + session, in the adapter's own city
+	companyOtherCityTargetKeyPrefix = "c\x00" // + escaped city + NUL + session
+	companyUnboundTargetKeyPrefix   = "!unbound\x00"
 )
+
+// isOwnCity reports whether a binding's city is the adapter's own: left empty or
+// written out, as companyTargetAPI reads it.
+func (g *companyGateway) isOwnCity(city string) bool { return city == "" || city == g.cfg.cityName }
+
+// boundTargetKey is the target-map key of a bound session. Two cities can each
+// have a session of one name, so another city's key has the city too. The own
+// city's is the key that every receipt had before.
+func (g *companyGateway) boundTargetKey(city, session string) string {
+	if g.isOwnCity(city) {
+		return companyBoundTargetKeyPrefix + session
+	}
+	return companyOtherCityTargetKeyPrefix + url.PathEscape(city) + "\x00" + session
+}
+
+// rekeyTargets gives the bound targets of a receipt from disk the keys of
+// boundTargetKey: an older adapter kept another city's under the session name
+// alone. Two that meet on one key are one session's, and a settled one stays.
+func (g *companyGateway) rekeyTargets(r *IngressReceipt) {
+	moved := make(map[string]TargetDelivery)
+	for key, td := range r.Targets {
+		if want := g.boundTargetKey(td.City, td.Session); td.Session != "" && want != key {
+			moved[want] = td
+			delete(r.Targets, key)
+		}
+	}
+	for key, td := range moved {
+		mergeCompanyTargetResult(r.Targets, key, td)
+	}
+}
 
 // companyHealthStatus is the process-singleton gateway pointer read by
 // handleHealthz to append the company barrier / write-failure detail
@@ -841,6 +876,7 @@ func (g *companyGateway) deliverReceipt(origin ReceiptOrigin) deliverOutcome {
 	if r == nil || isTerminalStatus(r.Status) {
 		return deliverTerminal // already settled — safe to advance the chain
 	}
+	g.rekeyTargets(r)
 
 	// Body-integrity gate (C5/m8): resolve the body through loadBody (which
 	// classifies) rather than the degrade-to-null accessor. A live receipt whose
@@ -908,8 +944,9 @@ func (g *companyGateway) deliverReceipt(origin ReceiptOrigin) deliverOutcome {
 		// Author resolution (Phase 2c): a bot author is resolved through
 		// bots.info before routing so ComputeWakeSet sees the authoritative
 		// bot user id. A transient failure parks the receipt for the sweep;
-		// an unknown bot falls through the classifier to unknown_bot.
+		// an unknown bot's post is routed as an outside bot's.
 		var authorAgent *CompanyAgent
+		lookups := r.RecoveryAttempts
 		if isBotAuthored(msg) {
 			res := resolveCompanyAuthor(g.authors, dir, msg)
 			switch res.Outcome {
@@ -917,16 +954,23 @@ func (g *companyGateway) deliverReceipt(origin ReceiptOrigin) deliverOutcome {
 				g.parkWithReason(r, peerParkResolutionPending)
 				return deliverParkedPreclaim
 			case botResolveRefused:
-				return g.parkUnresolvedAuthor(r, dir, msg)
+				var parked bool
+				if lookups, parked = g.parkUnresolvedAuthor(r, dir, msg); parked {
+					return deliverParkedPreclaim
+				}
 			case botResolveOK:
 				msg.ResolvedBotUserID = res.Agent.BotUserID
 				authorAgent = res.Agent
 				g.recordCompanyWords(msg, authorAgent)
 			}
 			// botResolveUnknown: leave ResolvedBotUserID empty.
+			if res.Outcome == botResolveUnknown && len(companyMentionAgents(dir, msg)) > 0 {
+				msg = g.withBotInfo(msg)
+			}
 		}
 
-		decision := ComputeWakeSet(dir, msg, g.cfg.companySelfBotUserID)
+		decision := g.wakeSet(dir, msg)
+		msg.OutsideBot = decision.Author == AuthorBot
 		if decision.Room == nil {
 			g.parkReceipt(r)
 			return deliverParkedPreclaim
@@ -949,9 +993,11 @@ func (g *companyGateway) deliverReceipt(origin ReceiptOrigin) deliverOutcome {
 		// human thread replies retain configured ambient wakes and add prior
 		// authenticated participants under the distinct thread_ambient kind.
 		decision = g.addThreadAmbientWakes(dir, room, r, msg, decision)
-		// A live thread participant can join configured readers. Mention
-		// candidates remain exclusive and only arise on mentioned_no_eligible.
-		if overlay := g.admitRosterDriftWakes(dir, room, decision, msg); len(overlay) > 0 {
+		// A live thread participant can join configured readers, and a tagged
+		// seat that the roster does not admit the tagged members.
+		overlay, settleClaims := g.takeFromMentionOnly(r, room, g.admitRosterDriftWakes(dir, room, decision, msg))
+		defer settleClaims(false)
+		if len(overlay) > 0 {
 			if len(decision.Wakes) == 0 {
 				// The arrival task never probes; on a cold member cache it
 				// could not see this wake. Start it now (it waits on nothing);
@@ -963,7 +1009,7 @@ func (g *companyGateway) deliverReceipt(origin ReceiptOrigin) deliverOutcome {
 			decision.Reason = ""
 		}
 		if len(decision.Wakes) == 0 {
-			return g.finalizeNoDelivery(r, decision.Reason)
+			return g.finalizeNoDelivery(r, decision.Reason, lookups)
 		}
 
 		// Freeze the wake set into (agent, kind, delegation_key) triples. For
@@ -977,8 +1023,8 @@ func (g *companyGateway) deliverReceipt(origin ReceiptOrigin) deliverOutcome {
 			return g.parkAdvanceOutcome(r)
 		}
 
-		// Seats may wake each other only so often in a thread before a human
-		// writes there. Held until the claim below has put this post on the count.
+		// Bots may wake seats only so often in a thread before a human writes
+		// there. Held until the claim below has put this post on the count.
 		releaseTurns := g.holdPeerTurns(frozen)
 		defer releaseTurns()
 		frozen, withheld, err := g.limitPeerInput(dir, r, msg, frozen)
@@ -986,11 +1032,26 @@ func (g *companyGateway) deliverReceipt(origin ReceiptOrigin) deliverOutcome {
 			log.Printf("company: count peer turns %s: %v", id, err)
 			return deliverError
 		}
+		limit := wakeReasonPeerTurnLimit
+		author, outside := g.outsideAuthor(dir, room, msg, decision.Author, authorAgent)
+		if !outside && authorAgent != nil {
+			author.ID = authorAgent.Name
+		}
+		// All wakes of such an author's post are peer_input: one limit withholds
+		// them all or none.
+		if outside && len(withheld) == 0 && !g.cfg.seatTags.admit(author.ID, msg.ChannelID, msg.TS) {
+			frozen, withheld, limit = nil, frozen, wakeReasonHourlyTagLimit
+		}
 		if len(withheld) > 0 && len(frozen) == 0 {
 			releaseTurns() // a post that wakes nobody adds nothing to the count
-			outcome := g.finalizeNoDelivery(r, wakeReasonPeerTurnLimit)
-			if outcome == deliverTerminal {
-				logPeerTurnLimit(r, receiptRootTS(r, msg), authorAgent, withheld)
+			if outside {
+				// Before the receipt ends: a stop in between tells it twice, and
+				// the other way round never.
+				g.tellTagWithheld(r, msg, author, limit, withheld)
+			}
+			outcome := g.finalizeNoDelivery(r, limit, lookups)
+			if outcome == deliverTerminal && limit == wakeReasonPeerTurnLimit {
+				logPeerTurnLimit(r, receiptRootTS(r, msg), author.ID, withheld)
 			}
 			return outcome
 		}
@@ -1036,9 +1097,10 @@ func (g *companyGateway) deliverReceipt(origin ReceiptOrigin) deliverOutcome {
 			log.Printf("company: claim routing %s: %v", id, err)
 			return deliverError
 		}
+		settleClaims(true)
 		releaseTurns()
 		if len(withheld) > 0 {
-			logPeerTurnLimit(r, receiptRootTS(r, msg), authorAgent, withheld)
+			logPeerTurnLimit(r, receiptRootTS(r, msg), author.ID, withheld)
 		}
 	}
 
@@ -1234,15 +1296,9 @@ func (g *companyGateway) deliverReceipt(origin ReceiptOrigin) deliverOutcome {
 
 // finalizeNoDelivery ends a room receipt that wakes nobody: terminal
 // no_delivery with its machine-readable reason, and the terminal ack (which
-// only takes the 👀 off).
-func (g *companyGateway) finalizeNoDelivery(r *IngressReceipt, reason string) deliverOutcome {
-	return g.finalizeNoDeliveryAfter(r, reason, r.RecoveryAttempts)
-}
-
-// finalizeNoDeliveryAfter is finalizeNoDelivery for a receipt whose counted
-// attempts came to their end with this one. A receipt that is done keeps their
-// number and names no next one.
-func (g *companyGateway) finalizeNoDeliveryAfter(r *IngressReceipt, reason string, attempts int) deliverOutcome {
+// only takes the 👀 off). A receipt that is done keeps the number of its counted
+// attempts, this one included, and names no next one.
+func (g *companyGateway) finalizeNoDelivery(r *IngressReceipt, reason string, attempts int) deliverOutcome {
 	if err := g.commitReceipt(r, func(cur *IngressReceipt) {
 		cur.Status = ingressStatusNoDelivery
 		cur.Reason = reason
@@ -1288,8 +1344,9 @@ type frozenWake struct {
 	AwaitsResult bool
 }
 
-// freezeWakes converts a RouteDecision into frozen wakes. Human decisions map
-// one-to-one. A company-bot decision runs the peer correlation layer, which
+// freezeWakes converts a RouteDecision into frozen wakes. Those of a human and of
+// an outside bot (company_outside_bot.go) map one-to-one. A post by a member
+// agent runs the peer correlation layer, which
 // refines each wake to peer_delegation, peer_result (claiming the record on a
 // metadata-gated result), or keyless peer_input, and can request a fail-closed
 // park (returned as a non-empty reason).
@@ -1301,7 +1358,7 @@ type frozenWake struct {
 // silent drop — mirroring the human legs). A checklist failure here would mean
 // the router and the checklist disagree, so it is logged as a defense signal.
 func (g *companyGateway) freezeWakes(dir *CompanyDirectory, room *CompanyRoom, msg CompanyMessage, decision RouteDecision, authorAgent *CompanyAgent) (frozen []frozenWake, parkReason string) {
-	if decision.Author != AuthorCompanyBot || authorAgent == nil {
+	if decision.Author != AuthorCompanyBot || authorAgent == nil || !dir.IsMember(room, authorAgent.Name) {
 		for _, wt := range decision.Wakes {
 			frozen = append(frozen, frozenWake{Agent: wt.Agent, Kind: wt.Kind, RosterDriftOverlay: wt.Overlay})
 		}
@@ -1341,32 +1398,34 @@ func (g *companyGateway) freezeWakes(dir *CompanyDirectory, room *CompanyRoom, m
 	return frozen, ""
 }
 
+// seatSession is the session that a wake of agent goes to. An existing room
+// binding wins, also for an overlay agent. One without it, which is the rule
+// because the roster lacks the agent, goes by its dm binding: the one session that
+// the agent already runs.
+func (g *companyGateway) seatSession(bindings *CompanyBindings, room *CompanyRoom, agent string, overlay bool) (session, city string, bound bool) {
+	if b, ok := bindings.BindingFor(room.Name, agent); ok {
+		return b.Session, b.City, true
+	}
+	if overlay {
+		if b, ok := g.dmBindStore.Snapshot().BindingFor(agent); ok {
+			return b.Session, b.City, true
+		}
+	}
+	return "", "", false
+}
+
 // ensureTargets adds a TargetDelivery for every frozen wake not already
 // recorded, preserving the state of any target from a prior attempt (a
 // delivered target stays delivered). Bound and unbound targets live under
-// disjoint key namespaces (companyBoundTargetKeyPrefix /
-// companyUnboundTargetKeyPrefix) so no session name — however pathological —
-// can collide with a failed-unbound record. The idempotency key still derives
-// from the raw session.
+// disjoint key namespaces (boundTargetKey / companyUnboundTargetKeyPrefix) so
+// no session name — however pathological — can collide with a failed-unbound
+// record. The idempotency key still derives from the raw session.
 func (g *companyGateway) ensureTargets(r *IngressReceipt, room *CompanyRoom, wakes []frozenWake, bindings *CompanyBindings, now time.Time) {
 	if r.Targets == nil {
 		r.Targets = make(map[string]TargetDelivery, len(wakes))
 	}
 	for _, wt := range wakes {
-		var session, targetCity string
-		binding, bound := bindings.BindingFor(room.Name, wt.Agent.Name)
-		if bound {
-			// Existing room bindings win when present, even for an overlay agent.
-			session, targetCity = binding.Session, binding.City
-		} else if wt.RosterDriftOverlay {
-			// An overlay-admitted agent has no room binding for this room by
-			// construction (it is not a declared roster member). Resolve its
-			// canonical per-agent session via dm_bindings — the singleton session
-			// the agent already runs — carrying that binding's city.
-			if db, ok := g.dmBindStore.Snapshot().BindingFor(wt.Agent.Name); ok {
-				session, targetCity, bound = db.Session, db.City, true
-			}
-		}
+		session, targetCity, bound := g.seatSession(bindings, room, wt.Agent.Name, wt.RosterDriftOverlay)
 		if !bound {
 			key := companyUnboundTargetKeyPrefix + wt.Agent.Name
 			if _, exists := r.Targets[key]; exists {
@@ -1389,7 +1448,7 @@ func (g *companyGateway) ensureTargets(r *IngressReceipt, room *CompanyRoom, wak
 			}
 			continue
 		}
-		key := companyBoundTargetKeyPrefix + session
+		key := g.boundTargetKey(targetCity, session)
 		if _, exists := r.Targets[key]; exists {
 			continue // preserve prior attempt state
 		}
@@ -1419,17 +1478,24 @@ func (g *companyGateway) admitRosterDriftWakes(dir *CompanyDirectory, room *Comp
 		return nil
 	}
 	ctx := context.Background()
-	if len(decision.Wakes) > 0 {
-		// The message's other readers wait for this look, so it is a short one.
-		// A tagged agent, or participants with no such reader beside them, are
-		// all that the message can wake, and a look cut short would end that.
+	tagged := slices.ContainsFunc(decision.OverlayCandidates, func(w WakeTarget) bool { return w.Kind != wakeKindThreadAmbient })
+	if len(decision.Wakes) > 0 && !tagged {
+		// The message's other readers wait for this look, so it is a short one. Not
+		// where an agent is tagged, also beside a member, or where participants have
+		// no such reader beside them: a look cut short would end their turn.
 		var cancel context.CancelFunc
 		ctx, cancel = context.WithTimeout(ctx, companyChannelMembersMaxWait)
 		defer cancel()
 	}
 	members, ok := g.liveChannelMembers(ctx, msg.ChannelID)
-	if !ok {
-		return nil // no answer from Slack: neither a tagged agent nor a thread participant is admitted
+	if !ok { // no answer from Slack: fail closed, and say whom that cost the line
+		var names []string
+		for _, w := range decision.OverlayCandidates {
+			names = append(names, w.Agent.Name)
+		}
+		log.Printf("company: channel members unknown: channel=%s ts=%s not_woken=%s: Slack did not say who is in the channel, and the room's roster does not admit them",
+			msg.ChannelID, msg.TS, strings.Join(names, ","))
+		return nil
 	}
 	out := rosterDriftOverlay(decision, members)
 	for _, w := range out {
@@ -1848,9 +1914,9 @@ type sessionMissingHealResult struct {
 // remains (P0 §failure-notice suppression).
 //
 //   - Auto-re-resolution (P0 item 1): if the current binding for this target's
-//     (agent, room/dm) names a DIFFERENT session than the frozen one, the target
-//     adopts the current binding (session, city, freshly-derived idempotency key)
-//     and is re-keyed. The next sweep probes the live session. Attempts are NOT
+//     (agent, room/dm) names a DIFFERENT session than the frozen one, by its name
+//     or by its city, the target adopts the current binding (session, city,
+//     freshly-derived idempotency key) and is re-keyed. The next sweep probes the live session. Attempts are NOT
 //     reset — the budget still bounds a binding that keeps churning.
 //   - Auto-materialization (P0 item 2): if the binding still names this exact
 //     (cold) session, fire at most ONE materialize POST per (city, session) per
@@ -1872,21 +1938,21 @@ func (g *companyGateway) healSessionMissing(r *IngressReceipt, room *CompanyRoom
 		td = g.dropCompanyView(td)
 	}
 	session, city, bound := g.currentBindingSession(r, room, td.Agent)
+	newKey := g.boundTargetKey(city, session)
 	switch {
-	case bound && session != "" && session != td.Session:
+	case bound && session != "" && newKey != key:
 		// A new session under a new key: a view frozen for the old one never
 		// describes it.
 		td = g.dropCompanyView(td)
-		old := td.Session
+		log.Printf("company: target re-resolved receipt=%s agent=%s session %s->%s city %q->%q (stale frozen binding)",
+			r.ID, td.Agent, td.Session, session, td.City, city)
 		td.Session = session
 		td.City = city
 		td.forgetSession() // the other session had the copies
 		td.IdempotencyKey = companyIdempotencyKey(r.ID, session)
 		td.Detail = companyDetailSessionMissing // stays guard-held → swept on the 60s cadence
 		g.targetReresolved.Add(1)
-		log.Printf("company: target re-resolved receipt=%s agent=%s session %s->%s (stale frozen binding)",
-			r.ID, td.Agent, old, session)
-		return sessionMissingHealResult{td: td, newKey: companyBoundTargetKeyPrefix + session, oldKey: key, rekeyed: true}
+		return sessionMissingHealResult{td: td, newKey: newKey, oldKey: key, rekeyed: true}
 	case bound && session == td.Session:
 		if g.tryMaterialize(r, td) {
 			td.Detail = companyDetailMaterializing
@@ -2164,11 +2230,12 @@ func decodeCompanyMessage(origin ReceiptOrigin, event json.RawMessage) CompanyMe
 		AppID:           ev.AppID,
 		BotProfileAppID: parseBotProfileAppID(ev.BotProfile),
 		BotProfileUser:  parseBotProfile(ev.BotProfile).UserID,
+		BotProfileName:  collapseLabel(parseBotProfile(ev.BotProfile).Name),
 		Metadata:        ev.Metadata,
 		UserID:          ev.User,
 		BotID:           ev.BotID,
 		Subtype:         ev.Subtype,
-		Text:            ev.Text,
+		Text:            messageText(ev.Text, ev.Blocks),
 		Blocks:          ev.Blocks,
 		Files:           ev.Files,
 	}
@@ -2207,28 +2274,34 @@ func (g *companyGateway) parkWithReason(r *IngressReceipt, reason string) {
 	}
 }
 
-// parkUnresolvedAuthor parks a bot's post whose bot Slack refuses to show. A post
-// that names an app or a bot user of the directory, or whose author was proven
-// by an earlier pass, is a seat's: it keeps the plain every-sweep cadence until
-// Slack answers. Any other post can be an outside bot's, about which Slack may
-// never say more (a bot of a workspace that shares the channel), so its lookups
-// follow the S7 schedule, and with the companyPeerRecoveryMaxAttempts-th refusal
-// it ends as an unknown bot's. A lookup without an answer never comes here: it
-// says nothing about the bot, and counts for nothing.
-func (g *companyGateway) parkUnresolvedAuthor(r *IngressReceipt, dir *CompanyDirectory, msg CompanyMessage) deliverOutcome {
+// parkUnresolvedAuthor parks a bot's post whose bot Slack refuses to show, or
+// reports that it is not parked but taken for an outside bot's, after how many
+// refused lookups. A post that names an app or a bot user of the directory, or
+// whose author was proven by an earlier pass, is a seat's: it keeps the plain
+// every-sweep cadence until Slack answers. Any other post can be an outside
+// bot's, about which Slack may never say more (a bot of a workspace that shares
+// the channel), so its lookups follow the S7 schedule, and the
+// companyPeerRecoveryMaxAttempts-th refusal ends them. One that tags a seat does
+// not wait for that, unless it has the metadata of a delegation or a result: only
+// then would the seat get something else if the author turned out to be a seat. A
+// lookup without an answer never comes here: it says nothing about the bot, and
+// counts for nothing.
+func (g *companyGateway) parkUnresolvedAuthor(r *IngressReceipt, dir *CompanyDirectory, msg CompanyMessage) (lookups int, parked bool) {
 	_, seatUser := dir.AgentByBotUserID(msg.UserID)
 	_, seatProfile := dir.AgentByBotUserID(msg.BotProfileUser)
 	if seatUser || seatProfile || dir.hasAppID(msg.AppID) || dir.hasAppID(msg.BotProfileAppID) || r.ThreadParticipantAgent != "" {
 		g.parkWithReason(r, peerParkResolutionPending)
-		return deliverParkedPreclaim
+		return r.RecoveryAttempts, true
 	}
 	attempts := 1
 	if r.RecoveryReason == peerParkResolutionPending {
 		attempts = r.RecoveryAttempts + 1
 	}
-	if attempts >= companyPeerRecoveryMaxAttempts {
-		log.Printf("company: author unresolved receipt=%s bot_id=%q refused_lookups=%d -> no_delivery reason=%s", r.ID, msg.BotID, attempts, wakeReasonUnknownBot)
-		return g.finalizeNoDeliveryAfter(r, wakeReasonUnknownBot, attempts)
+	meta := parseMessageMetadata(msg.Metadata).EventType
+	ordinary := meta != companyDelegateEventType && meta != companyResultEventType
+	if attempts >= companyPeerRecoveryMaxAttempts || ordinary && len(companyMentionAgents(dir, msg)) > 0 {
+		log.Printf("company: author unresolved receipt=%s bot_id=%q refused_lookups=%d -> routed as an outside bot's post", r.ID, msg.BotID, attempts)
+		return attempts, false
 	}
 	next := g.now().UTC().Add(nextRecoveryDelay(attempts))
 	log.Printf("company: parking receipt %s reason=%s refused_lookups=%d next=%s", r.ID, peerParkResolutionPending, attempts, next.Format(time.RFC3339))
@@ -2241,7 +2314,7 @@ func (g *companyGateway) parkUnresolvedAuthor(r *IngressReceipt, dir *CompanyDir
 	}); err != nil {
 		log.Printf("company: park receipt %s: %v", r.ID, err)
 	}
-	return deliverParkedPreclaim
+	return attempts, true
 }
 
 // isRecoveryReason reports whether a park reason is subject to the S7 bounded
@@ -2368,6 +2441,7 @@ func (g *companyGateway) commitReceipt(r *IngressReceipt, apply func(cur *Ingres
 			return fmt.Errorf("company: receipt %s vanished during update", r.ID)
 		}
 		*r = *fresh
+		g.rekeyTargets(r)
 	}
 }
 

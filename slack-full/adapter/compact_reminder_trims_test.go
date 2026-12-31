@@ -494,8 +494,8 @@ func TestRedriveMovingSeatToAnotherCityDropsView(t *testing.T) {
 		t.Fatalf("applyRedrive: %v", err)
 	}
 	got, _ := h.gw.store().Get(r.Origin)
-	td := got.Targets[key]
-	if td.City != "team-b" || td.View != nil {
+	td := got.Targets[h.gw.boundTargetKey("team-b", "ollie-main")]
+	if len(got.Targets) != 1 || td.City != "team-b" || td.View != nil {
 		t.Errorf("target after the city move = city %q view %+v, want team-b with no view", td.City, td.View)
 	}
 	if !h.gw.turnRules.first("ollie-main") {
@@ -539,13 +539,15 @@ func TestRedriveMovingCityKeepsFailedAttemptsView(t *testing.T) {
 		View *companyRenderView `json:"view"`
 	}
 	type storedTarget struct {
+		Session   string             `json:"session"`
 		City      string             `json:"city"`
 		Status    string             `json:"status"`
 		View      *companyRenderView `json:"view"`
 		PastViews []pastView         `json:"past_views"`
 	}
 	// redriveTo binds both seats to city, redrives the receipt through the
-	// handler, lets the delivery end and reads the receipt's file.
+	// handler, lets the delivery end and reads the targets from the receipt's file,
+	// which files them under session and city. The result has them by session.
 	redriveTo := func(city string) map[string]storedTarget {
 		t.Helper()
 		for i := range bf.Bindings {
@@ -571,7 +573,14 @@ func TestRedriveMovingCityKeepsFailedAttemptsView(t *testing.T) {
 		if err := json.Unmarshal(data, &stored); err != nil {
 			t.Fatalf("decode the stored receipt: %v", err)
 		}
-		return stored.Targets
+		bySession := map[string]storedTarget{}
+		for _, td := range stored.Targets {
+			bySession[companyBoundTargetKeyPrefix+td.Session] = td
+		}
+		if len(stored.Targets) != 2 || len(bySession) != 2 {
+			t.Fatalf("stored targets = %+v, want one for each seat", stored.Targets)
+		}
+		return bySession
 	}
 
 	b := redriveTo("team-b")

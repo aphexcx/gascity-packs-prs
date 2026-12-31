@@ -96,6 +96,48 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **A native tag of a seat reaches that seat whoever wrote it** (gp-0p72s). In a
+  company room a tag by an app outside the company directory was dropped with the
+  reason `unknown_bot`, and one by an agent that is no member of the room with
+  `company_bot_not_member`. Both now wake the tagged seat as `peer_input`. The
+  reminder shows an outside app as `unlisted bot <name>`, or by its label in
+  `peer_bots.json`. Such an author still cannot delegate or answer a delegation,
+  and its untagged posts wake nobody. Two limits end two bots that tag each other:
+  three posts in a row without a human in a thread, which now counts outside bots
+  too, and 30 posts an hour over all threads for every author that is no member
+  seat, a listed app included (reason `hourly_tag_limit`). All ids that were seen
+  together, a bot id, an app and a bot user, are one author's. A tag that a limit
+  withholds from such a post writes a log line and is told in a mail to the mayor
+  (`SLACK TAG NOT GIVEN TO A SEAT`). `SLACK_UNLISTED_BOT_TAGS_PER_HOUR` still
+  counts only tags of the adapter's own bot user.
+- **A line that tags a member and a seat the roster lacks reaches both**
+  (gp-cb69c), a person's line too, when Slack has that seat in the channel. Until
+  now only the member got it. Where no member list is kept, the member's turn
+  waits until the look at Slack's list ends: each request for it may take 15
+  seconds, and there are 20 at most, so about five minutes at the very worst. A seat
+  whose session is also registered mention-only there got a line twice when it tagged
+  the switchboard as well; now it gets one copy (gp-acnk1), and the reply command of
+  that copy works also when the seat is bound for direct messages only (gp-ohpk8).
+- **Two seats bound to sessions of one name in two cities both get the line**
+  (gp-acnk1). The receipt kept a target under the session name alone, so the second
+  seat got nothing and the receipt still said `delivered`. A target is now kept
+  under its session and its city, at the first delivery, in the retry after a
+  missing session, in a redrive and in a group direct message. The retry also
+  follows a binding that keeps the session name and changes the city. Receipts from
+  before still end as they should, and an older adapter reads the new ones.
+- **A request that stands in a message's `rich_text` blocks reaches the seat**
+  (gp-cb69c), also when the message's text is empty or says something else. The
+  seat gets both unless they are the same, sign by sign and in the same order.
+- **A tag not delivered in the hour after an alarm mail is told when that hour
+  ends** (gp-cb69c), also when the bot never tags again. The hourly count of a
+  bot's tags survives a restart. Tags that an older version never told are told in
+  a mail soon after the first start.
+- **The switchboard's own posts are known by its bot token too** (gp-0p72s,
+  gp-acnk1), so a post under another name, or without
+  `SLACK_SWITCHBOARD_BOT_USER_ID`, ends as `company_self`. It ended as `unknown_bot`
+  and woke nobody either. The adapter asks Slack at the start whose the token is.
+  When it gets no answer and neither `SLACK_APP_ID` nor
+  `SLACK_SWITCHBOARD_BOT_USER_ID` is set, the log has a warning.
 - **A failed look at Slack's member list no longer costs an agent its thread in a
   company room.** An agent that the saved roster lacks, but whose bot is in the
   room, takes part in a thread by its own post there. When Slack did not answer
@@ -103,8 +145,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   untagged reply reached the agent until it posted again. The post now counts,
   and the agent must still be on the member list when a reply is to wake it. Where
   a reply's other readers wait for the list, all the requests for it now end
-  together after 15 seconds. An agent that a person tags, or that a reply would
-  wake alone, still gets its turn from a list that takes longer.
+  together after 15 seconds. An agent that is tagged, or that a reply would wake
+  alone, still gets its turn from a list that takes longer.
 - **The first line ever written in a channel is no longer lost when it is written
   while the adapter is down.** After a start and after a socket reconnect the
   adapter now asks Slack for the rooms the bot is in and reads the ones that have

@@ -75,10 +75,10 @@ func TestCompanyLiveSeatTagsWakeEachOtherInTurn(t *testing.T) {
 	}
 }
 
-// TestCompanyLiveTagOfAnotherCitysAgent: an agent this city's directory does
-// not list is nobody here. A seat's tag of it wakes no session of this city,
-// and that agent's own tag of a seat wakes nobody either, so the two cannot
-// wake each other in turn through this adapter.
+// TestCompanyLiveTagOfAnotherCitysAgent: a seat's tag of an agent that this
+// city's directory does not list wakes no session of this city. That agent's own
+// tag of a seat wakes the seat, as any outside bot's does; how the two come to an
+// end is in company_outside_bot_test.go.
 func TestCompanyLiveTagOfAnotherCitysAgent(t *testing.T) {
 	const otherCityBot = "U0OTHERCITY"
 	dir := routingDirectory(t)
@@ -96,8 +96,8 @@ func TestCompanyLiveTagOfAnotherCitysAgent(t *testing.T) {
 		TeamID: testTeam, ChannelID: testChannel, BotID: "B0OTHER", UserID: otherCityBot,
 		Text: "<@" + botOllie + "> done",
 	}, selfSwitchboard)
-	if len(back.Wakes) != 0 || back.Reason != wakeReasonUnknownBot {
-		t.Errorf("tag by another city's agent: wakes=%v reason=%q, want none, %s", wakeNames(back), back.Reason, wakeReasonUnknownBot)
+	if got := wakeNames(back); len(got) != 1 || got["ollie"] != wakeKindPeerInput {
+		t.Errorf("tag by another city's agent: wakes=%v reason=%q, want ollie as peer_input", got, back.Reason)
 	}
 }
 

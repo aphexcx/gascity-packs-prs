@@ -983,15 +983,17 @@ def list_mention_only_via_adapter(channel_id: str = "") -> dict[str, list[dict[s
     return channels if isinstance(channels, dict) else {}
 
 
-def session_is_mention_only_in(session_id: str, channel_id: str) -> bool:
+def session_is_mention_only_in(session_id: str, channel_id: str, *, must_know: bool = False) -> bool:
     """True when the adapter lists session_id (by id or name) as a
     mention-only participant of channel_id. Best-effort: an unreachable
-    or pre-feature adapter reports False."""
+    or pre-feature adapter reports False, or raises with must_know."""
     if not session_id or not channel_id:
         return False
     try:
         bindings = list_mention_only_via_adapter(channel_id).get(channel_id) or []
     except (AdapterError, GCAPIError, OSError, ValueError):
+        if must_know:
+            raise
         return False
     identities = {session_id}
     try:

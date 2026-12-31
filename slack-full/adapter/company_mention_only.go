@@ -55,7 +55,9 @@ import (
 //   - never for a mention-only binding whose session IS a company member
 //     of the room: the gateway already delivers that message to it, and
 //     a second copy would be the double delivery this lane exists to
-//     avoid;
+//     avoid. A seat that the roster lacks can get the line on both roads:
+//     there the gateway goes first (gatewayFirst) and one claim decides
+//     (takeFromMentionOnly);
 //   - with the same selection rules as the legacy lane
 //     (selectMentionOnlyTargets): bot @mention, `@handle:` prefix naming
 //     the binding's handle, or a reply in a thread the session posted in
@@ -306,10 +308,10 @@ func (g *companyGateway) switchboardBot(env slackEventEnvelope) (botUserID strin
 }
 
 // mentionOnlyAlreadyReached drops the targets the receipt durably records
-// as delivered, and marks those another run of the adapter left pending. No
-// store, no receipt yet (the app_mention twin can outrun the message copy) or
-// a read error all leave the in-memory claim as the only guard — exactly the
-// pre-round-6 behavior.
+// as delivered or as the gateway's own, and marks those another run of the
+// adapter left pending. No store, no receipt yet (the app_mention twin can
+// outrun the message copy) or a read error all leave the in-memory claim as the
+// only guard — exactly the pre-round-6 behavior.
 func (g *companyGateway) mentionOnlyAlreadyReached(origin ReceiptOrigin, targets []mentionOnlyTarget) []mentionOnlyTarget {
 	store := g.store()
 	if store == nil {
@@ -328,13 +330,18 @@ func (g *companyGateway) mentionOnlyAlreadyReached(origin ReceiptOrigin, targets
 				return true
 			}
 		}
-		return false
+		return g.hasTarget(r, b)
 	}
 	out := targets[:0:0]
 	for _, t := range targets {
 		if reached(t.binding) {
-			log.Printf("company: mention-only lane session=%s chan=%s ts=%s already delivered per the durable receipt — skipped",
+			log.Printf("company: mention-only lane session=%s chan=%s ts=%s already delivered, or the gateway's to deliver, per the durable receipt — skipped",
 				t.binding.SessionID, origin.ChannelID, origin.TS)
+			// Nothing may wait for it any more, and no later start look at it.
+			g.cfg.mentionOnlyOrder.set(t.binding.SessionID, origin.TS, false)
+			if slices.ContainsFunc(r.MentionOnlyPending, func(p MentionOnlyPendingTarget) bool { return t.binding.matchesSession(p.SessionID) }) {
+				g.recordMentionOnlyOutcome(origin, []mentionOnlyTarget{t}, nil, false, true)
+			}
 			continue
 		}
 		t.cameIn = r.ReceivedAt
@@ -759,10 +766,9 @@ var companyMentionOnlyRetryBackoff = []time.Duration{2 * time.Second, 10 * time.
 // targets another city names a session in that city's namespace; a local
 // mention-only binding with the same name is a different session, and
 // the gateway delivers only to the remote one — so remote bindings never
-// enter the exclusion set (codex r5 P2). Overlay (roster-drift) agents
-// resolve through dm_bindings only at delivery time and are not part of
-// this set; a mention-only binding for one of those would be delivered
-// twice — a known, logged edge (both copies carry the ts).
+// enter the exclusion set (codex r5 P2). Agents that the roster lacks are
+// not part of this set: who of them gets the line is known only at delivery
+// time, and takeFromMentionOnly sees to it that their session gets it once.
 func (g *companyGateway) companyMemberSessions(room *CompanyRoom) map[string]bool {
 	out := make(map[string]bool)
 	if g == nil || room == nil || g.bindStore == nil {
@@ -780,6 +786,115 @@ func (g *companyGateway) companyMemberSessions(room *CompanyRoom) map[string]boo
 		out[bd.Session] = true
 	}
 	return out
+}
+
+// takeFromMentionOnly keeps a line from reaching a session twice: once as a seat
+// that the roster lacks (wakes), and once as a session registered mention-only
+// here. The lane lets the gateway go first (gatewayFirst). The gateway takes the
+// claim by which the lane posts, so also when the lane did not wait to the end,
+// whoever has the claim delivers the line. kept are the wakes the gateway has.
+// settle ends the claims, with true once the receipt has the targets; it counts
+// the first time.
+func (g *companyGateway) takeFromMentionOnly(r *IngressReceipt, room *CompanyRoom, wakes []WakeTarget) (kept []WakeTarget, settle func(ours bool)) {
+	var claims []string
+	end := func(claims []string, ours bool) {
+		for _, c := range claims {
+			if ours {
+				g.cfg.channelClaims.commit(c)
+			} else {
+				g.cfg.channelClaims.forget(c)
+			}
+		}
+	}
+	for _, w := range wakes {
+		session, city, _ := g.seatSession(g.bindStore.Snapshot(), room, w.Agent.Name, true)
+		var own []string
+		lanes := false
+		if g.cfg.mentionOnly != nil && g.isOwnCity(city) {
+			for _, b := range g.cfg.mentionOnly.ForChannel(r.Origin.ChannelID) {
+				if !b.matchesSession(session) {
+					continue
+				}
+				claim := mentionOnlyDeliveryClaimKey(b.SessionID, r.Origin.ChannelID, r.Origin.TS)
+				if free, _ := g.cfg.channelClaims.begin(claim); free {
+					own = append(own, claim)
+				} else {
+					lanes = true
+				}
+				lanes = lanes || slices.ContainsFunc(r.MentionOnlyDelivered, b.matchesSession) ||
+					slices.ContainsFunc(r.MentionOnlyPending, func(p MentionOnlyPendingTarget) bool {
+						// One that was never posted, and one of this run, lets the gateway go first.
+						return !p.NotThere && p.Run != adapterRun && b.matchesSession(p.SessionID)
+					})
+			}
+		}
+		if lanes {
+			end(own, false)
+			log.Printf("company: receipt=%s agent=%s session=%s: the mention-only lane has this line for the session, so the gateway leaves it", r.ID, w.Agent.Name, session)
+			continue
+		}
+		claims = append(claims, own...)
+		kept = append(kept, w)
+	}
+	return kept, func(ours bool) {
+		end(claims, ours)
+		claims = nil
+	}
+}
+
+// mentionOnlyGatewayTurn is how long the lane lets the gateway go first with a
+// line that both could give to one session.
+var mentionOnlyGatewayTurn = 30 * time.Second
+
+// gatewayFirst lets the gateway choose whom it gives the line, where the target is
+// also the session of a seat that the roster lacks. The gateway's is the better
+// road there: it finds the session that a seat runs now, while the lane ends with
+// one that is gone. over says that the line is not the lane's to post: the gateway
+// has it, or the adapter stops, and then it is left for the next start. When the
+// gateway does not get to it in time, the lane goes on, and the claim still lets one
+// of them deliver. Newer lines of the session wait behind this one meanwhile.
+func (g *companyGateway) gatewayFirst(origin ReceiptOrigin, t mentionOnlyTarget) (o mentionOnlyOutcomes, over bool) {
+	store := g.store()
+	if store == nil || g.dirStore == nil || g.bindStore == nil {
+		return o, false
+	}
+	dir := g.dirStore.Snapshot()
+	room, ok := dir.RoomByChannel(origin.TeamID, origin.ChannelID)
+	if !ok || !slices.ContainsFunc(dir.agents, func(a CompanyAgent) bool {
+		session, city, bound := g.seatSession(g.bindStore.Snapshot(), room, a.Name, true)
+		return bound && g.isOwnCity(city) && t.binding.matchesSession(session)
+	}) {
+		return o, false
+	}
+	waits := false
+	for until := time.Now().Add(mentionOnlyGatewayTurn); time.Now().Before(until); {
+		if r, err := store.Get(origin); err == nil && r != nil && (len(r.Targets) > 0 || isTerminalStatus(r.Status)) {
+			if over = g.hasTarget(r, t.binding); over {
+				o.settled = append(o.settled, t)
+				g.cfg.mentionOnlyOrder.set(t.binding.SessionID, origin.TS, false)
+			}
+			return o, over
+		}
+		if !waits {
+			waits = true
+			g.cfg.mentionOnlyOrder.set(t.binding.SessionID, origin.TS, true)
+		}
+		if !sleepUnlessDraining(g.cfg, 50*time.Millisecond) {
+			o.failed = append(o.failed, t)
+			return o, true
+		}
+	}
+	return o, false
+}
+
+// hasTarget reports whether the gateway gives the receipt's line to the session of b.
+func (g *companyGateway) hasTarget(r *IngressReceipt, b mentionOnlyBinding) bool {
+	for _, td := range r.Targets {
+		if g.isOwnCity(td.City) && b.matchesSession(td.Session) {
+			return true
+		}
+	}
+	return false
 }
 
 func isCompanyMemberBinding(b mentionOnlyBinding, members map[string]bool) bool {
@@ -945,7 +1060,8 @@ func (g *companyGateway) runMentionOnlyTargets(origin ReceiptOrigin, ev slackMes
 	// redelivery) delivered it. It is recorded as reached here too, because
 	// a twin that outran the message copy had no receipt to write to.
 	lane := mentionOnlyLane{name: "company: mention-only lane", confirm: g.confirmMentionOnlyAsync, person: true, gateway: g, durable: true,
-		onOpen: func(t mentionOnlyTarget) { g.recordMentionOnlyOpen(origin, t) }}
+		onOpen: func(t mentionOnlyTarget) { g.recordMentionOnlyOpen(origin, t) },
+		yield:  func(t mentionOnlyTarget) (mentionOnlyOutcomes, bool) { return g.gatewayFirst(origin, t) }}
 	// The receipt is already admitted and acked, so nothing upstream retries
 	// for us: the lane goes on with a target until it is done with it. A twin
 	// or duplicate delivery arriving after a rejected attempt takes the

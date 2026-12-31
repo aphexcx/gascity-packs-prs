@@ -8,6 +8,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 )
 
@@ -114,7 +115,7 @@ func TestPeerBotTags_FailedLadderDedup(t *testing.T) {
 				now := time.Unix(1, 0) // two alarms can share a clock tick
 				mailbox := map[string]string{}
 				fail := true
-				send := botTagAlarmSender(func(key, _, body string) error {
+				send := botTagAlarmSender(botTagAlarmText, func(key, _, body string) error {
 					if _, exists := mailbox[key]; !exists {
 						mailbox[key] = body
 					}
@@ -275,4 +276,151 @@ func TestPeerBotTagStatePathConfig(t *testing.T) {
 	if cfg, err = loadConfigFromLookup(lookup); err != nil || cfg.peerBotTagStatePath != "" {
 		t.Fatalf("set-but-empty: %q, %v; want persistence off", cfg.peerBotTagStatePath, err)
 	}
+}
+
+// A tag that comes in the bot's quiet hour is told when that hour ends, also when
+// the bot never tags again. Then all is told, and no more mail comes.
+func TestPeerBotTags_TagOfTheQuietHourIsToldWhenItEnds(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		rec := &alarmRecorder{deliver: yes()}
+		tags := newPeerBotTags(0, rec.send)
+		tags.alarm("withheld", "C1", "100.1", tagTestBotID, tagTestLabel)
+		time.Sleep(10 * time.Minute)
+		tags.alarm("withheld", "C1", "100.2", tagTestBotID, tagTestLabel)
+		tags.alarm("withheld too", "C2", "100.3", tagTestBotID, tagTestLabel)
+		time.Sleep(49 * time.Minute)
+		synctest.Wait()
+		if got := rec.snapshot(); len(got) != 1 {
+			t.Fatalf("alarms within the quiet hour = %+v, want the first alone", got)
+		}
+		time.Sleep(2 * time.Minute)
+		synctest.Wait()
+		got := rec.snapshot()
+		if len(got) != 2 || got[1].Held != 2 || got[1].Channel != "C2" || got[1].TS != "100.3" ||
+			got[1].Reason != "withheld too" || got[1].BotID != tagTestBotID || got[1].Label != tagTestLabel {
+			t.Fatalf("alarms after the quiet hour = %+v, want a second one with both tags, the last by name", got)
+		}
+		time.Sleep(24 * time.Hour)
+		synctest.Wait()
+		if got := rec.snapshot(); len(got) != 2 {
+			t.Errorf("alarms a day later = %+v, want no more", got)
+		}
+	})
+}
+
+// What is owed at a stop is told after the start: at the end of the quiet hour, or
+// soon when that hour is over.
+func TestPeerBotTags_TagOwedAtAStopIsToldAfterTheStart(t *testing.T) {
+	for _, down := range []time.Duration{time.Minute, 5 * time.Hour} {
+		t.Run(down.String(), func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "state.json")
+			synctest.Test(t, func(t *testing.T) {
+				before := loadPeerBotTags(path, 0, (&alarmRecorder{deliver: yes()}).send, nil)
+				before.alarm("withheld", "C1", "100.1", tagTestBotID, tagTestLabel)
+				before.alarm("withheld", "C1", "100.2", tagTestBotID, tagTestLabel)
+				before.bots[tagTestBotID].timer.Stop() // it ends with the process
+				time.Sleep(down)
+
+				rec := &alarmRecorder{deliver: yes()}
+				after := loadPeerBotTags(path, 0, rec.send, nil)
+				after.resume()
+				time.Sleep(botTagStartWait - time.Second)
+				synctest.Wait()
+				if got := rec.snapshot(); len(got) != 0 {
+					t.Fatalf("alarms right after the start = %+v, want none yet", got)
+				}
+				time.Sleep(time.Hour)
+				synctest.Wait()
+				if got := rec.snapshot(); len(got) != 1 || got[0].TS != "100.2" || got[0].Held != 1 || got[0].Label != tagTestLabel {
+					t.Fatalf("alarms after the start = %+v, want one with the tag of the quiet hour", got)
+				}
+			})
+		})
+	}
+}
+
+// A mail that could not be sent is tried again an hour later with the same key,
+// also when no other tag comes.
+func TestPeerBotTags_FailedAlarmIsTriedAgainWithoutAnotherTag(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		rec := &alarmRecorder{deliver: no()}
+		tags := newPeerBotTags(0, rec.send)
+		tags.alarm("withheld", "C1", "100.1", tagTestBotID, tagTestLabel)
+		rec.mu.Lock()
+		rec.deliver = yes()
+		rec.mu.Unlock()
+		time.Sleep(24 * time.Hour)
+		synctest.Wait()
+		if got := rec.snapshot(); len(got) != 2 || got[1] != got[0] {
+			t.Fatalf("alarms = %+v, want the same alarm a second time and no third", got)
+		}
+	})
+}
+
+// A restart gives a bot no new places: what it was admitted in the hour still
+// counts, and a line admitted before is no new one.
+func TestPeerBotTags_RestartKeepsTheAdmissions(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "state.json")
+	now := time.Date(2026, 12, 1, 10, 5, 0, 0, time.UTC)
+	open := func() *peerBotTags {
+		return loadPeerBotTags(path, 2, nil, func() time.Time { return now })
+	}
+	tags := open()
+	if !tags.admit(tagTestBotID, "C1", "100.1") || !tags.admit(tagTestBotID, "C1", "100.2") {
+		t.Fatal("the first two tags were not admitted")
+	}
+	now = now.Add(30 * time.Minute)
+	tags = open()
+	if tags.admit(tagTestBotID, "C1", "100.3") {
+		t.Error("the restart gave the bot a third place in the hour")
+	}
+	if !tags.admit(tagTestBotID, "C1", "100.2") {
+		t.Error("a line admitted before the restart was refused after it")
+	}
+	now = now.Add(30 * time.Minute)
+	if tags = open(); !tags.admit(tagTestBotID, "C1", "100.4") {
+		t.Error("the bot has no place an hour after its first two tags")
+	}
+}
+
+// Two counts turn out to be one author's. They have their places in common from
+// then on, also after a restart, and what each still owed is told in one mail when
+// the later quiet hour ends.
+func TestPeerBotTags_TwoCountsOfOneAuthorBecomeOne(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "state.json")
+	synctest.Test(t, func(t *testing.T) {
+		rec := &alarmRecorder{deliver: yes()}
+		tags := loadPeerBotTags(path, 2, rec.send, nil)
+		app, bot := tags.oneAuthor([]string{"A1"}), tags.oneAuthor([]string{"B1"})
+		if app == bot || !tags.admit(app, "C1", "100.1") || !tags.admit(bot, "C1", "100.2") {
+			t.Fatal("two authors that nothing connects share a count")
+		}
+		for i, id := range []string{app, bot, app, bot} {
+			tags.alarm("withheld", "C1", fmt.Sprintf("200.%d", i), id, "name")
+			time.Sleep(10 * time.Minute)
+		}
+		if got := rec.snapshot(); len(got) != 2 {
+			t.Fatalf("alarms = %+v, want the first of each", got)
+		}
+
+		one := tags.oneAuthor([]string{"B1", "A1"})
+		for _, ids := range [][]string{{"A1"}, {"B1"}, {"U1", "A1"}, {"U1"}} {
+			if got := tags.oneAuthor(ids); got != one {
+				t.Errorf("the count of %v is %q, want %q", ids, got, one)
+			}
+		}
+		if tags.admit(one, "C1", "100.3") {
+			t.Error("the author got a third place in the hour")
+		}
+		after := loadPeerBotTags(path, 2, nil, nil)
+		if got := after.oneAuthor([]string{"U1"}); got != one || after.admit(got, "C1", "100.3") {
+			t.Errorf("after a restart the count is %q, want %q with no place left", got, one)
+		}
+
+		time.Sleep(24 * time.Hour)
+		synctest.Wait()
+		if got := rec.snapshot(); len(got) != 3 || got[2].Held != 2 {
+			t.Fatalf("alarms = %+v, want one more that counts both owed tags", got)
+		}
+	})
 }
