@@ -813,8 +813,8 @@ def visible_words(text):
     # in backticks, or behind any other fence, is a word that somebody reads. A fence line inside a
     # block, around nothing, or without its pair is read too, so three backticks that are left stay.
     def content(block):
-        shell = block[2].strip() in ('', 'sh', 'bash') and block[3].strip()
-        return block[3] if shell else block[0]
+        whole = block[3].strip() and not re.search(r'(?m)^ {0,3}```', block[3])
+        return block[3] if whole and block[2].strip() in ('', 'sh', 'bash') else block[0]
     without_fences = re.sub(r'(?ms)^ {0,3}(`{3,})([^`\n]*)\n(.*?)^ {0,3}\1`*[ \t]*$', content, text)
     return ' '.join(re.sub(r'(?<!`)`{1,2}(?!`)', '', without_fences).split())
 
@@ -839,6 +839,12 @@ def test_sealed_folder_rule_ignores_how_the_fence_is_written(fence):
 def test_sealed_folder_rule_sees_another_fence_word_and_a_second_opening_fence(fence):
     changed = SEALED_FOLDER_SAMPLE.replace('```sh', fence)
     assert SEALED_FOLDER_RULE not in visible_words(changed)
+
+
+def test_sealed_folder_rule_sees_a_missing_closing_fence():
+    next_block = '\nNext:\n\n```sh\nls\n```\n'
+    assert SEALED_FOLDER_RULE in visible_words(SEALED_FOLDER_SAMPLE + next_block)
+    assert SEALED_FOLDER_RULE not in visible_words(SEALED_FOLDER_SAMPLE.removesuffix('```\n') + next_block)
 
 
 def test_documented_sums_command_records_nested_files(fixture, artifact):
