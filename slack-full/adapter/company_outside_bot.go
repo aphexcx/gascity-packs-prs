@@ -191,15 +191,17 @@ func knownIDs(ids ...string) []string {
 }
 
 // outsideBot returns a bot that is no agent of the company, by the ids of its post
-// and those of its entry in peer_bots.json, which also gives it a name. A bot
+// and those of its entry in peer_bots.json, which also gives it a name. The post's
+// user counts only where the post names no bot and no app: an app can post with a
+// person's token, and that person's id would connect all apps of that person. A bot
 // chooses its own name, so that one stands behind the adapter's mark.
 func (g *companyGateway) outsideBot(msg CompanyMessage) tagAuthor {
-	ids := []string{msg.BotID, msg.authorApp(), msg.authorUser()}
+	ids := knownIDs(msg.BotID, msg.authorApp(), msg.BotProfileUser)
+	if len(ids) == 0 {
+		ids = []string{cmp.Or(msg.UserID, noTagAuthorID)}
+	}
 	if entry, listed := g.listedBot(msg); listed {
 		return tagAuthor{IDs: knownIDs(append(ids, entry.BotID, entry.AppID, entry.BotUserID)...), Name: collapseLabel(entry.Label)}
-	}
-	if ids = knownIDs(ids...); len(ids) == 0 {
-		ids = []string{noTagAuthorID}
 	}
 	return tagAuthor{IDs: ids, Name: markUnlistedBot(cmp.Or(msg.BotProfileName, msg.authorUser(), ids[0]))}
 }

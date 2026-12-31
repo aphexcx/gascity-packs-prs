@@ -146,6 +146,17 @@ func TestTwoAuthorsHaveTwoCounts(t *testing.T) {
 	r.want(drewPost(limitTS(8), ""), "")
 }
 
+// TestPersonWhoseTokenAnAppUsesConnectsNothing: an app can post with a person's
+// token, and its post then names that person beside the app's own ids. Two apps of
+// one person are two authors.
+func TestPersonWhoseTokenAnAppUsesConnectsNothing(t *testing.T) {
+	r := newOutsideRoom(t)
+	r.gw.cfg.seatTags.perHour = 1
+	r.want(tag(limitTS(0), "B0ONE", "U0HUMAN01", "A0ONE"), "riley")
+	r.want(tag(limitTS(1), "B0TWO", "U0HUMAN01", "A0TWO"), "riley")
+	r.want(tag(limitTS(2), "B0ONE", "", ""), "")
+}
+
 // slackSays answers auth.test for the switchboard's token, and fails while down.
 type slackSays struct {
 	down  atomic.Bool

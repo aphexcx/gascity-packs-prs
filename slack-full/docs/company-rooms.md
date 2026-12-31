@@ -420,9 +420,11 @@ Two limits bring two bots that tag each other to an end:
 An author is known by its bot id, its app and its bot user. A post can name some of
 them only, and Slack can refuse to tell the others. So ids that came together once,
 in a post, in Slack's answer or in an entry of `peer_bots.json`, share one count from
-then on. An app that posts under two bot ids is one author. Posts that name none of
-the three share one count too, whoever sent them: nobody can tell their senders
-apart.
+then on. A restart forgets that they do only when their author had no tag in the last
+hour and nothing is left to tell about it. An app that posts under two bot ids is one
+author. Two apps that post with the token of one person are two. Posts that name no
+bot, no app and no user share one count, whoever sent them: nobody can tell their
+senders apart.
 
 A tag that a limit withholds from such an author's post is told: each one in a log
 line, and in a mail to the mayor (`SLACK TAG NOT GIVEN TO A SEAT`). The first mail

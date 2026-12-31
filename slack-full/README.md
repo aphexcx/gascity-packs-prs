@@ -1691,7 +1691,8 @@ only, same selection rules. A mention-only binding for a session that
 is a company member of the room is skipped (its gateway delivery is the
 copy). A seat that the room's roster lacks can get a line on both roads,
 as a tagged agent that Slack has in the channel and as a mention-only
-session: whichever road is first delivers it, and the other leaves it.
+session. It gets one copy: the gateway's, or the lane's when the gateway
+has not routed the line within 30 seconds.
 A session bound ambiently to the room is refused for
 `--mentions-only`; after its gc-side membership is removed, re-run with
 `--replace-ambient` to drop the stale entry from the pack config's

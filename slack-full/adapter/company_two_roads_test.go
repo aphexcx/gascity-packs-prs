@@ -2,7 +2,10 @@ package main
 
 import (
 	"encoding/json"
+	"net/http"
+	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -10,7 +13,7 @@ import (
 // company_two_roads_test.go: two roads can lead one line to a seat that the
 // roster lacks: the gateway's, because Slack has the seat in the channel, and the
 // mention-only lane's, because its session is registered for the switchboard's tag
-// there. The session gets the line once.
+// there. The session gets the line once, from the gateway unless that takes too long.
 
 // newTwoRoadsRoom is a room whose roster has ollie alone. Riley is in the channel,
 // bound for direct messages, and its session is registered mention-only.
@@ -29,11 +32,25 @@ func lineForThree(ts string) slackMessageEvent {
 	return humanMessage(ts, "<@"+botOllie+"> <@"+botRiley+"> <@"+companyMOBotUserID+"> look")
 }
 
+// laneDoesNotWait makes the lane go on although the gateway has not chosen yet, as
+// it does when the gateway takes too long.
+func laneDoesNotWait(t *testing.T) {
+	t.Helper()
+	turn := mentionOnlyGatewayTurn
+	mentionOnlyGatewayTurn = 0
+	t.Cleanup(func() { mentionOnlyGatewayTurn = turn })
+}
+
 // wantOnce asserts that the sessions of ollie and of riley have got n lines each.
 func (r *outsideRoom) wantOnce(n int) {
 	r.t.Helper()
+	if ollie, riley := r.linesAtBoth(); ollie != n || riley != n {
+		r.t.Fatalf("lines at ollie = %d, at riley = %d, want %d each:\n%s", ollie, riley, n, r.logs())
+	}
+}
+
+func (r *outsideRoom) linesAtBoth() (ollie, riley int) {
 	r.wait()
-	ollie, riley := 0, 0
 	for _, c := range r.gc.sessionCalls() {
 		switch {
 		case strings.Contains(c.path, "/session/ollie-main/"):
@@ -42,9 +59,7 @@ func (r *outsideRoom) wantOnce(n int) {
 			riley++
 		}
 	}
-	if ollie != n || riley != n {
-		r.t.Fatalf("lines at ollie = %d, at riley = %d, want %d each:\n%s", ollie, riley, n, r.logs())
-	}
+	return ollie, riley
 }
 
 // restart forgets what the process knew, and keeps the receipts.
@@ -65,7 +80,21 @@ func TestLineWithTwoRoadsReachesASessionOnce(t *testing.T) {
 			r.wantOnce(n + 1)
 		}
 	})
+	t.Run("side by side, and the lane does not wait", func(t *testing.T) {
+		laneDoesNotWait(t)
+		r := newTwoRoadsRoom(t)
+		for n := range 10 {
+			ev := lineForThree(limitTS(n))
+			admitCompanyRoomMessage(t, r.companyHarness, ev)
+			admitCompanyRoomAppMention(t, r.companyHarness, ev)
+			// Many writes to one receipt can put a post off to a later pass.
+			if ollie, riley := r.linesAtBoth(); ollie > n+1 || riley > n+1 {
+				t.Fatalf("after %d lines ollie has %d and riley %d:\n%s", n+1, ollie, riley, r.logs())
+			}
+		}
+	})
 	t.Run("the lane first", func(t *testing.T) {
+		laneDoesNotWait(t)
 		r := newTwoRoadsRoom(t)
 		admitCompanyRoomAppMention(t, r.companyHarness, ev)
 		r.wait()
@@ -76,6 +105,7 @@ func TestLineWithTwoRoadsReachesASessionOnce(t *testing.T) {
 		}
 	})
 	t.Run("the lane first, and a restart", func(t *testing.T) {
+		laneDoesNotWait(t)
 		r := newTwoRoadsRoom(t)
 		for range cap(r.gw.cfg.dispatchSem) { // the gateway has no turn before the restart
 			r.gw.cfg.dispatchSem <- struct{}{}
@@ -171,6 +201,67 @@ func TestLineWithTwoRoadsReachesASessionOnce(t *testing.T) {
 			t.Errorf("posts = %v, want one in each city", paths)
 		}
 	})
+}
+
+// TestGatewayGoesFirstWhereTheLaneWouldGiveUp: the session was registered
+// mention-only under an id that gc no longer knows, and the seat's binding names the
+// session that runs now. The lane would end the line there. So it lets the gateway
+// choose first, whichever copy comes first and also when the look at Slack's member
+// list takes a while.
+func TestGatewayGoesFirstWhereTheLaneWouldGiveUp(t *testing.T) {
+	ev := lineForThree(limitTS(0))
+	room := func(t *testing.T) *outsideRoom {
+		r := newTwoRoadsRoom(t)
+		behind := r.gc.server.Config.Handler
+		front := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+			if strings.Contains(req.URL.Path, "/session/gc-riley/") {
+				w.WriteHeader(http.StatusNotFound)
+				_, _ = w.Write([]byte(`{"code":"session-not-found","detail":"not found"}`))
+				return
+			}
+			behind.ServeHTTP(w, req)
+		}))
+		t.Cleanup(front.Close)
+		r.gw.cfg.gcAPIBase = front.URL
+		return r
+	}
+	t.Run("the copy of the tag comes first", func(t *testing.T) {
+		r := room(t)
+		admitCompanyRoomAppMention(t, r.companyHarness, ev)
+		admitCompanyRoomMessage(t, r.companyHarness, ev)
+		r.wantOnce(1)
+	})
+	t.Run("the member list takes a while", func(t *testing.T) {
+		r := room(t)
+		r.gw.channelMembersProbe = func(string) (map[string]bool, bool) {
+			time.Sleep(300 * time.Millisecond)
+			return map[string]bool{botRiley: true}, true
+		}
+		admitCompanyRoomMessage(t, r.companyHarness, ev)
+		r.wantOnce(1)
+	})
+}
+
+// TestLineIsKeptWhenTheAdapterStopsBeforeTheGatewayChose: the lane posts nothing
+// then, and the next start gives the line to the session once.
+func TestLineIsKeptWhenTheAdapterStopsBeforeTheGatewayChose(t *testing.T) {
+	r := newTwoRoadsRoom(t)
+	ev := lineForThree(limitTS(0))
+	r.gw.cfg.draining = &atomic.Bool{}
+	r.gw.cfg.draining.Store(true)
+	for range cap(r.gw.cfg.dispatchSem) { // the gateway has no turn before the stop
+		r.gw.cfg.dispatchSem <- struct{}{}
+	}
+	admitCompanyRoomMessage(t, r.companyHarness, ev)
+	r.wantOnce(0)
+	if r.receipt(ev.TS).MentionOnlyLane == nil {
+		t.Error("the receipt does not keep the line for the next start")
+	}
+	r.gw.cfg.draining.Store(false)
+	r.restart()
+	r.gw.deliverReceipt(limitOrigin(ev.TS))
+	r.gw.replayMentionOnlyPending()
+	r.wantOnce(1)
 }
 
 // TestClaimTheGatewayGivesBackIsTheLanes: the gateway takes the claim of the line
