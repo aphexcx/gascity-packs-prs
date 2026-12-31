@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -170,7 +171,7 @@ func TestLineWithTwoRoadsReachesASessionOnce(t *testing.T) {
 		admitCompanyRoomMessage(t, r.companyHarness, humanMessage(ev.TS, "<@"+botOllie+"> <@"+botRiley+"> look"))
 		r.wantOnce(1)
 		r = newTwoRoadsRoom(t)
-		r.gw.channelMembersProbe = func(string) (map[string]bool, bool) { return nil, false }
+		r.gw.channelMembersProbe = func(context.Context, string) (map[string]bool, bool) { return nil, false }
 		admitCompanyRoomMessage(t, r.companyHarness, ev)
 		r.wantOnce(1)
 	})
@@ -233,7 +234,7 @@ func TestGatewayGoesFirstWhereTheLaneWouldGiveUp(t *testing.T) {
 	})
 	t.Run("the member list takes a while", func(t *testing.T) {
 		r := room(t)
-		r.gw.channelMembersProbe = func(string) (map[string]bool, bool) {
+		r.gw.channelMembersProbe = func(context.Context, string) (map[string]bool, bool) {
 			time.Sleep(300 * time.Millisecond)
 			return map[string]bool{botRiley: true}, true
 		}

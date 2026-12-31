@@ -221,7 +221,8 @@ func TestNeverConfirmedIsNotHearing(t *testing.T) {
 	}
 	must(t, os.Remove(f.r.path))
 	f.restart()
-	if got := f.words()["not_hearing"]; got != nil {
+	// From the first moment, before it has looked at anything.
+	if got := f.words()["not_hearing"]; got != unsettled {
 		t.Errorf("before it is seen as enrolled: %v", got)
 	}
 	f.fail = create

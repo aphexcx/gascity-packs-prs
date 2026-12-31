@@ -572,16 +572,20 @@ contains the command's description: generic help can exit successfully for a
 missing command. The command delegates store selection to `gc bd`. No
 city-side helper installation is needed.
 
-To select scope explicitly, place `--city PATH` / `--city=PATH` and
-`--rig NAME` / `--rig=NAME` before `record` or `summary`.
-The Python entry point consumes the dispatch prefix and forwards these flags
-to every nested `gc bd` call. An explicit `--city` alone selects that city's
-own store, just as `gc --city PATH bd` does: rig auto-detection by bead prefix,
-`GC_RIG`, and working directory is disabled. A rig bead also needs
-`--rig NAME`; for example, to summarize a bead in the `repo` rig:
-`gc <binding> provenance --city /path/to/city --rig repo summary BEAD`.
-Without explicit flags, the dispatcher's city environment and normal rig
-routing still apply. This command never detaches;
+To select a rig, place `--rig NAME` / `--rig=NAME` before `record` or
+`summary`. To select another city, name it in `GC_CITY`, which wins over
+`GC_CITY_PATH` and `GC_CITY_ROOT`; for example, to summarize a bead in that
+city's `repo` rig:
+`GC_CITY=/path/to/city gc <binding> provenance --rig repo summary BEAD`.
+The working folder selects the city only where no `GC_` variable does, so not
+in a worker's session. Without `--rig`, normal rig routing applies: bead
+prefix, `GC_RIG`, and working directory. To select a city's own store with
+that routing disabled, as `gc --city PATH bd` does, put `--city` before the
+binding: `gc --city /path/to/city <binding> provenance summary BEAD`.
+Do not put `--city` behind the command, or `--city` and `--rig` together before
+the binding: gc 1.6.0 refuses both when they select another city than the
+caller's. The Python entry point consumes the dispatch prefix and forwards both
+flags to every nested `gc bd` call. This command never detaches;
 the worker close recipe detaches its verified `GC_DIR` only after recording.
 
 Beads 1.3.1 retains provenance only for rows of its `issues` table; wisps and

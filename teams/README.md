@@ -205,7 +205,9 @@ in code or as a default. `gc teams status` shows the client id and tenant
 that the key holder reports, so a person can see which app the box signs in
 through. Moving the box to another app registration (for example, one the
 customer registers in its own tenant) is a change of one value in the key
-holder plus a new sign-in; nothing in this pack changes.
+holder plus a new sign-in; nothing in this pack changes. On an enrolled box
+the reader's state file has to be moved away as well (see
+[Inbound](#inbound)).
 
 ## Secrets file
 
@@ -230,14 +232,36 @@ imports the pack.
 ## Inbound
 
 Set both gateway keys in the secrets file and restart the service, then
-enroll once. The running service finds the new credential within two
+enroll once. The running service finds the new credential within
 seconds, so enrolling needs no second restart. `gc teams status` then says
 `enrolled`, and shows the subscription's expiry once Microsoft has accepted
 it. With either key missing, inbound stays off and token handling
 continues. gc supplies `GC_CITY_NAME` and `GC_API_BASE_URL` for delivery.
-The key holder must report the app's client id and the account's tenant
-through `/v1/info`. The separate ingress holds sealed notices until ack.
-No inbound port is needed on the box.
+The key holder must report the app's client id and its tenant through
+`/v1/info`; that tenant says whose notices the box takes. The separate ingress
+holds sealed notices until ack. No inbound port is needed on the box.
+
+The tenant is the company's id or one of its domains. Microsoft names a
+company by its id alone, on every notice, on every token and on the members of
+a chat. For a domain the reader asks Microsoft's public sign-in service once
+which id it has (`GET https://login.microsoftonline.com/<domain>/v2.0/.well-known/openid-configuration`,
+without a sign-in: the `issuer` in the answer carries the id). It keeps the id
+in `inbound.json` and compares with it from then on, so a later start does not
+depend on that answer. Capital letters do not matter in the tenant, on a
+notice or on a token. While the id is not known the state is `not-hearing`,
+before the enrolment too, and the reader asks again after half a minute, or
+after the time that Microsoft's answer names, up to an hour. On an enrolled box
+what people write meanwhile comes in afterwards, from the ingress or from the
+chats' history. The reason names the cause: Microsoft knows no company by that
+domain, Microsoft did not answer, the key holder names no tenant, or the tenant
+is neither an id nor a domain (`common`, for example). The adapter learns the
+tenant together with a new token, so restart the service after a change of it.
+
+`inbound.json` belongs to one app and one user. A change of the tenant alone
+does not matter to it, once this version has started with the old one. For
+another account or another app the reader stops, and the reason says so: move
+the file away and restart the service. The new file begins at that restart, so
+what people wrote before it does not come in.
 
 Configure a Teams route in gc before enabling inbound. The pack supplies
 no default route. For an offline box, put a prebuilt `gc-teams-adapter`
@@ -246,7 +270,9 @@ on PATH or populate the Go module cache before starting the service.
 On first start the reader creates `inbound.json` beside `TEAMS_STATE_FILE`
 with mode 0600. It holds the notification key pair, random clientState,
 subscription, chat cursors, drop counts, the receipts of messages that gc
-is still working on and the last 16,384 delivery results. Preserve this
+is still working on, the last 16,384 delivery results, the delivery keys of
+each chat's last ten minutes and the times at which a new chat is still to be
+read again. Preserve this
 file across restarts and moves. The reader registers the clientState hash
 before subscribing to creates, edits and deletes in the signed-in user's
 chats. It requests 23 hours. A replacement keeps the old hash registered for
@@ -296,7 +322,17 @@ The box may not hear when
 - there is no live subscription: it was removed or its date passed, and the
   new one failed;
 - the last good call lies ahead of the box's clock, because the clock was set
-  back. The reader sees that at its next look and renews.
+  back. The reader sees that at its next look and renews;
+- the company's id is not known, or `inbound.json` belongs to another account
+  or app (above);
+- a notice was thrown away because it is not for the box's company: `company
+  not ours`, `token company` or `token issuer or version` (below). Microsoft
+  then sends and the box refuses, so the times in the status look well. The
+  reason has the count since the last message that was taken, also after a
+  restart. The next message that passes the checks ends it. The reader then
+  looks for what was thrown away before, as after a time without notices (see
+  below): in every chat it knows, and in one that began since, for which the
+  line can wait for the next daily look.
 
 `gc teams status` then says `not-hearing` in place of `ready`, with the
 reason, and `gc doctor` fails with the same words. Sending does not change:
@@ -304,8 +340,10 @@ the health header, the registration with gc and every send go by the sign-in
 alone.
 
 After such a time the reader looks for what was written meanwhile. In the
-cycle of the renewal it reads every chat it knows from its cursor, and it
-lists the chats once more to find one that began in between, at most once
+cycle of the renewal it reads every chat it knows, each from ten minutes
+before its newest line, or from that line itself the first time after an
+update from a version that did not go back. It lists
+the chats once more to find one that began in between, at most once
 between two daily looks. When that list fails, the messages go on and the
 list is tried again after 30 seconds. The chats to read stay on disk until
 each is read, so a failure of gc or Graph delays a message and does not lose
@@ -326,11 +364,14 @@ Root can list owners as
 `{"owners":[{"tenantId":"<directory>","userId":"<object>"}]}`.
 Both the file and its parent must be root-owned, free of symlinks at
 those two entries, and writable only by root. Missing or untrusted lists
-grant nothing. Other verified members of the account's tenant are
-`organization` unless guests. Other senders, including applications and
-unverified members, are `external`. The reader skips the account's own
-messages and system events. It names attachments and reactions without
-downloading them.
+grant nothing. Other verified members of the account's own company are
+`organization` unless guests: the account's own row in the chat's list of
+members says which company that is, and not the key holder's tenant. Other
+senders, including applications and unverified members, are `external`. The
+reader skips the account's own messages and the chat's own events, such as a new
+member or a new name: an item with Microsoft's `eventDetail`, on the notice or in
+the chat's list, or with one of Microsoft's two type names for it. It names
+attachments and reactions without downloading them.
 
 A notice that fails a check is one line in the log, `Teams item dropped`, in
 fixed words. `reason` names the check, among them `item shape`, `clientState`,
@@ -350,7 +391,12 @@ because it confirms by its own clock, and the log names the cause the next
 time.
 
 The reader drains the inbox at startup, on a WebSocket wake and every five
-minutes. It reads the affected chat from its saved cursor and discovers
+minutes. It reads the affected chat from ten minutes before its newest line,
+because Microsoft's list can have a line later than a younger one, and hands
+to gc only what it has not seen there. A chat that is new to the box is read
+twice more, about half a minute and five minutes after its first notice: the
+opening line can be written a moment before the event that announces the chat,
+and its own notice may not come. The reader discovers
 active chats once per 24 hours, and once more after a time in which the box
 may not have heard. A replacement or more than four hours without a complete
 read triggers catch-up for known chats. A new installation starts
@@ -361,7 +407,10 @@ The reader retries a gc refusal or an individual Graph 403 or 404 after
 one second and again after two seconds. If refused again it logs the
 reason (for example, `gc no_route`), counts the drop and acknowledges
 the row once every item has a durable outcome. Service outages and failed
-acknowledgements leave work for a later cycle.
+acknowledgements leave work for a later cycle. Microsoft can open the list of
+a new chat later than it sends the first notice. A line that was dropped for
+that comes with the first reading that finds the list open, whatever brings
+that reading about, and is not counted any more.
 
 gc can take a message and answer before it has finished. The reader then
 goes by gc's own word:

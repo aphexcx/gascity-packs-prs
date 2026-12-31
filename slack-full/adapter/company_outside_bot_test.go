@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -244,7 +245,7 @@ func TestTagOfAMemberAndOfALiveSeatReachesBoth(t *testing.T) {
 	}
 	t.Run("Slack does not say who is in the channel", func(t *testing.T) {
 		r := newLiveMemberRoom(t, nil)
-		r.gw.channelMembersProbe = func(string) (map[string]bool, bool) { return nil, false }
+		r.gw.channelMembersProbe = func(context.Context, string) (map[string]bool, bool) { return nil, false }
 		logs, restore := captureLog(t)
 		defer restore()
 		r.want(app, "ollie")

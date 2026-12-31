@@ -1,10 +1,17 @@
 package main
 
 import (
+	"context"
+	"fmt"
+	"io"
 	"net/http"
+	"net/http/httptest"
+	"slices"
+	"strconv"
 	"strings"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 )
 
@@ -20,8 +27,8 @@ import (
 // countingMembersProbe returns a channelMembersProbe that hands back a fixed live
 // member set (or a failure) and counts its invocations, so a test can assert both
 // the eligibility outcome and the cache behavior.
-func countingMembersProbe(members map[string]bool, ok bool, calls *int32) func(string) (map[string]bool, bool) {
-	return func(string) (map[string]bool, bool) {
+func countingMembersProbe(members map[string]bool, ok bool, calls *int32) func(context.Context, string) (map[string]bool, bool) {
+	return func(context.Context, string) (map[string]bool, bool) {
 		atomic.AddInt32(calls, 1)
 		if !ok {
 			return nil, false
@@ -320,7 +327,7 @@ func TestFetchChannelMembersPaginates(t *testing.T) {
 		}
 		_, _ = w.Write([]byte(`{"ok":true,"members":["U3"],"response_metadata":{"next_cursor":""}}`))
 	})
-	members, ok := fetchChannelMembers("xoxb-t", &http.Client{}, "C0AAAAAAA")
+	members, ok := fetchChannelMembers(t.Context(), "xoxb-t", &http.Client{}, "C0AAAAAAA")
 	if !ok {
 		t.Fatal("ok=false, want true")
 	}
@@ -337,7 +344,7 @@ func TestFetchChannelMembersMissingScopeFailsClosed(t *testing.T) {
 		w.Header().Set("Content-Type", "application/json")
 		_, _ = w.Write([]byte(`{"ok":false,"error":"missing_scope"}`))
 	})
-	if _, ok := fetchChannelMembers("xoxb-t", &http.Client{}, "C0AAAAAAA"); ok {
+	if _, ok := fetchChannelMembers(t.Context(), "xoxb-t", &http.Client{}, "C0AAAAAAA"); ok {
 		t.Error("ok=true on missing_scope, want false (fail closed)")
 	}
 }
@@ -353,7 +360,7 @@ func TestFetchChannelMembersHonorsOneRetryAfter(t *testing.T) {
 		}
 		_, _ = w.Write([]byte(`{"ok":true,"members":["U1"],"response_metadata":{"next_cursor":""}}`))
 	})
-	members, ok := fetchChannelMembers("xoxb-t", &http.Client{}, "C0AAAAAAA")
+	members, ok := fetchChannelMembers(t.Context(), "xoxb-t", &http.Client{}, "C0AAAAAAA")
 	if !ok || !members["U1"] {
 		t.Fatalf("ok=%v members=%v, want true with U1 (retried after 429)", ok, members)
 	}
@@ -369,10 +376,191 @@ func TestFetchChannelMembersSecond429FailsClosed(t *testing.T) {
 		w.Header().Set("Retry-After", "1")
 		w.WriteHeader(http.StatusTooManyRequests)
 	})
-	if _, ok := fetchChannelMembers("xoxb-t", &http.Client{}, "C0AAAAAAA"); ok {
+	if _, ok := fetchChannelMembers(t.Context(), "xoxb-t", &http.Client{}, "C0AAAAAAA"); ok {
 		t.Error("ok=true after repeated 429, want false (one Retry-After honored, then fail closed)")
 	}
 	if n := atomic.LoadInt32(&reqs); n != 2 {
 		t.Errorf("requests = %d, want 2 (initial + one retry)", n)
+	}
+}
+
+// Where a message's other readers wait for this look, all its pages and its one
+// repeat share one limit, however slow Slack is. Where nobody else waits, only
+// each request has one. The clock is a test clock.
+func TestFetchChannelMembersKeepsOneLimit(t *testing.T) {
+	const lastPage = `{"ok":true,"members":["U1"]}`
+	for _, tc := range []struct {
+		name  string
+		alone bool          // nobody else waits
+		slow  time.Duration // how long each answer takes
+		page  func(call int) (status int, retryAfter, body string)
+		found bool
+		took  time.Duration // zero: only the limit is asked for
+	}{
+		{name: "each page is slow", slow: 6 * time.Second, page: func(int) (int, string, string) {
+			return http.StatusOK, "", `{"ok":true,"members":["U1"],"response_metadata":{"next_cursor":"more"}}`
+		}},
+		{name: "no answer at all", slow: time.Hour, page: func(int) (int, string, string) {
+			return http.StatusOK, "", lastPage
+		}},
+		{name: "the repeat would end too late", slow: 6 * time.Second, page: func(call int) (int, string, string) {
+			if call == 1 {
+				return http.StatusTooManyRequests, "10", ""
+			}
+			return http.StatusOK, "", lastPage
+		}},
+		{name: "one slow page", slow: 14 * time.Second, found: true, page: func(int) (int, string, string) {
+			return http.StatusOK, "", lastPage
+		}},
+		{name: "the longest wait before a repeat", slow: time.Second, found: true, page: func(call int) (int, string, string) {
+			if call == 1 {
+				return http.StatusTooManyRequests, "10", ""
+			}
+			return http.StatusOK, "", lastPage
+		}},
+		{name: "nobody waits, each page is slow", alone: true, slow: 6 * time.Second, found: true, took: 18 * time.Second, page: func(call int) (int, string, string) {
+			if call < 3 {
+				return http.StatusOK, "", `{"ok":true,"members":["U2"],"response_metadata":{"next_cursor":"more"}}`
+			}
+			return http.StatusOK, "", lastPage
+		}},
+		{name: "nobody waits, a late repeat", alone: true, slow: 6 * time.Second, found: true, took: 22 * time.Second, page: func(call int) (int, string, string) {
+			if call == 1 {
+				return http.StatusTooManyRequests, "10", ""
+			}
+			return http.StatusOK, "", lastPage
+		}},
+		{name: "nobody waits, no answer at all", alone: true, slow: time.Hour, took: companyDeliverTimeout, page: func(int) (int, string, string) {
+			return http.StatusOK, "", lastPage
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				calls := 0
+				client := &http.Client{Timeout: companyDeliverTimeout, Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+					calls++
+					select {
+					case <-time.After(tc.slow):
+					case <-r.Context().Done():
+						return nil, r.Context().Err()
+					}
+					status, retryAfter, body := tc.page(calls)
+					header := http.Header{}
+					if retryAfter != "" {
+						header.Set("Retry-After", retryAfter)
+					}
+					return &http.Response{StatusCode: status, Header: header, Body: io.NopCloser(strings.NewReader(body)), Request: r}, nil
+				})}
+				ctx := t.Context()
+				if !tc.alone {
+					limited, cancel := context.WithTimeout(ctx, companyChannelMembersMaxWait)
+					defer cancel()
+					ctx = limited
+				}
+				begun := time.Now()
+				members, ok := fetchChannelMembers(ctx, "test-token", client, testChannelID)
+				if took := time.Since(begun); !tc.alone && took > 15*time.Second || tc.took != 0 && took != tc.took {
+					t.Errorf("the look took %s, want %s (15s at most when others wait)", took, tc.took)
+				}
+				if ok != tc.found || members["U1"] != tc.found {
+					t.Errorf("ok=%t members=%v, want found=%t", ok, members, tc.found)
+				}
+			})
+		})
+	}
+}
+
+// Slack's member list of a large channel can be good and still take longer than
+// the limit above, which is there for a reply's other readers. A tagged agent,
+// and a participant that a reply would wake alone, get their turn from the whole
+// list. The requests go through the adapter's own reader of the list, on a test
+// clock.
+func TestLongMemberListKeepsTheAgentsTurn(t *testing.T) {
+	const (
+		pages = 20
+		slow  = 800 * time.Millisecond // for each page: 16 seconds in all
+		root  = "1700000000.060000"
+	)
+	for _, tc := range []struct {
+		name             string
+		tag, withAmbient bool
+		beside           string // a tag of another agent in the same message
+		want             []string
+		limit            time.Duration // the longest that the message may wait
+	}{
+		{name: "a tag", tag: true, want: []string{"riley " + wakeKindTargeted}, limit: pages * slow},
+		{name: "a tag in a room with a configured reader", tag: true, withAmbient: true, want: []string{"riley " + wakeKindTargeted}, limit: pages * slow},
+		{name: "a tag beside a member's", tag: true, beside: "<@" + botOllie + "> ", want: []string{"ollie " + wakeKindTargeted, "riley " + wakeKindTargeted}, limit: pages * slow},
+		{name: "a lone participant", want: []string{"riley " + wakeKindThreadAmbient}, limit: pages * slow},
+		{name: "a participant beside a configured reader", withAmbient: true, want: []string{"ollie " + wakeKindAmbient}, limit: 15 * time.Second},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			gc := newFakeGC(t) // its server stays outside the bubble; its handler is called in it
+			synctest.Test(t, func(t *testing.T) {
+				h, connect := unlistedRileyHarness(t, gc.server.URL, tc.withAmbient)
+				connect()
+				inProcess := &http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+					if r.Body == nil {
+						r.Body = http.NoBody
+					}
+					w := httptest.NewRecorder()
+					gc.server.Config.Handler.ServeHTTP(w, r)
+					return w.Result(), nil
+				})}
+				h.gw.deliverClient, h.gw.postClient, h.gw.eventClient = inProcess, inProcess, inProcess
+				h.gw.slackToken = "test-token"
+				h.gw.slackClient = &http.Client{Timeout: companyDeliverTimeout, Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+					if !strings.HasSuffix(r.URL.Path, "/conversations.members") {
+						t.Errorf("unexpected Slack call %s", r.URL.Path)
+					}
+					select {
+					case <-time.After(slow):
+					case <-r.Context().Done():
+						return nil, r.Context().Err()
+					}
+					page, _ := strconv.Atoi(r.URL.Query().Get("cursor"))
+					body := fmt.Sprintf(`{"ok":true,"members":["U0OTHER%02d"],"response_metadata":{"next_cursor":"%d"}}`, page, page+1)
+					if page == pages-1 {
+						body = `{"ok":true,"members":["` + botRiley + `"]}`
+					}
+					return &http.Response{StatusCode: http.StatusOK, Header: http.Header{}, Body: io.NopCloser(strings.NewReader(body)), Request: r}, nil
+				})}
+
+				msg := humanMessage(root, tc.beside+driftMention(botRiley))
+				if !tc.tag {
+					begun := time.Now()
+					admitCompanyRoomMessage(t, h, rileyThreadPost("1700000001.060000", root, "on it"))
+					h.wait()
+					if took := time.Since(begun); took > 15*time.Second {
+						t.Errorf("the agent's own post counted after %s, want 15s at most", took)
+					}
+					if calls := gc.sessionCalls(); len(calls) != 0 {
+						t.Fatalf("the agent's own post woke %v", callTargets(calls))
+					}
+					msg = humanMessage("1700000002.060000", "any update?")
+					msg.ThreadTS = root
+				}
+				begun := time.Now()
+				admitCompanyRoomMessage(t, h, msg)
+				h.wait()
+				if took := time.Since(begun); took > tc.limit {
+					t.Errorf("the message waited %s, want %s at most", took, tc.limit)
+				}
+				h.gw.sweepOnce() // nothing is left over that wakes anyone a second time
+				h.wait()
+				r, err := h.receipts.Get(roomOrigin(msg.TS))
+				if err != nil || r == nil {
+					t.Fatalf("missing receipt: %v", err)
+				}
+				var got []string
+				for _, td := range r.Targets {
+					got = append(got, td.Agent+" "+td.Kind)
+				}
+				slices.Sort(got)
+				if calls := gc.sessionCalls(); !slices.Equal(got, tc.want) || len(calls) != len(tc.want) {
+					t.Fatalf("turns = %v with %d calls (%s %s), want %v", got, len(calls), r.Status, r.Reason, tc.want)
+				}
+			})
+		})
 	}
 }

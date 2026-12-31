@@ -338,9 +338,10 @@ type IngressReceipt struct {
 	// company-bot identity authored this message (as a thread root or in-thread
 	// reply). It is written only after bots.info-backed corroboration, and lets
 	// later untagged human replies derive ambient readers from the durable
-	// receipt ledger across restarts. Empty for humans, unknown bots,
-	// switchboard self-events, DMs, and company agents without roster or live
-	// room membership.
+	// receipt ledger across restarts. It is no proof of membership: an agent the
+	// roster lacks is looked up in Slack's member list before each wake. Empty
+	// for humans, unknown bots, switchboard self-events, DMs, and company agents
+	// that the roster lacks and Slack said are not in the room.
 	ThreadParticipantAgent string                    `json:"thread_participant_agent,omitempty"`
 	Targets                map[string]TargetDelivery `json:"targets,omitempty"`
 	Reason                 string                    `json:"reason,omitempty"` // parked/no_delivery/failed detail

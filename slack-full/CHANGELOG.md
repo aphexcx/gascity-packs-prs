@@ -41,6 +41,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- **`--session-city` in place of `--city`** (gp-d3md6) on
+  `bind-company-agent` and `bind-company-dm`. gc 1.6.0 takes a `--city` behind
+  a pack command for its own scope and refuses one that names another city, so
+  the old spelling could not bind a session of another city there. It still
+  works on an older gc.
+
 - **Names, pictures and handles survive a reboot** (gp-s7ava). With
   `GC_CITY_PATH` set, the identity store and the handle-alias store are now by
   default `identities.json` and `handle-aliases.json` in the city's `.gc/slack`
@@ -129,6 +135,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   and woke nobody either. The adapter asks Slack at the start whose the token is.
   When it gets no answer and neither `SLACK_APP_ID` nor
   `SLACK_SWITCHBOARD_BOT_USER_ID` is set, the log has a warning.
+- **A failed look at Slack's member list no longer costs an agent its thread in a
+  company room.** An agent that the saved roster lacks, but whose bot is in the
+  room, takes part in a thread by its own post there. When Slack did not answer
+  for the member list at that moment, the post did not count, and no later
+  untagged reply reached the agent until it posted again. The post now counts,
+  and the agent must still be on the member list when a reply is to wake it. Where
+  a reply's other readers wait for the list, all the requests for it now end
+  together after 15 seconds. An agent that is tagged, or that a reply would wake
+  alone, still gets its turn from a list that takes longer.
 - **The first line ever written in a channel is no longer lost when it is written
   while the adapter is down.** After a start and after a socket reconnect the
   adapter now asks Slack for the rooms the bot is in and reads the ones that have
@@ -144,6 +159,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `delivered: null` with the original key. This includes dropped connections,
   server errors and unreadable receipts on all adapter routes. The command
   never repeats the send.
+- **A refusal that `reply-current` learns from the receipt lookup counts as one**
+  (gp-3vvfl). When gc's answer to a reply in a mention-only room is lost, and the
+  one lookup by the key then says that gc refused it (`failure_kind` "auth"), the
+  reply goes once through the adapter, as after a direct refusal. Before, it was
+  not posted. After any other answer, and after a lost lookup, nothing is sent
+  again.
 
 - **The hourglass goes from every message that was answered** (gp-i9lia). An answer
   in a thread took it off that thread only: four messages at the top of a channel

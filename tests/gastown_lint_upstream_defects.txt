@@ -27,9 +27,10 @@
 #               entry has to be deleted in the same change as the upstream fix.
 #   pre-4995    Emitted by gc v1.4.x and fixed in v1.5.0 (gascity #4995).
 #   pre-5220    Emitted by gc v1.4.x and fixed in v1.5.0 (gascity #5220).
-#               Both are tolerated rather than required, because which ones CI
-#               sees depends on whether `gc@latest` is a v1.4.x or a v1.5.x
-#               release. Each set still has to be all-present or all-absent;
+#               Both are tolerated rather than required, because which ones a
+#               run sees depends on its gc. CI installs the release that
+#               GC_VERSION in ci.yml names, and none from v1.5.0 on emits
+#               them. Each set still has to be all-present or all-absent;
 #               a partial match fails. Delete a section once no supported gc
 #               release emits it.
 #
@@ -122,10 +123,11 @@ agents/deacon/prompt.template.md: bd-unknown-flag: bd mol wisp uses unrecognized
 #
 # This section is why the finding set is version-dependent, and it is why this
 # file exists at all rather than the findings being "fixed": acting on any of
-# these breaks prompt text that works. .github/workflows/ci.yml installs
-# `gc@latest`, so CI sees them while that is a v1.4.x release. Delete the whole
-# section once v1.4.x is no longer a supported gc; the test requires the set to
-# be all-present or all-absent, so a partial match still fails.
+# these breaks prompt text that works. .github/workflows/ci.yml installs the
+# release that its GC_VERSION names, so CI sees them only while that is a v1.4.x
+# release. Delete the whole section once v1.4.x is no longer a supported gc; the
+# test requires the set to be all-present or all-absent, so a partial match
+# still fails.
 #
 # Refute: cd <gascity checkout> && git log --oneline v1.4.2..v1.5.0 -- internal/bdflags/
 #         gc bd list --rig <a rig> -s open     (works; the same flag on bare
