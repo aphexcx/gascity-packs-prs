@@ -2309,6 +2309,7 @@ func main() {
 	defer installCheckCancel()
 	installCheckHealth.Store(cfg.installCheck)
 	cfg.installCheck.startArming(installCheckCtx)
+	companyGW.startSwitchboard(installCheckCtx)
 
 	// Public mux: only /slack/events + /slack/interactions
 	// (HMAC-verified) and /healthz. Bound to 0.0.0.0 by default so

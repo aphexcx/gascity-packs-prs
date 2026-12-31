@@ -174,7 +174,7 @@ func (g *companyGateway) observeArrival(env slackEventEnvelope, ev slackMessageE
 			}
 		}
 		if !addressed {
-			decision := g.wakeSet(dir, &receipt, msg)
+			decision := g.wakeSet(dir, msg)
 			if decision.Room == nil {
 				return
 			}

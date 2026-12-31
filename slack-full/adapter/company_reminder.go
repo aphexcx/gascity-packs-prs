@@ -375,7 +375,7 @@ func (g *companyGateway) freezeCompanyNames(dir *CompanyDirectory, msg CompanyMe
 			msg = g.withBotInfo(msg)
 		}
 		author := g.outsideBot(msg)
-		h.AuthorID = cmp.Or(msg.authorUser(), author.ID)
+		h.AuthorID = cmp.Or(msg.authorUser(), author.IDs[0])
 		if h.Names == nil {
 			h.Names = make(map[string]string)
 		}

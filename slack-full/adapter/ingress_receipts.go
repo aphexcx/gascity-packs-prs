@@ -11,7 +11,6 @@ import (
 	"log"
 	"os"
 	"path/filepath"
-	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -770,21 +769,6 @@ func (s *IngressReceiptStore) ThreadReceipts(teamID, channelID, rootTS string) (
 		out = append(out, r)
 	}
 	return out, nil
-}
-
-// ReceivedByApp reports whether the copy of an event that made one of the kept
-// receipts came to the given app. Like ThreadReceipts it takes no lock and skips
-// what it cannot read.
-func (s *IngressReceiptStore) ReceivedByApp(appID string) bool {
-	paths, err := s.receiptFiles()
-	if err != nil {
-		log.Printf("company: receipts by app %s: %v", appID, err)
-		return false
-	}
-	return slices.ContainsFunc(paths, func(p string) bool {
-		r, err := s.readReceiptFile(p)
-		return err == nil && r.APIAppID == appID
-	})
 }
 
 // Pending returns non-terminal receipts ordered by (ReceivedAt,

@@ -24,11 +24,13 @@ func (r *outsideRoom) knowBot(id, user, app string) {
 }
 
 // addDrew makes drew an agent of the company that is no member of the room.
-func (r *outsideRoom) addDrew() {
+func (r *outsideRoom) addDrew() { r.t.Helper(); r.addAgent("drew") }
+
+func (r *outsideRoom) addAgent(name string) {
 	r.t.Helper()
 	r.knowBot("B0DREW", "U0AAAAAA4", "A0AAAAAA4")
 	df := baseDirectoryFile()
-	df.Agents = append(df.Agents, CompanyAgent{Name: "drew", AppID: "A0AAAAAA4", BotUserID: "U0AAAAAA4"})
+	df.Agents = append(df.Agents, CompanyAgent{Name: name, AppID: "A0AAAAAA4", BotUserID: "U0AAAAAA4"})
 	if err := os.WriteFile(r.dirPath, marshalDirectory(r.t, df), 0o600); err != nil {
 		r.t.Fatal(err)
 	}
@@ -75,7 +77,7 @@ func TestEveryAuthorThatIsNoMemberSeatHasOneHourlyLimit(t *testing.T) {
 	}{
 		{"an app", outsideBot, "unlisted bot Example App", outsideTagsPerHour, func(*outsideRoom) {}, app},
 		{"a listed app", outsideBot, "second-city", 5, func(r *outsideRoom) { r.list(`"bot_id":"B0OUTSIDE"`) }, app},
-		{"an agent that is no member of the room", "drew", "drew", 5, (*outsideRoom).addDrew, drew},
+		{"an agent that is no member of the room", "agent:drew", "drew", 5, (*outsideRoom).addDrew, drew},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			r := newOutsideRoom(t)
@@ -224,7 +226,8 @@ func TestListedNameNeedsIDsThatAgree(t *testing.T) {
 
 // TestSwitchboardPostWakesNobody: what the city itself posts through the
 // switchboard is no outside bot's line, also when it stands under another name
-// and so has no user, and when no setting names the switchboard.
+// and so has no user. Here a setting names the switchboard; without one, see
+// TestSwitchboardIsKnownWithoutSettingsAndReceipts.
 func TestSwitchboardPostWakesNobody(t *testing.T) {
 	const seatApp = "A0AAAAAA1"
 	post := func(app, profile string) slackMessageEvent {
@@ -237,8 +240,8 @@ func TestSwitchboardPostWakesNobody(t *testing.T) {
 		receiver             string // the app whose copy of the event came
 		ev                   slackMessageEvent
 	}{
-		{"by the receiving app", "", "", switchboardApp, post(switchboardApp, `{}`)},
-		{"by the receiving app in the profile", "", "", switchboardApp, post("", `{"app_id":"`+switchboardApp+`"}`)},
+		{"by SLACK_APP_ID", switchboardApp, "", switchboardApp, post(switchboardApp, `{}`)},
+		{"by SLACK_APP_ID, in the profile", switchboardApp, "", switchboardApp, post("", `{"app_id":"`+switchboardApp+`"}`)},
 		{"by SLACK_APP_ID, in a seat's copy", switchboardApp, "", seatApp, post(switchboardApp, `{}`)},
 		{"by the bot user in the profile", "", selfSwitchboard, switchboardApp, post("", `{"user_id":"`+selfSwitchboard+`"}`)},
 		{"by SLACK_APP_ID, from the bot id alone", switchboardApp, "", seatApp, post("", `{}`)},
@@ -255,17 +258,6 @@ func TestSwitchboardPostWakesNobody(t *testing.T) {
 			}
 		})
 	}
-	// No setting names it, and an agent's app gets the room's events too. An app
-	// that got one itself and is no agent's is the switchboard.
-	t.Run("in a seat's copy, by an earlier copy of its own", func(t *testing.T) {
-		r := newOutsideRoom(t)
-		r.copyBy(switchboardApp, limitHuman(limitTS(50), "", "<@"+botOllie+"> hello"))
-		ev := post(switchboardApp, `{}`)
-		r.copyBy(seatApp, ev)
-		r.wantEnded(ev.TS, wakeReasonCompanySelf)
-		r.copyBy(seatApp, outsidePost(limitTS(51), "", "<@"+botRiley+"> look"))
-		r.wantPeerInput(limitTS(51), "riley")
-	})
 }
 
 // TestOwnCopyOfAnotherAppIsNotTheSwitchboards: an app of the city that is neither
@@ -293,10 +285,6 @@ func TestOwnCopyOfAnotherAppIsNotTheSwitchboards(t *testing.T) {
 		}{
 			{"SLACK_APP_ID names the switchboard", func(r *outsideRoom) { r.gw.cfg.slackAppID = switchboardApp }},
 			{"SLACK_SWITCHBOARD_BOT_USER_ID names it", func(r *outsideRoom) { r.gw.cfg.companySelfBotUserID = selfSwitchboard }},
-			{"agent_apps.json has the other app", func(r *outsideRoom) {
-				r.gw.agentApps = loadAgentAppsStore(r.t, r.companyHarness, agentAppsFile{SchemaVersion: 1,
-					AgentApps: []AgentApp{{TeamID: testTeamID, APIAppID: persona, SigningSecret: "made-up"}}})
-			}},
 		} {
 			t.Run(tc.name+"/"+known.name, func(t *testing.T) {
 				r := newOutsideRoom(t)
@@ -330,10 +318,10 @@ func TestSeatOfAnotherRoomIsNamedAndTold(t *testing.T) {
 	over := limitTS(peerTurnLimit)
 	r.want(drewPost(over, humanRootTS), "")
 	r.wantEnded(over, wakeReasonPeerTurnLimit)
-	if lines := r.limitLines(); len(lines) != 1 || !strings.Contains(lines[0], "author=drew") {
+	if lines := r.limitLines(); len(lines) != 1 || !strings.Contains(lines[0], "author=agent:drew") {
 		t.Errorf("lines about the limit = %q, want one that names drew", lines)
 	}
-	if got := r.alarms.snapshot(); len(got) != 1 || got[0].BotID != "drew" || got[0].TS != over {
+	if got := r.alarms.snapshot(); len(got) != 1 || got[0].BotID != "agent:drew" || got[0].TS != over {
 		t.Errorf("alarms = %+v, want one that names drew and the line", got)
 	}
 }

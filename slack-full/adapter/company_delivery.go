@@ -127,6 +127,9 @@ type companyGateway struct {
 	// authors resolves bot_id -> registered directory agent (Phase 2c).
 	// Swappable in tests; the production value is an HTTP botInfoResolver.
 	authors companyAuthorResolver
+	// switchboard is what Slack says of the app behind slackToken; nil until it
+	// has said it (startSwitchboard).
+	switchboard atomic.Pointer[switchboardIDs]
 	// hydrate fetches the frozen context bundle for one message. Swappable in
 	// tests; the production value calls Slack conversations.* with the
 	// switchboard token (room deliveries only).
@@ -930,7 +933,7 @@ func (g *companyGateway) deliverReceipt(origin ReceiptOrigin) deliverOutcome {
 			}
 		}
 
-		decision := g.wakeSet(dir, r, msg)
+		decision := g.wakeSet(dir, msg)
 		msg.OutsideBot = decision.Author == AuthorBot
 		if decision.Room == nil {
 			g.parkReceipt(r)

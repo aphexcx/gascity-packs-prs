@@ -117,7 +117,10 @@ type botTagAdmission struct {
 
 // botTagBotState is one bot's alarm state and its admissions of the hour.
 type botTagBotState struct {
-	// Admitted: the tags admitted inside the window, oldest first. A second
+	// IDs are the ids that were seen together for this author (oneAuthor); none for
+	// a bot that is counted by its bot id alone.
+	IDs []string `json:"ids,omitempty"`
+	// Admitted: the tags admitted inside the window. A second
 	// copy of one tag (another app's) reuses its admission (gp-00be item 4).
 	// Kept on disk, so a restart gives no new places.
 	Admitted []botTagAdmission `json:"admitted,omitempty"`
@@ -263,6 +266,61 @@ func (t *peerBotTags) resume() {
 		botID := a.BotID
 		send(a, func(delivered bool) { t.alarmDone(botID, delivered) })
 	}
+}
+
+// oneAuthor returns the count that all the given ids share. A post can name its
+// author by some of its ids only, so ids that came together once belong together
+// from then on, and counts that were apart until now become one.
+func (t *peerBotTags) oneAuthor(ids []string) string {
+	if t == nil {
+		return ids[0]
+	}
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	var counts []string
+	for key, b := range t.bots {
+		if slices.ContainsFunc(ids, func(id string) bool { return id == key || slices.Contains(b.IDs, id) }) {
+			counts = append(counts, key)
+		}
+	}
+	if len(counts) == 0 {
+		counts = ids[:1]
+	}
+	slices.Sort(counts)
+	key, b := counts[0], t.botLocked(counts[0])
+	had := len(b.IDs)
+	for _, other := range counts[1:] {
+		b.take(t.bots[other])
+		delete(t.bots, other)
+	}
+	for _, id := range ids {
+		if !slices.Contains(b.IDs, id) {
+			b.IDs = append(b.IDs, id)
+		}
+	}
+	if len(b.IDs) > had {
+		t.armLocked(key, b, t.quietLocked(b)) // for what the others still owed
+		t.saveLocked()
+	}
+	return key
+}
+
+// take moves all of o, another state of the same author, into b. What a mail of
+// o's that is still on its way counts is told once more with b's next one.
+func (b *botTagBotState) take(o *botTagBotState) {
+	b.IDs = append(b.IDs, o.IDs...)
+	b.Admitted = append(b.Admitted, o.Admitted...)
+	b.Outstanding = append(b.Outstanding, o.Outstanding...)
+	b.Overflow += o.Overflow
+	b.OverflowOrigins = append(b.OverflowOrigins, o.OverflowOrigins...)
+	if o.LastAlarm.After(b.LastAlarm) {
+		b.LastAlarm = o.LastAlarm
+	}
+	b.Label = cmp.Or(b.Label, o.Label)
+	if o.timer != nil {
+		o.timer.Stop()
+	}
+	*o = botTagBotState{} // a timer of o's that runs already finds nothing owed
 }
 
 // admit records one more unlisted tag by botID, the line (channel, ts),

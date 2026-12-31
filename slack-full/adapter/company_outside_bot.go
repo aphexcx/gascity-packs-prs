@@ -2,6 +2,9 @@ package main
 
 import (
 	"cmp"
+	"context"
+	"errors"
+	"fmt"
 	"log"
 	"slices"
 	"strings"
@@ -25,7 +28,8 @@ import (
 //     there (company_peer_limit.go);
 //   - over all threads, so also when each post opens a new one, one hourly limit
 //     for every such author: outsideTagsPerHour. An entry in peer_bots.json gives
-//     the author a name and does not free it.
+//     the author a name and does not free it. All ids that were seen together are
+//     one author's (peerBotTags.oneAuthor).
 //
 // A tag that a limit withholds from a seat is told: a log line each time, and a
 // mail to the mayor (config.seatTags, peer_bot_tags.go). That mail comes at once,
@@ -89,64 +93,115 @@ func (g *companyGateway) withBotInfo(msg CompanyMessage) CompanyMessage {
 	return msg
 }
 
-// wakeSet is ComputeWakeSet for a receipt: it also knows the switchboard's own
-// app, whose posts are no outside bot's.
-func (g *companyGateway) wakeSet(dir *CompanyDirectory, r *IngressReceipt, msg CompanyMessage) RouteDecision {
-	msg.BySwitchboard = g.bySwitchboard(dir, r, msg)
+// wakeSet is ComputeWakeSet of a gateway: it also knows the switchboard's own app,
+// whose posts are no outside bot's.
+func (g *companyGateway) wakeSet(dir *CompanyDirectory, msg CompanyMessage) RouteDecision {
+	msg.BySwitchboard = g.bySwitchboard(msg)
 	return ComputeWakeSet(dir, msg, g.cfg.companySelfBotUserID)
 }
 
+// switchboardIDs is what Slack calls the switchboard's own app.
+type switchboardIDs struct{ App, User, Bot string }
+
 // bySwitchboard reports whether the post names the switchboard's app as its
-// author. SLACK_APP_ID says which app that is. Without it, it is the app that got
-// this event, or, when an agent's app got this copy, an app that got an earlier one.
-// An app known for another is not it: an agent's, one registered in
-// agent_apps.json, or one whose post names another bot user than
-// SLACK_SWITCHBOARD_BOT_USER_ID.
-func (g *companyGateway) bySwitchboard(dir *CompanyDirectory, r *IngressReceipt, msg CompanyMessage) bool {
-	if own := g.cfg.slackAppID; own != "" {
-		return msg.AppID == own || msg.BotProfileAppID == own
+// author, by a setting or by what Slack says of the adapter's own bot token.
+// Which app got the event says nothing: an app of the city can get it too.
+func (g *companyGateway) bySwitchboard(msg CompanyMessage) bool {
+	known := []switchboardIDs{{App: g.cfg.slackAppID, User: g.cfg.companySelfBotUserID}}
+	if said := g.switchboard.Load(); said != nil {
+		known = append(known, *said)
 	}
-	anothers := func(app string) bool {
-		_, registered := g.agentAppsSnapshot().Get(app)
-		return registered || dir.hasAppID(app)
+	return slices.ContainsFunc(known, func(own switchboardIDs) bool {
+		return own.App != "" && (msg.AppID == own.App || msg.BotProfileAppID == own.App) ||
+			own.User != "" && (msg.UserID == own.User || msg.BotProfileUser == own.User) ||
+			own.Bot != "" && msg.BotID == own.Bot
+	})
+}
+
+// learnSwitchboard asks Slack once whose the adapter's bot token is.
+func (g *companyGateway) learnSwitchboard(ctx context.Context) error {
+	if g.slackToken == "" {
+		return errors.New("SLACK_BOT_TOKEN is empty")
 	}
-	app := msg.authorApp()
-	if app == "" || anothers(app) || !idsAgree(g.cfg.companySelfBotUserID, msg.authorUser()) {
-		return false
+	self, err := (&installChecker{botToken: g.slackToken, httpClient: g.slackClient}).callAuthTest(ctx)
+	if err != nil {
+		return fmt.Errorf("auth.test: %w", err)
 	}
-	return app == r.APIAppID || anothers(r.APIAppID) && g.store().ReceivedByApp(app)
+	info, _ := g.authors.Resolve(self.BotID) // the app is one more way to know a post, not the only one
+	g.switchboard.Store(&switchboardIDs{App: info.AppID, User: self.UserID, Bot: self.BotID})
+	log.Printf("company: the switchboard is app=%q bot_user=%q bot=%q, by its bot token", info.AppID, self.UserID, self.BotID)
+	return nil
+}
+
+// startSwitchboard learns the switchboard's own app before the first event is
+// taken. Without an answer it says what is missing and asks on until ctx ends.
+func (g *companyGateway) startSwitchboard(ctx context.Context) {
+	first, cancel := context.WithTimeout(ctx, installCheckStartArmTimeout)
+	err := g.learnSwitchboard(first)
+	cancel()
+	if err == nil {
+		return
+	}
+	if g.cfg.slackAppID == "" && g.cfg.companySelfBotUserID == "" {
+		log.Printf("WARN: company: which app is the switchboard is not known (%v). Until it is, a tag of a seat in the switchboard's own post wakes that seat, like another app's. Set SLACK_APP_ID", err)
+	} else {
+		log.Printf("company: the switchboard is known by its settings alone: %v", err)
+	}
+	if g.slackToken == "" {
+		return
+	}
+	go func() {
+		for wait := installCheckDefaultArmRetry; livenessPause(ctx, wait); wait = min(2*wait, installCheckMaxArmRetry) {
+			if g.learnSwitchboard(ctx) == nil {
+				return
+			}
+		}
+	}()
 }
 
 // tagAuthor is an author whose tags of seats have the hourly limit.
 type tagAuthor struct {
-	ID   string // counts its tags, and names it in the log and the mail
-	Name string // what a seat and the mail show
+	IDs  []string // every id by which it is known here, never empty
+	ID   string   // its count, and its name in the log and the mail (peerBotTags.oneAuthor)
+	Name string   // what a seat and the mail show
 }
+
+// noTagAuthorID is the count of all posts that name neither a bot, an app nor a
+// bot user: nobody can tell their senders apart.
+const noTagAuthorID = "webhook"
 
 // outsideAuthor returns the author of a post under the hourly limit, and false
 // for a person and for a member seat, which have none.
-func (g *companyGateway) outsideAuthor(dir *CompanyDirectory, room *CompanyRoom, msg CompanyMessage, class AuthorClass, agent *CompanyAgent) (tagAuthor, bool) {
+func (g *companyGateway) outsideAuthor(dir *CompanyDirectory, room *CompanyRoom, msg CompanyMessage, class AuthorClass, agent *CompanyAgent) (author tagAuthor, outside bool) {
 	switch {
 	case class == AuthorBot:
-		return g.outsideBot(msg), true
+		author = g.outsideBot(msg)
 	case class == AuthorCompanyBot && !dir.IsMember(room, agent.Name):
-		return tagAuthor{ID: agent.Name, Name: agent.Name}, true
+		// Its name alone could be the common one, noTagAuthorID.
+		author = tagAuthor{IDs: knownIDs("agent:"+agent.Name, agent.BotUserID, agent.AppID, msg.BotID), Name: agent.Name}
+	default:
+		return tagAuthor{}, false
 	}
-	return tagAuthor{}, false
+	author.ID = g.cfg.seatTags.oneAuthor(author.IDs)
+	return author, true
 }
 
-// outsideBot returns a bot that is no agent of the company: by its entry in
-// peer_bots.json, which gives it one count and one name whichever of its ids a
-// post has, or by its own ids. The bot id comes first there: Slack puts it on every
-// post of an app, while the app and the user can be missing, and Slack can refuse
-// to tell them. A bot chooses its own name, so that one stands behind the adapter's
-// mark.
+func knownIDs(ids ...string) []string {
+	return slices.DeleteFunc(ids, func(id string) bool { return id == "" })
+}
+
+// outsideBot returns a bot that is no agent of the company, by the ids of its post
+// and those of its entry in peer_bots.json, which also gives it a name. A bot
+// chooses its own name, so that one stands behind the adapter's mark.
 func (g *companyGateway) outsideBot(msg CompanyMessage) tagAuthor {
+	ids := []string{msg.BotID, msg.authorApp(), msg.authorUser()}
 	if entry, listed := g.listedBot(msg); listed {
-		return tagAuthor{ID: cmp.Or(entry.BotID, entry.AppID, entry.BotUserID), Name: collapseLabel(entry.Label)}
+		return tagAuthor{IDs: knownIDs(append(ids, entry.BotID, entry.AppID, entry.BotUserID)...), Name: collapseLabel(entry.Label)}
 	}
-	id := cmp.Or(msg.BotID, msg.authorApp(), "webhook")
-	return tagAuthor{ID: id, Name: markUnlistedBot(cmp.Or(msg.BotProfileName, msg.authorUser(), id))}
+	if ids = knownIDs(ids...); len(ids) == 0 {
+		ids = []string{noTagAuthorID}
+	}
+	return tagAuthor{IDs: ids, Name: markUnlistedBot(cmp.Or(msg.BotProfileName, msg.authorUser(), ids[0]))}
 }
 
 // listedBot returns the bot's entry in peer_bots.json. An entry that names

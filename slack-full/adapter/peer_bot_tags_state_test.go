@@ -382,3 +382,45 @@ func TestPeerBotTags_RestartKeepsTheAdmissions(t *testing.T) {
 		t.Error("the bot has no place an hour after its first two tags")
 	}
 }
+
+// Two counts turn out to be one author's. They have their places in common from
+// then on, also after a restart, and what each still owed is told in one mail when
+// the later quiet hour ends.
+func TestPeerBotTags_TwoCountsOfOneAuthorBecomeOne(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "state.json")
+	synctest.Test(t, func(t *testing.T) {
+		rec := &alarmRecorder{deliver: yes()}
+		tags := loadPeerBotTags(path, 2, rec.send, nil)
+		app, bot := tags.oneAuthor([]string{"A1"}), tags.oneAuthor([]string{"B1"})
+		if app == bot || !tags.admit(app, "C1", "100.1") || !tags.admit(bot, "C1", "100.2") {
+			t.Fatal("two authors that nothing connects share a count")
+		}
+		for i, id := range []string{app, bot, app, bot} {
+			tags.alarm("withheld", "C1", fmt.Sprintf("200.%d", i), id, "name")
+			time.Sleep(10 * time.Minute)
+		}
+		if got := rec.snapshot(); len(got) != 2 {
+			t.Fatalf("alarms = %+v, want the first of each", got)
+		}
+
+		one := tags.oneAuthor([]string{"B1", "A1"})
+		for _, ids := range [][]string{{"A1"}, {"B1"}, {"U1", "A1"}, {"U1"}} {
+			if got := tags.oneAuthor(ids); got != one {
+				t.Errorf("the count of %v is %q, want %q", ids, got, one)
+			}
+		}
+		if tags.admit(one, "C1", "100.3") {
+			t.Error("the author got a third place in the hour")
+		}
+		after := loadPeerBotTags(path, 2, nil, nil)
+		if got := after.oneAuthor([]string{"U1"}); got != one || after.admit(got, "C1", "100.3") {
+			t.Errorf("after a restart the count is %q, want %q with no place left", got, one)
+		}
+
+		time.Sleep(24 * time.Hour)
+		synctest.Wait()
+		if got := rec.snapshot(); len(got) != 3 || got[2].Held != 2 {
+			t.Fatalf("alarms = %+v, want one more that counts both owed tags", got)
+		}
+	})
+}
