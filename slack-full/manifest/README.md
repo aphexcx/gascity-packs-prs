@@ -51,6 +51,10 @@ Schema reference: <https://api.slack.com/reference/manifests>
   - `im:history` — read DM history (pairs with `message.im`)
   - `mpim:history` — read multi-party DM messages (pairs with
     `message.mpim`)
+  - `mpim:write` — start a group message with `gc slack open-group`.
+    For an existing install, save the updated manifest, then have the Slack
+    administrator choose **Install App**, **Reinstall to workspace**, **Allow**.
+    People can always start a new message with the app in **To** themselves.
   - `reactions:read` — human-reaction visibility (gp-by3): required by
     the `reaction_added`/`reaction_removed` event subscriptions
   - `reactions:write` — `gc slack react` emoji ack
@@ -77,8 +81,12 @@ Schema reference: <https://api.slack.com/reference/manifests>
   the adapter doesn't subscribe to `file_shared` separately.
 - **Concrete `slash_commands` entries** — see above; gc-cby.2 owns this.
 - **Interactivity / Socket Mode / Org Deploy / Token Rotation** —
-  disabled. The adapter uses HTTP event POSTs (Tailscale Funnel
-  terminates `/slack/events`); see `adapter/SETUP.md`.
+  disabled in the manifest. The switchboard starts on HTTP event POSTs
+  (Tailscale Funnel terminates `/slack/events`); it may move to Socket
+  Mode afterwards (`adapter/SETUP.md`, "Optional: Socket Mode transport"),
+  and company rooms are admitted the same way on either transport. Agent
+  identity apps (`agent-app.json`) stay on HTTP: one socket carries one
+  app's events.
 
 ## Install paths
 
@@ -168,10 +176,16 @@ observes no room events.
 The **per-agent DM phase (Phase 4)** turns each agent app into the
 admission owner of its own DMs. The template now declares:
 
-- `oauth_config.scopes.bot`: `chat:write`, **`im:history`** (read the DM
-  channel for hydration), and **`reactions:write`** (the agent app is the
-  visible-ack actor on its own DM channel — the switchboard token is never
-  used on a DM channel).
+- `oauth_config.scopes.bot`: `chat:write`, **`files:write`** (own-app file
+  uploads through `gc slack upload`), **`im:history`** (read the DM channel
+  for hydration), **`mpim:history`** (group-DM hydration and membership
+  probe), and **`reactions:write`** (the agent app is the visible-ack actor
+  on its own DM channel — the switchboard token is never used on a DM
+  channel). Existing agent apps provisioned before `files:write` was added
+  need `files:write` added under **OAuth & Permissions → Bot Token Scopes**
+  and a workspace **Reinstall** before their file uploads go out on their own
+  app (until then, uploads fall back once to the switchboard app with
+  `own_app=missing_scope`).
 - `settings.event_subscriptions.bot_events`: **`message.im`**, pointed at
   the **same public funnel `request_url` as the switchboard**. As with
   `app.json`, the committed template omits `request_url` (it is
@@ -255,7 +269,7 @@ Replace both with the agent's directory slug before creating each app.
    ```
 
    `bind-company-dm` writes/updates one `{agent, session[, city]}` row in
-   `dm_bindings.json` (singleton per agent; omit `--city` for the
+   `dm_bindings.json` (singleton per agent; omit `--session-city` for the
    adapter's own city). To unbind — including clearing a **stale row**
    left by an agent rename so the redrive-recovery flow can rebind the
    session — use `gc slack bind-company-dm --remove <agent>` (the agent
@@ -294,9 +308,12 @@ adds:
 - `settings.event_subscriptions.bot_events`: **`message.mpim`**, pointed
   at the same public funnel `request_url` as `message.im`.
 
-The switchboard already subscribes to `message.mpim`; the adapter absorbs
-switchboard-signed mpim events (200, no receipt, no legacy dispatch), so
-**no switchboard manifest change is needed.**
+The switchboard already subscribes to `message.mpim`. In a group with a
+registered agent app in it the adapter absorbs the switchboard's copy
+(200, no receipt, no legacy dispatch); in a group with none (a person's
+group DM with the switchboard's bot) the switchboard's copy goes to the
+legacy room path as in a city without company rooms. So **no switchboard
+manifest change is needed.**
 
 **Rollout ordering — the adapter deploy MUST precede the manifest update
 (spec §Rollout).** Until the mpim-aware adapter is deployed, a member
@@ -308,8 +325,9 @@ N-plicated once per member app. So:
    admission is live.
 1. **Capture the live mpim wire fixture** (one app, one test group) so the
    mention extractor is validated against real `message.mpim` rich_text
-   synthesis before the fleet trusts it (the committed fixture is marked
-   replaced with a LIVE capture 2026-07-19 — rich_text mention synthesis confirmed in mpim).
+   synthesis before the fleet trusts it (the committed fixture has
+   the shape of a live event of 2026-07-19, with made-up values: rich_text mention
+   synthesis confirmed in mpim).
 2. **Bulk manifest update via the config token**: add `mpim:history` +
    `message.mpim` to all 18 agent apps; each reinstall activates the
    scope. (No new `register-agent-app` or `dm_bindings` step — mpim reuses

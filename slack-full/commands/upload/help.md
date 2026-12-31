@@ -153,3 +153,19 @@ A delivered=false receipt adds failure_kind, plus an error message when
 the failing layer supplied one (direct-chat failure receipts often
 carry only failure_kind). Pass
 --verbose to print the full result envelope instead.
+
+Own-app uploads and thread follow-ups: a session that resolves to a seat
+(matched via `dm_bindings.json` or `company_bindings.json` to a loaded
+directory agent with a valid bot token) uploads through that seat's own Slack
+app when the app holds `files:write` and is a member of the channel; when
+Slack refuses step 1 or step 3 with `ok: false` (for example `missing_scope`
+or `not_in_channel`), the adapter uploads once on the switchboard (mayor)
+app, while non-seats upload on the switchboard as before (an unknown outcome
+on the final share step never falls back). The receipt metadata reports
+`posted_as` (the agent name or `switchboard`) and `posted_app_id`, plus
+`own_app` with Slack's error word on fallback (`session_lookup_failed` when gc
+did not say in time which session this is), alongside one plain sentence
+on stderr without changing the exit code. Two limits apply to untagged thread
+replies: a top-level file upload writes no thread row, and in a company room
+thread enrolment lasts only as long as ingress receipts are kept (seven days)
+and a post that fell back to the switchboard enrols nobody.

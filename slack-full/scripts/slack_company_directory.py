@@ -608,11 +608,66 @@ def cmd_import(args: argparse.Namespace) -> int:
 
 # --- subcommand: bind-company-agent ---------------------------------------
 
+def _posts_only_rows(bindings: dict[str, Any]) -> list[dict[str, str]]:
+    """The file's posts-only rows, for a command that writes them back."""
+    rows = bindings.get("posts_only")
+    if rows is None:
+        return []
+    if not isinstance(rows, list) or not all(isinstance(r, dict) for r in rows):
+        raise DirectoryError(f"posts_only in {company_bindings_path()} is not a list of rows; "
+                             "correct or remove it first")
+    return rows
+
+
+def _write_company_bindings(entries: list[dict[str, str]], posts_only: list[dict[str, str]]) -> pathlib.Path:
+    dest = company_bindings_path()
+    data: dict[str, Any] = {"schema_version": SCHEMA_VERSION, "bindings": entries}
+    if posts_only:
+        data["posts_only"] = posts_only
+    _atomic_write_json(dest, data)
+    return dest
+
+
+def cmd_bind_posts_only(args: argparse.Namespace) -> int:
+    """Record that a session of this city posts through an agent's app and is never woken by the row."""
+    agent, session = args.agent.strip(), args.session.strip()
+    if not session:
+        raise DirectoryError("--session must be non-empty")
+    if args.room.strip() or args.city.strip():
+        raise DirectoryError("--posts-only takes no --room and no --session-city: the row belongs to "
+                             "no room, and only this city's sessions post through this adapter")
+    if agent not in {a.get("name") for a in load_directory().get("agents", [])}:
+        raise DirectoryError(f"unknown agent {agent!r} (not in the company directory)")
+
+    bindings = load_bindings()
+    key = _canonical_dm_session(session)
+    for entry in bindings["bindings"] + load_dm_bindings()["dm_bindings"]:
+        if not entry.get("city") and _canonical_dm_session(entry.get("session", "")) == key:
+            where = f"room {entry['room']!r}" if entry.get("room") else "its direct messages"
+            raise DirectoryError(
+                f"session {session!r} is already bound to agent {entry.get('agent')!r} for {where}. "
+                "That row wakes it and names its app, so a posts-only row would change nothing")
+
+    rows = _posts_only_rows(bindings)
+    row = {"agent": agent, "session": session}
+    kept = [r for r in rows if _canonical_dm_session(r.get("session", "")) != key]
+    action = "created" if len(kept) == len(rows) else "unchanged" if row in rows else "replaced"
+    rows = sorted([*kept, row], key=lambda r: (r.get("agent", ""), r.get("session", "")))
+    dest = _write_company_bindings(bindings["bindings"], rows)
+    print(json.dumps({"bindings_path": str(dest), "posts_only": True, "agent": agent,
+                      "session": session, "action": action, "total_posts_only": len(rows)}, indent=2))
+    return 0
+
+
 def cmd_bind(args: argparse.Namespace) -> int:
+    if getattr(args, "posts_only", False):
+        return cmd_bind_posts_only(args)
     room = args.room.strip()
     agent = args.agent.strip()
     session = args.session.strip()
     city = (getattr(args, "city", "") or "").strip()
+    if not room:
+        raise DirectoryError("--room is required (only --posts-only goes without a room)")
     if not session:
         raise DirectoryError("--session must be non-empty")
     # City is optional; when present it is interpolated into
@@ -620,7 +675,7 @@ def cmd_bind(args: argparse.Namespace) -> int:
     # whitespace bytes fail closed (mirrors the Go loader's rule).
     if any(ch in city for ch in "/?#% \t"):
         raise DirectoryError(
-            f"--city {city!r} contains URL-significant or whitespace characters")
+            f"--session-city {city!r} contains URL-significant or whitespace characters")
 
     directory = load_directory()
     room_names = {r.get("name") for r in directory.get("rooms", [])}
@@ -685,8 +740,7 @@ def cmd_bind(args: argparse.Namespace) -> int:
         entries.append(new_entry)
     entries.sort(key=lambda e: (e.get("room", ""), e.get("agent", "")))
 
-    dest = company_bindings_path()
-    _atomic_write_json(dest, {"schema_version": SCHEMA_VERSION, "bindings": entries})
+    dest = _write_company_bindings(entries, _posts_only_rows(bindings))
 
     print(json.dumps({
         "bindings_path": str(dest),
@@ -729,7 +783,7 @@ def cmd_bind_dm(args: argparse.Namespace) -> int:
     # bytes fail closed (identical rule to bind-company-agent / the Go loader).
     if any(ch in city for ch in "/?#% \t"):
         raise DirectoryError(
-            f"--city {city!r} contains URL-significant or whitespace characters")
+            f"--session-city {city!r} contains URL-significant or whitespace characters")
 
     directory = load_directory()
     agent_names = {a.get("name") for a in directory.get("agents", [])}
@@ -890,6 +944,7 @@ def cmd_peers(args: argparse.Namespace) -> int:
     print(json.dumps({
         "rooms": report_rooms,
         "dm_bindings": dm_report,
+        "posts_only": bindings.get("posts_only") or [],
         "membership_warnings": membership_warnings,
         "binding_warnings": binding_warnings,
     }, indent=2, sort_keys=True))
@@ -897,6 +952,18 @@ def cmd_peers(args: argparse.Namespace) -> int:
 
 
 # --- entry point ----------------------------------------------------------
+
+def _add_session_city(parser: argparse.ArgumentParser) -> None:
+    # gc reads a --city behind a pack command as its own scope: gc 1.6.0 refuses
+    # one that names another city, before this script runs. The old spelling still
+    # works on an older gc.
+    parser.add_argument(
+        "--session-city", "--city", dest="city", default="", metavar="CITY",
+        help="gc city hosting the session when it differs from the adapter's "
+             "own city (city-qualified binding; the adapter needs a matching "
+             "SLACK_COMPANY_CITY_APIS entry). --city is the old spelling, which "
+             "gc 1.6.0 refuses")
+
 
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
@@ -916,14 +983,15 @@ def build_parser() -> argparse.ArgumentParser:
         "bind-company-agent",
         help="Record the singleton (room, agent) -> session binding.",
     )
-    p_bind.add_argument("--room", required=True, help="Directory room name (slug)")
+    p_bind.add_argument("--room", default="",
+                        help="Directory room name (slug); required without --posts-only")
     p_bind.add_argument("--agent", required=True, help="Directory agent name (slug)")
     p_bind.add_argument("--session", required=True, help="gc session name to bind")
+    _add_session_city(p_bind)
     p_bind.add_argument(
-        "--city", default="",
-        help="gc city hosting the session when it differs from the adapter's "
-             "own city (city-qualified binding; the adapter needs a matching "
-             "SLACK_COMPANY_CITY_APIS entry)")
+        "--posts-only", action="store_true",
+        help="Only let the session post through the agent's app; the row belongs "
+             "to no room and wakes nobody.")
     p_bind.set_defaults(func=cmd_bind)
 
     p_bind_dm = sub.add_parser(
@@ -933,11 +1001,7 @@ def build_parser() -> argparse.ArgumentParser:
     )
     p_bind_dm.add_argument("--agent", default="", help="Directory agent name (slug)")
     p_bind_dm.add_argument("--session", default="", help="gc session name to DM-bind")
-    p_bind_dm.add_argument(
-        "--city", default="",
-        help="gc city hosting the session when it differs from the adapter's "
-             "own city (city-qualified binding; the adapter needs a matching "
-             "SLACK_COMPANY_CITY_APIS entry)")
+    _add_session_city(p_bind_dm)
     p_bind_dm.add_argument(
         "--remove", default="", metavar="AGENT",
         help="Unbind: remove AGENT's DM binding. The agent need not still be in "

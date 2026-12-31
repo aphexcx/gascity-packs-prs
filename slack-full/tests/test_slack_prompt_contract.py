@@ -10,6 +10,16 @@ FRAGMENT = (
 )
 
 
+def test_group_message_offers_new_message_first() -> None:
+    prompt = " ".join(FRAGMENT.read_text(encoding="utf-8").lower().split())
+    first = "start a new group message in slack with the same people and me in the to line."
+    assert first in prompt
+    assert prompt.index(first) < prompt.index("gc slack open-group")
+    assert "move to private channel" not in prompt
+    assert "convert" not in prompt
+    assert "turn the group into a channel" not in prompt
+
+
 def test_thread_ambient_response_gate_and_native_identity_contract() -> None:
     prompt = FRAGMENT.read_text(encoding="utf-8")
     normalized = " ".join(prompt.lower().split())
@@ -82,10 +92,10 @@ def test_reaction_vocabulary_contract() -> None:
     assert "latest message routed to your session" not in section
     assert (
         "Take both values from the reminder of the message you are answering: "
-        "the channel id, and that message's own timestamp (`origin_ts`, "
-        "`Slack ts`, `Message id` or `ts=`), never its thread root. In a batch "
+        "the channel id, and that message's own timestamp (`Slack ts`, "
+        "`ts=` or `Message id`), never its thread root. In a batch "
         "of several messages, a message's own timestamp is the one in brackets "
-        "at the start of its line; `Message id` names only the newest. Never "
+        "at the start of its line; the `ts=` line names only the newest. Never "
         "react without both values, even where a reminder prints a react "
         "command that leaves them out: the command then reacts to the latest "
         "message it can find for your session, which may be another one, and "

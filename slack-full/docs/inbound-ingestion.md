@@ -6,6 +6,11 @@ deliveries had complete tmux receipts with `submitted=true`, but no harness
 enqueue or rendered attachment; three neighboring deliveries had both.
 
 The adapter now fingerprints each journaled payload without storing its text.
+The fingerprint leaves out the control characters that gc takes out of a text
+before a session sees it, all but tab, LF and CR. It is the same whether gc took
+them out or, as before gascity 8d729799f2, kept them. It also reads a text as a
+terminal paste keeps it: characters that draw nothing do not count, and a tab is
+four spaces.
 A background observer checks gc's raw session transcript every five seconds,
 sharing one bounded fetch across each target's pending receipts. Rendered-input
 proof requires a complete matching
@@ -22,6 +27,20 @@ reads, queue enqueue/remove records, request snapshots, partial payloads and
 quoted message timestamps do not count. Alias and mention-only reminders are
 matched as complete reminder blocks. A coalesced receipt retains all its
 original quoted-context windows.
+
+What gc had queued for a session arrives as one block of items, and a line
+counts by its own item. gc begins each item with a source in brackets
+(`- [session] `) and writes how many there are on top. `- [ ] call`, `- [x] done`,
+`- [name](url)` and `- [two words] more` are somebody's text and begin no item. One
+word in brackets with a space behind it can be either: `- [urgent] call`, a sender
+whose name begins with `[Ops] `, a quoted item. So can `- [x] ` and
+`- [two words] ` when nothing follows on the line. A block of one item is read all
+the same. In a block of several nobody can then say where the items end, so no chat
+line counts by that block, and those lines are reported as unseen unless something
+else shows them.
+Alias and mention-only reminders are matched as complete reminders, by a rule of
+their own: one that stands before another item and has a line that begins with `- [`
+behind an empty line is reported as unseen too.
 
 ## What counts as seen
 

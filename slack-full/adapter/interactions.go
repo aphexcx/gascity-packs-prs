@@ -515,34 +515,54 @@ func postSessionMessage(cfg config, sessionID, body, requestTag string) error {
 	return nil
 }
 
-// neutralizeMarkupBoundaries injects a zero-width space (U+200B) after
-// every '<' in user-controlled input so a Slack workspace member
-// cannot forge a `</system-reminder>` (or any other XML-style tag)
-// inside a reminder body and confuse a downstream agent's tag parser.
-// The agent sees visually identical content; a strict tag-boundary
-// matcher cannot match the resulting "<​…>" sequence.
+// neutralizeMarkupBoundaries puts a space after every '<' that could begin a
+// tag in user-controlled input, so a Slack workspace member cannot forge a
+// `</system-reminder>` (or any other XML-style tag) inside a reminder body and
+// confuse a downstream agent's tag parser. The space is there for every reader
+// to see: "</b>" reads "< /b>".
 //
-// Applied to every interpolated user-controlled field before it
-// enters a system-reminder template. Fully idempotent: f(f(x)) == f(x)
-// for all inputs. A '<' that is already followed by U+200B (because a
-// prior pass neutralized it, or the byte sequence happens to appear in
-// raw input) is not double-padded. This protects against latent bugs
-// where a future refactor double-applies the function on the same
-// value.
+// A '<' could begin a tag when the next byte that shows (see showsInText) is a
+// letter or a '/'. A comparison, an arrow, a mention ("<@U1>") and Slack's own
+// links ("<https://...|label>") stay as they are.
+//
+// Applied to the user-controlled fields that the adapter itself puts into a
+// reminder. The text of a plain channel line is not marked here: gc writes that
+// reminder, and its own guard cuts the tags. Idempotent: f(f(x)) == f(x).
 func neutralizeMarkupBoundaries(s string) string {
 	if !strings.Contains(s, "<") {
 		return s
 	}
-	const zwsp = "​"
 	var b strings.Builder
-	b.Grow(len(s) + strings.Count(s, "<")*len(zwsp))
+	b.Grow(len(s) + strings.Count(s, "<"))
 	for i := 0; i < len(s); i++ {
 		b.WriteByte(s[i])
-		if s[i] == '<' && !strings.HasPrefix(s[i+1:], zwsp) {
-			b.WriteString(zwsp)
+		if s[i] == '<' && beginsTag(s[i+1:]) {
+			b.WriteByte(' ')
 		}
 	}
 	return b.String()
+}
+
+// beginsTag reports whether the text after a '<' could make it a tag's start.
+func beginsTag(rest string) bool {
+	for _, link := range [...]string{"https://", "http://", "mailto:", "tel:"} {
+		if strings.HasPrefix(rest, link) {
+			return false
+		}
+	}
+	for i := 0; i < len(rest); i++ {
+		if c := rest[i]; showsInText(c) {
+			return c == '/' || c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z'
+		}
+	}
+	return false
+}
+
+// showsInText reports whether a byte can keep a tag from being read as one:
+// printable ASCII, a tab or a line break. Controls and every byte of a rune
+// outside ASCII do not count, as in gc's own guard.
+func showsInText(c byte) bool {
+	return c == '\t' || c == '\n' || c == '\r' || (c >= 0x20 && c < 0x7f)
 }
 
 // handleInteractionPayload decodes and routes block_actions /

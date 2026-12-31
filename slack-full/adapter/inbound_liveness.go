@@ -128,6 +128,9 @@ const (
 	// 25 probes, a probe every 2 to 2.5 minutes while any is owed, so 50 to 60
 	// minutes, about the default one-hour backfill window.
 	livenessMaxRememberedThreads = 500
+	// livenessHardMaxRememberedThreads bounds the list while threads owed a
+	// read outlast the cap: about 240 KB of the state file.
+	livenessHardMaxRememberedThreads = 2 * livenessMaxRememberedThreads
 	// livenessRememberedThreadTTL is how long a thread is remembered after
 	// the last message in it either way. It trades the age of the thread an
 	// outage's answer can still be recovered from against the threads every
@@ -205,6 +208,10 @@ type livenessChannel struct {
 	WatermarkTS string    `json:"watermark_ts"`
 	LastSeenAt  time.Time `json:"last_seen_at"`
 	Pinned      bool      `json:"pinned,omitempty"`
+	// Extra marks a room the reader of unmarked rooms found while the watched
+	// set was full (inbound_liveness_rooms.go): it takes no other room's place,
+	// and evictChannelsLocked drops it once it is done with.
+	Extra bool `json:"extra,omitempty"`
 	// PendingTS holds the ts of replays that did not commit, and of missed
 	// messages a pass never reached — the per-channel cap, a cancellation
 	// (gf-d7b finding 3n) — (oldest first, capped at
@@ -412,10 +419,16 @@ type inboundLiveness struct {
 	inFlight   map[string]bool
 	statePath  string
 	stateDirty bool
-	botUserID  string
-	apiAppID   string
-	teamID     string
-	probing    bool
+	// botUserID and apiAppID are the switchboard's own bot user and app,
+	// learned from its envelopes only (noteSwitchboardEnvelope; the bot user
+	// also from auth.test with its token, learnBotUser): the backfill
+	// stamps every replay with them. socketAppID is the app the Socket Mode
+	// connection belongs to (its hello, else its envelopes).
+	botUserID   string
+	apiAppID    string
+	socketAppID string
+	teamID      string
+	probing     bool
 	// readTo is, per channel, the ts of the last probe that read the
 	// channel's history above its watermark: with the watermark and the last
 	// live event it bounds the stretch no read has covered (the notice's
@@ -430,6 +443,15 @@ type inboundLiveness struct {
 	// owedGen counts markRememberedOwedLocked calls: a probe settles its
 	// remembered reads only when no gap mark landed while it ran (gp-34qs).
 	owedGen uint64
+	// The rooms without a mark (inbound_liveness_rooms.go): the gap to read
+	// next (one waits at most), and what Slack's refusal was logged for (the
+	// reader's goroutine only).
+	roomGaps    chan roomGap
+	roomRefused map[string]bool
+	// reconnectMarks are the watched rooms' marks at a reconnect whose probe
+	// found another in flight. When that one was the reader's own, a full probe
+	// follows it and begins at these: a live line may have moved a mark since.
+	reconnectMarks map[string]string
 
 	probesTotal     atomic.Uint64
 	missedTotal     atomic.Uint64
@@ -460,16 +482,20 @@ func newInboundLiveness(cfg config, fetch historyFetcher) *inboundLiveness {
 		inFlight:  make(map[string]bool),
 		statePath: cfg.livenessStatePath,
 		teamID:    cfg.accountID,
+
+		roomGaps:    make(chan roomGap, 1),
+		roomRefused: make(map[string]bool),
 	}
 	l.startedAt = l.now()
 	l.loadState()
+	l.roomGaps <- l.openRoomGap() // before a pin or a live line gives a room its mark
 	for _, c := range cfg.livenessChannels {
 		ch := l.channels[c]
 		if ch == nil {
 			ch = &livenessChannel{TeamID: cfg.accountID, LastSeenAt: l.startedAt}
 			l.channels[c] = ch
 		}
-		ch.Pinned = true
+		ch.Pinned, ch.Extra = true, false
 		if ch.WatermarkTS == "" {
 			// No history: watch from now. Anything older predates the
 			// watchdog and is not "missed".
@@ -512,6 +538,112 @@ func slackTSShift(ts string, by int64) string {
 // originKey is the seen-set key for a message.
 func originKey(channel, ts string) string { return channel + "|" + ts }
 
+// noteSwitchboardEnvelope is the events handler's entry to the tracker
+// (gp-va02): it records the switchboard's own envelopes and nothing else.
+// The tracker watches what the switchboard's token can read, and the backfill
+// replays as the switchboard. An agent identity app's event (its DMs arrive
+// over HTTP beside a Socket Mode switchboard) must not move the remembered
+// app id or bot user, or a recovered DM to the switchboard would be stamped
+// with the agent's id and admitted as that agent's DM; nor add its channel,
+// which the switchboard's token cannot read. A seat app's group-DM line only
+// marks that line seen (noteSeatGroupLine; seatApp is the group-DM gate's
+// owner-join rule). Another app's envelope records nothing and returns
+// inboundOriginUnknown. Nil-safe.
+func (l *inboundLiveness) noteSwitchboardEnvelope(env slackEventEnvelope, transport string, agentApps *AgentApps, seatApp func(appID string) bool) inboundOriginSource {
+	if l == nil {
+		return inboundOriginUnknown
+	}
+	if !l.switchboardEnvelope(env, transport, agentApps) {
+		return l.noteSeatGroupLine(env, transport, agentApps, seatApp)
+	}
+	return l.noteInboundEnvelope(env, transport)
+}
+
+// noteSeatGroupLine marks a group-DM line seen when a seat's own app sent
+// the copy the group-DM gate admits, beside which it absorbs the
+// switchboard's copy: a registered agent app the gate counts (seatApp), a
+// keyable message in an mpim, an admissible subtype (gp-va02). That copy
+// delivers the line; the backfill, which reads the group with the
+// switchboard's token and replays as the switchboard, must not hand a line
+// the switchboard missed to the legacy room path as well. The remembered app
+// id and bot user, the live clock and the watched set stay the switchboard's.
+// In a group the switchboard already watches, the line lands as a live copy
+// does (touchChannelLocked): the watermark moves up to it, so the mark
+// survives a restart, and a replay held for it is released. When the
+// backfill already delivered the line, it returns inboundOriginBackfilled
+// and the caller drops the copy, as it drops the switchboard's own late
+// copy. Any other envelope records nothing.
+func (l *inboundLiveness) noteSeatGroupLine(env slackEventEnvelope, transport string, agentApps *AgentApps, seatApp func(appID string) bool) inboundOriginSource {
+	if env.Type != "event_callback" || env.TeamID == "" || transport == transportBackfill || seatApp == nil {
+		return inboundOriginUnknown
+	}
+	if _, ok := agentApps.Get(env.APIAppID); !ok {
+		return inboundOriginUnknown
+	}
+	var ev struct {
+		Type        string `json:"type"`
+		Subtype     string `json:"subtype"`
+		Channel     string `json:"channel"`
+		ChannelType string `json:"channel_type"`
+		TS          string `json:"ts"`
+	}
+	if err := json.Unmarshal(env.Event, &ev); err != nil {
+		return inboundOriginUnknown
+	}
+	if ev.Type != "message" || ev.ChannelType != "mpim" || ev.Channel == "" || ev.TS == "" || !AdmissibleSubtype(ev.Subtype) {
+		return inboundOriginUnknown
+	}
+	if !seatApp(env.APIAppID) {
+		return inboundOriginUnknown
+	}
+	key := originKey(ev.Channel, ev.TS)
+	now := l.now()
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if e, ok := l.origins[key]; ok && e.source != inboundOriginUnknown {
+		// Seen already (the switchboard's copy, an earlier copy) or
+		// replayed: leave the entry as it is.
+		return e.source
+	}
+	l.originsPutLocked(key, inboundOriginLive, now)
+	if l.channels[ev.Channel] != nil {
+		l.touchChannelLocked(ev.Channel, env.TeamID, ev.TS, now)
+	}
+	return inboundOriginLive
+}
+
+// switchboardEnvelope reports whether env is the switchboard's own. Anything
+// down the socket is: one app token opens it, for one app. Over HTTP, the app
+// SLACK_APP_ID names is (verification rule 2 pins it to the env secret); with
+// SLACK_APP_ID unset, any app that is not a registered agent app is, and
+// once the socket has named its app, only that one.
+func (l *inboundLiveness) switchboardEnvelope(env slackEventEnvelope, transport string, agentApps *AgentApps) bool {
+	if transport == transportSocketMode {
+		return true
+	}
+	if l.cfg.slackAppID != "" {
+		return env.APIAppID == l.cfg.slackAppID
+	}
+	if _, ok := agentApps.Get(env.APIAppID); ok {
+		return false
+	}
+	l.mu.Lock()
+	own := l.socketAppID
+	l.mu.Unlock()
+	return own == "" || env.APIAppID == own
+}
+
+// noteSocketApp records the app the Socket Mode connection belongs to, from
+// its hello. Nil-safe; an empty id changes nothing.
+func (l *inboundLiveness) noteSocketApp(appID string) {
+	if l == nil || appID == "" {
+		return
+	}
+	l.mu.Lock()
+	l.socketAppID = appID
+	l.mu.Unlock()
+}
+
 // noteInboundEnvelope records one verified event_callback. transport is
 // the trusted-transport label ("" for the Events API, "socket_mode",
 // "backfill"). Returns inboundOriginBackfilled when the envelope is a
@@ -547,6 +679,9 @@ func (l *inboundLiveness) noteInboundEnvelope(env slackEventEnvelope, transport 
 	}
 	if env.APIAppID != "" {
 		l.apiAppID = env.APIAppID
+		if transport == transportSocketMode {
+			l.socketAppID = env.APIAppID
+		}
 	}
 	if env.TeamID != "" && l.teamID == "" {
 		l.teamID = env.TeamID
@@ -1350,13 +1485,29 @@ func (l *inboundLiveness) holdPendingLocked(m missedMessage, attempted, listing 
 }
 
 // evictChannelsLocked drops the least recently active unpinned channels
-// once the watched set exceeds livenessMaxChannels.
+// once the watched set exceeds livenessMaxChannels. An extra room is not
+// counted; it goes when no probe is in flight, it owes nothing and the last
+// event is past its mark, so that no later gap reaches back to what was
+// delivered in it.
 func (l *inboundLiveness) evictChannelsLocked() {
-	for len(l.channels) > livenessMaxChannels {
+	extra := 0
+	for id, ch := range l.channels {
+		if !ch.Extra {
+			continue
+		}
+		_, owes := ch.originFloorLocked()
+		owes = owes || slices.ContainsFunc(ch.Remembered, func(e livenessRememberedThread) bool { return e.Owed })
+		if !l.probing && !owes && compareSlackTS(ch.WatermarkTS, slackTSFromTime(l.lastInboundAt)) < 0 {
+			delete(l.channels, id)
+			continue
+		}
+		extra++
+	}
+	for len(l.channels)-extra > livenessMaxChannels {
 		victim := ""
 		var victimAt time.Time
 		for id, ch := range l.channels {
-			if ch.Pinned {
+			if ch.Pinned || ch.Extra {
 				continue
 			}
 			if victim == "" || ch.LastSeenAt.Before(victimAt) {
@@ -1455,6 +1606,7 @@ func (l *inboundLiveness) runWatchdog(ctx context.Context) {
 	if hadState {
 		l.probe(ctx, probeModeReconnect, "startup (persisted watermarks)")
 	}
+	go l.watchUnmarkedRooms(ctx)
 	ticker := time.NewTicker(livenessTick)
 	defer ticker.Stop()
 	persist := time.NewTicker(livenessPersistInterval)
@@ -1513,10 +1665,12 @@ func (l *inboundLiveness) tick(ctx context.Context) {
 
 // probe reads every watched channel above its watermark, alarms on
 // missed human messages, and (when deliverMissed) replays them. Serialized:
-// a probe already in flight makes this call a no-op.
-func (l *inboundLiveness) probe(ctx context.Context, mode probeMode, reason string) {
+// a probe already in flight makes this call a no-op, and ran is false. With only
+// set it reads just those channels and no remembered thread, and does not count
+// as the watchdog's last probe.
+func (l *inboundLiveness) probe(ctx context.Context, mode probeMode, reason string, only ...string) (ran bool) {
 	if l == nil || l.fetch == nil {
-		return
+		return true
 	}
 	deliverMissed := l.cfg.backfillMaxWindow > 0
 	l.mu.Lock()
@@ -1527,13 +1681,26 @@ func (l *inboundLiveness) probe(ctx context.Context, mode probeMode, reason stri
 		if deliverMissed && mode == probeModeReconnect {
 			l.markRememberedOwedLocked()
 		}
+		if mode == probeModeReconnect {
+			if l.reconnectMarks == nil {
+				l.reconnectMarks = make(map[string]string)
+			}
+			for id, ch := range l.channels {
+				if _, noted := l.reconnectMarks[id]; !noted {
+					l.reconnectMarks[id] = ch.WatermarkTS
+				}
+			}
+		}
 		l.mu.Unlock()
-		return
+		return false
 	}
-	l.probing = true
-	l.lastProbeAt = l.now()
-	probeAt := slackTSFromTime(l.lastProbeAt)
-	retired := l.retireExpiredPendingLocked(l.lastProbeAt)
+	l.probing, ran = true, true
+	now := l.now()
+	if len(only) == 0 {
+		l.lastProbeAt = now
+	}
+	probeAt := slackTSFromTime(now)
+	retired := l.retireExpiredPendingLocked(now)
 	// Remembered threads (gp-y1sa): a probe that covers a gap — a confirmed
 	// stall, a reconnect, the startup probe — marks every one owed (a quiet
 	// watchdog probe, which found nothing missed, marks none); then the idle
@@ -1543,11 +1710,11 @@ func (l *inboundLiveness) probe(ctx context.Context, mode probeMode, reason stri
 	if deliverMissed && (mode == probeModeReconnect || (mode == probeModeWatchdog && !l.stalledSince.IsZero())) {
 		l.markRememberedOwedLocked()
 	}
-	l.expireRememberedLocked(l.lastProbeAt)
+	l.expireRememberedLocked(now)
 	gen := l.owedGen
 	rps := map[string]*rememberedProbe{}
 	var picks map[string]map[string]bool
-	if deliverMissed {
+	if deliverMissed && len(only) == 0 {
 		picks = l.pickRememberedReadsLocked()
 	}
 	lastLive := ""
@@ -1558,6 +1725,15 @@ func (l *inboundLiveness) probe(ctx context.Context, mode probeMode, reason stri
 		rps[id] = &rememberedProbe{picks: picks[id], lastLive: lastLive, readTo: l.readTo[id]}
 	}
 	channels := l.snapshotChannelsLocked()
+	if len(only) > 0 {
+		channels = slices.DeleteFunc(channels, func(c watchedChannel) bool { return !slices.Contains(only, c.id) })
+	} else {
+		for i, c := range channels {
+			if mark, noted := l.reconnectMarks[c.id]; noted && compareSlackTS(mark, c.ch.WatermarkTS) < 0 {
+				channels[i].ch.WatermarkTS = mark
+			}
+		}
+	}
 	// This probe reads the stretches as they stand: what was added into
 	// them before now is part of the read, not of what this probe's
 	// settle must keep.
@@ -1570,6 +1746,9 @@ func (l *inboundLiveness) probe(ctx context.Context, mode probeMode, reason stri
 	defer func() {
 		l.mu.Lock()
 		l.probing = false
+		if len(only) == 0 {
+			clear(l.reconnectMarks)
+		}
 		l.mu.Unlock()
 	}()
 	l.deadLetterRetiredHolds(retired)
@@ -1672,6 +1851,11 @@ func (l *inboundLiveness) probe(ctx context.Context, mode probeMode, reason stri
 		log.Printf("inbound liveness: backfill disabled — %d missed message(s) NOT replayed", len(missed))
 		return
 	}
+	// Before the first live event the bot's own user is not known, and a mention
+	// would come in as an ordinary line and wake no mention-only session.
+	if _, err := l.learnBotUser(ctx); err != nil {
+		log.Printf("inbound liveness: %s — the bot's own user is not known, so a mention among the lines replayed now is not seen as one", scrubSlackSecrets(err.Error()))
+	}
 	delivered, incomplete := l.backfill(ctx, missed)
 	l.settlePendingThreads(reads, missed, incomplete)
 	l.settleRemembered(reads, missed, incomplete, rps, gen, probeAt)
@@ -1681,6 +1865,7 @@ func (l *inboundLiveness) probe(ctx context.Context, mode probeMode, reason stri
 		go l.postAlert(fmt.Sprintf(":arrows_counterclockwise: gc-slack-adapter backfilled %d message(s) that landed while inbound was down (%s; %s).",
 			delivered, reason, summarizeByChannel(byChannel)))
 	}
+	return ran
 }
 
 // dedupeMissed keeps the first of every (channel, ts) in missed.
@@ -2442,7 +2627,15 @@ func (l *inboundLiveness) synthesizeEnvelope(m missedMessage) (slackEventEnvelop
 	if team == "" {
 		team = l.teamID
 	}
-	app := l.apiAppID
+	// The switchboard's own app: SLACK_APP_ID, else the socket's, else the
+	// one its envelopes carried. Never an agent app's (gp-va02).
+	app := l.cfg.slackAppID
+	if app == "" {
+		app = l.socketAppID
+	}
+	if app == "" {
+		app = l.apiAppID
+	}
 	bot := l.botUserID
 	l.mu.Unlock()
 	env := slackEventEnvelope{
@@ -2792,6 +2985,10 @@ type slackHistoryResp struct {
 	Error    string            `json:"error,omitempty"`
 	Messages []json.RawMessage `json:"messages,omitempty"`
 	HasMore  bool              `json:"has_more,omitempty"`
+	Channels []slackRoom       `json:"channels,omitempty"` // users.conversations
+	Meta     struct {
+		NextCursor string `json:"next_cursor"`
+	} `json:"response_metadata"`
 }
 
 func (c *slackHistoryClient) history(ctx context.Context, channel, oldest, latest string, limit int) ([]slackHistoryMessage, bool, error) {
@@ -2827,36 +3024,44 @@ func (c *slackHistoryClient) replies(ctx context.Context, channel, threadTS, old
 	return c.get(ctx, "/conversations.replies", q, threadTS)
 }
 
-// get performs one read and returns messages oldest-first with Raw set.
-// conversations.history returns newest-first; replies oldest-first —
-// both are normalized here by ts.
-func (c *slackHistoryClient) get(ctx context.Context, method string, q url.Values, dropTS string) ([]slackHistoryMessage, bool, error) {
+// ask makes one read with the bot token.
+func (c *slackHistoryClient) ask(ctx context.Context, method string, q url.Values) (hr slackHistoryResp, err error) {
 	if c.token == "" {
-		return nil, false, errors.New("slack token empty")
+		return hr, errors.New("slack token empty")
 	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, slackAPIBase+method+"?"+q.Encode(), nil)
 	if err != nil {
-		return nil, false, fmt.Errorf("build %s: %w", method, err)
+		return hr, fmt.Errorf("build %s: %w", method, err)
 	}
 	req.Header.Set("Authorization", "Bearer "+c.token)
 	resp, err := c.client.Do(req)
 	if err != nil {
-		return nil, false, fmt.Errorf("%s: %w", method, err)
+		return hr, fmt.Errorf("%s: %w", method, err)
 	}
 	defer resp.Body.Close()
 	body, err := io.ReadAll(io.LimitReader(resp.Body, 4<<20))
 	if err != nil {
-		return nil, false, fmt.Errorf("read %s: %w", method, err)
+		return hr, fmt.Errorf("read %s: %w", method, err)
 	}
 	if resp.StatusCode >= 300 {
-		return nil, false, fmt.Errorf("%s HTTP %d: %s", method, resp.StatusCode, clipBodyForLog(body))
+		return hr, fmt.Errorf("%s HTTP %d: %s", method, resp.StatusCode, clipBodyForLog(body))
 	}
-	var hr slackHistoryResp
 	if err := json.Unmarshal(body, &hr); err != nil {
-		return nil, false, fmt.Errorf("decode %s: %w", method, err)
+		return hr, fmt.Errorf("decode %s: %w", method, err)
 	}
 	if !hr.OK {
-		return nil, false, fmt.Errorf("%s not ok: %s", method, hr.Error)
+		return hr, fmt.Errorf("%s not ok: %s", method, hr.Error)
+	}
+	return hr, nil
+}
+
+// get performs one read and returns messages oldest-first with Raw set.
+// conversations.history returns newest-first; replies oldest-first —
+// both are normalized here by ts.
+func (c *slackHistoryClient) get(ctx context.Context, method string, q url.Values, dropTS string) ([]slackHistoryMessage, bool, error) {
+	hr, err := c.ask(ctx, method, q)
+	if err != nil {
+		return nil, false, err
 	}
 	out := make([]slackHistoryMessage, 0, len(hr.Messages))
 	for _, raw := range hr.Messages {

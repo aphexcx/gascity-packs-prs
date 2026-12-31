@@ -37,13 +37,28 @@ import (
 // gc-px8.7 (was gc-cby.30).
 var defaultTestDispatchSem chan struct{}
 
+// productionOldStoreDir is oldStoreDir as the adapter has it; TestMain moves it.
+var productionOldStoreDir = oldStoreDir
+
 // TestMain initializes the shared test dispatch semaphore. Production
 // main() initializes cfg.dispatchSem from cfg.dispatchConcurrency;
 // tests that exercise dispatch goroutines without going through main
 // pull a non-nil channel from defaultTestDispatchSem above.
+//
+// A test that sets no stand-in for Slack reaches nobody (gp-xfnj3). The children
+// that tests start come through here too.
 func TestMain(m *testing.M) {
 	defaultTestDispatchSem = make(chan struct{}, 50)
+	slackAPIBase = "http://127.0.0.1:9/api"
+	// No test, and no adapter a test starts, looks at a live adapter's files.
+	oldStoreDir = "/nonexistent/gc-slack-adapter"
 	os.Exit(m.Run())
+}
+
+func TestNoTestReachesTheRealSlack(t *testing.T) {
+	if strings.Contains(slackAPIBase, "slack.com") {
+		t.Errorf("a test without a stand-in calls %s", slackAPIBase)
+	}
 }
 
 // TestDispatchSemIsCfgScopedAndParallelSafe is a structural assertion
@@ -3507,6 +3522,15 @@ func TestTightenStorePermissions(t *testing.T) {
 		tightenStorePermissions(config{})
 	})
 
+	t.Run("setgid in requested mode", func(t *testing.T) {
+		// Exercise the migration's mode calculation on filesystems that
+		// silently strip setgid from the directory fixture below.
+		got := tightenedStoreMode(os.ModeDir|os.ModeSetgid|0o755, 0o700)
+		if got != os.ModeSetgid|0o700 {
+			t.Errorf("requested chmod mode = %v, want setgid and 0700", got)
+		}
+	})
+
 	t.Run("setgid bit preserved on dir", func(t *testing.T) {
 		dir := t.TempDir()
 		inboundDir := filepath.Join(dir, "inbound")
@@ -3515,8 +3539,19 @@ func TestTightenStorePermissions(t *testing.T) {
 		}
 		// Set 0o2755 — setgid + world-readable. Tightener should drop
 		// the world bits but preserve the setgid bit.
+		// A temporary directory can inherit a group we do not belong to.
+		if err := os.Chown(inboundDir, -1, os.Getegid()); err != nil {
+			t.Logf("could not select the test process group: %v", err)
+		}
 		if err := os.Chmod(inboundDir, os.ModeSetgid|0o755); err != nil {
-			t.Fatalf("chmod setgid: %v", err)
+			if !os.IsPermission(err) {
+				t.Fatalf("chmod setgid: %v", err)
+			}
+			t.Logf("host forbids setting setgid on the fixture: %v", err)
+		}
+		before, err := os.Stat(inboundDir)
+		if err != nil {
+			t.Fatal(err)
 		}
 		cfg := config{inboundFileStore: inboundDir}
 		tightenStorePermissions(cfg)
@@ -3524,8 +3559,8 @@ func TestTightenStorePermissions(t *testing.T) {
 		if err != nil {
 			t.Fatalf("stat: %v", err)
 		}
-		if info.Mode()&os.ModeSetgid == 0 {
-			t.Errorf("setgid bit was stripped: mode = %v", info.Mode())
+		if before.Mode()&os.ModeSetgid != info.Mode()&os.ModeSetgid {
+			t.Errorf("setgid changed: %v -> %v", before.Mode(), info.Mode())
 		}
 		if perm := info.Mode().Perm(); perm != 0o700 {
 			t.Errorf("perm bits = %#o, want 0o700", perm)

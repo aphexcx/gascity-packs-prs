@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"log"
 	"sort"
 	"time"
@@ -25,17 +26,40 @@ func isCompanyThreadReply(msg CompanyMessage) bool {
 	return tsOK && rootOK && msg.ThreadTS != msg.TS
 }
 
+// isCompanyThreadOrRoot accepts both in-thread messages and root channel posts
+// (where Slack omits thread_ts or sets thread_ts == ts) so an authenticated
+// member agent's own-app root post enrols it for the thread it roots.
+func isCompanyThreadOrRoot(msg CompanyMessage) bool {
+	if _, _, tsOK := splitSlackTS(msg.TS); !tsOK {
+		return false
+	}
+	if msg.ThreadTS == "" {
+		return true
+	}
+	_, _, rootOK := splitSlackTS(msg.ThreadTS)
+	return rootOK
+}
+
 // verifiedThreadParticipant returns the agent identity that may be persisted as
-// participation evidence for this bot-authored turn. Text and raw event identity
-// are never authority: the delivery worker must already have corroborated the
-// author through bots.info, ComputeWakeSet must classify it as a company bot,
-// and the current directory must declare it a member of this exact room.
-func verifiedThreadParticipant(dir *CompanyDirectory, room *CompanyRoom, msg CompanyMessage, decision RouteDecision, author *CompanyAgent) string {
-	if dir == nil || room == nil || author == nil || decision.Author != AuthorCompanyBot || !isCompanyThreadReply(msg) {
+// participation evidence for this bot-authored turn (root or in-thread). Text
+// and raw event identity are never authority: the delivery worker must already
+// have corroborated the author through bots.info, and ComputeWakeSet must
+// classify it as a company bot. An agent the roster of this room lacks does not
+// count when Slack's member list says that its bot is not in the room. When
+// Slack gives no list, the post counts: it is the one proof of authorship, while
+// membership is asked again before a later reply wakes such an agent.
+func (g *companyGateway) verifiedThreadParticipant(dir *CompanyDirectory, room *CompanyRoom, msg CompanyMessage, decision RouteDecision, author *CompanyAgent) string {
+	if dir == nil || room == nil || author == nil || decision.Author != AuthorCompanyBot || !isCompanyThreadOrRoot(msg) {
 		return ""
 	}
 	if !dir.IsMember(room, author.Name) {
-		return ""
+		// The post counts without a list too, but only once this look is over,
+		// so the look is a short one.
+		ctx, cancel := context.WithTimeout(context.Background(), companyChannelMembersMaxWait)
+		defer cancel()
+		if members, ok := g.liveChannelMembers(ctx, room.ChannelID); ok && !members[author.BotUserID] {
+			return ""
+		}
 	}
 	return author.Name
 }
@@ -47,8 +71,10 @@ func verifiedThreadParticipant(dir *CompanyDirectory, room *CompanyRoom, msg Com
 //
 // Existing native company mentions stay exclusive: the pure router has already
 // selected targeted wakes, and this function returns without adding readers.
-// Stored identities are revalidated against the current directory and room
-// membership before use. Only earlier Slack timestamps count, so a delayed
+// Stored identities are revalidated against the current directory. A
+// participant on the room's roster becomes a wake here; one the roster lacks
+// becomes an overlay candidate, which admitRosterDriftWakes checks against the
+// live channel members. Only earlier Slack timestamps count, so a delayed
 // redrive cannot enroll an agent from a future message in the same thread.
 func (g *companyGateway) addThreadAmbientWakes(dir *CompanyDirectory, room *CompanyRoom, current *IngressReceipt, msg CompanyMessage, decision RouteDecision) RouteDecision {
 	if g == nil || dir == nil || room == nil || decision.Author != AuthorHuman || !isCompanyThreadReply(msg) {
@@ -61,27 +87,22 @@ func (g *companyGateway) addThreadAmbientWakes(dir *CompanyDirectory, room *Comp
 	for _, wake := range decision.Wakes {
 		existing[wake.Agent.Name] = true
 	}
-	participants := make(map[string]*CompanyAgent)
 	root := receiptRootTS(current, msg)
+	// threadParticipantsBefore returns distinct names in sorted order.
 	for _, participant := range g.threadParticipantsBefore(threadParticipantKey{
 		TeamID: msg.TeamID, ChannelID: msg.ChannelID, ThreadRootTS: root,
 	}, msg.TS) {
 		agent, ok := dir.AgentByName(participant)
-		if !ok || !dir.IsMember(room, agent.Name) || existing[agent.Name] {
+		if !ok || existing[agent.Name] {
 			continue
 		}
-		participants[agent.Name] = agent
-	}
-
-	// Directory agent names are unique slugs; sorting makes the frozen wake set
-	// deterministic even if receipt file enumeration order changes.
-	names := make([]string, 0, len(participants))
-	for name := range participants {
-		names = append(names, name)
-	}
-	sort.Strings(names)
-	for _, name := range names {
-		decision.Wakes = append(decision.Wakes, WakeTarget{Agent: *participants[name], Kind: wakeKindThreadAmbient})
+		wake := WakeTarget{Agent: *agent, Kind: wakeKindThreadAmbient}
+		if !dir.IsMember(room, agent.Name) {
+			// A prior receipt proves authorship, not continuing membership.
+			decision.OverlayCandidates = append(decision.OverlayCandidates, wake)
+			continue
+		}
+		decision.Wakes = append(decision.Wakes, wake)
 	}
 	if len(decision.Wakes) > 0 {
 		decision.Reason = ""
@@ -203,9 +224,10 @@ func (g *companyGateway) pruneThreadParticipants(now time.Time) {
 // threadParticipantFromReceipt validates the durable tuple before it enters the
 // derived index. Room membership and agent existence are deliberately checked
 // later against the current directory snapshot; this layer validates only the
-// receipt-owned fields and excludes DMs, roots, and malformed Slack timestamps.
+// receipt-owned fields and excludes DMs and malformed Slack timestamps. Both
+// root posts (ThreadRootTS == Origin.TS) and in-thread replies qualify.
 func threadParticipantFromReceipt(r *IngressReceipt) (threadParticipantKey, threadParticipantEvent, bool) {
-	if r == nil || r.Kind != "" || r.ThreadParticipantAgent == "" || r.ThreadRootTS == "" || r.ThreadRootTS == r.Origin.TS || r.ReceivedAt.IsZero() {
+	if r == nil || r.Kind != "" || r.ThreadParticipantAgent == "" || r.ThreadRootTS == "" || r.ReceivedAt.IsZero() {
 		return threadParticipantKey{}, threadParticipantEvent{}, false
 	}
 	if _, _, ok := splitSlackTS(r.Origin.TS); !ok {
@@ -218,8 +240,8 @@ func threadParticipantFromReceipt(r *IngressReceipt) (threadParticipantKey, thre
 		return threadParticipantKey{}, threadParticipantEvent{}, false
 	}
 	return threadParticipantKey{
-			TeamID: r.Origin.TeamID, ChannelID: r.Origin.ChannelID, ThreadRootTS: r.ThreadRootTS,
-		}, threadParticipantEvent{
-			Agent: r.ThreadParticipantAgent, TS: r.Origin.TS, ReceivedAt: r.ReceivedAt,
-		}, true
+		TeamID: r.Origin.TeamID, ChannelID: r.Origin.ChannelID, ThreadRootTS: r.ThreadRootTS,
+	}, threadParticipantEvent{
+		Agent: r.ThreadParticipantAgent, TS: r.Origin.TS, ReceivedAt: r.ReceivedAt,
+	}, true
 }

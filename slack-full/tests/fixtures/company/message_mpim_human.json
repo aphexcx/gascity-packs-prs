@@ -1,28 +1,28 @@
 {
  "token": "live",
- "team_id": "T0ARJCFV8QL",
- "api_app_id": "A0BHQ812PL7",
+ "team_id": "T0EXAMPLE1",
+ "api_app_id": "A0EXAMPLE1",
  "type": "event_callback",
- "event_id": "Ev0BJA11L8H0",
- "event_time": 1784429861,
+ "event_id": "Ev0EXAMPLE1",
+ "event_time": 1700000000,
  "event": {
   "type": "message",
-  "user": "U0AS3U7JWCT",
-  "ts": "1784429861.697649",
-  "client_msg_id": "C19FD728-F14D-42BD-BDDE-5FD86A332952",
-  "text": "<@U0BJ2AA5GMT> <@U0BHZEU1VQT>  hey both of you",
-  "team": "T0ARJCFV8QL",
+  "user": "U0EXAMPLE7",
+  "ts": "1700000000.000100",
+  "client_msg_id": "00000000-0000-4000-8000-000000000001",
+  "text": "<@U0EXAMPLE5> <@U0EXAMPLE6>  hello to both",
+  "team": "T0EXAMPLE1",
   "blocks": [
    {
     "type": "rich_text",
-    "block_id": "LedP5",
+    "block_id": "block-1",
     "elements": [
      {
       "type": "rich_text_section",
       "elements": [
        {
         "type": "user",
-        "user_id": "U0BJ2AA5GMT"
+        "user_id": "U0EXAMPLE5"
        },
        {
         "type": "text",
@@ -30,19 +30,19 @@
        },
        {
         "type": "user",
-        "user_id": "U0BHZEU1VQT"
+        "user_id": "U0EXAMPLE6"
        },
        {
         "type": "text",
-        "text": "  hey both of you"
+        "text": "  hello to both"
        }
       ]
      }
     ]
    }
   ],
-  "channel": "C0BJBGX9QHX",
-  "event_ts": "1784429861.697649",
+  "channel": "C0EXAMPLE9",
+  "event_ts": "1700000000.000100",
   "channel_type": "mpim"
  }
 }

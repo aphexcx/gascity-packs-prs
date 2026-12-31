@@ -19,6 +19,7 @@ gc slack company-status [--receipt <id>] \
                         [--origin <team>:<channel>:<ts>] \
                         [--root <team>:<channel>:<root_ts>] \
                         [--status <status>]
+gc slack company-status --open
 ```
 
 ## Flags
@@ -28,6 +29,16 @@ gc slack company-status [--receipt <id>] \
 - `--root <team>:<channel>:<root_ts>` — scope to one human root thread
   (groups, stale intents, and receipts sharing that root).
 - `--status <status>` — filter receipts by status.
+- `--open` — list only the lines the adapter is not done with: their `count`, and
+  for each line in `open` its `receipt`, `road` (`company` or `mention-only`),
+  `session`, `state` and `age_minutes`. It never prints a message's text. It
+  takes no other flag. It reads the receipts on disk, so it also answers while
+  the adapter is stopped. `folder` is where it looked: it must be the adapter's
+  own `SLACK_COMPANY_INGRESS_DIR`. A receipt that cannot be read is an error,
+  never an empty list; `set_aside` counts those the adapter could not read and
+  renamed. Lines outside company rooms are kept in memory only and are not
+  listed. Run it before you go back to an older adapter (see the pack's README,
+  "Lines for seats and mention-only sessions").
 
 ## Output
 

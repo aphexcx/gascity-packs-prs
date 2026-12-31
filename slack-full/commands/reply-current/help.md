@@ -46,10 +46,18 @@ Deliberate tight-wrapped `~word~` strikethrough, code spans, lone
 tildes, and every other formatting character pass through untouched.
 "Lone" counts per line, though: two home-relative paths on one line
 (`rsync ~/a ~/b`) can pair, so both are substituted — put twin paths in
-a code span, or pass --raw to send the body byte-for-byte verbatim.
+a code span, or pass --raw to skip this guard.
 
 Receipt: on success the command prints a terse JSON receipt — delivered
 flag, message_id, conversation_id, and thread_ts when threaded (gp-9e7).
+After a lost gc response, reply-current checks the receipt once by idempotency_key.
+In a mention-only room, a receipt with delivered=false and failure_kind "auth"
+then sends the reply once through the adapter, as a direct refusal by gc does.
+No other answer, and no lost lookup, starts a second send.
+Direct adapter sends have no receipt lookup. If the response is lost or
+unreadable, the command reports unknown delivery with the original key.
+If delivered is null (failure_kind "unknown"), the reply may have landed,
+so read the thread and never resend, even though the command exits nonzero.
 A delivered=false receipt adds failure_kind, plus an error message when
 the failing layer supplied one (direct-chat failure receipts often
 carry only failure_kind). Pass

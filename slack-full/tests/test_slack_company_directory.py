@@ -501,6 +501,16 @@ def test_import_is_idempotent(tmp_path: pathlib.Path):
     assert first["source_sha256"] == second["source_sha256"]
 
 
+def test_bot_rotation_does_not_grow_registry(tmp_path, monkeypatch):
+    mod = _mod()
+    src = _write_toml(tmp_path, VALID_TOML)
+    assert mod.main(["import-company-directory", "--file", str(src)]) == 0
+    monkeypatch.setattr(mod, "_MAX_REGISTRY_BYTES", mod.company_directory_path().stat().st_size)
+    src.write_text(VALID_TOML.replace("U0AAAAAA2", "U0AAAAAA3"))
+    assert mod.main(["import-company-directory", "--file", str(src)]) == 0
+    assert mod.load_directory()["agents"][1]["bot_user_id"] == "U0AAAAAA3"
+
+
 def test_invalid_import_leaves_existing_registry_untouched(tmp_path: pathlib.Path):
     mod = _mod()
     good = _write_toml(tmp_path, VALID_TOML)
@@ -867,7 +877,7 @@ members = ["ollie"]
 
 
 def test_bind_city_qualified(tmp_path: pathlib.Path, capsys):
-    """City-qualified bindings: --city persists, changes count as replaced,
+    """City-qualified bindings: --session-city persists, changes count as replaced,
     and URL-significant city values are rejected (mirrors the Go loader)."""
     mod = _mod()
     _import_valid(mod, tmp_path)
@@ -875,7 +885,7 @@ def test_bind_city_qualified(tmp_path: pathlib.Path, capsys):
 
     mod.main([
         "bind-company-agent", "--room", "orchestrator-team",
-        "--agent", "ollie", "--session", "teams__pm", "--city", "platform",
+        "--agent", "ollie", "--session", "teams__pm", "--session-city", "platform",
     ])
     out = json.loads(capsys.readouterr().out)
     assert out["action"] == "created"
@@ -886,18 +896,18 @@ def test_bind_city_qualified(tmp_path: pathlib.Path, capsys):
     # Identical re-run (same session AND city) is unchanged.
     mod.main([
         "bind-company-agent", "--room", "orchestrator-team",
-        "--agent", "ollie", "--session", "teams__pm", "--city", "platform",
+        "--agent", "ollie", "--session", "teams__pm", "--session-city", "platform",
     ])
     assert json.loads(capsys.readouterr().out)["action"] == "unchanged"
 
     # Same session, different city -> replaced.
     mod.main([
         "bind-company-agent", "--room", "orchestrator-team",
-        "--agent", "ollie", "--session", "teams__pm", "--city", "trust",
+        "--agent", "ollie", "--session", "teams__pm", "--session-city", "trust",
     ])
     assert json.loads(capsys.readouterr().out)["action"] == "replaced"
 
-    # Dropping --city clears the qualifier (replaced; key absent on disk).
+    # Dropping --session-city clears the qualifier (replaced; key absent on disk).
     mod.main([
         "bind-company-agent", "--room", "orchestrator-team",
         "--agent", "ollie", "--session", "teams__pm",
@@ -910,9 +920,93 @@ def test_bind_city_qualified(tmp_path: pathlib.Path, capsys):
     for bad in ("a/b", "a?b", "a#b", "a%b", "a b"):
         assert mod.main([
             "bind-company-agent", "--room", "orchestrator-team",
-            "--agent", "ollie", "--session", "teams__pm", "--city", bad,
+            "--agent", "ollie", "--session", "teams__pm", "--session-city", bad,
         ]) != 0
         capsys.readouterr()
+
+
+@pytest.mark.parametrize("command", [
+    ["bind-company-agent", "--room", "orchestrator-team"], ["bind-company-dm"],
+], ids=lambda command: command[0])
+def test_the_old_city_spelling_writes_the_same_row(tmp_path: pathlib.Path, capsys, command):
+    """--city, the spelling before --session-city, still works where gc lets it through."""
+    mod = _mod()
+    _import_valid(mod, tmp_path)
+    bind = [*command, "--agent", "ollie", "--session", "teams__pm"]
+    capsys.readouterr()
+    assert mod.main([*bind, "--session-city", "platform"]) == 0
+    assert json.loads(capsys.readouterr().out)["city"] == "platform"
+    assert mod.main([*bind, "--city", "platform"]) == 0
+    assert json.loads(capsys.readouterr().out)["action"] == "unchanged"
+
+
+def test_bind_posts_only(tmp_path: pathlib.Path, capsys):
+    """A posts-only row names the app a session posts with, in a list of its
+    own: the waking rows keep their bytes, whichever is written first."""
+    mod = _mod()
+    _import_valid(mod, tmp_path)
+    wake = ["bind-company-agent", "--room", "orchestrator-team", "--agent", "ollie", "--session", "ollie-main"]
+    desk = ["bind-company-agent", "--posts-only", "--session", "ollie.desk", "--agent"]
+    read = lambda: json.loads(mod.company_bindings_path().read_text())
+    assert mod.main(wake) == 0
+    rows = read()["bindings"]
+    capsys.readouterr()
+
+    for agent, action in (("ollie", "created"), ("ollie", "unchanged"), ("riley", "replaced"), ("ollie", "replaced")):
+        assert mod.main([*desk, agent]) == 0
+        out = json.loads(capsys.readouterr().out)
+        assert (out["action"], out["posts_only"], out["agent"]) == (action, True, agent)
+        assert read() == {"schema_version": 1, "bindings": rows,
+                          "posts_only": [{"agent": agent, "session": "ollie.desk"}]}
+
+    # An ordinary bind keeps the list.
+    assert mod.main([*wake[:-1], "ollie-backup"]) == 0
+    assert read()["posts_only"] == [{"agent": "ollie", "session": "ollie.desk"}]
+
+
+def test_bind_posts_only_refusals_write_nothing(tmp_path: pathlib.Path, capsys):
+    mod = _mod()
+    _import_valid(mod, tmp_path)
+    assert mod.main(["bind-company-agent", "--room", "orchestrator-team",
+                     "--agent", "ollie", "--session", "ollie.main"]) == 0
+    assert mod.main(["bind-company-dm", "--agent", "riley", "--session", "riley-dm"]) == 0
+    before = mod.company_bindings_path().read_bytes()
+    base = ["bind-company-agent", "--posts-only", "--agent", "ollie", "--session"]
+    capsys.readouterr()
+    for argv, word in (
+        ([*base, "desk", "--room", "orchestrator-team"], "--room"),
+        ([*base, "desk", "--session-city", "other"], "--session-city"),
+        ([*base, " "], "--session"),
+        ([*base, "ollie__main"], "orchestrator-team"),  # the same session, as gc runs it
+        ([*base, "riley-dm"], "direct messages"),
+        (["bind-company-agent", "--posts-only", "--agent", "nobody", "--session", "desk"], "nobody"),
+        (["bind-company-agent", "--agent", "ollie", "--session", "desk"], "--room is required"),
+    ):
+        assert mod.main(argv) == 1, argv
+        assert word in capsys.readouterr().err
+        assert mod.company_bindings_path().read_bytes() == before
+
+
+@pytest.mark.parametrize("posts_only", [None, {}, "desk", [1]])
+def test_faulty_posts_only_list_stops_only_its_writers(tmp_path: pathlib.Path, capsys, posts_only):
+    """Company replies read this file too, so a hand edit of the list must not
+    stop them. A command that would write the list back refuses instead."""
+    mod = _mod()
+    _import_valid(mod, tmp_path)
+    row = {"room": "orchestrator-team", "agent": "ollie", "session": "ollie-main"}
+    path = mod.company_bindings_path()
+    path.write_text(json.dumps({"schema_version": 1, "bindings": [row], "posts_only": posts_only}))
+    before = path.read_bytes()
+    assert mod.load_bindings()["bindings"] == [row]
+
+    capsys.readouterr()
+    for argv in (["--room", "orchestrator-team", "--session", "ollie-backup"], ["--posts-only", "--session", "desk"]):
+        rc = mod.main(["bind-company-agent", "--agent", "ollie", *argv])
+        if posts_only is None:
+            assert rc == 0
+        else:
+            assert rc == 1 and "posts_only" in capsys.readouterr().err
+            assert path.read_bytes() == before
 
 
 def test_bind_same_session_name_different_city_allowed(tmp_path: pathlib.Path, capsys):
@@ -922,15 +1016,15 @@ def test_bind_same_session_name_different_city_allowed(tmp_path: pathlib.Path, c
     _import_valid(mod, tmp_path)
     capsys.readouterr()
     mod.main(["bind-company-agent", "--room", "orchestrator-team",
-              "--agent", "ollie", "--session", "teams.pm", "--city", "orchestration"])
+              "--agent", "ollie", "--session", "teams.pm", "--session-city", "orchestration"])
     capsys.readouterr()
     # Same name, different city: allowed.
     assert mod.main(["bind-company-agent", "--room", "orchestrator-team",
-                     "--agent", "riley", "--session", "teams.pm", "--city", "substrate"]) == 0
+                     "--agent", "riley", "--session", "teams.pm", "--session-city", "substrate"]) == 0
     capsys.readouterr()
     # Same name, SAME city, different agent: rejected.
     assert mod.main(["bind-company-agent", "--room", "orchestrator-team",
-                     "--agent", "riley", "--session", "teams.pm", "--city", "orchestration"]) != 0
+                     "--agent", "riley", "--session", "teams.pm", "--session-city", "orchestration"]) != 0
 
 
 # --------------------------------------------------------------------------
@@ -982,7 +1076,7 @@ def test_dm_bind_city_qualified(tmp_path: pathlib.Path, capsys):
     _import_valid(mod, tmp_path)
     capsys.readouterr()
     assert mod.main(["bind-company-dm", "--agent", "ollie",
-                     "--session", "teams__pm", "--city", "platform"]) == 0
+                     "--session", "teams__pm", "--session-city", "platform"]) == 0
     out = json.loads(capsys.readouterr().out)
     assert out["city"] == "platform"
     stored = json.loads(mod.company_dm_bindings_path().read_text())
@@ -990,12 +1084,12 @@ def test_dm_bind_city_qualified(tmp_path: pathlib.Path, capsys):
     # Same session NAME, different city is a different session: another agent
     # may bind it.
     assert mod.main(["bind-company-dm", "--agent", "riley",
-                     "--session", "teams__pm", "--city", "substrate"]) == 0
+                     "--session", "teams__pm", "--session-city", "substrate"]) == 0
     # Same session, SAME city, different agent: rejected.
     assert mod.main(["bind-company-dm", "--agent", "riley",
-                     "--session", "teams__pm", "--city", "platform"]) != 0
+                     "--session", "teams__pm", "--session-city", "platform"]) != 0
     capsys.readouterr()
-    # Dropping --city clears the qualifier (replaced; key absent on disk).
+    # Dropping --session-city clears the qualifier (replaced; key absent on disk).
     assert mod.main(["bind-company-dm", "--agent", "ollie", "--session", "teams__pm"]) == 0
     capsys.readouterr()
     stored = json.loads(mod.company_dm_bindings_path().read_text())
@@ -1009,7 +1103,7 @@ def test_dm_bind_rejects_url_significant_city(tmp_path: pathlib.Path, capsys):
     capsys.readouterr()
     for bad in ("a/b", "a b", "a#b", "a?b", "a%b"):
         assert mod.main(["bind-company-dm", "--agent", "ollie",
-                         "--session", "ollie", "--city", bad]) != 0
+                         "--session", "ollie", "--session-city", bad]) != 0
         capsys.readouterr()
 
 
@@ -1023,7 +1117,7 @@ def test_dm_bindings_golden_fixture_matches_writer_bytes(tmp_path: pathlib.Path,
     capsys.readouterr()
     assert mod.main(["bind-company-dm", "--agent", "ollie", "--session", "ollie"]) == 0
     assert mod.main(["bind-company-dm", "--agent", "riley",
-                     "--session", "riley-main", "--city", "riley-city"]) == 0
+                     "--session", "riley-main", "--session-city", "riley-city"]) == 0
     capsys.readouterr()
     produced = mod.company_dm_bindings_path().read_bytes()
     fixture = (PACK_DIR / "tests" / "fixtures" / "company" / "dm_bindings.json").read_bytes()

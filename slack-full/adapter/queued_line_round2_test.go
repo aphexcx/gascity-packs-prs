@@ -301,6 +301,8 @@ func TestAckedFailedSiblingIsReplayedNotHeldBehindTheTargetsQueue(t *testing.T) 
 			mixed := queuedForReplacementReceipt("ir-mixed", "s-a", 90)
 			mixed.status = "partial"
 			mixed.members = append(mixed.members, sibling)
+			m.cfg.inboundRecovery = recoveryTestConfig(t, url).inboundRecovery
+			m.cfg.inboundRecovery.now = func() time.Time { return now }
 			m.RecordDispatchResult(id, "s-a", "inc-1", true, mixed, nil)
 			// gc's queue hands A its copy two minutes later.
 			shownAt := at.Add(2 * time.Minute)
@@ -312,10 +314,12 @@ func TestAckedFailedSiblingIsReplayedNotHeldBehindTheTargetsQueue(t *testing.T) 
 					g.mu.Unlock()
 				}
 				m.tick(context.Background())
+				m.cfg.inboundRecovery.tick(false)
 			}
-			posts := g.postTimes()
-			if len(posts) != 1 || !posts[0].Before(shownAt) {
-				t.Fatalf("B's copy: %d replay(s) at %v, want one before A's transcript shows the line at %v", len(posts), posts, shownAt.Sub(at))
+			g.mu.Lock()
+			defer g.mu.Unlock()
+			if len(g.posts)+len(g.direct["s-a"]) != 0 || len(g.direct["s-b"]) != 1 || !g.direct["s-b"][0].Before(shownAt) {
+				t.Fatalf("want only B retried before A's proof, got room=%d direct=%v", len(g.posts), g.direct)
 			}
 		})
 	}

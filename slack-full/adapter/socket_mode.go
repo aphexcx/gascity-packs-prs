@@ -704,12 +704,18 @@ func (r *socketModeRunner) handleClientEvent(ctx context.Context, acker socketAc
 			// down is fetched from conversations.history and replayed
 			// through the same pipeline. The first connection after a
 			// restart backfills from the persisted watermark, if any.
+			// The rooms without a mark go by what is known right now,
+			// before this connection's first event.
+			r.liveness.noteTransportUp()
 			go r.liveness.onTransportConnected(ctx, reconnect)
 		}
 	case socketmode.EventTypeHello:
 		if evt.Request != nil {
 			log.Printf("socket mode: hello (num_connections=%d app_id=%s host=%s)",
 				evt.Request.NumConnections, evt.Request.ConnectionInfo.AppID, evt.Request.DebugInfo.Host)
+			// The socket's own app is the switchboard: the liveness tracker
+			// records no other app's envelopes (gp-va02).
+			r.liveness.noteSocketApp(evt.Request.ConnectionInfo.AppID)
 		}
 	case socketmode.EventTypeDisconnect:
 		// slack-go consumes Slack's `disconnect` envelope internally

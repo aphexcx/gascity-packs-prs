@@ -127,7 +127,7 @@ func (s *mentionOnlyGCStub) handler() http.HandlerFunc {
 			w.Header().Set("Content-Type", "text/event-stream")
 			w.WriteHeader(http.StatusOK)
 			if failed {
-				_, _ = fmt.Fprintf(w, "event: event\nid: %d\ndata: {\"type\":\"request.failed\",\"payload\":{\"request_id\":\"mo-req-%d\",\"operation\":\"session.message\",\"error_code\":\"message_failed\",\"error_message\":\"queued=false\"}}\n\n", n+1, n)
+				_, _ = fmt.Fprintf(w, "event: event\nid: %d\ndata: {\"type\":\"request.failed\",\"payload\":{\"request_id\":\"mo-req-%d\",\"operation\":\"session.message\",\"error_code\":\"message_failed\",\"error_message\":\"nudge: preserved draft deferred delivery: target \\\"s\\\" composer is unreadable\"}}\n\n", n+1, n)
 				return
 			}
 			_, _ = fmt.Fprintf(w, "event: event\nid: %d\ndata: {\"type\":\"request.result.session.message\",\"payload\":{\"request_id\":\"mo-req-%d\"}}\n\n", n+1, n)
@@ -526,13 +526,11 @@ func TestMentionOnly_FailedInjectionReleasesClaim(t *testing.T) {
 }
 
 // citadel gate r5 MAJOR (mention_only.go:910): gc answers the legacy lane's
-// injection with its ASYNCHRONOUS 202, and the request then fails. The 202
-// must not commit the delivery claim: the app_mention twin (same ts, its own
-// event id) has to find the claim open and deliver.
-func TestMentionOnly_Async202ThatFailsDoesNotCommitClaim(t *testing.T) {
-	prev := companyMentionOnlyRetryBackoff
-	companyMentionOnlyRetryBackoff = nil // isolate the claim: no in-place retry
-	t.Cleanup(func() { companyMentionOnlyRetryBackoff = prev })
+// injection with its ASYNCHRONOUS 202, and the request then fails before the
+// paste. The 202 is no delivery: the lane posts again itself, and the
+// app_mention twin (same ts, its own event id) finds the line delivered.
+func TestMentionOnly_Async202ThatFailsIsPostedAgainOnce(t *testing.T) {
+	virtualLaneClock(t)
 	slackStub, _ := newReactionRecordingSlackStub(t)
 	withSlackAPIStub(t, slackStub)
 	gc := &mentionOnlyGCStub{asyncFailFirst: 1}
@@ -547,25 +545,20 @@ func TestMentionOnly_Async202ThatFailsDoesNotCommitClaim(t *testing.T) {
 		botMentionEnvelope(t, "message", "EvA1", "C1", ts, "", text, true), func() {})
 	dispatchInflightWG.Wait()
 
-	if proceed, _ := cfg.channelClaims.begin(mentionOnlyDeliveryClaimKey("mayor-session", "C1", ts)); !proceed {
-		t.Fatalf("delivery claim committed on a 202 whose request failed — the twin would be skipped and the session receives nothing")
-	} else {
-		cfg.channelClaims.forget(mentionOnlyDeliveryClaimKey("mayor-session", "C1", ts))
-	}
-	if n := len(cfg.mentionOnlyDeliveries.forSession("mayor-session")); n != 0 {
-		t.Fatalf("delivery log has %d record(s) for a failed async request, want 0", n)
+	if _, injections := gc.snapshot(); len(injections) != 2 {
+		t.Fatalf("session POSTs = %d, want 2 (the 202 that failed, then the lane's second post)", len(injections))
 	}
 
-	// The Slack twin still delivers.
+	// The Slack twin finds it delivered.
 	processSlackEvent(cfg, newTestHandleAliasRegistry(t), nil, nil, nil, nil,
 		botMentionEnvelope(t, "app_mention", "EvA2", "C1", ts, "", text, true), func() {})
 	dispatchInflightWG.Wait()
 	_, injections := gc.snapshot()
 	if len(injections) != 2 {
-		t.Fatalf("session POSTs = %d, want 2 (the 202 that failed, then the twin's)", len(injections))
+		t.Fatalf("session POSTs = %d after the twin, want still 2", len(injections))
 	}
 	if n := len(cfg.mentionOnlyDeliveries.forSession("mayor-session")); n != 1 {
-		t.Fatalf("delivery log = %d record(s) after the twin delivered, want 1", n)
+		t.Fatalf("delivery log = %d record(s), want 1", n)
 	}
 }
 
@@ -703,11 +696,11 @@ func TestMentionOnlyInbound_PartialDownloadPreservesDeliveredPath(t *testing.T) 
 		ProviderMessageID: ts, Conversation: conversationRef{ConversationID: channel},
 		Text: "review these files " + secret, Attachments: attachments,
 	}, files, formatInboundFilesBlock(files, attachments))
-	delivered, failed := deliverMentionOnly(cfg, []mentionOnlyTarget{{
+	o := deliverMentionOnlyOutcomes(cfg, []mentionOnlyTarget{{
 		binding: mentionOnlyBinding{SessionID: "mayor-session"}, reason: mentionOnlyReasonBotMention,
-	}}, inbound)
-	if delivered != 1 || len(failed) != 0 {
-		t.Fatalf("delivered=%d failed=%d, want one delivered reminder", delivered, len(failed))
+	}}, inbound, mentionOnlyLaneFor(cfg, "mention-only:", nil))
+	if len(o.delivered) != 1 || len(o.failed) != 0 {
+		t.Fatalf("delivered=%d failed=%d, want one delivered reminder", len(o.delivered), len(o.failed))
 	}
 	_, injections := gc.snapshot()
 	if len(injections) != 1 {
@@ -744,8 +737,7 @@ func TestMentionOnly_BusyRecipientDoesNotDelayTheOthers(t *testing.T) {
 	inbound := externalInboundMessage{ProviderMessageID: "100.001600", Conversation: conversationRef{ConversationID: "C1"}, Text: "both of you"}
 	done := make(chan []mentionOnlyTarget, 1)
 	go func() {
-		delivered, _, _ := deliverMentionOnlyOutcomes(cfg, targets, inbound, mentionOnlyConfirmFor(cfg))
-		done <- delivered
+		done <- deliverMentionOnlyOutcomes(cfg, targets, inbound, mentionOnlyLaneFor(cfg, "mention-only:", nil)).delivered
 	}()
 	deadline := time.Now().Add(5 * time.Second)
 	for {
@@ -934,6 +926,7 @@ func TestOwnThreadRegistry_FedByPublish(t *testing.T) {
 	slackStub, _ := newReactionRecordingSlackStub(t) // chat.postMessage → ts 999.000001
 	withSlackAPIStub(t, slackStub)
 	cfg := busyTestConfig("http://127.0.0.1:1")
+	cfg.busyReaction = "" // its removals run on after the answer, past this test's end
 	own, err := newOwnThreadRegistry(filepath.Join(t.TempDir(), "own_threads.json"))
 	if err != nil {
 		t.Fatalf("new: %v", err)
