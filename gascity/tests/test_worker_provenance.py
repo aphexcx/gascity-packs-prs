@@ -881,29 +881,57 @@ def test_manifest_name_after_resolving_links(fixture, artifact, name):
     assert data(fixture)['metadata']['gc.work_commit'] == str(submitted)
 
 
+SUMS_COMMAND = r'find . ! -path ./SHA256SUMS \( -type f -o -type l \) -exec shasum -a 256 {} + > SHA256SUMS'
+# One unbroken run of words down to the command: only the Markdown marks may differ.
+SEALED_FOLDER_RULE = (
+    'SHA256SUMS must not list itself and must name files relative to its own folder. '
+    'A sealed folder holds the sealed files and nothing else. A note written after the '
+    'seal, such as STATE, READY or a list of reviews, lies beside the folder, not in it. '
+    'When the recorder refuses an older folder for such a note, move the note beside the '
+    'folder and run the recorder again with the unchanged SHA256SUMS and the same digest; '
+    'do not write the sums again. An unlisted file that belongs to the work is not moved '
+    'out: the work is unfinished until a new seal names it, and a new seal needs its own '
+    'review. When the work was sealed before, make the new seal in a fresh folder, or first '
+    'keep a copy of the old SHA256SUMS under a new name beside the folder: the command writes '
+    f'over the old file. Only to make a new seal, run this command inside the folder. {SUMS_COMMAND}')
+
+
+def visible_words(text):
+    # Only a line that is nothing but a shell fence goes: help and prompt are read as plain text,
+    # so a word in backticks, or behind any other fence, is a word that somebody reads.
+    without_fences = re.sub(r'(?m)^ {0,3}```[ \t]*(?:sh|bash)?[ \t]*$', '', text)
+    return ' '.join(without_fences.replace('`', '').split())
+
+
+@pytest.mark.parametrize('word', ['not', '`not`', '```not```', '``` not ```', '\n```not\n', '\n```not```\n'])
+def test_sealed_folder_rule_sees_every_visible_word(word):
+    text = (PACK / 'README.md').read_text(encoding='utf-8')
+    changed = text.replace('must name files relative', f'must {word} name files relative')
+    assert changed != text and SEALED_FOLDER_RULE in visible_words(text)
+    assert SEALED_FOLDER_RULE not in visible_words(changed)
+
+
+@pytest.mark.parametrize('fence', ['```', '``` sh', '```sh ', '  ```sh', '```bash'])
+def test_sealed_folder_rule_ignores_how_the_fence_is_written(fence):
+    text = (PACK / 'README.md').read_text(encoding='utf-8')
+    changed = text.replace(f'```sh\n{SUMS_COMMAND}\n```\n', f'{fence}\n{SUMS_COMMAND}\n```\n')
+    assert changed != text
+    assert SEALED_FOLDER_RULE in visible_words(changed)
+
+
 def test_documented_sums_command_records_nested_files(fixture, artifact):
-    command = r'find . ! -path ./SHA256SUMS \( -type f -o -type l \) -exec shasum -a 256 {} + > SHA256SUMS'
     for doc in (HELP, PACK / 'README.md', PACK / 'template-fragments/gc-role-worker.template.md'):
         text = doc.read_text(encoding='utf-8')
-        assert command in text
+        assert SUMS_COMMAND in text
         assert ('rejects any unlisted regular file or link in the folder tree except the manifest itself.'
                 in ' '.join(text.split()))
-        # One unbroken run of words down to the command: only the Markdown marks may differ.
-        assert ('SHA256SUMS must not list itself and must name files relative to its own folder. '
-                'A sealed folder holds the sealed files and nothing else. A note written after the '
-                'seal, such as STATE, READY or a list of reviews, lies beside the folder, not in it. '
-                'When the recorder refuses an older folder for such a note, move the note beside the '
-                'folder and run the recorder again with the unchanged SHA256SUMS and the same digest; '
-                'do not write the sums again. An unlisted file that belongs to the work is not moved '
-                'out: the work is unfinished until a new seal names it, and a new seal needs its own '
-                f'review. Only to make a new seal, run this command inside the folder. {command}'
-                in ' '.join(re.sub(r'```\w*|`', '', text).split())), doc
+        assert SEALED_FOLDER_RULE in visible_words(text), doc
     folder = artifact[0].parent / 'stage'
     (folder / 'sub').mkdir(parents=True)
     (folder / 'first').write_bytes(b'first')
     (folder / 'sub/second file').write_bytes(b'second')
     manifest = folder / 'SHA256SUMS'
-    subprocess.run(['sh', '-c', command], cwd=folder, check=True)
+    subprocess.run(['sh', '-c', SUMS_COMMAND], cwd=folder, check=True)
     assert {line[66:] for line in manifest.read_text().splitlines()} == {'./first', './sub/second file'}
     result = run(fixture, 'record', 'fixture-1', '--outcome', 'staged', '--artifact', str(manifest),
                  '--sha256', hashlib.sha256(manifest.read_bytes()).hexdigest())

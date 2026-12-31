@@ -45,7 +45,10 @@ such a note, move the note beside the folder and run the recorder again with
 the unchanged SHA256SUMS and the same digest; do not write the sums again. An
 unlisted file that belongs to the work is not moved out: the work is
 unfinished until a new seal names it, and a new seal needs its own review.
-Only to make a new seal, run this command inside the folder.
+When the work was sealed before, make the new seal in a fresh folder, or first
+keep a copy of the old SHA256SUMS under a new name beside the folder: the
+command writes over the old file. Only to make a new seal, run this command
+inside the folder.
   find . ! -path ./SHA256SUMS \( -type f -o -type l \) -exec shasum -a 256 {} + > SHA256SUMS
 List at least one file, one per line, with 64 lowercase hex
 digits, two spaces or a space and a star, and a unique relative path without
