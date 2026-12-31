@@ -336,9 +336,10 @@ bots whose identity is ambiguous are outside bots: they resolve to no agent, and
 all they can do is tag a seat (see "Tags by outside bots"). The switchboard's own
 posts are ignored except for delegation-intent echo reconciliation. The adapter
 knows them by `SLACK_SWITCHBOARD_BOT_USER_ID` and by `SLACK_APP_ID`, also when
-they stand under another name. Without `SLACK_APP_ID`, a post by the app that got
-the event is the switchboard's, unless that app is a directory agent's, is
-registered in `agent_apps.json`, or posts as another bot user than
+they stand under another name. Without `SLACK_APP_ID`, the switchboard is the app
+that got the event, or, when this copy went to an agent's app, an app that got
+another event whose receipt is still kept. A directory agent's app is not it, nor
+one registered in `agent_apps.json`, nor one that posts as another bot user than
 `SLACK_SWITCHBOARD_BOT_USER_ID`. A city with an app of its own beside these sets
 `SLACK_APP_ID`: otherwise that app's own tag of a seat can be taken for the
 switchboard's.
@@ -410,8 +411,8 @@ Two limits bring two bots that tag each other to an end:
   `hourly_tag_limit`. This holds when every post opens a new thread, and for every
   author that is no member seat: an entry in `peer_bots.json` gives an app a name
   and no more places. The count survives a restart. An app that posts under two
-  bot ids is one author when its entry there names its `app_id` and no `bot_id`,
-  and two otherwise. Two bots that open a new thread less often than every two
+  bot ids is one author when its entry there names its `app_id` or `bot_user_id`
+  and no `bot_id`, and two otherwise. Two bots that open a new thread less often than every two
   minutes stay under the limit.
 
 A tag that a limit withholds from such an author's post is told: each one in a log
@@ -755,10 +756,9 @@ Required operator steps beyond pack install: enable Delayed Events on the
 switchboard app; add `channels:read`, `groups:read` (Phase 1) and
 `users:read` (Phase 2) to the switchboard manifest and reinstall; invite
 the switchboard bot and member agent bots to each directory room;
-set `SLACK_SWITCHBOARD_BOT_USER_ID` or `SLACK_APP_ID` so the switchboard can
-classify its own posts. With neither, it knows them in its own copy of the event
-only: where an agent's app gets the room's events too, a tag in a post of the
-switchboard can then wake the tagged seat.
+optionally set `SLACK_SWITCHBOARD_BOT_USER_ID` or `SLACK_APP_ID` so the
+switchboard can classify its own posts (with neither, it knows them by its app
+from its first room event on).
 
 The pilot is a three-app proof in a scratch channel: one human ambient
 request, exclusive `@riley` activation, one visible Ollie→Riley delegation

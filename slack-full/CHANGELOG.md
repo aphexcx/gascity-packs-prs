@@ -114,9 +114,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   a mail soon after the first start.
 - **The switchboard's own posts are known by its app too** (gp-0p72s), so a post
   under another name, or without `SLACK_SWITCHBOARD_BOT_USER_ID`, ends as
-  `company_self`. It ended as `unknown_bot` and woke nobody either. Set that
-  variable or `SLACK_APP_ID` where an agent's app gets the room's events too: with
-  neither, a tag in a post of the switchboard can now wake the tagged seat.
+  `company_self`. It ended as `unknown_bot` and woke nobody either.
 - **The first line ever written in a channel is no longer lost when it is written
   while the adapter is down.** After a start and after a socket reconnect the
   adapter now asks Slack for the rooms the bot is in and reads the ones that have

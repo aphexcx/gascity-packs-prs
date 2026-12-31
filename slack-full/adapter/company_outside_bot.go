@@ -98,19 +98,23 @@ func (g *companyGateway) wakeSet(dir *CompanyDirectory, r *IngressReceipt, msg C
 
 // bySwitchboard reports whether the post names the switchboard's app as its
 // author. SLACK_APP_ID says which app that is. Without it, it is the app that got
-// this copy of the event, unless that app is known for another: an agent's, one
-// registered in agent_apps.json, or one whose post names another bot user than
+// this event, or, when an agent's app got this copy, an app that got an earlier one.
+// An app known for another is not it: an agent's, one registered in
+// agent_apps.json, or one whose post names another bot user than
 // SLACK_SWITCHBOARD_BOT_USER_ID.
 func (g *companyGateway) bySwitchboard(dir *CompanyDirectory, r *IngressReceipt, msg CompanyMessage) bool {
-	app := g.cfg.slackAppID
-	if app == "" {
-		app = r.APIAppID
-		if _, registered := g.agentAppsSnapshot().Get(app); registered || dir.hasAppID(app) ||
-			!idsAgree(g.cfg.companySelfBotUserID, msg.authorUser()) {
-			return false
-		}
+	if own := g.cfg.slackAppID; own != "" {
+		return msg.AppID == own || msg.BotProfileAppID == own
 	}
-	return app != "" && (msg.AppID == app || msg.BotProfileAppID == app)
+	anothers := func(app string) bool {
+		_, registered := g.agentAppsSnapshot().Get(app)
+		return registered || dir.hasAppID(app)
+	}
+	app := msg.authorApp()
+	if app == "" || anothers(app) || !idsAgree(g.cfg.companySelfBotUserID, msg.authorUser()) {
+		return false
+	}
+	return app == r.APIAppID || anothers(r.APIAppID) && g.store().ReceivedByApp(app)
 }
 
 // tagAuthor is an author whose tags of seats have the hourly limit.

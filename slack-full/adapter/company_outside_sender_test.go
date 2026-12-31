@@ -224,8 +224,7 @@ func TestListedNameNeedsIDsThatAgree(t *testing.T) {
 
 // TestSwitchboardPostWakesNobody: what the city itself posts through the
 // switchboard is no outside bot's line, also when it stands under another name
-// and so has no user, and in the switchboard's own copy also when no setting names
-// it.
+// and so has no user, and when no setting names the switchboard.
 func TestSwitchboardPostWakesNobody(t *testing.T) {
 	const seatApp = "A0AAAAAA1"
 	post := func(app, profile string) slackMessageEvent {
@@ -256,6 +255,17 @@ func TestSwitchboardPostWakesNobody(t *testing.T) {
 			}
 		})
 	}
+	// No setting names it, and an agent's app gets the room's events too. An app
+	// that got one itself and is no agent's is the switchboard.
+	t.Run("in a seat's copy, by an earlier copy of its own", func(t *testing.T) {
+		r := newOutsideRoom(t)
+		r.copyBy(switchboardApp, limitHuman(limitTS(50), "", "<@"+botOllie+"> hello"))
+		ev := post(switchboardApp, `{}`)
+		r.copyBy(seatApp, ev)
+		r.wantEnded(ev.TS, wakeReasonCompanySelf)
+		r.copyBy(seatApp, outsidePost(limitTS(51), "", "<@"+botRiley+"> look"))
+		r.wantPeerInput(limitTS(51), "riley")
+	})
 }
 
 // TestOwnCopyOfAnotherAppIsNotTheSwitchboards: an app of the city that is neither
