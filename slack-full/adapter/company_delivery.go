@@ -992,7 +992,9 @@ func (g *companyGateway) deliverReceipt(origin ReceiptOrigin) deliverOutcome {
 		decision = g.addThreadAmbientWakes(dir, room, r, msg, decision)
 		// A live thread participant can join configured readers, and a tagged
 		// seat that the roster does not admit the tagged members.
-		if overlay := g.admitRosterDriftWakes(dir, room, decision, msg); len(overlay) > 0 {
+		overlay, settleClaims := g.takeFromMentionOnly(r, room, g.admitRosterDriftWakes(dir, room, decision, msg))
+		defer settleClaims(false)
+		if len(overlay) > 0 {
 			if len(decision.Wakes) == 0 {
 				// The arrival task never probes; on a cold member cache it
 				// could not see this wake. Start it now (it waits on nothing);
@@ -1092,6 +1094,7 @@ func (g *companyGateway) deliverReceipt(origin ReceiptOrigin) deliverOutcome {
 			log.Printf("company: claim routing %s: %v", id, err)
 			return deliverError
 		}
+		settleClaims(true)
 		releaseTurns()
 		if len(withheld) > 0 {
 			logPeerTurnLimit(r, receiptRootTS(r, msg), author.ID, withheld)
@@ -1392,6 +1395,22 @@ func (g *companyGateway) freezeWakes(dir *CompanyDirectory, room *CompanyRoom, m
 	return frozen, ""
 }
 
+// seatSession is the session that a wake of agent goes to. An existing room
+// binding wins, also for an overlay agent. One without it, which is the rule
+// because the roster lacks the agent, goes by its dm binding: the one session that
+// the agent already runs.
+func (g *companyGateway) seatSession(bindings *CompanyBindings, room *CompanyRoom, agent string, overlay bool) (session, city string, bound bool) {
+	if b, ok := bindings.BindingFor(room.Name, agent); ok {
+		return b.Session, b.City, true
+	}
+	if overlay {
+		if b, ok := g.dmBindStore.Snapshot().BindingFor(agent); ok {
+			return b.Session, b.City, true
+		}
+	}
+	return "", "", false
+}
+
 // ensureTargets adds a TargetDelivery for every frozen wake not already
 // recorded, preserving the state of any target from a prior attempt (a
 // delivered target stays delivered). Bound and unbound targets live under
@@ -1403,20 +1422,7 @@ func (g *companyGateway) ensureTargets(r *IngressReceipt, room *CompanyRoom, wak
 		r.Targets = make(map[string]TargetDelivery, len(wakes))
 	}
 	for _, wt := range wakes {
-		var session, targetCity string
-		binding, bound := bindings.BindingFor(room.Name, wt.Agent.Name)
-		if bound {
-			// Existing room bindings win when present, even for an overlay agent.
-			session, targetCity = binding.Session, binding.City
-		} else if wt.RosterDriftOverlay {
-			// An overlay-admitted agent has no room binding for this room by
-			// construction (it is not a declared roster member). Resolve its
-			// canonical per-agent session via dm_bindings — the singleton session
-			// the agent already runs — carrying that binding's city.
-			if db, ok := g.dmBindStore.Snapshot().BindingFor(wt.Agent.Name); ok {
-				session, targetCity, bound = db.Session, db.City, true
-			}
-		}
+		session, targetCity, bound := g.seatSession(bindings, room, wt.Agent.Name, wt.RosterDriftOverlay)
 		if !bound {
 			key := companyUnboundTargetKeyPrefix + wt.Agent.Name
 			if _, exists := r.Targets[key]; exists {
