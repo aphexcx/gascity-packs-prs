@@ -108,6 +108,11 @@ type capabilities struct {
 	MaxMessageLength           int
 }
 
+// replyLine stands under every message that gc hands to an agent. gc fills in
+// the chat's id. Its {message_ts} is no item for --to: the reader gives gc the
+// item with the version of the message behind it.
+const replyLine = "Reply: gc teams reply-current --conversation-id {conversation_id} --body-file <file>"
+
 // Register refreshes gc's in-memory registration after either process
 // restarts. gc appends /publish to the private service proxy URL.
 func Register(ctx context.Context, cfg config.Config, source *token.Source, sender *outbound.Sender, log *slog.Logger) {
@@ -120,23 +125,39 @@ func Register(ctx context.Context, cfg config.Config, source *token.Source, send
 		callback = cfg.APIBase + "/" + cfg.ServicePrefix
 	}
 	client := http.Client{Timeout: 10 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+	post := func(body map[string]any) (int, error) {
+		data, _ := json.Marshal(body)
+		req, err := http.NewRequestWithContext(ctx, http.MethodPost, city+"/extmsg/adapters", bytes.NewReader(data))
+		if err != nil {
+			return 0, err
+		}
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("X-GC-Request", "1")
+		res, err := client.Do(req)
+		if err != nil {
+			return 0, err
+		}
+		defer res.Body.Close()
+		_, _ = io.Copy(io.Discard, io.LimitReader(res.Body, 4096))
+		return res.StatusCode, nil
+	}
 	delay := time.Second
 	registered := false
 	for ctx.Err() == nil {
 		if source.Status().State == token.Ready {
 			if id := sender.Account(ctx); id != "" {
-				data, _ := json.Marshal(map[string]any{"provider": "teams", "account_id": id,
-					"callback_url": callback, "capabilities": capabilities{MaxMessageLength: maxMessageLength}})
-				req, err := http.NewRequestWithContext(ctx, http.MethodPost, city+"/extmsg/adapters", bytes.NewReader(data))
-				if err != nil {
-					return
+				body := map[string]any{"provider": "teams", "account_id": id, "callback_url": callback,
+					"capabilities": capabilities{MaxMessageLength: maxMessageLength}, "reply_instructions": replyLine}
+				status, err := post(body)
+				if status == http.StatusUnprocessableEntity {
+					// An older gc refuses a field that it does not know. It then
+					// prints a line of its own, which the command takes too. Every
+					// refresh asks again, so an upgraded gc gets the line.
+					delete(body, "reply_instructions")
+					status, err = post(body)
 				}
-				req.Header.Set("Content-Type", "application/json")
-				req.Header.Set("X-GC-Request", "1")
-				if res, err := client.Do(req); err == nil {
-					_, _ = io.Copy(io.Discard, io.LimitReader(res.Body, 4096))
-					res.Body.Close()
-					if res.StatusCode/100 == 2 {
+				if err == nil {
+					if status/100 == 2 {
 						if !registered {
 							log.Info("teams adapter registered with gc")
 						}
@@ -144,7 +165,7 @@ func Register(ctx context.Context, cfg config.Config, source *token.Source, send
 						delay = time.Minute
 					} else {
 						registered = false
-						log.Warn("gc refused teams registration", "status", res.StatusCode)
+						log.Warn("gc refused teams registration", "status", status)
 					}
 				} else if ctx.Err() == nil {
 					registered = false
