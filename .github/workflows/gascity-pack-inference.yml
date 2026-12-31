@@ -115,6 +115,10 @@ jobs:
       - name: Install Python test dependencies
         run: python3 -m pip install PyYAML pytest
 
+      # The default stays the latest release. This run starts only by hand or by a
+      # dispatch, to say whether a gc release runs our packs, and it blocks no pull
+      # request. Whoever needs one exact gc names it in gascity_ref; the end of the
+      # step prints the version that was taken.
       - name: Install Gas City
         env:
           GASCITY_REF: ${{ github.event.client_payload.gascity_ref || github.event.inputs.gascity_ref || 'latest' }}

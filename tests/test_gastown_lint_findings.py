@@ -16,9 +16,9 @@ and the waiver should be deleted in the same change rather than quietly
 outliving it.
 
 Which findings gc emits depends on which gc ran, and this test does not paper
-over that. `.github/workflows/ci.yml` installs `gc@latest`; twenty-two findings
-that gc v1.4.x reports were fixed in v1.5.0 by 7724983de (#5220), and five
-more by 72b8951790 (#4995). So the waiver file is sectioned: entries every gc
+over that. `.github/workflows/ci.yml` installs the one release that its
+GC_VERSION names; twenty-two findings that gc v1.4.x reports were fixed in
+v1.5.0 by 7724983de (#5220), and five more by 72b8951790 (#4995). So the waiver file is sectioned: entries every gc
 reports are required, and a version-dependent section is tolerated but has to
 be wholly present or wholly absent. That is what the sections are for, and it
 is why the first run of this test in CI went red while it was green locally.
@@ -53,7 +53,8 @@ SECTION_DIRECTIVE = "# @section:"
 UNIVERSAL = "universal"
 
 # The findings gc emits depend on which gc ran. `.github/workflows/ci.yml`
-# installs `gc@latest`; a contributor is as likely to have a build from main.
+# installs the one release that its GC_VERSION names; a contributor is as likely
+# to have a build from main.
 # So the waiver file separates findings every gc reports from findings a
 # released gc reports and main no longer does, and this test holds each to the
 # assertion that is true of it. Collapsing the two would mean either CI red on
