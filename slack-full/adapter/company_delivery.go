@@ -399,14 +399,46 @@ const (
 	// target cannot keep a receipt non-terminal (and immortal) forever.
 	companyMaxDeliveryAttempts     = 12
 	companyReasonAttemptsExhausted = "attempts_exhausted"
-	// Target map key prefixes. Bound and unbound targets live under
-	// disjoint namespaces (first byte '!' vs 's') separated from the value
-	// by NUL, so a session literally named "<agent>" — or even
-	// "!unbound:<agent>" — can never collide with a failed-unbound record's
-	// key. The Idempotency-Key header still derives from the raw session.
-	companyBoundTargetKeyPrefix   = "s\x00"
-	companyUnboundTargetKeyPrefix = "!unbound\x00"
+	// Target map key prefixes. Bound and unbound targets live under disjoint
+	// namespaces (first byte 's' or 'c' vs '!') separated from the value by NUL,
+	// so a session literally named "<agent>" — or even "!unbound:<agent>" — can
+	// never collide with a failed-unbound record's key. boundTargetKey makes
+	// every bound key. The Idempotency-Key header still derives from the raw
+	// session: gc keeps it apart for each city.
+	companyBoundTargetKeyPrefix     = "s\x00" // + session, in the adapter's own city
+	companyOtherCityTargetKeyPrefix = "c\x00" // + escaped city + NUL + session
+	companyUnboundTargetKeyPrefix   = "!unbound\x00"
 )
+
+// isOwnCity reports whether a binding's city is the adapter's own: left empty or
+// written out, as companyTargetAPI reads it.
+func (g *companyGateway) isOwnCity(city string) bool { return city == "" || city == g.cfg.cityName }
+
+// boundTargetKey is the target-map key of a bound session. Two cities can each
+// have a session of one name, so another city's key has the city too. The own
+// city's is the key that every receipt had before.
+func (g *companyGateway) boundTargetKey(city, session string) string {
+	if g.isOwnCity(city) {
+		return companyBoundTargetKeyPrefix + session
+	}
+	return companyOtherCityTargetKeyPrefix + url.PathEscape(city) + "\x00" + session
+}
+
+// rekeyTargets gives the bound targets of a receipt from disk the keys of
+// boundTargetKey: an older adapter kept another city's under the session name
+// alone. Two that meet on one key are one session's, and a settled one stays.
+func (g *companyGateway) rekeyTargets(r *IngressReceipt) {
+	moved := make(map[string]TargetDelivery)
+	for key, td := range r.Targets {
+		if want := g.boundTargetKey(td.City, td.Session); td.Session != "" && want != key {
+			moved[want] = td
+			delete(r.Targets, key)
+		}
+	}
+	for key, td := range moved {
+		mergeCompanyTargetResult(r.Targets, key, td)
+	}
+}
 
 // companyHealthStatus is the process-singleton gateway pointer read by
 // handleHealthz to append the company barrier / write-failure detail
@@ -841,6 +873,7 @@ func (g *companyGateway) deliverReceipt(origin ReceiptOrigin) deliverOutcome {
 	if r == nil || isTerminalStatus(r.Status) {
 		return deliverTerminal // already settled — safe to advance the chain
 	}
+	g.rekeyTargets(r)
 
 	// Body-integrity gate (C5/m8): resolve the body through loadBody (which
 	// classifies) rather than the degrade-to-null accessor. A live receipt whose
@@ -1362,10 +1395,9 @@ func (g *companyGateway) freezeWakes(dir *CompanyDirectory, room *CompanyRoom, m
 // ensureTargets adds a TargetDelivery for every frozen wake not already
 // recorded, preserving the state of any target from a prior attempt (a
 // delivered target stays delivered). Bound and unbound targets live under
-// disjoint key namespaces (companyBoundTargetKeyPrefix /
-// companyUnboundTargetKeyPrefix) so no session name — however pathological —
-// can collide with a failed-unbound record. The idempotency key still derives
-// from the raw session.
+// disjoint key namespaces (boundTargetKey / companyUnboundTargetKeyPrefix) so
+// no session name — however pathological — can collide with a failed-unbound
+// record. The idempotency key still derives from the raw session.
 func (g *companyGateway) ensureTargets(r *IngressReceipt, room *CompanyRoom, wakes []frozenWake, bindings *CompanyBindings, now time.Time) {
 	if r.Targets == nil {
 		r.Targets = make(map[string]TargetDelivery, len(wakes))
@@ -1407,7 +1439,7 @@ func (g *companyGateway) ensureTargets(r *IngressReceipt, room *CompanyRoom, wak
 			}
 			continue
 		}
-		key := companyBoundTargetKeyPrefix + session
+		key := g.boundTargetKey(targetCity, session)
 		if _, exists := r.Targets[key]; exists {
 			continue // preserve prior attempt state
 		}
@@ -1860,9 +1892,9 @@ type sessionMissingHealResult struct {
 // remains (P0 §failure-notice suppression).
 //
 //   - Auto-re-resolution (P0 item 1): if the current binding for this target's
-//     (agent, room/dm) names a DIFFERENT session than the frozen one, the target
-//     adopts the current binding (session, city, freshly-derived idempotency key)
-//     and is re-keyed. The next sweep probes the live session. Attempts are NOT
+//     (agent, room/dm) names a DIFFERENT session than the frozen one, by its name
+//     or by its city, the target adopts the current binding (session, city,
+//     freshly-derived idempotency key) and is re-keyed. The next sweep probes the live session. Attempts are NOT
 //     reset — the budget still bounds a binding that keeps churning.
 //   - Auto-materialization (P0 item 2): if the binding still names this exact
 //     (cold) session, fire at most ONE materialize POST per (city, session) per
@@ -1884,21 +1916,21 @@ func (g *companyGateway) healSessionMissing(r *IngressReceipt, room *CompanyRoom
 		td = g.dropCompanyView(td)
 	}
 	session, city, bound := g.currentBindingSession(r, room, td.Agent)
+	newKey := g.boundTargetKey(city, session)
 	switch {
-	case bound && session != "" && session != td.Session:
+	case bound && session != "" && newKey != key:
 		// A new session under a new key: a view frozen for the old one never
 		// describes it.
 		td = g.dropCompanyView(td)
-		old := td.Session
+		log.Printf("company: target re-resolved receipt=%s agent=%s session %s->%s city %q->%q (stale frozen binding)",
+			r.ID, td.Agent, td.Session, session, td.City, city)
 		td.Session = session
 		td.City = city
 		td.forgetSession() // the other session had the copies
 		td.IdempotencyKey = companyIdempotencyKey(r.ID, session)
 		td.Detail = companyDetailSessionMissing // stays guard-held → swept on the 60s cadence
 		g.targetReresolved.Add(1)
-		log.Printf("company: target re-resolved receipt=%s agent=%s session %s->%s (stale frozen binding)",
-			r.ID, td.Agent, old, session)
-		return sessionMissingHealResult{td: td, newKey: companyBoundTargetKeyPrefix + session, oldKey: key, rekeyed: true}
+		return sessionMissingHealResult{td: td, newKey: newKey, oldKey: key, rekeyed: true}
 	case bound && session == td.Session:
 		if g.tryMaterialize(r, td) {
 			td.Detail = companyDetailMaterializing
@@ -2387,6 +2419,7 @@ func (g *companyGateway) commitReceipt(r *IngressReceipt, apply func(cur *Ingres
 			return fmt.Errorf("company: receipt %s vanished during update", r.ID)
 		}
 		*r = *fresh
+		g.rekeyTargets(r)
 	}
 }
 
