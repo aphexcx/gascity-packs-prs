@@ -64,7 +64,7 @@ type state struct {
 // chat's last lines are the first ones that it forgets.
 type trail struct {
 	From time.Time
-	Seen map[string]bool // by delivery key
+	Seen map[string]time.Time // by delivery key, the time of the version
 }
 
 func writePrivate(path string, data []byte) error {
@@ -203,8 +203,11 @@ func (r *Reader) forget(key string) {
 
 // known says that this version of a message was dealt with before.
 func (r *Reader) known(chat, key string) bool {
-	_, ok := r.s.Results[key]
-	return ok || r.s.Trail[chat].Seen[key]
+	if _, ok := r.s.Results[key]; ok {
+		return true
+	}
+	_, ok := r.s.Trail[chat].Seen[key]
+	return ok
 }
 
 func (r *Reader) remember(key, result string) error {

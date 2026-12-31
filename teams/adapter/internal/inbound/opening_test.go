@@ -413,6 +413,36 @@ func TestHeldLongAfterTheChatWentOn(t *testing.T) {
 	}
 }
 
+// A line comes by its notice, and Microsoft's list has it only after the next
+// line was read. It is known all the same, however many others came since.
+func TestALineThatIsListedLateIsAnsweredOnce(t *testing.T) {
+	f := setup(t)
+	f.now = f.now.Add(time.Second)
+	first := f.message("1")
+	f.notice(1, first, "created")
+	f.poll()
+	f.now = f.now.Add(time.Second)
+	next := f.message("2")
+	f.messages = append(f.messages, next)
+	f.notice(2, next, "created")
+	f.poll()
+	f.messages = append(f.messages, first)
+	f.full()
+	f.restart()
+	f.now = f.now.Add(25 * time.Hour)
+	f.poll()
+	if got := f.texts(); !slices.Equal(got, numbers(2)) {
+		t.Errorf("gc got %v", got)
+	}
+	last := f.message("3")
+	f.messages = append(f.messages, last)
+	f.notice(3, last, "created")
+	f.poll()
+	if seen := f.r.s.Trail[chat].Seen; len(seen) != 1 {
+		t.Errorf("a day later the chat still keeps %d versions, want the last one alone", len(seen))
+	}
+}
+
 // A state file from the version before does not say which of the last lines
 // were seen. What that version forgot is not answered again.
 func TestTheFirstReadingAfterAnOlderVersionGoesNotBack(t *testing.T) {

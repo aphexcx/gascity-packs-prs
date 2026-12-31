@@ -550,12 +550,13 @@ func (r *Reader) catchUp(ctx context.Context, chat string, live []message) error
 	if back := cursor.Add(-readBack); back.After(from) {
 		from = back
 	}
-	next := trail{From: from, Seen: map[string]bool{}}
+	// What was seen before stays, also when this list did not have it.
+	seen := map[string]time.Time{}
+	maps.Copy(seen, r.s.Trail[chat].Seen)
 	for _, m := range all {
-		if m.LastModifiedDateTime.After(from) {
-			next.Seen[m.deliveryKey()] = true
-		}
+		seen[m.deliveryKey()] = m.LastModifiedDateTime
 	}
-	r.s.Trail[chat] = next
+	maps.DeleteFunc(seen, func(_ string, at time.Time) bool { return !at.After(from) })
+	r.s.Trail[chat] = trail{From: from, Seen: seen}
 	return r.save()
 }
