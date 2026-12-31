@@ -18,10 +18,11 @@ import (
 
 // newTwoRoadsRoom is a room whose roster has ollie alone. Riley is in the channel,
 // bound for direct messages, and its session is registered mention-only.
-func newTwoRoadsRoom(t *testing.T) *outsideRoom {
+func newTwoRoadsRoom(t *testing.T, more ...mentionOnlyBinding) *outsideRoom {
 	t.Helper()
 	r := newLiveMemberRoom(t, map[string]bool{botRiley: true})
-	withMentionOnlyLane(t, r.companyHarness, mentionOnlyBinding{SessionID: "gc-riley", SessionName: "riley-main", Handle: "riley"})
+	withMentionOnlyLane(t, r.companyHarness, append(more, mentionOnlyBinding{SessionID: "gc-riley", SessionName: "riley-main", Handle: "riley"})...)
+	r.gw.cfg.mentionOnlyOrder = &mentionOnlyOrder{}
 	logs, restore := captureLog(t)
 	t.Cleanup(restore)
 	r.logs = logs
@@ -255,14 +256,147 @@ func TestLineIsKeptWhenTheAdapterStopsBeforeTheGatewayChose(t *testing.T) {
 	}
 	admitCompanyRoomMessage(t, r.companyHarness, ev)
 	r.wantOnce(0)
-	if r.receipt(ev.TS).MentionOnlyLane == nil {
-		t.Error("the receipt does not keep the line for the next start")
+	kept := r.receipt(ev.TS)
+	if len(kept.MentionOnlyPending) != 1 || !kept.MentionOnlyPending[0].NotThere {
+		t.Errorf("pending = %+v, want the line kept for the next start as never posted", kept.MentionOnlyPending)
+	}
+	if err := r.gw.commitReceipt(kept, func(cur *IngressReceipt) { cur.MentionOnlyPending[0].Run = "an earlier run" }); err != nil {
+		t.Fatal(err)
 	}
 	r.gw.cfg.draining.Store(false)
 	r.restart()
 	r.gw.deliverReceipt(limitOrigin(ev.TS))
 	r.gw.replayMentionOnlyPending()
 	r.wantOnce(1)
+	if got := r.receipt(ev.TS); len(got.Targets) != 2 {
+		t.Errorf("targets = %+v, want riley's too: nobody posted the line before", got.Targets)
+	}
+}
+
+// rileyLines lists the lines that riley's session has got, by their last word.
+func (r *outsideRoom) rileyLines() (words []string) {
+	for _, c := range r.gc.sessionCalls() {
+		if strings.Contains(c.path, "/session/riley-main/") || strings.Contains(c.path, "/session/gc-riley/") {
+			for _, w := range []string{"FIRST", "SECOND"} {
+				if strings.Contains(c.body, w) {
+					words = append(words, w)
+				}
+			}
+		}
+	}
+	return words
+}
+
+// inTime waits for a state that comes by itself, for ten seconds at most.
+func inTime(t *testing.T, what string, is func() bool) {
+	t.Helper()
+	for until := time.Now().Add(10 * time.Second); !is(); time.Sleep(20 * time.Millisecond) {
+		if time.Now().After(until) {
+			t.Fatalf("%s: not within ten seconds", what)
+		}
+	}
+}
+
+// TestNewerLineDoesNotWaitForAnotherSession: a line from before a start has two
+// mention-only sessions, and one of them is busy. The gateway takes the line for
+// riley. Riley's next line does not wait for the busy one then.
+func TestNewerLineDoesNotWaitForAnotherSession(t *testing.T) {
+	first := humanMessage(limitTS(0), "<@"+botRiley+"> <@"+companyMOBotUserID+"> FIRST")
+	for _, tc := range []struct {
+		name  string
+		start func(*outsideRoom)
+	}{
+		{"left by the last run", func(r *outsideRoom) {
+			raw, _ := json.Marshal(first)
+			if _, _, err := r.receipts.Admit(&IngressReceipt{Origin: limitOrigin(first.TS), Event: raw, Status: ingressStatusReceived, ReceivedAt: r.gw.now(),
+				MentionOnlyLane: &MentionOnlyLaneIntent{AppID: switchboardApp, BotUserID: companyMOBotUserID, Run: "an earlier run", NothingPosted: true}}); err != nil {
+				t.Fatal(err)
+			}
+			replays, err := r.gw.readLastRun(r.gw.recoverPending)
+			if err != nil {
+				t.Fatal(err)
+			}
+			r.gw.openBarrier()
+			r.gw.replayMentionOnly(replays)
+		}},
+		{"the copy of the tag came during the start", func(r *outsideRoom) {
+			admitCompanyRoomAppMention(t, r.companyHarness, first)
+			r.gw.openBarrier()
+			admitCompanyRoomMessage(t, r.companyHarness, first)
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := newTwoRoadsRoom(t, mentionOnlyBinding{SessionID: "gc-busy", Handle: "busy"})
+			release := make(chan struct{})
+			behind := r.gc.server.Config.Handler
+			front := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+				if strings.Contains(req.URL.Path, "/session/gc-busy/") {
+					<-release
+				}
+				behind.ServeHTTP(w, req)
+			}))
+			t.Cleanup(front.Close)
+			defer r.wait()
+			defer close(release)
+			r.gw.cfg.gcAPIBase = front.URL
+			r.gw.channelMembersProbe = func(context.Context, string) (map[string]bool, bool) { // nothing is cached after a start
+				time.Sleep(200 * time.Millisecond)
+				return map[string]bool{botRiley: true}, true
+			}
+			r.gw.barrier.Store(false)
+			tc.start(r)
+			inTime(t, "riley's first line", func() bool { return len(r.rileyLines()) == 1 })
+			admitCompanyRoomMessage(t, r.companyHarness, humanMessage(limitTS(1), "<@"+companyMOBotUserID+"> SECOND"))
+			inTime(t, "riley's second line, while the other session is busy", func() bool { return len(r.rileyLines()) == 2 })
+		})
+	}
+}
+
+// TestLineThatWaitsKeepsItsPlace: the gateway has no turn for a line yet, so the
+// lane waits with it for riley's session. A newer line does not go ahead of it, and
+// a session with one road alone does not wait.
+func TestLineThatWaitsKeepsItsPlace(t *testing.T) {
+	r := newTwoRoadsRoom(t, outsiderBinding())
+	for range cap(r.gw.cfg.dispatchSem) {
+		r.gw.cfg.dispatchSem <- struct{}{}
+	}
+	first := humanMessage(limitTS(0), "<@"+botRiley+"> <@"+companyMOBotUserID+"> FIRST")
+	admitCompanyRoomMessage(t, r.companyHarness, first)
+	inTime(t, "the line of a session with one road", func() bool { return outsiderPostCount(r.gc) == 1 })
+	if got := r.rileyLines(); len(got) != 0 {
+		t.Fatalf("riley has %v before the gateway chose", got)
+	}
+	for range cap(r.gw.cfg.dispatchSem) {
+		<-r.gw.cfg.dispatchSem
+	}
+	admitCompanyRoomMessage(t, r.companyHarness, humanMessage(limitTS(1), "<@"+companyMOBotUserID+"> SECOND"))
+	time.Sleep(500 * time.Millisecond) // the second line would be there by now
+	if got := r.rileyLines(); len(got) != 0 {
+		t.Fatalf("riley has %v, and the first line still waits", got)
+	}
+	r.gw.deliverReceipt(limitOrigin(first.TS)) // the sweep, which finds a free slot
+	r.wait()
+	if got := r.rileyLines(); len(got) != 2 || got[0] != "FIRST" {
+		t.Errorf("riley's lines = %v, want both in their order:\n%s", got, r.logs())
+	}
+}
+
+// TestSkippedCopyHoldsNoNewerLine: another copy of the line has reached the session
+// while this one waited. This copy posts nothing, and leaves nothing behind that a
+// newer line of the session would wait for.
+func TestSkippedCopyHoldsNoNewerLine(t *testing.T) {
+	laneDoesNotWait(t)
+	r := newTwoRoadsRoom(t)
+	ts := limitTS(0)
+	r.gw.cfg.mentionOnlyOrder.set("gc-riley", ts, true) // as the wait does
+	claim := mentionOnlyDeliveryClaimKey("gc-riley", testChannelID, ts)
+	r.gw.cfg.channelClaims.begin(claim)
+	r.gw.cfg.channelClaims.commit(claim)
+	admitCompanyRoomAppMention(t, r.companyHarness, lineForThree(ts))
+	r.wait()
+	if holds, _ := r.gw.cfg.mentionOnlyOrder.older("gc-riley", limitTS(1)); holds || len(r.gc.sessionCalls()) != 0 {
+		t.Errorf("a newer line waits = %t, posts = %+v, want neither", holds, r.gc.sessionCalls())
+	}
 }
 
 // TestClaimTheGatewayGivesBackIsTheLanes: the gateway takes the claim of the line

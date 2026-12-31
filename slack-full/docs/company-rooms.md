@@ -442,7 +442,8 @@ others.
 
 A tagged seat that is missing from the roster and bound for direct messages only
 gets the turn in that session, but `gc slack reply-current` refuses its reply.
-Bind it to the room to let it answer.
+Bind it to the room to let it answer. This also holds for a seat whose session is
+registered mention-only in the channel: the copy it gets is the gateway's.
 
 Two limits bring two bots that tag each other to an end:
 
@@ -461,9 +462,10 @@ them only, and Slack can refuse to tell the others. So ids that came together on
 in a post, in Slack's answer or in an entry of `peer_bots.json`, share one count from
 then on. A restart forgets that they do only when their author had no tag in the last
 hour and nothing is left to tell about it. An app that posts under two bot ids is one
-author. Two apps that post with the token of one person are two. Posts that name no
-bot, no app and no user share one count, whoever sent them: nobody can tell their
-senders apart.
+author. The `user` of a post counts only where the post names no bot and no app: an
+app can post with the token of a person, and two apps of one person are two authors.
+Posts that name no bot, no app and no user share one count, whoever sent them: nobody
+can tell their senders apart.
 
 A tag that a limit withholds from such an author's post is told: each one in a log
 line, and in a mail to the mayor (`SLACK TAG NOT GIVEN TO A SEAT`). The first mail

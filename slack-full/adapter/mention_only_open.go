@@ -409,6 +409,13 @@ func runMentionOnlyLane(cfg config, lane mentionOnlyLane, targets []mentionOnlyT
 		done.Add(1)
 		go func() {
 			defer done.Done()
+			if lane.yield != nil {
+				if o, over := lane.yield(targets[i]); over {
+					begun[i], ended[i] = o, o
+					tried.Done()
+					return
+				}
+			}
 			begun[i] = deliverMentionOnlyEach(cfg, targets[i:i+1], inbound, lane)
 			tried.Done()
 			ended[i] = begun[i]
