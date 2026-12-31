@@ -86,6 +86,12 @@
   requires: no child conversations, no attachments and 80,000 as the longest
   message. gc refused the empty list with HTTP 422, so it could not send
   through the adapter. The two send commands were not affected.
+- The reply line that stands under each Teams message works when it is copied.
+  gc printed its general line, `gc teams reply-current --conversation-id <chat>
+  --body-file <path>`, and the command refused it with its usage text, because
+  it took `--to` alone. It now takes exactly one of the two. The adapter also
+  registers a line of its own with gc, one line long, with the chat's id. A gc
+  that does not know such lines registers the adapter as before.
 - The running service finds a new enrollment within two seconds, and `gc
   teams status` says `enrolled` at once. Before, the reader looked every 30
   seconds and the status changed only at the end of its first full read, so

@@ -40,6 +40,7 @@ type box struct {
 	registered   chan map[string]any
 	refused      chan []string
 	reject       atomic.Bool
+	refuses      atomic.Value // a registration field this gc does not know
 	logs         testLogs
 	mails        mails
 	env          map[string]string // more keys for the next start
@@ -93,7 +94,11 @@ func startBox(t *testing.T, graph http.HandlerFunc) *box {
 		if json.NewDecoder(r.Body).Decode(&reg) != nil {
 			t.Error("invalid registration")
 		}
-		if faults := registrationFaults(t, reg); len(faults) > 0 {
+		faults := registrationFaults(t, reg)
+		if field, _ := b.refuses.Load().(string); reg[field] != nil {
+			faults = append(faults, "body: unexpected "+field)
+		}
+		if len(faults) > 0 {
 			select {
 			case b.refused <- faults:
 			default:
