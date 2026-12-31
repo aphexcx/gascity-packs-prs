@@ -73,6 +73,7 @@ func newOrdinaryRoom(t *testing.T) *ordinaryRoom {
 	r.cfg.threadContextCache = newThreadContextCache()
 	r.cfg.deliveredIDs = newDeliveredIDs()
 	r.cfg.companyHandOversDir = t.TempDir()
+	r.cfg.busyReaction = "" // its calls to Slack can outlive the test
 	r.aliases = newTestHandleAliasRegistry(t)
 	r.start(t)
 	for _, session := range []string{"ci-mayor", "ci-boxes", "ci-cards"} {
