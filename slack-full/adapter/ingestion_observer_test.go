@@ -270,7 +270,13 @@ func TestIngestionFetchChecksIdentityAndMailFailureIsDurable(t *testing.T) {
 	if err != nil || len(rows) != 1 {
 		t.Fatalf("alerted row must remain observable for late input: %v %v", rows, err)
 	}
+	// The mail said why the line is held. One more says that it is given up, and ends it.
 	now = now.Add(ingestionLateWindow)
+	mails := 0
+	o.notify = func(context.Context, []inboundJournalRecord) error { mails++; return nil }
+	if err := o.step(context.Background()); err != nil || mails != 1 {
+		t.Fatalf("%d mails at the end of the line's time, want 1: %v", mails, err)
+	}
 	rows, err = o.pending()
 	if err != nil || len(rows) != 0 {
 		t.Fatalf("unsettled: %v %v", rows, err)

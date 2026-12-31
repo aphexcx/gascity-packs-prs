@@ -353,16 +353,16 @@ type recoverySubmission struct {
 	Windows          []injectionWindow      `json:"windows,omitempty"`
 	Direct           bool                   `json:"direct,omitempty"`
 	Started          time.Time              `json:"started,omitempty"`
-	Voice            string                 `json:"voice,omitempty"` // see postVoice
+	Lines            []postedLine           `json:"lines,omitempty"`
 }
 
 func captureRecoverySubmission(msg externalInboundMessage) *recoverySubmission {
-	return &recoverySubmission{Inbound: msg, Windows: msg.injectionWindows, Direct: msg.injectionDirect, Started: msg.injectionStartedAt, Voice: msg.injectionVoice, TrustedFilePaths: append([]string(nil), msg.trustedFilePaths...)}
+	return &recoverySubmission{Inbound: msg, Windows: msg.injectionWindows, Direct: msg.injectionDirect, Started: msg.injectionStartedAt, Lines: msg.injectionLines, TrustedFilePaths: append([]string(nil), msg.trustedFilePaths...)}
 }
 
 func (s *recoverySubmission) message() externalInboundMessage {
 	msg := s.Inbound
-	msg.injectionWindows, msg.injectionDirect, msg.injectionStartedAt, msg.injectionVoice = s.Windows, s.Direct, s.Started, s.Voice
+	msg.injectionWindows, msg.injectionDirect, msg.injectionStartedAt, msg.injectionLines = s.Windows, s.Direct, s.Started, s.Lines
 	msg.trustedFilePaths = s.TrustedFilePaths
 	return msg
 }
@@ -1686,8 +1686,8 @@ func (r *inboundRecovery) redact(channel, ts string) {
 		r.state.Entries[key] = e
 	}
 	for key, carry := range r.state.HandoffCarry {
-		if carry.Channel == channel && slices.Contains(carry.PostLines, ts) {
-			carry.LineDeleted = true
+		if deleted := func(l postedLine) bool { return l.MessageTS == ts }; carry.Channel == channel && slices.ContainsFunc(carry.PostLines, deleted) {
+			carry.PostLines = slices.DeleteFunc(slices.Clone(carry.PostLines), deleted)
 			r.state.HandoffCarry[key] = carry
 		}
 		if carry.Channel != channel || carry.MessageTS != ts {

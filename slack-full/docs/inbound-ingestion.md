@@ -193,7 +193,8 @@ The adapter sends such a line again by itself, once, when it cannot see the firs
 copy anywhere: see "The second copy" below. The mail says for each message, beside the
 session that it is about, when the line was handed off and why it is held or was given
 up. When not all of these reasons fit into the mail, it says how many are left out. A
-line that was mailed as held and is given up later gets one more mail. A missing transcript or unsupported provider
+line that was mailed as held and is given up later gets one more mail, and so does a
+session that the first mail did not name. A missing transcript or unsupported provider
 format without qualifying session acts also produces `delivered_unseen`;
 absence of proof is not a claim that
 the message was definitely lost. The existing dead-letter file continues to
@@ -217,10 +218,11 @@ How long a line can wait on such a record has no bound that a measurement shows.
 waits from 2026-12-25 to 2026-12-31 half were over in 10 seconds and 90 of 100 in 39.
 Eleven took more than five minutes, the longest 4,959 seconds, and each of the eleven
 ended within a minute after the end of a turn. Two of them had stood through two earlier
-turn ends.
+turn ends. No line stood in the queue of a session at rest.
 
-Three minutes after the hand-off, when the session shows neither the text nor a
-reaction nor a reply, the adapter looks for the first copy, and then every 30 seconds:
+The hand-off is gc's word that it typed the line. When gc's first answer calls a line
+queued, that is its later conclusion. Three minutes after the hand-off, when the session
+shows neither the text nor a reaction nor a reply, the adapter looks for the first copy, and then every 30 seconds:
 
 | Where the first copy is | What the adapter does |
 | --- | --- |
@@ -232,14 +234,19 @@ reaction nor a reply, the adapter looks for the first copy, and then every 30 se
 The marks of a late copy, message numbers, and what gc and the adapter write around a line
 are not its words. A record of the session's queue counts from the hand-off on, until the
 record that takes the line out. A record that names no text (`dequeue`) does not say what
-was taken out, so after one the line waits until the whole queue is empty.
+was taken out, so after one the line waits until the whole queue is empty. The adapter
+counts that only in a conversation's file of less than 16 MB, because of a larger one it
+may not have the beginning. When the session's last turn ended a minute ago and none
+began since, no record holds a line.
+
+Several lines can go out as one post. The second copy has those that are still open, each
+as the post showed it, and the number of the newest of them. A line that was deleted or
+answered since is not in it. When no line is left, none goes out.
 
 No second copy goes to the same conversation in these cases, and the mail says which it is:
 
 - The post holds no person's line, such as another bot's line. A reaction alone goes to no
   later conversation either: it rides behind a line, so that it never wakes a session.
-- The post holds several lines, and one of them was deleted or answered since. The adapter
-  has such a post as one text and cannot take a line out of it.
 - The line is almost two hours old. The adapter looks for proof for two hours, and a copy
   needs its three minutes, so the last one goes out 1 hour and 57 minutes after the
   hand-off. This holds for the next conversation too, and after a stop of the adapter.
@@ -279,7 +286,7 @@ What the journal keeps:
 - `phase=sent_again` for each second copy to the same conversation;
 - `reason` on a `delivered_unseen` row: why the line is held or was given up. A new row
   follows when that changes, and `last_word_told` says that a mail told that the line gets
-  no second copy any more. `delivered_at` is the hour of the hand-off, since when it waits;
+  no second copy any more. `delivered_at` is the first hour that gc named for the line;
 - `text_unseen` on an `ingested` row that a reaction or a reply settled before the text
   was seen. It names the form of the reminder that the text would have come in. The
   adapter looks for the text once a minute for two hours, also in the file of a

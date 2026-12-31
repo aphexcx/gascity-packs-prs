@@ -83,7 +83,8 @@ type inboundJournalRecord struct {
 	AlertCoverage      []ingestionAlertCoverage `json:"alert_coverage,omitempty"`
 	AlertSelection     []ingestionAlertCoverage `json:"-"` // exact message/target pairs in this mail
 	MailKey            string                   `json:"-"` // from this attempt's sidecar
-	SecondMail         bool                     `json:"-"` // about a line that was mailed as held
+	SecondMail         bool                     `json:"-"` // about a line that is given up after a mail about its message
+	TypedAt            time.Time                `json:"-"` // gc's conclusion that it typed a line that its first answer called queued
 	Reasons            []unseenReason           `json:"-"` // of every session, in this mail
 }
 

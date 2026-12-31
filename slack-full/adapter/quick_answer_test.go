@@ -228,6 +228,157 @@ func TestASessionThatOnlyTheConclusionNamesGetsItsSecondCopy(t *testing.T) {
 	}
 }
 
+// The hold loop keeps the lines of a post apart too: one that is deleted after the
+// conclusion is not in the second copy, and the line beside it is.
+func TestAFoldedPostThatOnlyTheConclusionNamesLosesItsDeletedLine(t *testing.T) {
+	for _, restart := range []bool{false, true} {
+		t.Run(fmt.Sprintf("restart=%t", restart), func(t *testing.T) {
+			rig := quickRoom(t, quickAnswer)
+			rig.talk = map[string][]json.RawMessage{"s2": {fakeUserEntry("conv-s2", "first", rig.start.Add(-10*time.Minute), "an earlier prompt")}}
+			rig.landedFor = map[string]time.Time{}
+			older := "1700000099.000100"
+			rig.cfg.coalescer.enqueue("C1", examplePending("C1", older, "the blue ladder stands behind the mill"))
+			rig.send()
+			if restart {
+				rig.restart()
+			}
+			rig.conclude("concluded", quickConclusion("delivered", quickMember("s1", "delivered", 90), quickMember("s2", "delivered", 90)))
+			rig.walk(5*time.Second, time.Minute, 5*time.Second)
+			rig.cfg.coalescer.markDeleted("C1", older)
+			rig.walk(time.Minute, 45*time.Minute, 30*time.Second)
+			if got := rig.direct["s2"]; len(got) != 1 || !strings.Contains(got[0], "a line for the room's session") || strings.Contains(got[0], "blue ladder") {
+				t.Errorf("copies for s2 %q, want one of the line that was not deleted", got)
+			}
+		})
+	}
+}
+
+// atWork gives sessions a transcript that can be read, and a queue without their line.
+func (rig *queuedLineRig) atWork(sessions ...string) {
+	rig.t.Helper()
+	rig.cfg.claudeProjectsDir = rig.t.TempDir()
+	rig.o.cfg = rig.cfg
+	rig.talk = map[string][]json.RawMessage{}
+	for _, session := range sessions {
+		conv := "conv-" + session
+		rig.talk[session] = []json.RawMessage{
+			fakeUserEntry(conv, "first", rig.start.Add(-10*time.Minute), "an earlier prompt"),
+			fakeAssistantEntry(conv, "at-work", rig.start.Add(-time.Minute), "tool_use")}
+		rig.inQueue(session, "an earlier prompt", rig.start.Add(-10*time.Minute))
+	}
+}
+
+func (rig *queuedLineRig) inQueue(session, text string, at time.Time) {
+	rig.t.Helper()
+	keepRaw(rig.t, rig.cfg.claudeProjectsDir, []json.RawMessage{mustMarshalRaw(map[string]any{
+		"type": "queue-operation", "operation": "enqueue", "sessionId": "conv-" + session, "timestamp": at, "content": text})})
+}
+
+// gc's quick answer names s1 while the line is not typed yet. The three minutes of s1 run
+// from gc's word that it typed it, and that is the hour that the mail calls the hand-off.
+func TestALineThatGCTypesLateHasItsThreeMinutes(t *testing.T) {
+	for _, at := range []time.Duration{time.Minute, 5 * time.Minute, 10 * time.Minute} {
+		for _, shown := range []bool{false, true} {
+			t.Run(fmt.Sprintf("typed after %s/shown=%t", at, shown), func(t *testing.T) {
+				rig := quickRoom(t, quickAnswer)
+				rig.atWork("s1")
+				rig.landedFor = map[string]time.Time{}
+				rig.send()
+				rig.walk(0, at-5*time.Second, 5*time.Second)
+				rig.conclude("concluded", quickConclusion("delivered", quickMember("s1", "delivered", 90)))
+				rig.walk(at, at+15*time.Second, 5*time.Second)
+				if shown {
+					rig.landedFor["s1"] = rig.start.Add(at + 20*time.Second)
+				}
+				rig.walk(at+20*time.Second, at+ingestionWindow-5*time.Second, 5*time.Second)
+				if len(rig.direct["s1"]) != 0 || rig.unseenMails != 0 {
+					t.Fatalf("%d copies and %d mails before the three minutes were over", len(rig.direct["s1"]), rig.unseenMails)
+				}
+				rig.walk(at+ingestionWindow, at+20*time.Minute, 5*time.Second)
+				if want := map[bool]int{false: 1, true: 0}[shown]; len(rig.direct["s1"]) != want || rig.unseenMails != want {
+					t.Fatalf("%d copies and %d mails, want %d", len(rig.direct["s1"]), rig.unseenMails, want)
+				}
+				hour := rig.start.Add(at).Format(time.RFC3339)
+				if !shown && !strings.Contains(whyUnseen(rig.unseenRows, 1<<16), "handed off at "+hour) {
+					t.Errorf("the mail does not call %s the hand-off: %s", hour, whyUnseen(rig.unseenRows, 1<<16))
+				}
+			})
+		}
+	}
+}
+
+// One line, two sessions of the room: s1 has it in its queue, s2 lost it. The mail about
+// s1 says nothing of s2, so that one is told when its line is given up, and once.
+func TestEverySessionThatLosesALineIsTold(t *testing.T) {
+	both := `{"receipt_id":"ir-two","status":"delivered","delivered_bytes":180,"expected_bytes":180,"members":[` +
+		quickMember("s1", "delivered", 90) + `,` + quickMember("s2", "delivered", 90) + `]}`
+	for _, restart := range []bool{false, true} {
+		t.Run(fmt.Sprintf("restart=%t", restart), func(t *testing.T) {
+			rig := newQueuedLineRig(t, both)
+			rig.atWork("s1", "s2")
+			rig.landedFor = map[string]time.Time{}
+			rig.send()
+			rig.inQueue("s1", gcExtmsgReminder("C1", rig.ts, "Example Person", rig.posted[0].Text), rig.start.Add(2*time.Second))
+			rig.walk(0, 4*time.Minute, 5*time.Second)
+			if restart {
+				rig.restart()
+			}
+			rig.walk(4*time.Minute, 10*time.Minute, 5*time.Second)
+			rig.landedFor["s1"] = rig.now // the turn ends, and s1 reads it
+			rig.walk(10*time.Minute, 150*time.Minute, 30*time.Second)
+			if len(rig.direct["s1"]) != 0 || len(rig.direct["s2"]) != 1 {
+				t.Errorf("copies for s1 %d and for s2 %d, want none and one", len(rig.direct["s1"]), len(rig.direct["s2"]))
+			}
+			var told []string
+			for _, row := range rig.unseenRows {
+				for _, reason := range reasonsOf(row) {
+					told = append(told, reason.session+": "+reason.why)
+				}
+			}
+			if want := []string{"s1: " + whySessionQueue, "s2: " + whyGivenUp}; !reflect.DeepEqual(told, want) {
+				t.Errorf("mails say %q, want %q", told, want)
+			}
+		})
+	}
+}
+
+// A line is deleted before gc concludes. The hold loop still has it as it was posted, and
+// its words are not in a second copy.
+func TestALineDeletedBeforeTheConclusionDoesNotGoOutAgain(t *testing.T) {
+	const older, olderText = "1700000099.000100", "the blue ladder stands behind the mill"
+	for name, tc := range map[string]struct {
+		folded, newest bool
+	}{"the older of two": {folded: true}, "the newer of two": {folded: true, newest: true}, "one alone": {newest: true}} {
+		for _, restart := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s/restart=%t", name, restart), func(t *testing.T) {
+				rig := quickRoom(t, quickAnswer)
+				rig.atWork("s1")
+				rig.landedFor = map[string]time.Time{}
+				if tc.folded {
+					rig.cfg.coalescer.enqueue("C1", examplePending("C1", older, olderText))
+				}
+				rig.send()
+				rig.walk(0, 30*time.Second, 5*time.Second)
+				gone, words, left := older, olderText, "a line for the room's session"
+				if tc.newest {
+					gone, words, left = rig.ts, left, olderText
+				}
+				rig.cfg.coalescer.markDeleted("C1", gone)
+				if restart {
+					rig.cfg.coalescer.deleted = nil // a new process does not know of it
+					rig.restart()
+				}
+				rig.conclude("concluded", quickConclusion("delivered", quickMember("s1", "delivered", 90)))
+				rig.walk(35*time.Second, 10*time.Minute, 5*time.Second)
+				got := rig.direct["s1"]
+				if len(got) != 1 || strings.Contains(got[0], words) || strings.Contains(got[0], left) != tc.folded {
+					t.Errorf("copies %q, want one without %q", got, words)
+				}
+			})
+		}
+	}
+}
+
 // Where nobody was left out the line ends as early as before, with the proof. An
 // answer that counts bytes comes after the delivery and names everybody, so not
 // even the receipt is read again, and a session that left the channel since is

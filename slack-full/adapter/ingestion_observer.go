@@ -537,6 +537,10 @@ func (j *inboundJournal) ingestionStateLocked(pruningAt time.Time) (map[string]i
 					// Transport polls cannot undo a session-side verdict or
 					// restart a handoff's original observation deadline.
 					handoff := earlierIngestionTime(old.DeliveredAt, copy.DeliveredAt)
+					typed := old.TypedAt
+					if r.Phase == "concluded" && len(old.QueuedSessions) > 0 && len(copy.QueuedSessions) == 0 {
+						typed = r.TS
+					}
 					canonical := old.CanonicalSessionID
 					conversation := cmp.Or(copy.Conversation, old.Conversation)
 					completion := copy.Status == "delivered_unseen" && copy.Alerted && copy.Phase == "ingestion_alert"
@@ -547,7 +551,7 @@ func (j *inboundJournal) ingestionStateLocked(pruningAt time.Time) (map[string]i
 						copy = old
 						recordDays.selected = days[key].selected
 					}
-					copy.DeliveredAt, copy.Conversation = handoff, conversation
+					copy.DeliveredAt, copy.Conversation, copy.TypedAt = handoff, conversation, typed
 					if canonical != "" {
 						copy.CanonicalSessionID = canonical
 					}
@@ -653,7 +657,7 @@ func (o *ingestionObserver) step(ctx context.Context) error {
 			// A durable batch completion may outlive a crash during its
 			// per-member appends. Restore those rows without another mail,
 			// including after the normal late-proof horizon has expired.
-			r.Phase, r.LastWordTold = "ingestion_alert", lastWord(r.Reason)
+			r.Phase, r.LastWordTold = "ingestion_alert", lastWord(r.Reason) && r.mailNamedSession()
 			if err := o.cfg.inboundJournal.append(r); err != nil {
 				return err
 			}
@@ -759,7 +763,7 @@ func (o *ingestionObserver) step(ctx context.Context) error {
 		} else if r.tooOld(o.now()) {
 			why = whyTooOld
 		}
-		if out || r.laneWatches() || o.now().Before(r.DeliveredAt.Add(ingestionWindowFor(r))) {
+		if out || r.laneWatches() || o.now().Before(r.handedOff().Add(ingestionWindowFor(r))) {
 			continue
 		}
 		before := r.Reason
@@ -1380,7 +1384,7 @@ func ingestionAlertMessageWithBudget(rows []inboundJournalRecord, budget int) (s
 	}
 	subject := fmt.Sprintf("Slack delivered_unseen: %d lines in %s", count, rows[0].Channel)
 	if rows[0].SecondMail {
-		subject = fmt.Sprintf("Slack delivered_unseen, held until now and given up: %d lines in %s", count, rows[0].Channel)
+		subject = fmt.Sprintf("Slack delivered_unseen, given up now: %d lines in %s", count, rows[0].Channel)
 	}
 	footer := fmt.Sprintf("No rendered input, explicit session reaction, or session reply was found within %s of hand-off (%s for a line gc queued for its session). Read these Slack threads now. Transport delivery is not ingestion; the dead-letter file is unchanged.", ingestionWindow, ingestionQueuedWindow)
 	key := rows[0].AlertBatchID

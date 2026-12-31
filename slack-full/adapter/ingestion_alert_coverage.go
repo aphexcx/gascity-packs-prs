@@ -151,7 +151,7 @@ func (o *ingestionObserver) recordAlertResult(r inboundJournalRecord, sent []ing
 	if proof != nil {
 		return o.markIngested(r, proof)
 	}
-	r.Alerted, r.Phase, r.LastWordTold = true, "ingestion_alert", lastWord(r.Reason)
+	r.Alerted, r.Phase, r.LastWordTold = true, "ingestion_alert", lastWord(r.Reason) && r.mailNamedSession()
 	for _, w := range missing {
 		if !ingestionMessageAlerted(r, w) {
 			r.Alerted = false

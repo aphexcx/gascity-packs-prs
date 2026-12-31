@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -86,18 +87,47 @@ func TestFoldedPostThatWaitsIsNotSentAgain(t *testing.T) {
 	}
 }
 
-// Number 2. The adapter cannot take one line out of a post, so it sends none of it again,
-// and says why.
-func TestFoldedPostOfWhichALineIsOverIsNotSentAgain(t *testing.T) {
+func (r *lostLineRig) answered(ts string) {
+	r.cfg.inboundJournal.recordSessionAct(ingestionSessionAct{Kind: "reaction", Source: "session_react", Channel: lostRoom, MessageTS: ts, SessionID: lostSession, Emoji: "mag", Timestamp: r.now})
+}
+
+// oneCopyOf is the one second copy that went out. It has some words, not the others, and
+// says that it can be a repeat.
+func (r *lostLineRig) oneCopyOf(ts string, words, gone []string) string {
+	r.t.Helper()
+	copies := r.copies()
+	if len(copies) != 1 {
+		r.t.Fatalf("%s after the hand-off %d second copies went out, want 1: %q", r.now.Sub(r.base), len(copies), copies)
+	}
+	for _, w := range words {
+		if strings.Count(copies[0], w) != 1 {
+			r.t.Fatalf("the second copy does not have %q once: %q", w, copies[0])
+		}
+	}
+	for _, w := range gone {
+		if strings.Contains(copies[0], w) {
+			r.t.Fatalf("the second copy has %q: %q", w, copies[0])
+		}
+	}
+	for _, want := range []string{lateLineMark, lateLineTwice + " " + lateLineFirst, "Message id: " + ts + "\n", "reply-to " + ts} {
+		if !strings.Contains(copies[0], want) {
+			r.t.Fatalf("the second copy does not say %q: %q", want, copies[0])
+		}
+	}
+	return copies[0]
+}
+
+// Number 2. Of a post of two lines one was deleted or answered. Its words do not go out
+// again, and the line beside it is not lost.
+func TestFoldedPostGoesOutAgainWithoutTheLineThatIsOver(t *testing.T) {
 	for name, tc := range map[string]struct {
-		change func(r *lostLineRig, older string)
-		reason string
+		change    func(r *lostLineRig, older string)
+		olderLeft bool
 	}{
-		"the older one was deleted": {func(r *lostLineRig, older string) { r.cfg.coalescer.markDeleted(lostRoom, older) }, "was deleted"},
-		"the newer one was deleted": {func(r *lostLineRig, _ string) { r.cfg.coalescer.markDeleted(lostRoom, r.ts) }, "was deleted"},
-		"the older one was answered": {func(r *lostLineRig, older string) {
-			r.cfg.inboundJournal.recordSessionAct(ingestionSessionAct{Kind: "reaction", Source: "session_react", Channel: lostRoom, MessageTS: older, SessionID: lostSession, Emoji: "mag", Timestamp: r.now})
-		}, "answered another line"},
+		"the older one was deleted":  {func(r *lostLineRig, older string) { r.cfg.coalescer.markDeleted(lostRoom, older) }, false},
+		"the newer one was deleted":  {func(r *lostLineRig, _ string) { r.cfg.coalescer.markDeleted(lostRoom, r.ts) }, true},
+		"the older one was answered": {func(r *lostLineRig, older string) { r.answered(older) }, false},
+		"the newer one was answered": {func(r *lostLineRig, _ string) { r.answered(r.ts) }, true},
 	} {
 		for _, mode := range []string{"full", "minimal"} {
 			for _, restart := range []bool{false, true} {
@@ -109,21 +139,122 @@ func TestFoldedPostOfWhichALineIsOverIsNotSentAgain(t *testing.T) {
 						r.restart()
 					}
 					r.until(ingestionWindow + ingestionPollInterval)
-					if got := r.copies(); len(got) != 0 {
-						t.Fatalf("a second copy went out: %q", got)
+					ts, left, gone := r.ts, lostWords, olderWords
+					if tc.olderLeft {
+						ts, left, gone = older, olderWords, lostWords
 					}
-					r.mustSay("delivered_unseen", tc.reason)
-					if got := r.mails(); !strings.Contains(got, tc.reason) {
-						t.Errorf("the mail does not say why there is no second copy: %q", got)
+					copied := r.oneCopyOf(ts, []string{left}, []string{gone, deletedBySenderNotice})
+					if restart {
+						r.restart()
 					}
+					r.entry(fakeQueuedCommandEntry(lostConv, "second", r.now, copied))
 					r.until(40 * time.Minute)
-					if got := r.copies(); len(got) != 0 {
-						t.Fatalf("a second copy went out later: %q", got)
+					r.oneCopyOf(ts, []string{left}, []string{gone})
+					if r.last("ingested") == nil {
+						t.Error("the copy that the session read is not on record")
 					}
-					r.mustHaveMailed(1)
+					r.mustHaveMailed(0)
 				})
 			}
 		}
+	}
+}
+
+// Number 2 and number 1. The first copy still waits with all its lines.
+func TestFoldedPostThatWaitsIsNotSentAgainInPart(t *testing.T) {
+	for _, mode := range []string{"full", "minimal"} {
+		for _, newest := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s/the newest was deleted=%t", mode, newest), func(t *testing.T) {
+				r, older := newFoldedRig(t, mode)
+				r.queued("enqueue", r.text(), r.base.Add(2*time.Second))
+				if newest {
+					older = r.ts
+				}
+				r.cfg.coalescer.markDeleted(lostRoom, older)
+				r.until(40 * time.Minute)
+				if got := r.copies(); len(got) != 0 {
+					t.Fatalf("a second copy went out beside the first: %q", got)
+				}
+				r.mustSay("delivered_unseen", "the session's own input queue")
+			})
+		}
+	}
+}
+
+// Number 2. Of three lines the middle one is over, and the two others go out as one post.
+func TestFoldedPostOfThreeLinesKeepsTheTwoOthers(t *testing.T) {
+	const third = "the brown barrel rolls to the harbour"
+	for _, mode := range []string{"full", "minimal"} {
+		for _, waits := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s/waits=%t", mode, waits), func(t *testing.T) {
+				now := time.Now().UTC().Truncate(time.Microsecond)
+				r := newLostLineRigAt(t, "room", now, slackTSOf(now))
+				r.cfg.injectionMode, r.obs.cfg.injectionMode = mode, mode
+				first, middle := r.message(olderWords), r.message(third)
+				first.ProviderMessageID, middle.ProviderMessageID = slackTSOf(now.Add(-4*time.Minute)), slackTSOf(now.Add(-time.Second))
+				r.fold(first, middle, r.message(lostWords))
+				if waits {
+					r.queued("enqueue", r.text(), r.base.Add(2*time.Second))
+				}
+				r.cfg.coalescer.markDeleted(lostRoom, middle.ProviderMessageID)
+				r.until(ingestionWindow + ingestionPollInterval)
+				if waits {
+					if got := r.copies(); len(got) != 0 {
+						t.Fatalf("a second copy went out beside the first: %q", got)
+					}
+					return
+				}
+				copied := r.oneCopyOf(r.ts, []string{olderWords, lostWords}, []string{third})
+				if mode == "full" && !strings.Contains(copied, "[2 messages in ") {
+					t.Errorf("the copy does not say that it has two messages: %q", copied)
+				}
+			})
+		}
+	}
+}
+
+// Number 2. Nothing is left of the post: every line was deleted or answered.
+func TestFoldedPostOfWhichNothingIsLeftIsNotSentAgain(t *testing.T) {
+	r, older := newFoldedRig(t, "full")
+	r.until(time.Minute)
+	r.answered(older)
+	r.cfg.coalescer.markDeleted(lostRoom, r.ts)
+	r.until(40 * time.Minute)
+	if got := r.copies(); len(got) != 0 {
+		t.Fatalf("a second copy went out: %q", got)
+	}
+	r.mustSay("delivered_unseen", "answered or deleted")
+}
+
+// Number 2 and number 6. What is left of the post is a reaction.
+func TestFoldedPostOfWhichAReactionIsLeftIsNotSentAgain(t *testing.T) {
+	now := time.Now().UTC().Truncate(time.Microsecond)
+	r := newLostLineRigAt(t, "room", now, slackTSOf(now))
+	line, reaction := r.message(lostWords), r.message("reacted :+1:")
+	line.ProviderMessageID = slackTSOf(now.Add(-time.Second))
+	reaction.Actor = externalActor{ID: "UTEST2", DisplayName: reactionActorPrefix + "Person Two", IsBot: true}
+	c := r.coalescer()
+	c.enqueue(lostRoom, pendingChannelInbound{inbound: line})
+	c.admitReaction(lostRoom, pendingChannelInbound{inbound: reaction}, true)
+	c.flushAheadOf(lostRoom, "")
+	r.answered(line.ProviderMessageID)
+	r.until(40 * time.Minute)
+	if got := r.copies(); len(got) != 0 {
+		t.Fatalf("a reaction went out alone: %q", got)
+	}
+	r.mustSay("delivered_unseen", "no person's line")
+}
+
+// Number 2. The next conversation of the session is given the post by the same road.
+func TestFoldedPostGoesToTheNextConversationWithoutTheLineThatIsOver(t *testing.T) {
+	r, older := newFoldedRig(t, "full")
+	r.until(time.Minute)
+	r.cfg.coalescer.markDeleted(lostRoom, older)
+	r.city.setActiveConv("conv-lost-2")
+	r.city.appendEntry("conv-lost-2", fakeUserEntry("conv-lost-2", "boot", r.now, "a new start"))
+	r.until(2 * time.Minute)
+	if got := r.copies(); len(got) != 1 || strings.Contains(got[0], olderWords) || !strings.Contains(got[0], lostWords) {
+		t.Fatalf("copies for the next conversation %q, want one of the line that is left", got)
 	}
 }
 
@@ -684,5 +815,64 @@ func TestSecondCopyThatCannotBeWrittenDownDoesNotGoOut(t *testing.T) {
 	r.mustHaveSent(1)
 	if row == nil || row["reason"] != whyNoRecord || !strings.Contains(mail, whyNoRecord) {
 		t.Errorf("the row %v and the mail %q do not both say why the line was held", row, mail)
+	}
+}
+
+// A record says that the line waits, and no turn runs any more behind which it could. The
+// record is of a queue that is gone, and the line goes out again.
+func TestLostLineIsNotHeldByTheQueueOfAnIdleSession(t *testing.T) {
+	r := newLostLineRig(t, "room")
+	r.queued("enqueue", r.text(), r.base.Add(2*time.Second))
+	r.until(5 * time.Minute)
+	r.mustHaveSent(0)
+	r.entry(fakeAssistantEntry(lostConv, "done", r.now, "end_turn"))
+	r.until(5*time.Minute + companyTurnEndGrace - ingestionPollInterval)
+	r.mustHaveSent(0)
+	r.until(7 * time.Minute)
+	r.mustHaveSent(1)
+}
+
+// Number 2. The sender deletes the line while the adapter looks for the first copy.
+func TestLineThatIsDeletedDuringTheLookDoesNotGoOut(t *testing.T) {
+	for _, folded := range []bool{false, true} {
+		t.Run(fmt.Sprintf("folded=%t", folded), func(t *testing.T) {
+			var r *lostLineRig
+			gone, words := lostTS, lostWords
+			if folded {
+				r, gone = newFoldedRig(t, "full")
+				words = olderWords
+			} else {
+				r = newLostLineRig(t, "room")
+			}
+			r.until(ingestionWindow - time.Second)
+			fetch, reads := r.obs.fetch, 0
+			r.obs.fetch = func(ctx context.Context, session string) ([]json.RawMessage, error) {
+				if reads++; reads == 2 {
+					r.cfg.coalescer.markDeleted(lostRoom, gone)
+				}
+				return fetch(ctx, session)
+			}
+			r.until(5 * time.Minute)
+			if got := r.copies(); len(got) != 1 || strings.Contains(got[0], words) {
+				t.Fatalf("copies %q, want one without the deleted words", got)
+			}
+		})
+	}
+}
+
+// Number 2. The sender deletes the line while its post is on its way to gc.
+func TestLineThatIsDeletedDuringThePostDoesNotGoOutAgain(t *testing.T) {
+	r := newLostLineRigAt(t, "room", time.Date(2026, 1, 17, 10, 20, 14, 0, time.UTC), lostTS)
+	original := gcForwardClient
+	t.Cleanup(func() { gcForwardClient = original })
+	gcForwardClient = &http.Client{Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
+		r.cfg.coalescer.markDeleted(lostRoom, lostTS)
+		return http.DefaultTransport.RoundTrip(req)
+	})}
+	r.post(lostWords, nil)
+	gcForwardClient = original
+	r.until(5 * time.Minute)
+	if got := r.copies(); len(got) != 1 || strings.Contains(got[0], lostWords) {
+		t.Fatalf("copies %q, want the notice of the deletion alone", got)
 	}
 }

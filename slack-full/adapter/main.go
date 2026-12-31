@@ -1575,7 +1575,7 @@ type externalInboundMessage struct {
 	injectionStartedAt   time.Time
 	injectionWindows     []injectionWindow
 	injectionLeanWindows []injectionWindow
-	injectionVoice       string // see postVoice
+	injectionLines       []postedLine // of a post of several
 	// Adapter-only provenance for paths retained after gc rejects attachments.
 	// Never accepted from or serialized to the gc wire message.
 	trustedFilePaths  []string

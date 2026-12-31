@@ -49,9 +49,8 @@ type inboundHandoffCarry struct {
 	NextPostAt         time.Time              `json:"next_post_at,omitempty,omitzero"` // after a copy that did not go out
 	NotPosted          string                 `json:"not_posted,omitempty"`            // why it did not
 	Refusals           int                    `json:"refusals,omitempty"`
-	PostLines          []string               `json:"post_lines,omitempty"`   // the messages of a post of several
-	LineDeleted        bool                   `json:"line_deleted,omitempty"` // a sender deleted one of these since
-	Voice              string                 `json:"voice,omitempty"`        // whose post it is, see postVoice
+	PostLines          []postedLine           `json:"post_lines,omitempty"` // of a post of several, without those that were deleted since
+	Part               *carriedPart           `json:"part,omitempty"`       // the last second copy, when it did not have them all
 }
 
 // transcriptConversationInfo summarizes conversation identity, readiness,
@@ -555,13 +554,16 @@ func (r *inboundRecovery) rememberHandoffCarry(cfg config, msg externalInboundMe
 	if origReceipt == "" {
 		origReceipt = receipt.id
 	}
-	var lines []string
-	if len(msg.injectionWindows) > 1 {
-		for _, w := range msg.injectionWindows {
-			lines = append(lines, w.MessageTS)
+	var lines []postedLine
+	if len(msg.injectionLines) > 1 && proofKind == "extmsg" {
+		lines = slices.Clone(msg.injectionLines)
+		for i := range lines {
+			lines[i].Shown = redactAttachmentText(lines[i].Shown, msg)
 		}
 	}
 
+	// A deletion that came while the post was on its way found nothing here to change.
+	defer r.dropDeleted(cleanMsg, lines)
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	if r.state.HandoffCarry == nil {
@@ -594,7 +596,6 @@ func (r *inboundRecovery) rememberHandoffCarry(cfg config, msg externalInboundMe
 			TrustedFilePaths:  append([]string(nil), msg.trustedFilePaths...),
 			DeliveredAt:       now,
 			PostLines:         lines,
-			Voice:             msg.injectionVoice,
 		}
 		changed = true
 	}
@@ -623,6 +624,21 @@ func (r *inboundRecovery) rememberRecoveryHandoffCarry(cfg config, e inboundReco
 		return
 	}
 	r.rememberHandoffCarry(cfg, msg, receipt, "", "")
+	if e.Inbound.Text == deletedBySenderNotice { // the submission still has the words
+		r.redact(e.Inbound.Conversation.ConversationID, e.Inbound.ProviderMessageID)
+	}
+}
+
+func (r *inboundRecovery) dropDeleted(msg externalInboundMessage, lines []postedLine) {
+	messages := []string{msg.ProviderMessageID}
+	for _, l := range lines {
+		messages = append(messages, l.MessageTS)
+	}
+	for _, ts := range messages {
+		if r.coalescer.isDeleted(msg.Conversation.ConversationID, ts) {
+			r.redact(msg.Conversation.ConversationID, ts)
+		}
+	}
 }
 
 func (r *inboundRecovery) forgetHandoffCarry(rec inboundJournalRecord) {
@@ -653,6 +669,11 @@ func (r *inboundRecovery) carryProof(messages []json.RawMessage, rec inboundJour
 	r.mu.Lock()
 	carry := r.state.HandoffCarry[ingestionKey(rec, rec.TargetSessions[0])]
 	r.mu.Unlock()
+	if carry.Part != nil {
+		if proof := ingestionTranscriptProof(messages, carry.Part.row(rec)); proof != nil {
+			return proof
+		}
+	}
 	text, payload := carry.DirectBody, carry.DirectBody
 	if carry.ProofKind != "session" {
 		text = redactInboundMessage(carry.Inbound).Text
@@ -937,11 +958,15 @@ func (o *ingestionObserver) maybeCarryAcrossHandoff(ctx context.Context, r inbou
 	convChanged := carry.ObservedConvID != "" && info.convID != carry.ObservedConvID
 	startedAfterDelivery := carry.ObservedConvID == "" && !info.earliestTS.IsZero() && info.earliestTS.After(r.DeliveredAt)
 	next := convChanged || startedAfterDelivery
-	if voice := carry.voice(); voice == voiceReaction || !next && voice != voicePerson {
+	owed, left := carry.open(o.cfg, r)
+	if !left {
+		return whyNothingLeft, false
+	}
+	if voice := owed.voice(); voice == voiceReaction || !next && voice != voicePerson {
 		return whyNoPerson, false // a reaction rides behind a line, so that it never wakes a session alone
 	}
 	if !next || unknown {
-		if why, send := o.mayBeLost(ctx, r, carry, session, info, messages); !send {
+		if why, send := o.mayBeLost(ctx, r, owed, session, info, messages); !send {
 			return why, why == ""
 		}
 	}
@@ -955,10 +980,10 @@ func (o *ingestionObserver) maybeCarryAcrossHandoff(ctx context.Context, r inbou
 	if unknown {
 		reason = "the adapter stopped while it sent the copy before this one, and the session shows none"
 	}
-	body := renderHandoffCarryBody(o.cfg, carry, mark, now)
+	body := renderHandoffCarryBody(o.cfg, owed, mark, now)
 	notPosted := func(why string) string {
 		_ = recovery.changeHandoffCarry(r, func(c *inboundHandoffCarry) {
-			c.RedeliveredConvID, c.RedeliveredAt, c.RedeliveredCount, c.Posting = carry.RedeliveredConvID, carry.RedeliveredAt, carry.RedeliveredCount, carry.Posting
+			c.RedeliveredConvID, c.RedeliveredAt, c.RedeliveredCount, c.Posting, c.Part = carry.RedeliveredConvID, carry.RedeliveredAt, carry.RedeliveredCount, carry.Posting, carry.Part
 			c.NextPostAt, c.NotPosted = now.Add(retryLadderDelay(inboundHoldBackoff, c.Refusals, 0)), why
 			c.Refusals++
 		})
@@ -966,12 +991,19 @@ func (o *ingestionObserver) maybeCarryAcrossHandoff(ctx context.Context, r inbou
 	}
 	// On record before the post, as one that is about to be sent: gc goes on with one whose
 	// answer is lost, and after a start nobody would know of it. Without the record there
-	// is no post.
+	// is no post. Nor is there one when a line was deleted during the look.
+	deleted := false
 	if err := recovery.changeHandoffCarry(r, func(c *inboundHandoffCarry) {
-		c.RedeliveredConvID, c.RedeliveredAt, c.NextPostAt, c.Posting = info.convID, now, time.Time{}, true
+		if deleted = c.Inbound.Text != carry.Inbound.Text || len(c.PostLines) != len(carry.PostLines); deleted {
+			return
+		}
+		c.RedeliveredConvID, c.RedeliveredAt, c.NextPostAt, c.Posting, c.Part = info.convID, now, time.Time{}, true, owed.Part
 		c.RedeliveredCount++
 	}); err != nil {
 		return notPosted(whyNoRecord), false
+	}
+	if deleted {
+		return "", true // the next look has what is left
 	}
 	receipt, err := postHandoffCarry(ctx, o.cfg, session, body, carry)
 	if notTaken(receipt, err, o.cfg.deliveryReceiptGate) {

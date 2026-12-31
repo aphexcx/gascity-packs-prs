@@ -61,15 +61,14 @@ const (
 	whyNoRecord     = "the adapter could not write down that it sends a second copy, so it sent none and tries again"
 
 	// After these no second copy goes out (lastWord).
-	whyGivenUp      = "a second copy went out, and the session shows neither"
-	whyNotKnown     = "the adapter stopped while it sent a second copy, nobody knows whether that one went out, and the session shows none"
-	whyTooOld       = "it is given up for its age, the adapter sends no copy of a line that is almost two hours old"
-	whyLineDeleted  = "a line of the same post was deleted, and the adapter cannot take one line out of its copy, so no second copy goes out"
-	whyLineAnswered = "the session answered another line of the same post, so no second copy goes out"
-	whyNoPerson     = "the post holds no person's line, so no second copy goes out"
-	whyNoCopy       = "the adapter no longer has its text"
-	whyOtherCopy    = "a second copy of the same message went out for its other form"
-	whyItsWords     = "the session has its words, in a text that does not prove the line"
+	whyGivenUp     = "a second copy went out, and the session shows neither"
+	whyNotKnown    = "the adapter stopped while it sent a second copy, nobody knows whether that one went out, and the session shows none"
+	whyTooOld      = "it is given up for its age, the adapter sends no copy of a line that is almost two hours old"
+	whyNothingLeft = "every line of its post was answered or deleted since"
+	whyNoPerson    = "the post holds no person's line, so no second copy goes out"
+	whyNoCopy      = "the adapter no longer has its text"
+	whyOtherCopy   = "a second copy of the same message went out for its other form"
+	whyItsWords    = "the session has its words, in a text that does not prove the line"
 
 	// These say that nobody can tell. The line is held until ingestionQueuedWindow is over.
 	whyLeaving     = "its conversation is on its way out, the next one gets it"
@@ -82,17 +81,35 @@ const (
 // lastWord reports a reason after which the adapter sends no second copy of a line.
 func lastWord(why string) bool {
 	switch why {
-	case whyGivenUp, whyNotKnown, whyTooOld, whyLineDeleted, whyLineAnswered, whyNoPerson, whyNoCopy, whyOtherCopy, whyItsWords:
+	case whyGivenUp, whyNotKnown, whyTooOld, whyNothingLeft, whyNoPerson, whyNoCopy, whyOtherCopy, whyItsWords:
 		return true
 	}
 	return false
 }
 
 // owesLastWord reports a line whose mail said why it was held, and whose end nobody was
-// told. One whose words the session has is not given up, and the hold queue and the ledger
-// tell about theirs.
+// told. Where the session has the words or nothing is left of the post, no line is given up,
+// and the hold queue and the ledger tell about theirs.
 func (r inboundJournalRecord) owesLastWord() bool {
-	return r.Reason != "" && !r.LastWordTold && r.Reason != whyItsWords && r.Reason != whyHoldQueue && r.Reason != whyLedger
+	switch r.Reason {
+	case "", whyItsWords, whyNothingLeft, whyHoldQueue, whyLedger:
+		return false
+	}
+	return !r.LastWordTold
+}
+
+// mailNamedSession reports a mail about this session. A message is mailed once for its
+// receipt, and that mail can have named another session of the room alone.
+func (r inboundJournalRecord) mailNamedSession() bool {
+	return slices.ContainsFunc(r.AlertCoverage, func(c ingestionAlertCoverage) bool { return c.Session == r.TargetSessions[0] })
+}
+
+// handedOff is the hour from which a line has its time to be read.
+func (r inboundJournalRecord) handedOff() time.Time {
+	if r.TypedAt.After(r.DeliveredAt) {
+		return r.TypedAt
+	}
+	return r.DeliveredAt
 }
 
 func (r inboundJournalRecord) tooOld(now time.Time) bool {
@@ -110,7 +127,7 @@ type lostLineState struct {
 // line, "" when it is not time to say anything.
 func (o *ingestionObserver) mayBeLost(ctx context.Context, r inboundJournalRecord, carry inboundHandoffCarry, session string, info transcriptConversationInfo, messages []json.RawMessage) (why string, send bool) {
 	key, now := ingestionKey(r, r.TargetSessions[0]), o.now()
-	if r.laneWatches() || now.Before(r.DeliveredAt.Add(ingestionWindowFor(r))) {
+	if r.laneWatches() || now.Before(r.handedOff().Add(ingestionWindowFor(r))) {
 		return "", false
 	}
 	if o.cfg.inboundRecovery.sends(r.Channel, r.MessageTS, session) {
@@ -122,13 +139,10 @@ func (o *ingestionObserver) mayBeLost(ctx context.Context, r inboundJournalRecor
 	if last := o.lost[key]; now.Before(last.next) {
 		return last.why, false
 	}
-	line, sure := wordsOfLine(r, carry), true
+	line := wordsOfLine(r, carry)
 	given, named := line.givenIn(messages)
 	if why = whyItsWords; !given {
-		why, sure = o.whereFirstCopyIs(ctx, r, session, info, line, named)
-	}
-	if !sure {
-		why = cmp.Or(whyNotAsOne(r, carry), why)
+		why = o.whereFirstCopyIs(ctx, r, session, info, line, named, sessionIdle(messages, now))
 	}
 	if o.lost == nil {
 		o.lost = map[string]lostLineState{}
@@ -137,51 +151,50 @@ func (o *ingestionObserver) mayBeLost(ctx context.Context, r inboundJournalRecor
 	return why, why == "" && !o.arrivedMeanwhile(ctx, r, session, line)
 }
 
-// whyNotAsOne says why a post of several lines does not go out again as it was. The adapter
-// has it as one text: it cannot take out a line that was deleted, or one that was answered.
-func whyNotAsOne(r inboundJournalRecord, carry inboundHandoffCarry) string {
-	switch {
-	case carry.LineDeleted:
-		return whyLineDeleted
-	case len(r.UnseenWindows) > 0 && len(r.UnseenWindows) < len(ingestionMessageWindows(r)):
-		return whyLineAnswered
-	}
-	return ""
-}
-
 // lineWords finds one line in the texts of its session. The second copy may not double
 // the words, so where they stand is enough, also in a text that does not prove the line:
 // ingestionMatches is strict about whose text it is. Only letters and digits count,
 // because a paste can lose a space or a sign. The line's number, the marks of a late copy
 // and what the adapter and gc write around every line are not its words.
 type lineWords struct {
-	row   inboundJournalRecord
-	since time.Time // the hand-off
-	words string
-	whole string // the post with the marks and headers in it, "" when it has none
+	rows  []inboundJournalRecord // of the post, and of the part of it that is looked for
+	since time.Time              // the hand-off
+	words []string               // of each line of the post
+	few   bool
 }
 
 func wordsOfLine(r inboundJournalRecord, carry inboundHandoffCarry) lineWords {
-	text := ingestionSanitize(redactInboundMessage(carry.Inbound).Text)
-	l := lineWords{row: r, since: earlierIngestionTime(r.StartedAt, r.DeliveredAt).Add(-30 * time.Second), words: writtenWords(text)}
-	if whole := lettersOnly(text); whole != l.words {
-		l.whole = whole
+	l := lineWords{rows: []inboundJournalRecord{r, carry.Part.row(r)}, since: earlierIngestionTime(r.StartedAt, r.DeliveredAt).Add(-30 * time.Second)}
+	texts := []string{redactInboundMessage(carry.Inbound).Text}
+	if len(carry.PostLines) > 0 {
+		texts = nil
+		for _, line := range carry.PostLines {
+			texts = append(texts, line.Shown)
+		}
 	}
+	count := 0
+	for _, text := range texts {
+		words := writtenWords(ingestionSanitize(text))
+		l.words, count = append(l.words, words), count+utf8.RuneCountInString(words)
+	}
+	l.few = count < fewWords
 	return l
 }
 
 // in reports that a text has the line. named says that it can have it: the text names a
 // line of so few words that only a proof tells it from what somebody else wrote.
 func (l lineWords) in(text string) (has, named bool) {
-	if !strings.Contains(text, l.row.MessageTS) {
+	if !strings.Contains(text, l.rows[len(l.rows)-1].MessageTS) {
 		return false, false
 	}
-	if utf8.RuneCountInString(l.words) < fewWords {
-		has = ingestionMatchesQueued(text, l.row) || ingestionMatchesDeferred(text, l.row)
+	if l.few {
+		has = slices.ContainsFunc(l.rows, func(r inboundJournalRecord) bool {
+			return ingestionMatchesQueued(text, r) || ingestionMatchesDeferred(text, r)
+		})
 		return has, !has
 	}
-	// A paste that lost its line breaks still has the whole post, but no header to tell.
-	return strings.Contains(writtenWords(text), l.words) || l.whole != "" && strings.Contains(lettersOnly(text), l.whole), false
+	written := writtenWords(text)
+	return !slices.ContainsFunc(l.words, func(words string) bool { return !strings.Contains(written, words) }), false
 }
 
 // givenIn looks for the line in what the session was given since the hand-off.
@@ -259,7 +272,7 @@ func reasonsOf(r inboundJournalRecord) []unseenReason {
 	for _, w := range ingestionAlertWindows(r) {
 		messages = append(messages, w.MessageTS)
 	}
-	return []unseenReason{{messages: strings.Join(messages, " and "), session: cmp.Or(r.CanonicalSessionID, r.TargetSessions[0]), why: r.Reason, handedOff: r.DeliveredAt}}
+	return []unseenReason{{messages: strings.Join(messages, " and "), session: cmp.Or(r.CanonicalSessionID, r.TargetSessions[0]), why: r.Reason, handedOff: r.handedOff()}}
 }
 
 // reasonsRoom is what a mail keeps free of its budget, to say how many reasons are not in it.
@@ -306,29 +319,28 @@ func matchesRow(r inboundJournalRecord) lineMatch {
 }
 
 // whereFirstCopyIs says why no second copy of a line goes to its session now, "" when
-// one does. sure says that the line was seen where why says. A line moves from gc's
-// messages for a tool call to gc's queue, from there to the session and into its
-// transcript, never back. It is looked for in that order. named says that a text in the
-// transcript can be the line.
-func (o *ingestionObserver) whereFirstCopyIs(ctx context.Context, r inboundJournalRecord, session string, info transcriptConversationInfo, line lineWords, named bool) (why string, sure bool) {
+// one does. A line moves from gc's messages for a tool call to gc's queue, from there
+// to the session and into its transcript, never back. It is looked for in that order.
+// named says that a text in the transcript can be the line, and idle that no turn runs.
+func (o *ingestionObserver) whereFirstCopyIs(ctx context.Context, r inboundJournalRecord, session string, info transcriptConversationInfo, line lineWords, named, idle bool) string {
 	match, unsure := matchesRow(r), ""
 	if sessions, err := sessionsBeforeToolCall(o.cfg.cityPath, match); err != nil {
 		unsure = whyGCUnread
 	} else if slices.Contains(sessions, session) || slices.Contains(sessions, r.TargetSessions[0]) {
-		return whyToolCall, true
+		return whyToolCall
 	}
 	if waits, err := lineInGCQueue(o.cfg.cityPath, match, session, r.TargetSessions[0]); err != nil {
 		unsure = whyGCUnread
 	} else if waits {
-		return whyGCQueue, true
+		return whyGCQueue
 	}
 	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
 	pane := inputLineClear(ctx, o.cfg.gcAPIBase, o.cfg.cityName, session)
 	waits, queueNames, readable := o.inSessionQueue(info.convID, line)
 	switch {
-	case waits:
-		return whySessionQueue, true
+	case waits && !idle: // a session at rest has given its queue out, and the record is of one that is gone
+		return whySessionQueue
 	case info.endingFor(info.convID):
 		unsure = whyLeaving
 	case pane != nil && !errors.Is(pane, errPaneUnread) && !errors.Is(pane, errNoInputLine):
@@ -338,10 +350,34 @@ func (o *ingestionObserver) whereFirstCopyIs(ctx context.Context, r inboundJourn
 	case named || queueNames:
 		unsure = whyFewWords
 	}
-	if unsure != "" && o.now().Before(r.DeliveredAt.Add(ingestionQueuedWindow)) {
-		return unsure, false
+	if unsure != "" && o.now().Before(r.handedOff().Add(ingestionQueuedWindow)) {
+		return unsure
 	}
-	return "", false
+	return ""
+}
+
+// sessionIdle reports that the last turn of a session ended and none began since. Claude
+// Code gives its queue out when a turn ends: in 512 measured waits no line stood in the
+// queue of a session at rest.
+func sessionIdle(messages []json.RawMessage, now time.Time) bool {
+	var ended time.Time
+	for _, raw := range messages {
+		var e struct {
+			Type        string    `json:"type"`
+			Timestamp   time.Time `json:"timestamp"`
+			IsSidechain bool      `json:"isSidechain"`
+			Message     struct {
+				StopReason string `json:"stop_reason"`
+			} `json:"message"`
+		}
+		if json.Unmarshal(raw, &e) != nil || e.IsSidechain || e.Type != "user" && e.Type != "assistant" {
+			continue
+		}
+		if ended = (time.Time{}); e.Message.StopReason == "end_turn" || e.Message.StopReason == "stop_sequence" {
+			ended = e.Timestamp
+		}
+	}
+	return !ended.IsZero() && now.Sub(ended) >= companyTurnEndGrace
 }
 
 // inSessionQueue looks for a line in the records that Claude Code writes of a
