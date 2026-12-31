@@ -118,6 +118,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   who wrote it or whether an agent that the saved roster lacks is in the room. Such a
   reply now waits for the post, for five minutes at most, and a sweep brings it to
   all its readers.
+- **A session with two bindings gets an untagged reply once** (gp-ljw3v). The session
+  of an agent that the saved roster lacks got it twice when the agent's
+  direct-message binding names a session that is also bound to the channel with
+  `--mentions-only`.
 - **Of two looks at one channel's member list at once, the newer list stays**
   (gp-ey5m6). The one that ended last was kept for five minutes, also when it had
   begun first.
