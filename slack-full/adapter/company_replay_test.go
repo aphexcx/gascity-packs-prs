@@ -511,7 +511,7 @@ func TestDeliverChainSequential(t *testing.T) {
 		}
 	}
 
-	h.gw.deliverChain(replayChain{Origins: []ReceiptOrigin{aOrigin, bOrigin}})
+	h.gw.deliverChain(nil, replayChain{Origins: []ReceiptOrigin{aOrigin, bOrigin}})
 	h.wait()
 
 	calls := gc.sessionCalls()

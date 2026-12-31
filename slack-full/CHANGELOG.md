@@ -101,10 +101,30 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   room, takes part in a thread by its own post there. When Slack did not answer
   for the member list at that moment, the post did not count, and no later
   untagged reply reached the agent until it posted again. The post now counts,
-  and the agent must still be on the member list when a reply is to wake it. Where
-  a reply's other readers wait for the list, all the requests for it now end
-  together after 15 seconds. An agent that a person tags, or that a reply would
-  wake alone, still gets its turn from a list that takes longer.
+  and the agent must still be on the member list when a reply is to wake it. A new
+  look at the list now ends after 15 seconds, all its requests together, at the
+  agent's own post and at a reply for which the saved roster has already chosen a
+  reader. An agent that a person tags, or that a reply would wake alone, still gets
+  its turn from a list that takes longer.
+- **A long look at Slack's member list no longer costs another channel its line**
+  (gp-ey5m6). Such a look held one of the places that all inbound lines share
+  (`SLACK_DISPATCH_CONCURRENCY`, 50 unless set). With every place held, a line in an
+  ordinary channel was answered with 200 and dropped. A delivery that needs a look
+  now moves to one of as many places of its own. When those are all taken, the
+  message is kept and the next sweep tries again.
+- **A quick reply reaches the agent whose post it answers** (gp-ey5m6, gp-ljw3v). An
+  untagged reply passed the agent by when the adapter had not yet decided the
+  agent's post above it: the post still waited for a place, or Slack was still asked
+  who wrote it or whether an agent that the saved roster lacks is in the room. Such a
+  reply now waits for the post, for about five minutes at most, and a sweep brings it
+  to all its readers. A newer untagged reply in the thread waits behind it.
+- **A session with two bindings gets an untagged reply once** (gp-ljw3v). The session
+  of an agent that the saved roster lacks got it twice when the agent's
+  direct-message binding names a session that is also bound to the channel with
+  `--mentions-only`.
+- **Of two looks at one channel's member list at once, the newer list stays**
+  (gp-ey5m6). The one that ended last was kept for five minutes, also when it had
+  begun first.
 - **The first line ever written in a channel is no longer lost when it is written
   while the adapter is down.** After a start and after a socket reconnect the
   adapter now asks Slack for the rooms the bot is in and reads the ones that have

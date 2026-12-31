@@ -768,7 +768,9 @@ A person's line that could not go to the session when it came keeps its place in
 company rooms, DMs and group DMs: the newer ones wait until it is typed or its end
 is known, also while it has no session yet and while gc has a post of it. A line
 that goes out at once holds nothing. If gc takes a newer one and then refuses the older, the
-older lands later and says when it was written.
+older lands later and says when it was written. A reply in a company room that waits
+for the post above it holds only the newer untagged replies of its thread: whom it
+wakes is not known yet (docs/company-rooms.md).
 
 A look reads gc's own queue (`.gc/nudges/state.json`), then the session's input
 line, then its transcript. Found in the transcript, the line is delivered. Found
@@ -1826,7 +1828,7 @@ package docstring at the top of that file. Summary:
 | `INBOUND_FILE_STORE`           | `/tmp/gc-slack-adapter/inbound`                  | Directory for downloaded inbound Slack file attachments.                        |
 | `INBOUND_FILE_TTL`             | `168h` (7 days)                                  | Janitor retention. `0` disables sweeping.                                       |
 | `INBOUND_FILE_SWEEP_INTERVAL`  | `1h`                                             | Janitor scan period. `0` disables sweeping.                                     |
-| `SLACK_DISPATCH_CONCURRENCY`   | `50`                                             | Cap on in-flight inbound-dispatch goroutines (slash-command, slack-event, alias-resolved). On saturation the adapter drops the dispatch with a `dispatch queue full` log line; the inbound POST itself is not affected. Must be a positive integer; 0/negative/non-numeric values fail at startup. (sec-S-04) |
+| `SLACK_DISPATCH_CONCURRENCY`   | `50`                                             | Cap on in-flight inbound-dispatch goroutines (slash-command, slack-event, alias-resolved). On saturation the adapter drops the dispatch with a `dispatch queue full` log line; the inbound POST itself is not affected. A company-room delivery that must ask Slack for a member list leaves this pool for one of the same size, which only such deliveries use; when that one is full, the message is kept for the next sweep. Must be a positive integer; 0/negative/non-numeric values fail at startup. (sec-S-04) |
 | `SLACK_UNLISTED_BOT_TAGS_PER_HOUR` | `6`                                          | How many native tags of the adapter's bot user one bot outside `peer_bots.json` may deliver an hour, marked as an outside party's words. Over it, tags are held for the channel's next delivery and alarmed to the mayor. `0` delivers none. Negative or non-numeric values fail at startup. See [Peer posts](adapter/SETUP.md#peer-posts). (gp-expz) |
 | `SLACK_PEER_BOT_TAG_STATE_PATH` | `<GC_CITY_PATH>/.gc/slack/peer_bot_tag_alarms.json` | Where each bot's tag-alarm quiet hour, held tags and outstanding alarm key survive a restart, so a restart neither alarms again inside the hour nor sends one alarm twice. Set but empty keeps them in memory only. (gp-00be) |
 | `SLACK_APP_TOKEN`              | unset                                            | `xapp-…` app-level token (`connections:write`). Enables the **Socket Mode** inbound transport: the adapter dials out to Slack over a WebSocket and receives events/slash-commands/interactions with no public Request URL (gp-3og). Unset = HTTP Events API only. |

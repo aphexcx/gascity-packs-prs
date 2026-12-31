@@ -597,7 +597,8 @@ type config struct {
 	// linearly with traffic. Sourced from SLACK_DISPATCH_CONCURRENCY,
 	// default 50. Must be a positive integer; loadConfig rejects 0,
 	// negative, and non-numeric values rather than silently disabling
-	// dispatch. sec-S-04.
+	// dispatch. sec-S-04. Company deliveries that look at Slack's member
+	// list have as many places again (deliveryPlace).
 	dispatchConcurrency int
 	// dispatchSem caps the number of concurrent inbound dispatch
 	// goroutines. main() initializes this to a buffered channel of

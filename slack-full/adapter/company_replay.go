@@ -14,7 +14,8 @@ import (
 // root triple (team, channel, thread_root_ts)) and drive each chain strictly
 // sequentially and synchronously so snapshot order at the requester equals
 // delivery order (S5). All other receipts pass through in the store's existing
-// (ReceivedAt, Origin.TS) order and are triggered concurrently as before.
+// (ReceivedAt, Origin.TS) order and are triggered concurrently, except for replies
+// that wait for the post above them (triggerRest).
 
 // replayChain is one root's ordered run of receipts. Origins are delivered in
 // slice order; the sequencer stops at the first receipt whose outcome is not
@@ -38,8 +39,8 @@ const (
 // receipt's delivery synchronously and returns its typed outcome (the S5 chain
 // contract). It is a thin wrapper over deliverReceipt, which now returns the
 // outcome directly.
-func (g *companyGateway) deliverReceiptOutcome(origin ReceiptOrigin) deliverOutcome {
-	return g.deliverReceipt(origin)
+func (g *companyGateway) deliverReceiptOutcome(place *deliveryPlace, origin ReceiptOrigin) deliverOutcome {
+	return g.deliverReceiptAt(place, origin)
 }
 
 // Correlation-park backoff tunables (S7, rule 17 parity).
@@ -373,7 +374,7 @@ func lessSnapshot(a, b *IngressReceipt) bool {
 // letting the next sweep pass rebuild and resume. The per-root ownership
 // registry guarantees one active chain per root — a concurrent sweep pass or
 // live trigger for the owned root enqueues into this chain instead of racing.
-func (g *companyGateway) deliverChain(c replayChain) {
+func (g *companyGateway) deliverChain(place *deliveryPlace, c replayChain) {
 	if g == nil || len(c.Origins) == 0 {
 		return
 	}
@@ -381,7 +382,7 @@ func (g *companyGateway) deliverChain(c replayChain) {
 	if !ok {
 		// No derivable root (defensive): deliver in slice order without owning.
 		for _, o := range c.Origins {
-			if !advanceOutcome(g.deliverReceiptOutcome(o)) {
+			if !advanceOutcome(g.deliverReceiptOutcome(place, o)) {
 				return
 			}
 		}
@@ -396,7 +397,7 @@ func (g *companyGateway) deliverChain(c replayChain) {
 		if !ok {
 			return
 		}
-		if !advanceOutcome(g.deliverReceiptOutcome(origin)) {
+		if !advanceOutcome(g.deliverReceiptOutcome(place, origin)) {
 			// Abort the remainder: release ownership so the next sweep rebuilds
 			// and resumes. Drain under the lock to avoid stranding late enqueues
 			// (they will be rediscovered by Pending on the next pass).

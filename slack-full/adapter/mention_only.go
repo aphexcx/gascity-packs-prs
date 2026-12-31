@@ -1044,6 +1044,9 @@ type mentionOnlyLane struct {
 	// onOpen, when set, records what the next start has to know about a line
 	// that is typed, or that was told about.
 	onOpen func(t mentionOnlyTarget)
+	// yield, when set, lets another road go first with a target. over says that the
+	// lane does not post the line, and the outcomes say what became of it.
+	yield func(t mentionOnlyTarget) (o mentionOnlyOutcomes, over bool)
 }
 
 // looksForReading reports a lane whose line is delivered when the session's
@@ -1285,6 +1288,7 @@ func deliverMentionOnlyEach(cfg config, targets []mentionOnlyTarget, inbound ext
 				proceed, wait = cfg.channelClaims.begin(key)
 			}
 			if skipped {
+				cfg.mentionOnlyOrder.set(t.binding.SessionID, ts, false) // that copy is done with it
 				out.settled = append(out.settled, t)
 				continue
 			}

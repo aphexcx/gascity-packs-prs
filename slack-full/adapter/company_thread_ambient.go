@@ -2,7 +2,9 @@ package main
 
 import (
 	"context"
+	"errors"
 	"log"
+	"slices"
 	"sort"
 	"time"
 )
@@ -47,21 +49,138 @@ func isCompanyThreadOrRoot(msg CompanyMessage) bool {
 // classify it as a company bot. An agent the roster of this room lacks does not
 // count when Slack's member list says that its bot is not in the room. When
 // Slack gives no list, the post counts: it is the one proof of authorship, while
-// membership is asked again before a later reply wakes such an agent.
-func (g *companyGateway) verifiedThreadParticipant(dir *CompanyDirectory, room *CompanyRoom, msg CompanyMessage, decision RouteDecision, author *CompanyAgent) string {
+// membership is asked again before a later reply wakes such an agent. A person can
+// answer the post before this is decided: that reply waits (waitsForPostAbove). The
+// one error is errNoLookPlace: the post is not decided yet.
+func (g *companyGateway) verifiedThreadParticipant(place *deliveryPlace, r *IngressReceipt, dir *CompanyDirectory, room *CompanyRoom, msg CompanyMessage, decision RouteDecision, author *CompanyAgent) (string, error) {
 	if dir == nil || room == nil || author == nil || decision.Author != AuthorCompanyBot || !isCompanyThreadOrRoot(msg) {
-		return ""
+		return "", nil
 	}
-	if !dir.IsMember(room, author.Name) {
-		// The post counts without a list too, but only once this look is over,
-		// so the look is a short one.
-		ctx, cancel := context.WithTimeout(context.Background(), companyChannelMembersMaxWait)
-		defer cancel()
-		if members, ok := g.liveChannelMembers(ctx, room.ChannelID); ok && !members[author.BotUserID] {
-			return ""
+	if dir.IsMember(room, author.Name) || r.ThreadParticipantAgent == author.Name {
+		return author.Name, nil
+	}
+	// The post is on record only once this look is over, so the look is a short one.
+	ctx, cancel := context.WithTimeout(context.Background(), companyChannelMembersMaxWait)
+	defer cancel()
+	members, err := g.liveChannelMembers(ctx, place, room.ChannelID)
+	if errors.Is(err, errNoLookPlace) {
+		return "", err
+	}
+	if err == nil && !members[author.BotUserID] {
+		return "", nil
+	}
+	return author.Name, nil
+}
+
+// companyReasonPostAbove is the state of an untagged reply that waits for a post above
+// it, or behind an older reply that does (waitsForPostAbove). RecoveryAttempts counts
+// its passes with such a post.
+const companyReasonPostAbove = "post_above_undecided"
+
+// companyPostWaitPasses is how many passes of such a reply end with it still waiting:
+// as a rule the one when it came in and those of the next four sweeps. The fifth sweep,
+// four to five minutes after the reply came in, decides it whatever has become of the
+// post. A post that finds no place at once, or whose author Slack does not name at the
+// first try, is decided within two or three sweeps; the others are for a Slack that is
+// down or slow for a few minutes. Passes are counted and not minutes, so that the time
+// in which the adapter is down or asleep does not use the wait up.
+const companyPostWaitPasses = 5
+
+// waitsForPostAbove reports whether a person's untagged reply is not to be decided yet,
+// because a bot's post above it in the thread is not: whom the reply wakes hangs on
+// whether that post counts (verifiedThreadParticipant), and a reply that wakes nobody
+// ends for good. A reply above it that waits holds it too, or the newer one would come
+// first; that one's wait has an end, so this one's has. A reply that waits stays on its
+// receipt for the next sweep (triggerRest) and holds no place. All this goes by the
+// receipts, so it sees a post that no worker has had yet, and after a start what the
+// last run left.
+func (g *companyGateway) waitsForPostAbove(dir *CompanyDirectory, r *IngressReceipt, msg CompanyMessage, decision RouteDecision) (bool, error) {
+	if decision.Author != AuthorHuman || !isCompanyThreadReply(msg) || len(companyMentionAgents(dir, msg)) > 0 {
+		return false, nil
+	}
+	store := g.store()
+	above, err := store.ThreadReceipts(r.Origin.TeamID, r.Origin.ChannelID, receiptRootTS(r, msg))
+	if err != nil {
+		return false, err
+	}
+	post, reply := "", ""
+	for _, other := range above {
+		if compareSlackTS(other.Origin.TS, r.Origin.TS) >= 0 {
+			continue
 		}
+		if undecidedBotPost(store, other) {
+			post = other.ID
+		}
+		if other.Reason == companyReasonPostAbove {
+			reply = other.ID
+		}
+		// Its worker writes the author on the receipt first and tells the index next.
+		g.rememberThreadParticipant(other)
 	}
-	return author.Name
+	passes := 0
+	if r.RecoveryReason == companyReasonPostAbove {
+		passes = r.RecoveryAttempts
+	}
+	switch {
+	case post == "" && reply == "":
+		return false, nil
+	case reply == "" && passes >= companyPostWaitPasses:
+		log.Printf("company: receipt %s is decided without the post above it, %s, which is still undecided after %d passes", r.ID, post, passes)
+		return false, nil
+	case post != "":
+		passes = min(passes+1, companyPostWaitPasses)
+	}
+	log.Printf("company: receipt %s waits for what stands above it: post=%s reply=%s pass=%d of %d", r.ID, post, reply, passes, companyPostWaitPasses)
+	return true, g.commitReceipt(r, func(cur *IngressReceipt) {
+		cur.Status, cur.Reason = ingressStatusReceived, companyReasonPostAbove
+		cur.RecoveryReason, cur.RecoveryAttempts = companyReasonPostAbove, passes
+	})
+}
+
+// triggerRest starts the deliveries of a scan that belong to no replay chain. The
+// replies of one thread that wait (waitsForPostAbove) share one: each is decided and
+// posted before the next, so that they arrive in the order in which they were written.
+func (g *companyGateway) triggerRest(rest []*IngressReceipt) {
+	waiting := make(map[threadParticipantKey][]ReceiptOrigin)
+	for _, r := range rest {
+		if r.Reason == companyReasonPostAbove {
+			thread := threadParticipantKey{TeamID: r.Origin.TeamID, ChannelID: r.Origin.ChannelID, ThreadRootTS: r.ThreadRootTS}
+			waiting[thread] = append(waiting[thread], r.Origin)
+			continue
+		}
+		g.triggerDelivery(r.Origin)
+	}
+	for thread, replies := range waiting {
+		slices.SortFunc(replies, func(a, b ReceiptOrigin) int { return compareSlackTS(a.TS, b.TS) })
+		release, _, ok := g.cfg.tryAcquireDispatchSlot()
+		if !ok {
+			log.Printf("company: dispatch slot unavailable; %d waiting replies of thread %s/%s left pending for sweep", len(replies), thread.ChannelID, thread.ThreadRootTS)
+			continue
+		}
+		g.deliverWG.Add(1)
+		go func() {
+			defer g.deliverWG.Done()
+			place := &deliveryPlace{leave: release}
+			defer place.release()
+			for _, origin := range replies {
+				g.deliverReceiptAt(place, origin)
+			}
+		}()
+	}
+}
+
+// undecidedBotPost reports a bot's post of which nobody knows yet whether it makes its
+// author a participant. One with an author, with targets or with an end on its receipt
+// is decided, and so is one that waits for the record of a task: it was routed before
+// that. A post whose bot Slack has refused to show, and that names no seat, is taken
+// for an outside bot's (parkUnresolvedAuthor): it can stay open for half an hour.
+func undecidedBotPost(store *IngressReceiptStore, r *IngressReceipt) bool {
+	if isTerminalStatus(r.Status) || len(r.Targets) > 0 || r.ThreadParticipantAgent != "" || isReplayChainReceipt(r) ||
+		(r.RecoveryReason == peerParkResolutionPending && r.RecoveryAttempts > 0) {
+		return false
+	}
+	body, status := store.loadBody(r)
+	return (status == bodyOK || status == bodyEmbedded) && isBotAuthored(decodeCompanyMessage(r.Origin, body))
 }
 
 // addThreadAmbientWakes augments an untagged human thread reply with every
