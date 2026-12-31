@@ -13,6 +13,9 @@ const (
 	lateLineMark   = "LATE COPY, not a new message. "
 	lateLineAdvice = "Check whether it still holds before you act on it."
 	lateLineTwice  = "You may have this already: look before you act on it."
+	// lateLineFirst goes behind lateLineTwice when the first copy went to the same
+	// conversation. That one says nothing of a second, and can be read after it.
+	lateLineFirst = "The first copy can still come: it is this same message."
 )
 
 // lateLineSteps are the ages in minutes a mark names between three minutes and
@@ -55,6 +58,17 @@ func markSecondCopy(ts, text string, now time.Time) string {
 	return lateMarkLine.ReplaceAllStringFunc(putMark(text, mark, written), ofSecondCopy)
 }
 
+// markBesideFirst marks a second copy for the conversation that was given the first.
+func markBesideFirst(ts, text string, now time.Time) string {
+	return lateMarkLine.ReplaceAllStringFunc(markSecondCopy(ts, text, now), func(mark string) string {
+		line := strings.TrimSuffix(mark, "\n")
+		if !strings.HasSuffix(line, lateLineTwice) {
+			return mark
+		}
+		return line + " " + lateLineFirst + mark[len(line):]
+	})
+}
+
 // ofSecondCopy gives a mark the last sentence of a second copy.
 func ofSecondCopy(mark string) string {
 	line := strings.TrimSuffix(mark, "\n")
@@ -90,9 +104,11 @@ func putMark(text, mark string, written time.Time) string {
 // behind the line's own "[ts] sender: ". A sender's name and a line's text can
 // hold the same words, and those count: without them two lines can look like one.
 var lateMarkLine = regexp.MustCompile(`(?m)^(\[\d+\.\d+\] [^\n]*: )?(?:` + regexp.QuoteMeta(lateLineMark) +
-	`(?:It was written at \S+, (?:more than )?\d+ [a-z]+ ago\. (?:` + regexp.QuoteMeta(lateLineAdvice) + `|` + regexp.QuoteMeta(lateLineTwice) + `)` +
+	`(?:It was written at \S+, (?:more than )?\d+ [a-z]+ ago\. (?:` + regexp.QuoteMeta(lateLineAdvice) + `|` + secondCopyMark + `)` +
 	`|When it was written is not known\. The adapter gave it up at \S+\.)` +
-	`|` + regexp.QuoteMeta(triedAgainMark) + ` \S+Z\. ` + regexp.QuoteMeta(lateLineTwice) + `)(?:\n|\z)`)
+	`|` + regexp.QuoteMeta(triedAgainMark) + ` \S+Z\. ` + secondCopyMark + `)(?:\n|\z)`)
+
+var secondCopyMark = regexp.QuoteMeta(lateLineTwice) + `(?: ` + regexp.QuoteMeta(lateLineFirst) + `)?`
 
 // lateMark is the one sentence that calls a copy late, on every road: here and
 // in markLateCopy. lead is its part that every try of the line has in common.

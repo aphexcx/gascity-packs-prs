@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -43,6 +44,8 @@ type inboundHandoffCarry struct {
 	RedeliveredAt      time.Time              `json:"redelivered_at,omitempty"`
 	RedeliveredCount   int                    `json:"redelivered_count,omitempty"`
 	RedeliveredReceipt string                 `json:"redelivered_receipt,omitempty"`
+	NextPostAt         time.Time              `json:"next_post_at,omitempty,omitzero"` // after a copy that gc did not take
+	Refusals           int                    `json:"refusals,omitempty"`
 }
 
 // transcriptConversationInfo summarizes conversation identity, readiness,
@@ -678,7 +681,8 @@ func (r *inboundRecovery) observeHandoffCarry(rec inboundJournalRecord, info tra
 	return carry, true
 }
 
-func (r *inboundRecovery) markHandoffCarryRedelivered(rec inboundJournalRecord, convID, receiptID string, at time.Time) {
+// changeHandoffCarry changes what is on record of a carried line.
+func (r *inboundRecovery) changeHandoffCarry(rec inboundJournalRecord, change func(*inboundHandoffCarry)) {
 	if r == nil || len(rec.TargetSessions) == 0 {
 		return
 	}
@@ -689,12 +693,7 @@ func (r *inboundRecovery) markHandoffCarryRedelivered(rec inboundJournalRecord, 
 	if !ok {
 		return
 	}
-	carry.RedeliveredConvID = convID
-	carry.RedeliveredAt = at
-	carry.RedeliveredCount++
-	if receiptID != "" {
-		carry.RedeliveredReceipt = receiptID
-	}
+	change(&carry)
 	r.state.HandoffCarry[key] = carry
 	if err := r.saveLocked(); err != nil {
 		log.Printf("inbound handoff carry redeliver persist: %v", err)
@@ -721,9 +720,11 @@ func (r *inboundRecovery) pruneHandoffCarry(now time.Time) {
 	}
 }
 
-func renderHandoffCarryBody(cfg config, carry inboundHandoffCarry, now time.Time) string {
+// renderHandoffCarryBody is the second copy of a carried line, with one of the marks of
+// late_line.go.
+func renderHandoffCarryBody(cfg config, carry inboundHandoffCarry, mark func(ts, text string, now time.Time) string, now time.Time) string {
 	if carry.ProofKind == "session" && carry.DirectBody != "" {
-		return markSecondCopy(carry.MessageTS, carry.DirectBody, now)
+		return mark(carry.MessageTS, carry.DirectBody, now)
 	}
 	provider := carry.Provider
 	if provider == "" {
@@ -744,7 +745,7 @@ func renderHandoffCarryBody(cfg config, carry inboundHandoffCarry, now time.Time
 		actor = "unknown"
 	}
 	actor = strings.ReplaceAll(strings.ReplaceAll(ingestionSanitize(actor), "\r", " "), "\n", " ")
-	body := markSecondCopy(carry.MessageTS, ingestionSanitize(redactInboundMessage(carry.Inbound).Text), now)
+	body := mark(carry.MessageTS, ingestionSanitize(redactInboundMessage(carry.Inbound).Text), now)
 	footer := "\n\nMessage id: " + carry.MessageTS
 	if carry.ThreadTS != "" {
 		footer += " (in thread " + carry.ThreadTS + ")"
@@ -847,9 +848,14 @@ func (m *ackedDeliveryManager) coversHandoff(row inboundJournalRecord, session s
 	return false
 }
 
-func (o *ingestionObserver) maybeCarryAcrossHandoff(ctx context.Context, r inboundJournalRecord, session string, messages []json.RawMessage) {
-	if o.cfg.inboundRecovery == nil || o.cfg.gcAPIBase == "" || (o.cfg.draining != nil && o.cfg.draining.Load()) {
-		return
+// maybeCarryAcrossHandoff sends a second copy of a line that its session does not show:
+// to the conversation that followed the one with the first copy, or, when the line's
+// time is over, to the same one (lost_line.go). why says what became of the line. out
+// says that a second copy has its time to be read now.
+func (o *ingestionObserver) maybeCarryAcrossHandoff(ctx context.Context, r inboundJournalRecord, session string, messages []json.RawMessage) (why string, out bool) {
+	recovery := o.cfg.inboundRecovery
+	if recovery == nil || o.cfg.gcAPIBase == "" || (o.cfg.draining != nil && o.cfg.draining.Load()) {
+		return "", false
 	}
 	// With SLACK_ACKED_DELIVERY on, a line its ledger still owes is that
 	// ledger's to redeliver: its drain posts the line to the new incarnation at
@@ -859,31 +865,67 @@ func (o *ingestionObserver) maybeCarryAcrossHandoff(ctx context.Context, r inbou
 	// a later incarnation, acked since or not: the poll can ack it off the
 	// ending conversation's queued command after the drain posted it. Any
 	// other line acknowledged delivery acked, which its drain never posts
-	// again, stays with the carry.
-	if o.cfg.ackedDelivery.coversHandoff(r, session) {
-		return
+	// again, stays with the carry. So does the second copy for the conversation
+	// that had the ledger's only one: the ledger sends that one no other.
+	covered := o.cfg.ackedDelivery.coversHandoff(r, session)
+	if covered && !o.cfg.ackedDelivery.gaveItOnce(r) {
+		return whyLedger, false
 	}
 	info := analyzeTranscript(messages)
-	carry, ok := o.cfg.inboundRecovery.observeHandoffCarry(r, info)
-	if !ok || !info.ready || info.convID == "" {
-		return
+	carry, ok := recovery.observeHandoffCarry(r, info)
+	if !ok {
+		if slices.Contains(r.QueuedSessions, r.TargetSessions[0]) {
+			return whyGCQueued, false
+		}
+		return whyNoCopy, false
 	}
+	if !info.ready || info.convID == "" {
+		return whyNoTranscript, false
+	}
+	now := o.currentTime()
 	convChanged := carry.ObservedConvID != "" && info.convID != carry.ObservedConvID
 	startedAfterDelivery := carry.ObservedConvID == "" && !info.earliestTS.IsZero() && info.earliestTS.After(r.DeliveredAt)
-	if (!convChanged && !startedAfterDelivery) || carry.RedeliveredConvID == info.convID || carry.RedeliveredCount >= maxHandoffCarryRedeliveries {
-		return
+	if carry.RedeliveredConvID == info.convID || carry.RedeliveredCount >= maxHandoffCarryRedeliveries {
+		return whyGivenUp, now.Before(carry.RedeliveredAt.Add(ingestionWindow))
 	}
-	body := renderHandoffCarryBody(o.cfg, carry, o.currentTime())
+	if now.Before(carry.NextPostAt) {
+		return whyRefused, false
+	}
+	phase, status, reason, mark := "handoff_redeliver", "handoff_redelivered", "", markSecondCopy
+	if !convChanged && !startedAfterDelivery {
+		if why, send := o.mayBeLost(ctx, r, carry, session, info, messages); !send {
+			return why, why == ""
+		}
+		phase, status, reason, mark = "sent_again", "sent_again", "the session shows nothing of it", markBesideFirst
+	} else if covered {
+		return whyLedger, false
+	}
+	body := renderHandoffCarryBody(o.cfg, carry, mark, now)
+	// On record before the post: gc goes on with one whose answer is lost, and another
+	// one would be a third copy.
+	recovery.changeHandoffCarry(r, func(c *inboundHandoffCarry) {
+		c.RedeliveredConvID, c.RedeliveredAt, c.NextPostAt = info.convID, now, time.Time{}
+		c.RedeliveredCount++
+	})
 	receipt, err := postHandoffCarry(ctx, o.cfg, session, body, carry)
-	if err != nil {
-		log.Printf("ingestion observer: handoff redeliver chan=%s ts=%s session=%s failed: %v",
-			sanitizeReceiptLogValue(r.Channel, 64), sanitizeReceiptLogValue(r.MessageTS, 64), sanitizeReceiptLogValue(session, 100), err)
-		return
+	if notTaken(receipt, err, o.cfg.deliveryReceiptGate) {
+		log.Printf("ingestion observer: gc did not take a second copy chan=%s ts=%s session=%s outcome=%s error=%v",
+			sanitizeReceiptLogValue(r.Channel, 64), sanitizeReceiptLogValue(r.MessageTS, 64), sanitizeReceiptLogValue(session, 100), receipt.logField(receipt.verdict(o.cfg.deliveryReceiptGate)), err)
+		recovery.changeHandoffCarry(r, func(c *inboundHandoffCarry) {
+			c.RedeliveredConvID, c.RedeliveredAt, c.RedeliveredCount = carry.RedeliveredConvID, carry.RedeliveredAt, carry.RedeliveredCount
+			c.NextPostAt = now.Add(retryLadderDelay(inboundHoldBackoff, c.Refusals, 0))
+			c.Refusals++
+		})
+		return whyRefused, false
 	}
-	o.cfg.inboundRecovery.markHandoffCarryRedelivered(r, info.convID, receipt.id, o.currentTime())
+	if err != nil {
+		log.Printf("ingestion observer: gc gave no answer to a second copy, it counts as sent chan=%s ts=%s session=%s: %v",
+			sanitizeReceiptLogValue(r.Channel, 64), sanitizeReceiptLogValue(r.MessageTS, 64), sanitizeReceiptLogValue(session, 100), err)
+	}
+	recovery.changeHandoffCarry(r, func(c *inboundHandoffCarry) { c.RedeliveredReceipt = cmp.Or(receipt.id, c.RedeliveredReceipt) })
 	if o.cfg.inboundJournal != nil {
 		audit := inboundJournalRecord{
-			Phase:              "handoff_redeliver",
+			Phase:              phase,
 			Provider:           r.Provider,
 			Channel:            r.Channel,
 			ThreadTS:           r.ThreadTS,
@@ -895,7 +937,8 @@ func (o *ingestionObserver) maybeCarryAcrossHandoff(ctx context.Context, r inbou
 			Mode:               r.Mode,
 			ReceiptID:          receipt.id,
 			OriginalReceiptID:  r.ReceiptID,
-			Status:             "handoff_redelivered",
+			Status:             status,
+			Reason:             reason,
 			Windows:            r.Windows,
 			PayloadSHA256:      r.PayloadSHA256,
 			ProofKind:          r.ProofKind,
@@ -903,12 +946,13 @@ func (o *ingestionObserver) maybeCarryAcrossHandoff(ctx context.Context, r inbou
 			StartedAt:          r.StartedAt,
 		}
 		if err := o.cfg.inboundJournal.append(audit); err != nil {
-			log.Printf("ingestion observer: persist handoff_redeliver row: %v", err)
+			log.Printf("ingestion observer: persist %s row: %v", phase, err)
 		}
 	}
-	log.Printf("ingestion observer: handoff redelivered chan=%s ts=%s session=%s conv=%s orig_receipt=%s receipt=%s",
+	log.Printf("ingestion observer: %s chan=%s ts=%s session=%s conv=%s orig_receipt=%s receipt=%s", status,
 		sanitizeReceiptLogValue(r.Channel, 64), sanitizeReceiptLogValue(r.MessageTS, 64), sanitizeReceiptLogValue(session, 100),
 		sanitizeReceiptLogValue(info.convID, 64), receiptLogID(r.ReceiptID), receiptLogID(receipt.id))
+	return "", true
 }
 
 // owesDeletionNotice reports a deleted line that will be posted again, now as the

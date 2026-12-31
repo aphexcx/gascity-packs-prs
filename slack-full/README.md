@@ -564,7 +564,10 @@ rooms (each line of a digest by itself), held or replayed lines and lines carrie
 to a session's next conversation, in both reminder forms. A copy for the
 conversation behind one that was given the line already ends with `You may have
 this already: look before you act on it.` instead. It says so before three minutes
-too, and then begins with `This message was written at <time>.` The age is named in
+too, and then begins with `This message was written at <time>.` A second copy for the
+same conversation adds `The first copy can still come: it is this same message.`: the
+adapter sends one when gc called a line delivered and the session shows nothing of it
+for three minutes (`docs/inbound-ingestion.md`, "The second copy"). The age is named in
 steps (3, 10 and 30 minutes, then hours and days), so the text rarely changes
 between two tries: gc finishes its own stuck paste only when the next post has the
 same text. The mark does not count when the adapter looks for a copy in a session,

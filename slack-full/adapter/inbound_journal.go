@@ -72,6 +72,8 @@ type inboundJournalRecord struct {
 	Evidence           *ingestionEvidence       `json:"ingestion_evidence,omitempty"`
 	Alerted            bool                     `json:"alerted,omitempty"`
 	Late               bool                     `json:"late,omitempty"`
+	Reason             string                   `json:"reason,omitempty"`      // why the line is held, given up or sent again (lost_line.go)
+	TextUnseen         string                   `json:"text_unseen,omitempty"` // an answered line whose text was not seen: its ProofKind before the answer's
 	SessionAct         *ingestionSessionAct     `json:"session_act,omitempty"`
 	AlertBatch         *ingestionAlertBatch     `json:"alert_batch,omitempty"`
 	AlertBatchID       string                   `json:"alert_batch_id,omitempty"`

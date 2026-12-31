@@ -12,6 +12,7 @@ import (
 	"fmt"
 	"io"
 	"log"
+	"maps"
 	"net/http"
 	"net/url"
 	"os"
@@ -76,6 +77,9 @@ type ingestionObserver struct {
 	conversations   map[string]string // which one each session is in, in this pass
 	preparedBatches []ingestionAlertBatch
 	replayed        map[string]bool // lines that a session was proven to have by the ledger's direct replay
+	lost            map[string]lostLineState
+	shown           map[string]bool // messages whose text a session was seen to have, by message and session
+	textLook        time.Time // the minute of the last look for the texts of answered lines
 }
 
 func ingestionDigest(text string) string {
@@ -197,7 +201,11 @@ func (o *ingestionObserver) pending() (map[string]inboundJournalRecord, error) {
 		return a.Created.Before(b.Created)
 	})
 	o.replayed = make(map[string]bool)
+	o.shown = make(map[string]bool)
 	for key, row := range rows {
+		if row.Status == "ingested" && row.TextUnseen == "" && row.Evidence != nil && row.Evidence.Kind != "reaction" && row.Evidence.Kind != "reply" {
+			o.noteShown(row)
+		}
 		if row.Status == "ingested" && row.ledgerReplay() {
 			o.noteReplay(row)
 		}
@@ -276,6 +284,9 @@ func (r inboundJournalRecord) laneWatches() bool {
 func ingestionSettled(r inboundJournalRecord, now time.Time) bool {
 	if r.laneWatches() && !r.DeliveredAt.IsZero() && !now.Before(r.DeliveredAt.Add(ingestionLateWindow)) {
 		return true
+	}
+	if r.Status == "ingested" && r.TextUnseen != "" && now.Before(r.DeliveredAt.Add(ingestionLateWindow)) {
+		return false // answered, and its text can still come (answeredText)
 	}
 	// Batch completion proves mail acceptance, but retention must preserve
 	// the source until its individual completion row is durable as well.
@@ -515,7 +526,8 @@ func (j *inboundJournal) ingestionStateLocked(pruningAt time.Time) (map[string]i
 					canonical := old.CanonicalSessionID
 					conversation := cmp.Or(copy.Conversation, old.Conversation)
 					completion := copy.Status == "delivered_unseen" && copy.Alerted && copy.Phase == "ingestion_alert"
-					if old.Status == "ingested" ||
+					seen := old.TextUnseen != "" && copy.Status == "ingested" && copy.TextUnseen == ""
+					if (old.Status == "ingested" && !seen) ||
 						(old.Status == "delivered_unseen" && copy.Status != "ingested" && !completion) ||
 						(copy.Status != "ingested" && copy.Status != "delivered_unseen" && old.TS.After(copy.TS)) {
 						copy = old
@@ -608,12 +620,20 @@ func (o *ingestionObserver) step(ctx context.Context) error {
 	sort.Strings(keys)
 	// Replays first: the proof of one counts in this pass for the copy before it.
 	sort.SliceStable(keys, func(i, j int) bool { return rows[keys[i]].ledgerReplay() && !rows[keys[j]].ledgerReplay() })
+	maps.DeleteFunc(o.lost, func(key string, _ lostLineState) bool { _, open := rows[key]; return !open })
+	minute := o.now().Truncate(answeredTextLook)
+	lookForTexts := !minute.Equal(o.textLook)
+	o.textLook = minute
 	var failures []error
 	for _, key := range keys {
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
 		r := rows[key]
+		answered := r.Status == "ingested" // and only its text is still looked for
+		if answered && !lookForTexts {
+			continue
+		}
 		if r.Alerted && r.Status == "delivered_unseen" && r.Phase != "ingestion_alert" {
 			// A durable batch completion may outlive a crash during its
 			// per-member appends. Restore those rows without another mail,
@@ -644,6 +664,14 @@ func (o *ingestionObserver) step(ctx context.Context) error {
 		present := ""
 		if fetchErr[session] == nil {
 			present = o.conversation(session, messages)
+		}
+		if answered {
+			if fetchErr[session] == nil {
+				if err := o.answeredText(r, messages, present); err != nil {
+					return err
+				}
+			}
+			continue
 		}
 		if canonical := o.resolved[session]; canonical != "" && r.CanonicalSessionID == "" {
 			r.CanonicalSessionID, r.Phase = canonical, "ingestion_target"
@@ -709,10 +737,23 @@ func (o *ingestionObserver) step(ctx context.Context) error {
 			o.cfg.inboundRecovery.forgetHandoffCarry(r)
 			continue
 		}
+		why, out := whyNoTranscript, false
 		if fetchErr[session] == nil {
-			o.maybeCarryAcrossHandoff(ctx, r, session, messages)
+			why, out = o.maybeCarryAcrossHandoff(ctx, r, session, messages)
 		}
-		if r.laneWatches() || o.now().Before(r.DeliveredAt.Add(ingestionWindowFor(r))) {
+		if out || r.laneWatches() || o.now().Before(r.DeliveredAt.Add(ingestionWindowFor(r))) {
+			continue
+		}
+		before := r.Reason
+		r.Reason = cmp.Or(why, before)
+		if r.Alerted && r.Status == "delivered_unseen" {
+			// Keep looking for late proof without another alert, and without
+			// another row unless something else holds the line now.
+			if r.Reason != before {
+				if err := o.cfg.inboundJournal.append(r); err != nil {
+					return err
+				}
+			}
 			continue
 		}
 		if held, window, ended := o.cfg.inboundRecovery.queuedHeld(r.ReceiptID); len(held) > 0 {
@@ -720,9 +761,6 @@ func (o *ingestionObserver) step(ctx context.Context) error {
 			// the receipt actually includes one.
 			if o.now().Before(r.DeliveredAt.Add(window)) || o.now().Before(ended.Add(window)) {
 				continue
-			}
-			if r.Alerted && r.Status == "delivered_unseen" {
-				continue // Keep looking for late proof without another row.
 			}
 			// Delivered copies keep their usual unseen mail unless
 			// recovery already retired the line with a loss alarm.
@@ -736,9 +774,6 @@ func (o *ingestionObserver) step(ctx context.Context) error {
 				}
 				continue
 			}
-		}
-		if r.Alerted && r.Status == "delivered_unseen" {
-			continue // Keep looking for late proof without another alert or row.
 		}
 		if r.Status != "delivered_unseen" {
 			r.Status, r.Phase = "delivered_unseen", "ingestion"
@@ -903,9 +938,9 @@ func (o *ingestionObserver) markIngested(r inboundJournalRecord, proof *ingestio
 		proof.SessionID = r.CanonicalSessionID
 	}
 	r.Late = !o.now().Before(r.DeliveredAt.Add(ingestionWindowFor(r)))
-	r.Status, r.Phase, r.Evidence = "ingested", "ingestion", proof
+	r.Status, r.Phase, r.Evidence, r.Reason = "ingested", "ingestion", proof, ""
 	if proof.Kind == "reaction" || proof.Kind == "reply" {
-		r.ProofKind = proof.Kind
+		r.TextUnseen, r.ProofKind = r.ProofKind, proof.Kind
 	}
 	return o.cfg.inboundJournal.append(r)
 }
@@ -920,6 +955,9 @@ func ingestionAlertRows(rows []inboundJournalRecord) []inboundJournalRecord {
 			old.AlertSelection = append(old.AlertSelection, ingestionCoverageFor([]inboundJournalRecord{r})...)
 			old.TargetSessions = append(old.TargetSessions, r.TargetSessions...)
 			old.UnseenWindows = append(ingestionAlertWindows(old), ingestionAlertWindows(r)...)
+			if !strings.Contains(old.Reason, r.Reason) { // another session's
+				old.Reason += "; " + r.Reason
+			}
 			unique[key] = old
 		} else {
 			r.TargetSessions = append([]string(nil), r.TargetSessions...)
@@ -1088,6 +1126,9 @@ func (o *ingestionObserver) mailUnseen(ctx context.Context, rows []inboundJourna
 	subject, body := ingestionAlertMessage(rows)
 	if notice := o.cfg.neverSilent.OwnerLine(rows[0].Channel); notice != "" {
 		body += fmt.Sprintf("\nThe owner was told: %q\n", notice)
+	}
+	if why := whyUnseen(rows); len(body)+len(why) <= ingestionAlertBatchBudget {
+		body += why
 	}
 	if there := o.whoIsThere(ctx, rows); len(body)+len(there) <= ingestionAlertBatchBudget {
 		body += there

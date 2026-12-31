@@ -54,6 +54,8 @@ session ID in current and explicit-message modes. An unattributed reaction,
 including a legacy journal row without a session, is not proof. Company
 admission eyes and automatic busy reactions do not count.
 Failed reactions, reaction removals, and replies to another thread do not count.
+An act settles the line. It does not say that the text came: a session can learn of a
+line elsewhere. The row says so with `text_unseen` until the text is seen.
 
 For a coalesced receipt, every constituent message needs a qualifying reaction
 on its own timestamp or a reply into its own thread. The acts may be mixed;
@@ -187,13 +189,77 @@ input, explicit reactions and session replies. November 9's seven conditional
 late samples had a 13m32.321s p95, but six came from one turn; that does not
 establish routine handoff delay or justify increasing the deadline.
 
-There is no automatic whole-message resend: a draft may still be in the
-harness, and resending could duplicate a founder instruction. The mayor reads
-an unseen thread manually. A missing transcript or unsupported provider
+The adapter sends such a line again by itself, once, when it cannot see the first
+copy anywhere: see "The second copy" below. The mail says for each message why the
+line is held, or that it was given up. A missing transcript or unsupported provider
 format without qualifying session acts also produces `delivered_unseen`;
 absence of proof is not a claim that
 the message was definitely lost. The existing dead-letter file continues to
 represent failed transport handoffs.
+
+## The second copy
+
+Until 2026-12-31 the adapter never sent a delivered line again, because the first copy
+could still wait in the session, and a second one would double a person's instruction
+(gp-ylvkc settled that anew). It can see now where a first copy waits. While a turn
+runs, Claude Code keeps typed lines in a queue, and writes a record of each into the
+conversation's own file. Of 334 room lines that had one with their text, over seven
+days, each had it within 15 seconds of the hand-off. Of all 787 lines of those days
+none was lost, and three waited without a text on their record: typed in the first
+moment of a turn, they were kept until it ended, 4, 11 and 84 minutes later. By the
+rule below those three would have had a second copy, which a session reads during the
+turn.
+
+Three minutes after the hand-off, when the session shows neither the text nor a
+reaction nor a reply, the adapter looks for the first copy, and then every 30 seconds:
+
+| Where the first copy is | What the adapter does |
+| --- | --- |
+| It waits with its own words: for the session's next tool call, in gc's queue for this session, or on a record of the session's own queue | No second copy, for as long as it waits |
+| Some other text that the session was given has the line's id and all its words | No second copy |
+| Nobody can tell: the session's own queue cannot be read (another agent than Claude Code, or no file of the conversation here), gc's queue cannot be read, a pasted text stands in the session's input line, or the conversation is on its way out | The line is held. When that is over, or 30 minutes after the hand-off, the second copy goes out |
+| Nowhere | The second copy goes out at once, to this session alone |
+
+So the words are with the session three minutes and one look after the hand-off, or
+half an hour after it when nobody can tell. Just before the post the transcript and the
+session's answers are read once more.
+
+A conversation gets one second copy of a line. It says `You may have this already: look
+before you act on it. The first copy can still come: it is this same message.` The next
+conversation of the session gets one too, as before, when the line was not seen until
+then; three in all at most. The post is on record before it is made, and one without an
+answer counts as sent, because gc goes on with a post that its caller gave up on. A
+copy that gc refuses is none: it goes out again after 20 seconds, one minute, two, five,
+ten and then every 15 minutes. When the session does not show the second copy for three
+minutes either, the line is given up, with the mail. The adapter goes on looking for
+late proof for two hours.
+
+A line that the hold queue still sends is left to it, and so is a line on the
+mention-only road, which has these rules already. With `SLACK_ACKED_DELIVERY=on` the
+second copy goes out only when the ledger posted the line once, to the present start of
+the session, and owes it nothing. The ledger alone sends again to a new start of the
+session or to its next conversation, never to the same one.
+
+What the journal keeps:
+
+- `phase=sent_again` for each second copy to the same conversation;
+- `reason` on a `delivered_unseen` row: why the line is held or was given up. A new row
+  follows when that changes;
+- `text_unseen` on an `ingested` row that a reaction or a reply settled before the text
+  was seen. It names the form of the reminder that the text would have come in. The
+  adapter looks for the text once a minute for two hours, also in the file of a
+  conversation that ended meanwhile, and then writes the row again without the mark. A
+  line whose last row still has the mark when its two hours are over never reached its
+  session.
+
+This counts the answered lines that never came, from the journal's folder:
+
+```sh
+jq -rs '[.[] | select(.phase == "ingestion" and .status == "ingested")]
+  | group_by([.receipt_id, .message_ts, .target_sessions]) | map(last)
+  | map(select(.text_unseen and (now - (.delivered_at | sub("\\..*Z"; "Z") | fromdate)) > 7200))
+  | length' *.jsonl
+```
 
 The local never-silent owner notice asks for a turn with
 `slack-silent:<episode id>`, using the existing digest of the tracked message ID

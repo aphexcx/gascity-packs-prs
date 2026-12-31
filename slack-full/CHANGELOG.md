@@ -41,6 +41,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- **A line that gc called delivered and that its session never shows is sent again**
+  (gp-ylvkc). Three minutes after the hand-off the adapter looks where the first copy
+  is. When it waits with its own words, there is no second one. When nobody can tell,
+  the line is held for half an hour at most. Else the session gets one marked second
+  copy. The `delivered_unseen` mail and the journal's new `reason` say why a line is
+  held or was given up. A reaction or a reply still settles a line, and `text_unseen`
+  on its row keeps that the text was not seen, until it is. An older adapter leaves
+  the new fields alone; it reads the extended mark of a second copy as part of the
+  line, and can mail about such a copy once. See `docs/inbound-ingestion.md`.
+
 - **`--session-city` in place of `--city`** (gp-d3md6) on
   `bind-company-agent` and `bind-company-dm`. gc 1.6.0 takes a `--city` behind
   a pack command for its own scope and refuses one that names another city, so
