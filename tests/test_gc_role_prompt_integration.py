@@ -131,7 +131,7 @@ def write_prompt_workspace(
 
 def write_gastown_sling_workspace(root: Path) -> PromptWorkspace:
     gastown_source = (REPO_ROOT / "gastown").resolve()
-    return _write_workspace_scaffold(
+    workspace = _write_workspace_scaffold(
         root,
         workspace_name="gastown-sling-integration",
         pack_toml=textwrap.dedent(
@@ -166,6 +166,12 @@ def write_gastown_sling_workspace(root: Path) -> PromptWorkspace:
         ),
         extra_env={"GC_BEADS": "file"},
     )
+    # The rig has a file store of its own, as a rig that gc added has. Without one
+    # the slung bead lands in the city's store, and gc 1.6.0, which names a bead
+    # after its store, refuses to route it to the rig's agent.
+    (workspace.rig_dir / ".gc").mkdir()
+    (workspace.rig_dir / ".gc" / "beads.json").write_text('{"seq": 0, "beads": []}', encoding="utf-8")
+    return workspace
 
 
 def run_gc(
@@ -402,6 +408,8 @@ def test_plain_gastown_polecat_sling_starts_default_graph_workflow(
     assert payload["workflow_id"]
     assert payload["bead_id"] == payload["workflow_id"]
     assert "molecule_id" not in payload
+    stored = json.loads((workspace.rig_dir / ".gc" / "beads.json").read_text(encoding="utf-8"))
+    assert payload["bead_id"] in {bead["id"] for bead in stored["beads"]}
 
 
 @pytest.mark.parametrize(
@@ -582,14 +590,18 @@ def test_provenance_command_is_available_under_city_import_alias(tmp_path: Path,
     ('bmad', 'bmad'), ('superpowers', 'superpowers'), ('gstack', 'gstack'),
     ('compound-engineering', 'compound-engineering'), ('profiler', 'profiler'),
     ] for scope_form in [
-    'environment', 'post-city', 'post-city-equals', 'post-rig',
-    'post-rig-equals', 'pre-city', 'pre-city-rig', 'post-city-rig',
+    'environment', 'post-rig', 'post-rig-equals', 'pre-city', 'front-city',
+    'env-city', 'env-city-rig', 'folder-city-rig',
     ]
 ] + [('custom', 'gascity', 'dropped-recipe')])
 def test_provenance_record_and_summary_preserve_explicit_scope(
     tmp_path: Path, gc_test_bin: Path, binding: str, pack_path: str, scope_form: str,
 ) -> None:
-    """Real pack dispatch AND nested gc routing; only the bd store is a fake."""
+    """Real pack dispatch AND nested gc routing; only the bd store is a fake.
+
+    Every form here passes on gc 1.5.3 and on 1.6.0. A --city behind the command,
+    and --city with --rig before it, do not: 1.6.0 refuses both from another city.
+    """
     selected_root = tmp_path / 'selected'
     selected_root.mkdir()
     workspace = write_prompt_workspace(
@@ -662,6 +674,14 @@ def test_provenance_record_and_summary_preserve_explicit_scope(
         'PATH': str(binary_dir) + os.pathsep + os.environ['PATH'],
         'PROVENANCE_TEST_STATE': str(state),
     })
+    cwd = ambient.rig_dir
+    if scope_form.startswith('env-city'):
+        # GC_CITY alone: GC_CITY_PATH and GC_CITY_ROOT still name the caller's city.
+        env['GC_CITY'] = str(workspace.city_dir)
+    elif scope_form == 'folder-city-rig':
+        for key in ('GC_CITY', 'GC_CITY_PATH', 'GC_CITY_ROOT', 'GC_RIG'):
+            del env[key]
+        cwd = workspace.city_dir
     if scope_form == 'dropped-recipe':
         # Execute the shipped recipe through the real gc dispatcher. Only bd
         # storage is fake: a successful-but-unretained append must prevent
@@ -696,20 +716,14 @@ def test_provenance_record_and_summary_preserve_explicit_scope(
     city_flags = ['--city', str(workspace.city_dir)]
     command_binding = binding if pack_path == 'gascity' else 'gc'
     prefix = [command_binding, 'provenance']
-    if scope_form == 'post-city':
-        prefix += city_flags
-    elif scope_form == 'post-city-equals':
-        prefix += ['--city=' + str(workspace.city_dir)]
-    elif scope_form == 'post-rig':
-        prefix += ['--rig', 'fixture']
-    elif scope_form == 'post-rig-equals':
+    if scope_form == 'post-rig-equals':
         prefix += ['--rig=fixture']
+    elif 'rig' in scope_form:
+        prefix += ['--rig', 'fixture']
     elif scope_form == 'pre-city':
         prefix = [command_binding, *city_flags, 'provenance']
-    elif scope_form == 'pre-city-rig':
-        prefix = [command_binding, *city_flags, '--rig', 'fixture', 'provenance']
-    elif scope_form == 'post-city-rig':
-        prefix += [*city_flags, '--rig=fixture']
+    elif scope_form == 'front-city':
+        prefix = [*city_flags, *prefix]
 
     commit = 'a' * 40
     for args in (
@@ -717,17 +731,17 @@ def test_provenance_record_and_summary_preserve_explicit_scope(
          '--pr', 'https://github.com/owner/repo/pull/123'],
         ['summary', 'work-1'],
     ):
-        result = run_gc(gc_test_bin, ambient, *prefix, *args, env=env)
+        result = run_gc(gc_test_bin, ambient, *prefix, *args, env=env, cwd=cwd)
         assert result.returncode == 0, result.stderr
     assert result.stdout.strip() == f'PR 123 at {commit}, gate unknown, read unknown'
     calls = json.loads(state.read_text())['calls']
     assert len(calls) == 10
+    # A --city flag alone selects the city's own store. With no flag at all GC_RIG,
+    # which names the rig `other`, still routes, in whichever city was selected.
     expected_scope = (workspace.rig_dir if 'rig' in scope_form else
-                      workspace.city_dir if 'city' in scope_form else other_rig)
+                      workspace.city_dir if scope_form in ('pre-city', 'front-city') else other_rig)
     assert all(Path(call['cwd']) == expected_scope.resolve() for call in calls)
-    # Pack dispatch pins these city anchors for environment and pre-leaf scope.
-    # For post-leaf --city, forwarded flags make nested gc pin the anchors.
-    # Explicit flags also preserve rig selection versus city-store scope.
+    # Pack dispatch pins these city anchors, whichever way the city was selected.
     assert all(Path(call['city']).resolve() == workspace.city_dir.resolve() for call in calls)
     assert all(Path(call['city_path']).resolve() == workspace.city_dir.resolve() for call in calls)
 
@@ -740,8 +754,39 @@ def test_provenance_explicit_scope_missing_value_is_named(
         tmp_path, city_binding='custom', city_pack=REPO_ROOT / 'gascity',
     )
     result = run_gc(gc_test_bin, workspace, 'custom', 'provenance', option)
-    assert result.returncode == 2, result.stderr
-    assert f'missing value for {option.rstrip("=")}' in result.stderr
+    # gc 1.6.0 refuses an empty scope flag itself. An older gc hands it on to the
+    # recorder, whose own exit 2 gascity/tests/test_worker_provenance.py holds.
+    assert result.returncode in (1, 2), result.stderr
+    name = option.rstrip('=')
+    assert name in result.stderr
+    assert (f'missing value for {name}' in result.stderr
+            or 'empty --city or --rig value' in result.stderr), result.stderr
+
+
+@pytest.mark.parametrize('command', [
+    ['bind-company-agent', '--room', 'orchestrator-team'], ['bind-company-dm'],
+], ids=lambda command: command[0])
+def test_company_binding_names_a_session_of_another_city(
+    tmp_path: Path, gc_test_bin: Path, command: list[str],
+) -> None:
+    """gc must hand the city's name to the script and not take it for its own scope."""
+    workspace = write_prompt_workspace(
+        tmp_path, city_binding='slack', city_pack=REPO_ROOT / 'slack-full',
+    )
+    # The directory as an import leaves it. The bind command only reads and writes files.
+    registry = workspace.city_dir / '.gc' / 'slack'
+    registry.mkdir()
+    (registry / 'company_directory.json').write_text(json.dumps({
+        'schema_version': 1, 'agents': [{'name': 'ollie'}],
+        'rooms': [{'name': 'orchestrator-team', 'members': ['ollie']}],
+    }))
+    env = {key: value for key, value in workspace.env.items() if not key.startswith('SLACK_')}
+    result = run_gc(
+        gc_test_bin, workspace, 'slack', *command, '--agent', 'ollie',
+        '--session', 'ollie-main', '--session-city', 'orchestration', env=env,
+    )
+    assert result.returncode == 0, result.stderr
+    assert json.loads(result.stdout)['city'] == 'orchestration'
 
 
 # gp-rj21: the standing notes and the code-ownership sentence each reach a lane

@@ -395,7 +395,7 @@ func TestATokenOfAnotherWorkspaceListsNoRoom(t *testing.T) {
 	now := time.Now()
 	for _, live := range []bool{false, true} {
 		slack := newRoomsSlack(t)
-		slack.team = "T2"
+		slack.team = "TOTHER" // counted in the log below; "T2" is in every timestamp from 20:00Z on
 		slack.refuse["auth.test"], slack.refusal["auth.test"] = "ratelimited", 1
 		slack.rooms["public_channel"] = []string{"CTHEIRS"}
 		slack.say("CTHEIRS", tsAt(now, -5*time.Minute), "U1", "not for us")
@@ -416,7 +416,7 @@ func TestATokenOfAnotherWorkspaceListsNoRoom(t *testing.T) {
 		if lists, got := slack.called("list:"), roomLines(rec); len(lists) != 0 || len(got) != 0 {
 			t.Errorf("live=%v: asked for %v and delivered %v, want neither", live, lists, got)
 		}
-		if n := strings.Count(read(), "T2"); n != 1 {
+		if n := strings.Count(read(), slack.team); n != 1 {
 			t.Errorf("live=%v: the log names the token's workspace %d times, want 1:\n%s", live, n, read())
 		}
 		if !live && l.botUserID != "" {

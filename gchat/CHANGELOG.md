@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- `gc gchat join --help` and the README say that this command does not open a
+  person's first direct chat. Google's answer to the join there, measured on
+  2026-12-30, is a refusal by the kind of chat, so no permission helps. Such a
+  chat is opened by Accept in Google Chat, as the skill says. Texts and a test
+  only, the command does what it did.
 - The skill has a section of its own on a person's first direct chat, before the
   one on rooms: the sign that it waits for Accept, and the three steps that open it.
   It no longer sends an agent to `gc gchat join` for such a chat: Google refused
@@ -53,6 +58,26 @@
 - A secret or state path that leads into the folder of another service of the
   city (`.gc/services/<other>`) is refused.
 - When Google refuses an answer, a file, a reaction or `join` in a person's first direct chat because the chat still waits for one press of Accept in Google Chat, the command says so and names the steps, in place of a bare `auth` or `not_available`. This holds for a direct chat with a message in it and no answer ever out, and not for a refusal Google marks as a scope, a policy or an API that is off. The failure kinds, `join`'s result words and the calls to Google are unchanged. A sentence of Google's not known for such a chat is logged with names, addresses and ids masked. The Google Chat skill names the sign and the way through.
+- A send is no longer given up after 25 seconds while gc is still delivering
+  it. It has 5 minutes, the new `send_budget` setting (`"25s"` to `"10m"`), and
+  the separate 35-second limit on gc's outbound call is gone. gc's callback
+  keeps its 25 seconds. The recovery sweep's attempts have the same budget: cut
+  at 25 seconds, they could ask a slow gc to record one message for as long as
+  it stayed slow.
+- `publish`, `reply-current` and `upload` say one of four outcomes on their
+  last line, each with its own exit code: delivered and recorded (0);
+  delivered, not recorded, never to be sent again (3, was 0 with advice to
+  retry); not delivered, safe to send again (1); unknown, look in the room
+  first (4, was 1 and "delivery failed"). "Not delivered" now needs proof that
+  nothing was posted. Without it `failure_kind` is `unknown`, and stays so
+  until a later try with the key delivers. A script that takes every nonzero
+  exit for a failed send must let 3 pass.
+- "Not delivered" no longer rests on gc's word alone. A send is marked open in
+  the state file before its create goes to Google, and the mark goes only when
+  Google refuses it or takes it. So a plain failure from gc, while its callback
+  is still posting or after an answer was lost, is now `unknown`. A failed
+  `--to` lookup says `unknown` too when its key may already have posted.
+- The recovery sweep passes over a send whose own command is still at work.
 - A finished send keeps no post text in the state file, only a SHA-256 digest of it. The text goes in the save that ends the send; a send still to be posted or recorded keeps it. Once it is gone, a retry with the same key must bring the same text to post or record what is left; another text is refused as `permanent`. Records finished before this change stay as they are.
 - A Markdown link in a message reads `label: address`, or the bare address
   when the label is empty or is the address. It was sent as Chat's
@@ -113,9 +138,10 @@
   too. With `--request` or `--yes` there the answer is `no_code_needed`, and
   nothing is minted or used. Every other invitation keeps the owner's code,
   unchanged. No mail domain is read. The join's attempt record and its log
-  line gain `basis` (`owner_yes` or `teammate_direct`). UNPROVEN: that a new
-  direct chat shows the identity invited, that the members read answers an
-  invited identity with domain ids, and that a box knows its own domain id.
+  line gain `basis` (`owner_yes` or `teammate_direct`). Measured since: Google
+  refuses this join in a person's first direct chat; see the entry on
+  `gc gchat join --help`. UNPROVEN: that the members read answers an invited identity with
+  domain ids, and that a box knows its own domain id.
 - The adapter keeps no owner. On a box, where root's directory
   `/run/gchat-owner-claim` exists, owners come from root's owners file alone,
   trusted only because root owns it, and any owner the settings name is

@@ -33,8 +33,8 @@ Let a second session post through the agent's app without waking it:
       --session ollie-desk \
       --posts-only
 
-The row belongs to no room, so it takes no --room and no --city. The command
-refuses a session that already has a room or direct-message row: that row
+The row belongs to no room, so it takes no --room and no --session-city. The
+command refuses a session that already has a room or direct-message row: that row
 wakes it and names its app. The adapter reads the row on SIGHUP or at its next
 start.
 
