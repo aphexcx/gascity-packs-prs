@@ -140,7 +140,7 @@ means all members are mention-eligible; wildcards are forbidden in
 Delivery additionally requires a **singleton company binding**: the
 company-bindings registry maps each (room, agent) pair to exactly one named
 session, written by `gc slack bind-company-agent`. A binding may be
-**city-qualified** (`--city`): the target session lives in a different gc
+**city-qualified** (`--session-city`): the target session lives in a different gc
 city on the same host — the switchboard remains the single admission
 owner and delivers wakes to that city's supervisor API (configured via
 `SLACK_COMPANY_CITY_APIS`), matching the live org's one-team-per-city

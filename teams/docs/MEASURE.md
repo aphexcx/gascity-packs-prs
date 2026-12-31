@@ -293,6 +293,37 @@ reader. Paths below are relative to the repository root.
   `azp` and require `https://login.microsoftonline.com/<account-tenant>/v2.0`.
   Reject all other versions. Basic lifecycle notices without tokens
   still require the account tenant and a matching clientState.
+* `<account-tenant>` is an id on the item and on the token, never a domain
+  (seen on a test box, 2026-12-30). The key holder may be set to a domain. The
+  [OpenID Connect page](https://learn.microsoft.com/entra/identity-platform/v2-protocols-oidc)
+  says that `{tenant}` in the configuration document's address "can be the
+  domain name of the Microsoft Entra tenant or the tenant ID in GUID format",
+  and that the document is publicly accessible. Read once by hand on
+  2026-12-30: for a known domain HTTP 200 with
+  `"issuer":"https://login.microsoftonline.com/<id>/v2.0"`, for a domain that
+  no tenant has HTTP 400 with `"error":"invalid_tenant"` (AADSTS90002).
+* Microsoft's example of a
+  [chat's members](https://learn.microsoft.com/graph/api/chat-list-members)
+  lists the calling user, with a `tenantId` (read 2026-12-30). So the account's
+  own company comes with the list that says who a sender is.
+
+* The [chatMessage page](https://learn.microsoft.com/graph/api/resources/chatmessage)
+  (updated 2026-08-05, read 2026-12-30) gives `messageType` the values
+  `message`, `chatEvent`, `typing`, `unknownFutureValue` and
+  `systemEventMessage`, the last one only for a request with
+  `Prefer: include-unknown-enum-members`. In both answers on the page
+  [List messages in a chat](https://learn.microsoft.com/graph/api/chat-list-messages)
+  a renamed chat has `"from":null`, the body `<systemEventMessage/>` and an
+  `eventDetail`, and a person's message has `"eventDetail":null`. So the reader
+  goes by `eventDetail` and sends no header. `unknownFutureValue` without it can
+  be a kind of message that Microsoft adds later: it is handed on. None of these
+  pages shows an event inside a notice. The page on
+  [system messages](https://learn.microsoft.com/graph/system-messages) (updated
+  2026-12-12, read 2026-12-30) says that they come by notices too and have an
+  `eventDetail`, but does not name `/users/{id}/chats/getAllMessages` among the
+  subscriptions that support them. A test box got them within seconds all the same (2026-12-25), in a form
+  that was not kept. So for a notice without the field the reader also goes by
+  the copy in the chat's list, which it reads in the same step.
 
 ## Starting a chat and adding a person
 

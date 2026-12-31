@@ -31,13 +31,20 @@ import (
 // holder is the box's key holder on the bubble's clock. It keeps one token
 // and takes a new one when five minutes or less are left of it.
 type holder struct {
-	mu     sync.Mutex
-	ends   time.Time
-	life   time.Duration
-	minted map[string]time.Time // when each token was first handed out
+	mu      sync.Mutex
+	ends    time.Time
+	life    time.Duration
+	minted  map[string]time.Time // when each token was first handed out
+	company string               // what it is set to, ours when empty, and none when it is "none"
+	slow    time.Duration        // it takes this long over a token
 }
 
-func (h *holder) Token(context.Context, []string) (keyholder.Token, error) {
+func (h *holder) Token(ctx context.Context, _ []string) (keyholder.Token, error) {
+	select {
+	case <-ctx.Done():
+		return keyholder.Token{}, ctx.Err()
+	case <-time.After(h.slow):
+	}
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	if time.Until(h.ends) <= 5*time.Minute {
@@ -51,8 +58,16 @@ func (h *holder) Token(context.Context, []string) (keyholder.Token, error) {
 }
 
 func (h *holder) Info(context.Context) (keyholder.Info, error) {
-	yes := true
-	return keyholder.Info{SignedIn: &yes, ClientID: "our-app", Tenant: "local", SubjectID: "self"}, nil
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	yes, company := true, h.company
+	switch company {
+	case "":
+		company = ours
+	case "none":
+		company = ""
+	}
+	return keyholder.Info{SignedIn: &yes, ClientID: "our-app", Tenant: company, SubjectID: "self"}, nil
 }
 
 type confirmation struct {
@@ -96,7 +111,9 @@ func (q *quiet) RoundTrip(req *http.Request) (*http.Response, error) {
 	if event == q.hang {
 		q.hung++
 		q.turn.Unlock()
-		httptrace.ContextClientTrace(req.Context()).WroteRequest(httptrace.WroteRequestInfo{})
+		if trace := httptrace.ContextClientTrace(req.Context()); trace != nil {
+			trace.WroteRequest(httptrace.WroteRequestInfo{})
+		}
 		<-req.Context().Done()
 		return nil, req.Context().Err()
 	}
@@ -166,7 +183,7 @@ func inQuiet(t *testing.T, first, life time.Duration, test func(*quiet)) {
 	signer, err := rsa.GenerateKey(rand.Reader, 2048)
 	must(t, err)
 	synctest.Test(t, func(t *testing.T) {
-		q := &quiet{fixture: &fixture{t: t, signer: signer}, holder: &holder{ends: time.Now().Add(first), life: life, minted: map[string]time.Time{}}}
+		q := &quiet{fixture: &fixture{t: t, who: "self", signer: signer}, holder: &holder{ends: time.Now().Add(first), life: life, minted: map[string]time.Time{}}}
 		http.DefaultTransport = q
 		q.src = token.New(q.holder, token.Options{Scopes: keyholder.GraphScopes})
 		dir := t.TempDir()

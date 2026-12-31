@@ -13,21 +13,33 @@ staged is not a closing word: it records finished work handed back open, and gc 
 waits is not a closing word either: it records work handed over and a bead given back open, blocked by a gate until an event that is not the worker's to make.
 
 Use the binding the worker close discovery selects (README, Worker close provenance).
-Optional --city PATH / --city=PATH and --rig NAME / --rig=NAME go before
-record or summary and are preserved for every nested gc bd call.
-An explicit --city alone selects that city's own store, as gc --city PATH bd
-does, disabling rig auto-detection by bead prefix, GC_RIG, and working directory.
-A rig bead also needs --rig NAME; for example, for a bead in the repo rig:
-  gc <binding> provenance --city /path/to/city --rig repo summary BEAD
-Without explicit flags, the dispatcher's city environment and normal rig routing apply.
+Optional --rig NAME / --rig=NAME goes before record or summary and is preserved
+for every nested gc bd call. For a bead in another city, name the city in GC_CITY;
+it wins over GC_CITY_PATH and GC_CITY_ROOT. For a bead in that city's repo rig:
+  GC_CITY=/path/to/city gc <binding> provenance --rig repo summary BEAD
+The working folder selects the city only where no GC_ variable does, so not in a
+worker's session.
+Without --rig, normal rig routing applies: bead prefix, GC_RIG, and working directory.
+To select a city's own store and disable that routing, put --city before the binding:
+  gc --city /path/to/city <binding> provenance summary BEAD
+Do not put --city behind the command, or --city and --rig together before the binding:
+gc 1.6.0 refuses both when they select another city than the caller's.
 For shipped, staged or ran, pair --artifact with --sha256 and omit --commit.
 Supply the absolute path to a regular file and the SHA-256 of its contents in
 64 lowercase hex digits. For a staged directory, pass the path to SHA256SUMS
 and hash that file. When recording SHA256SUMS, the recorder verifies each
-listed file in the folder against its digest, and the summary reads only the
-stored records. List at least one file, one per line, with 64 lowercase hex
+listed digest and rejects any unlisted regular file or link in the folder
+tree except the manifest itself. The summary reads only the stored records.
+The recorder resolves links before matching SHA256SUMS without regard to
+case and checks only the file itself for any other name.
+SHA256SUMS must not list itself and must name files relative
+to its own folder. Run this command inside the folder.
+  find . ! -path ./SHA256SUMS \( -type f -o -type l \) -exec shasum -a 256 {} + > SHA256SUMS
+List at least one file, one per line, with 64 lowercase hex
 digits, two spaces or a space and a star, and a unique relative path without
 .. components. Each path must resolve to a regular file inside the folder.
+Blank lines, lines starting with # and CRLF endings are allowed. The seal
+covers all bytes, including comments and line endings.
 If the artifact is in a Git work tree, Git must ignore it.
 The recorder stores the verified path in gc.work_commit. A run can include a
 report as evidence. Without a file, use ran alone.
@@ -49,13 +61,16 @@ workflow-control contract or promote it first. The close recipe stops before
 metadata updates, branch release, and close.
 Summary reads typed records only. It shows the outcome, verified artifact path
 and digest prefix when present. Sealed reviews must match that artifact's digest.
+Artifact reviews must match the latest outcome's PR, including an omitted PR.
 For staged and ran artifacts, only matching seals count. For shipped artifacts,
-Git SHA reviews in the same PR scope also count. Distinct qualifying SHAs
-appear as conflicting.
-With neither a commit nor an artifact, the summary shows a sealed review as the
-lane's statement because no deliverable on the record carries that digest.
+Git SHA reviews in the same PR scope also count. The summary names each
+qualifying SHA with its latest gate and read verdicts, so a BLOCK at one SHA
+stays visible beside a CLEAN at another.
+With neither a commit nor an artifact, the summary marks a sealed review
+as reported because no deliverable on the record carries that digest.
+The seal is the lane's statement.
 Missing facts and stale reviews are unknown.
-For a read ticket with no commit, the summary names the reviewed SHA and the
+For a read ticket with no commit or artifact, the summary names the reviewed SHA and the
 latest gate and read verdicts. Multiple reviewed SHAs are reported as conflicting.
 Older commitless records show their historical verdicts with the PR association
 marked unknown. A new record uses reviews explicitly scoped to its PR.

@@ -34,6 +34,7 @@ describe("inbound lag", () => {
     expect(body).toEqual({
       ok: true, pending_total: before.pending_total + 4, last_webhook_at: t.clock.now,
       late_count: 1, worst_lag_seconds: 900, last_late_at: t.clock.now, missing_or_future_count: 1,
+      own_lines_refused: 0, last_refused_code: null, last_refused_at: null,
     });
     JSON.stringify(body, (key, value) => {
       expect(typeof value, key).not.toBe("string");

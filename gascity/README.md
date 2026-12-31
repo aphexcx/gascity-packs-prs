@@ -572,16 +572,20 @@ contains the command's description: generic help can exit successfully for a
 missing command. The command delegates store selection to `gc bd`. No
 city-side helper installation is needed.
 
-To select scope explicitly, place `--city PATH` / `--city=PATH` and
-`--rig NAME` / `--rig=NAME` before `record` or `summary`.
-The Python entry point consumes the dispatch prefix and forwards these flags
-to every nested `gc bd` call. An explicit `--city` alone selects that city's
-own store, just as `gc --city PATH bd` does: rig auto-detection by bead prefix,
-`GC_RIG`, and working directory is disabled. A rig bead also needs
-`--rig NAME`; for example, to summarize a bead in the `repo` rig:
-`gc <binding> provenance --city /path/to/city --rig repo summary BEAD`.
-Without explicit flags, the dispatcher's city environment and normal rig
-routing still apply. This command never detaches;
+To select a rig, place `--rig NAME` / `--rig=NAME` before `record` or
+`summary`. To select another city, name it in `GC_CITY`, which wins over
+`GC_CITY_PATH` and `GC_CITY_ROOT`; for example, to summarize a bead in that
+city's `repo` rig:
+`GC_CITY=/path/to/city gc <binding> provenance --rig repo summary BEAD`.
+The working folder selects the city only where no `GC_` variable does, so not
+in a worker's session. Without `--rig`, normal rig routing applies: bead
+prefix, `GC_RIG`, and working directory. To select a city's own store with
+that routing disabled, as `gc --city PATH bd` does, put `--city` before the
+binding: `gc --city /path/to/city <binding> provenance summary BEAD`.
+Do not put `--city` behind the command, or `--city` and `--rig` together before
+the binding: gc 1.6.0 refuses both when they select another city than the
+caller's. The Python entry point consumes the dispatch prefix and forwards both
+flags to every nested `gc bd` call. This command never detaches;
 the worker close recipe detaches its verified `GC_DIR` only after recording.
 
 Beads 1.3.1 retains provenance only for rows of its `issues` table; wisps and
@@ -648,21 +652,33 @@ For `ran`, `staged` or `shipped`, record a file with
 `--artifact PATH --sha256 HEX` in place of `--commit`. Pass the absolute
 path to a regular file and its SHA-256 digest in lowercase hex. For a staged
 directory, pass the path to `SHA256SUMS` and hash the manifest itself.
-When recording `SHA256SUMS`, the recorder verifies each listed file in the
-folder against its digest, and the summary reads only the stored records.
+When recording `SHA256SUMS`, the recorder verifies each listed digest and
+rejects any unlisted regular file or link in the folder tree except the
+manifest itself. The summary reads only the stored records.
+`SHA256SUMS` must not list itself and must name files relative to its own
+folder. Run this command inside the folder.
+
+```sh
+find . ! -path ./SHA256SUMS \( -type f -o -type l \) -exec shasum -a 256 {} + > SHA256SUMS
+```
+
 List at least one file, one per line, with 64 lowercase hex digits, two spaces
 or a space and a star, and a unique relative path without `..` components.
 Each path must resolve to a regular file inside the folder.
+Blank lines, lines starting with `#` and CRLF endings are allowed. The seal
+covers all bytes, including comments and line endings.
 If the artifact is in a Git work tree, Git must ignore it. The recorder
 writes the verified artifact path to `gc.work_commit`.
 
-The summary shows the outcome, path and digest prefix. For staged and ran
-artifacts, only reviews sealed with the recorded digest count. For shipped
-artifacts, Git SHA reviews in the same PR scope also count. Distinct qualifying
-SHAs appear as `conflicting` so a matching seal cannot hide a Git verdict.
-With neither a commit nor an artifact, the summary shows a sealed review in
-`--reviews` as the lane's statement because no deliverable on the record
-carries that digest.
+The summary shows the outcome, path and digest prefix.
+Artifact reviews must match the latest outcome's PR, including an omitted PR.
+For staged and ran artifacts, only matching seals count. For shipped artifacts,
+Git SHA reviews in the same PR scope also count. The summary names each
+qualifying SHA with its latest gate and read verdicts, so a `BLOCK` at one SHA
+stays visible beside a `CLEAN` at another.
+With neither a commit nor an artifact, the summary marks a sealed review
+as `reported` because no deliverable on the record carries that digest.
+The seal is the lane's statement.
 
 `--outcome staged` records finished work handed back open for a read: it is
 not a closing word, so the role gives the bead back instead of closing it

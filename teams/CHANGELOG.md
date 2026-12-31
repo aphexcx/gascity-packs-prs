@@ -2,6 +2,27 @@
 
 ## Unreleased
 
+- An event of a chat (somebody is added, the chat gets a new name) does not
+  reach the agent any more. Before, it came as an empty message from
+  `unknown`, because Microsoft gives it the type `unknownFutureValue`. The
+  reader now goes by Microsoft's `eventDetail` too, on the notice or in the
+  chat's list. A message without that field is handed on as before, also when
+  its type or its sender is not known.
+- A key holder that names the company by one of its domains works. Before, the
+  reader compared that domain with the company's id on Microsoft's notices,
+  letter by letter, and threw every message away, while `gc teams status` and
+  `gc doctor` said that all was well. The reader now asks Microsoft once for
+  the domain's id and keeps it. At the first start of this version on such a
+  box, the lines that were thrown away come in from the chats' history; one in
+  a chat that began since can wait for the next daily look. The setting can be
+  changed from the domain to the id and back after that start, not before it.
+- `gc teams status` says `not-hearing`, and `gc doctor` fails with the reason,
+  while the company's id is not known, after a notice was thrown away because
+  it is not for the box's company, and when `inbound.json` belongs to another
+  account or app. That last one stopped the reader before too, without a word.
+- A sender is `organization` when their company is the account's own, as the
+  chat's list of members has it. Before, it was the key holder's tenant, which
+  is the app's and can be another company.
 - `gc teams status --json` names the gateway that the running service speaks
   to: `inbound.gateway`, its scheme and host alone. `ops/teams-code.py` gives
   a box no code when that is another gateway, or when the adapter is older
@@ -11,6 +32,12 @@
   and hands it to the box in the same run, and says "done" only when the box
   and the gateway both do. The code and the admin key are shown nowhere.
   `ops/teams-code.md` has its sentences and the next step for each.
+- `ops/teams-code.py end BOX` ends one box's key at the Teams gateway, for a
+  customer who leaves, a box that is rebuilt or a key that leaked. Without
+  `--live` it shows which enrolment it would end and changes nothing. The
+  gateway has a new route for it, by the enrolment's id: the old key is refused
+  from then on, the box's open connections are closed, and nothing is deleted.
+  Before, that took SQL typed by hand against the gateway's database.
 - The reader confirms its subscription with Microsoft at the latest every 30
   minutes, and whenever the key holder has served a newer token. Before, it
   sent the first renewal 21 hours after the start. Microsoft pauses delivery
@@ -99,3 +126,9 @@
   subscription and inbox status. The box verifies and decrypts notices,
   frames senders, catches up from chat cursors and records each message
   version before acknowledging its row.
+- New, for the operator's Mac: `ops/gateway-deploy.py` deploys the Teams gateway
+  from the head of main. It takes the gateway's name and a word, plan, live or
+  back, and nothing else. It stops when more than code has changed, looks at the
+  gateway for a minute after the change, and goes back by itself when the look
+  is bad. No part of the key it opens is ever printed.
+  `ops/gateway-deploy.md` has its sentences and the next step for each.

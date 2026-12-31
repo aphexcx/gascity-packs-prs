@@ -33,9 +33,11 @@ Use the item or chat id you were given. Never guess a destination.
   before you use the last two.
 - `gc teams status` shows the state (`initializing`, `needs-sign-in`,
   `ready` or `not-hearing`) and why. `not-hearing` means that the sign-in is
-  good and you can send, but messages from people may not reach you until
-  Microsoft confirms the subscription again. The service keeps trying, and
-  then hands you what was written meanwhile. The command also shows the
+  good and you can send, but messages from people may not reach you. The
+  reason says why. Mostly Microsoft has to confirm the subscription again: the
+  service keeps trying, and then hands you what was written meanwhile. When
+  the reason speaks of the company that the key holder is set to, tell whoever
+  runs the box: only they can change it. The command also shows the
   account the key holder signs in as, the client id and tenant of the app
   registration it signs in through, how many sends succeeded, how many are
   waiting and the last send error.
