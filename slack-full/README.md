@@ -530,8 +530,9 @@ write no thread row). A seat that already gets the room through gc, by a
 binding to its session or to its agent, or as a group participant, gets the
 reply that way alone. A session bound with `gc slack bind-company-agent
 --posts-only` posts through the agent's app, and its threads do not wake it. In a
-company room a seat can hand a thread to another seat with `gc slack
-hand-over-thread`; untagged replies there then wake that seat alone (see
+company room the seat that holds a thread can hand it to another seat with `gc
+slack hand-over-thread`; untagged replies there then wake that seat alone, for as
+long as it is in the room and bound for it (see
 [docs/company-rooms.md](docs/company-rooms.md), "Routing Contract").
 
 ### Held inbound deliveries and dead-letter replay

@@ -324,19 +324,43 @@ then on the thread's untagged human lines wake the new seat alone, with the wake
 kind `thread_ambient`: not the seat that left, no ambient reader, no other
 participant, and no mention-only session that posted there. A native mention
 keeps its rule: a tag of the old seat still reaches it, and does not give it the
-thread back. The command prints the thread, the seat that left and the seat that
-took it. It posts nothing and wakes nobody, so the old seat tags the new one if
-it should start now. Only the seat that has the thread can hand it on, and the
-same command the other way undoes a hand-over: the thread's untagged lines then
-wake the old seat alone.
+thread back. For a mention-only session a handle at the start of a line and a tag
+of the switchboard count as a tag: such a line wakes that session beside the new
+seat. A new seat whose session is also bound mention-only gets one copy.
 
-The new seat must be in the room, by the roster or by Slack's member list, and
-have a session bound. The adapter keeps one file per handed-over thread under
-`company-thread-handovers/` and reads it when it routes a line, so a hand-over
-counts at once, survives a restart and has no end date; a line routed before it
-keeps its recorded targets. When the new seat has left the room, or Slack does
-not say whether a seat the roster lacks is still there, the line goes to the
-thread's usual readers instead of to nobody.
+The command prints the thread, the seat that left and the seat that took it. It
+posts nothing and wakes nobody; the new seat hears of the thread with the next
+untagged line. A tag by the old seat's own app follows the table above: it wakes
+the new seat only when both are on the roster and the new one is in
+`mention_wake`.
+
+The first hand-over of a thread needs a sign that the caller holds it: it posted
+there, was woken there, or is one of the room's ambient readers. A thread of
+which no message is on record (they are kept seven days) is refused. After that,
+the seat that has the thread hands it on. The same command the other way gives it
+back to the old seat alone, not to all the readers it had before. The adapter
+trusts the session name that the command sends; it does not check that the caller
+is that session.
+
+The new seat must be able to answer: it is in the room, by the roster or by
+Slack's member list, and a session of this city is bound to it for the room
+(`gc slack bind-company-agent`). A direct-message binding is not enough, for
+`reply-current` refuses a room answer from such a session. A session in another
+city is refused, because its command to give the thread back would reach that
+city's adapter.
+
+When the new seat cannot get a line, the line goes to the thread's usual readers
+instead of to nobody, and any seat of the room may hand the thread on. That is so
+when the seat has left the room, when it has lost that binding, and, for the line
+alone, when Slack does not say whether a seat the roster lacks is still there.
+For such a seat Slack is asked afresh with each line. The delivery, the
+mention-only sessions and the arrival reaction go by one answer, which the line's
+receipt keeps.
+
+The adapter keeps one file per handed-over thread under
+`company-thread-handovers/`, with the newest hand-over and every earlier one, and
+reads it when it routes a line. So a hand-over counts at once, survives a restart
+and has no end date; a line routed before it keeps its recorded targets.
 
 Plain text such as `riley` is intentionally not adapter-level addressing. A
 thread participant or configured ambient reader receives that turn and applies

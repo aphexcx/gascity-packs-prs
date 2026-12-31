@@ -12,11 +12,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - **A seat hands one thread to another seat** (gp-1zhav). `gc slack
   hand-over-thread --conversation-id <channel> --thread-ts <ts> --to <agent>`,
-  run by the seat that leaves a thread of a company room, makes the thread's
+  run by the seat that holds a thread of a company room, makes the thread's
   untagged lines wake the new seat alone. A tag of the old seat still reaches it,
-  and the same command the other way undoes it. The adapter must be of this
-  version too; an older one refuses the command, and with the pack pin moved back
-  the thread has its usual readers again.
+  and the same command the other way gives the thread back to the old seat. The
+  new seat needs a session of this city bound with `gc slack bind-company-agent`
+  for the room; when it leaves the room or loses that binding, a line goes to the
+  thread's usual readers. The adapter must be of this version too; an older one
+  refuses the command, and with the pack pin moved back the thread has its usual
+  readers again.
 
 - **Seat own-app posting on `/publish` and `/publish-file`** (gp-bs9bt).
   Sessions that resolve to a seat (matched through `dm_bindings.json` or

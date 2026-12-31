@@ -24,6 +24,7 @@ type handOverRoom struct {
 	*companyHarness
 	gc *fakeGC
 	df companyDirectoryFile
+	bf companyBindingsFile
 	ts int
 }
 
@@ -38,8 +39,9 @@ func newHandOverRoom(t *testing.T, change func(*companyDirectoryFile, *companyBi
 	if change != nil {
 		change(&df, &bf)
 	}
-	r := &handOverRoom{companyHarness: newCompanyHarness(t, gc.server.URL, &df, &bf, 4), gc: gc, df: df}
+	r := &handOverRoom{companyHarness: newCompanyHarness(t, gc.server.URL, &df, &bf, 4), gc: gc, df: df, bf: bf}
 	r.arm()
+	r.woken(t, humanMessage(handOverRoot, "can somebody look at this?"))
 	return r
 }
 
@@ -208,7 +210,7 @@ func TestThreadHandOver_TheAnswerSaysWhatWasDone(t *testing.T) {
 	r.woken(t, reply)
 	// A reply names its thread, and gc writes a session's dot as two underscores.
 	status, answer := r.handOver(t, threadHandOverRequest{Session: "ollie-main", To: "riley", ThreadTS: reply.TS})
-	want := map[string]any{"room": "orchestrator-team", "channel_id": testChannelID, "thread_ts": handOverRoot, "from": "ollie", "to": "riley", "seen": true}
+	want := map[string]any{"room": "orchestrator-team", "channel_id": testChannelID, "thread_ts": handOverRoot, "from": "ollie", "to": "riley"}
 	if status != http.StatusOK || len(answer) != len(want) {
 		t.Fatalf("status %d, answer %v, want %v", status, answer, want)
 	}
@@ -220,10 +222,6 @@ func TestThreadHandOver_TheAnswerSaysWhatWasDone(t *testing.T) {
 	// The same command once more, as after a lost answer.
 	if status, again := r.handOver(t, threadHandOverRequest{Session: "ollie-main", To: "riley"}); status != http.StatusOK || again["from"] != "ollie" || again["to"] != "riley" {
 		t.Errorf("repeated: status %d, answer %v", status, again)
-	}
-	// A thread nobody here has a message of is handed over, and the answer says so.
-	if status, answer := r.handOver(t, threadHandOverRequest{Session: "ollie-main", To: "riley", ThreadTS: "1600000000.000001"}); status != http.StatusOK || answer["seen"] != false {
-		t.Errorf("unknown thread: status %d, answer %v, want seen false", status, answer)
 	}
 }
 
@@ -257,9 +255,12 @@ func TestThreadHandOver_Refusals(t *testing.T) {
 		{name: "no seat", req: with(func(r *threadHandOverRequest) { r.Session = "stranger" }), status: 403, says: "holds no seat"},
 		{name: "same name in another city", req: with(func(r *threadHandOverRequest) { r.City = "other-city" }), status: 403, says: "holds no seat"},
 		{name: "to itself", req: with(func(r *threadHandOverRequest) { r.To = "ollie" }), status: 409, says: "own seat"},
-		{name: "nobody bound", room: func(_ *companyDirectoryFile, bf *companyBindingsFile) {
-			bf.Bindings = slices.DeleteFunc(bf.Bindings, func(b CompanyBinding) bool { return b.Agent == "riley" })
-		}, req: ok, status: 409, says: "nobody would hear"},
+		{name: "no record of the thread", req: with(func(r *threadHandOverRequest) { r.ThreadTS = "1600000000.000001" }), status: 404, says: "no message of thread 1600000000.000001 is on record"},
+		{name: "a thread the seat never held", req: with(func(r *threadHandOverRequest) { r.Session = "sam-main" }), status: 403, says: "nothing shows that sam holds"},
+		{name: "nobody bound", room: func(_ *companyDirectoryFile, bf *companyBindingsFile) { rileyUnbound(bf) },
+			req: ok, status: 409, says: "gc slack bind-company-agent --room orchestrator-team --agent riley"},
+		{name: "bound to another city", room: func(_ *companyDirectoryFile, bf *companyBindingsFile) { rileyInAnotherCity(bf) },
+			req: ok, status: 409, says: "in city other-city"},
 		{name: "not in the room", room: func(df *companyDirectoryFile, _ *companyBindingsFile) {
 			df.Rooms[0].Members = []string{"ollie", "sam"}
 			df.Rooms[0].MentionWake = []string{"ollie", "sam"}
@@ -282,52 +283,6 @@ func TestThreadHandOver_Refusals(t *testing.T) {
 			wantWoken(t, r.says(t, "any update?"), after)
 		})
 	}
-}
-
-// A room whose roster names one seat, and a second seat that is in the channel:
-// Slack's member list and its direct-message binding stand for the roster.
-func TestThreadHandOver_SeatTheRosterLacks(t *testing.T) {
-	r := newHandOverRoom(t, func(df *companyDirectoryFile, bf *companyBindingsFile) {
-		df.Rooms[0].Members, df.Rooms[0].MentionWake = []string{"ollie"}, []string{"ollie"}
-		bf.Bindings = bf.Bindings[:1]
-	})
-	r.gw.dmBindStore = loadDMBindingsStore(t, r.companyHarness, dmBindingsFile{
-		SchemaVersion: 1,
-		DMBindings:    []DMBinding{{Agent: "riley", Session: "riley-main"}},
-	})
-	clk := &selfHealClock{t: time.Now()}
-	r.gw.now = clk.now
-	inRoom, answers := true, true
-	r.gw.channelMembersProbe = func(string) (map[string]bool, bool) {
-		return map[string]bool{botOllie: true, botRiley: inRoom}, answers
-	}
-	forget := func() { clk.advance(companyChannelMembersTTL + time.Second) }
-
-	answers = false
-	if status, answer := r.handOver(t, threadHandOverRequest{Session: "ollie-main", To: "riley"}); status != http.StatusServiceUnavailable {
-		t.Errorf("without a member list: status %d, %v, want 503", status, answer)
-	}
-	answers = true
-	r.mustHandOver(t, "ollie-main", "riley")
-	wantWoken(t, r.says(t, "any update?"), "riley-main")
-
-	// A seat that cannot get the line must not cost the person an answer.
-	forget()
-	answers = false
-	wantWoken(t, r.says(t, "Slack does not say who is here"), "ollie-main")
-	if status, answer := r.handOver(t, threadHandOverRequest{Session: "ollie-main", To: "riley"}); status != http.StatusServiceUnavailable {
-		t.Errorf("repeated without a member list: status %d, %v, want 503", status, answer)
-	}
-	inRoom, answers = false, true
-	wantWoken(t, r.says(t, "riley left the channel"), "ollie-main")
-
-	inRoom = true
-	forget()
-	answer := r.mustHandOver(t, "riley-main", "ollie")
-	if answer["from"] != "riley" {
-		t.Errorf("answer = %v, want from riley", answer)
-	}
-	wantWoken(t, r.says(t, "and back"), "ollie-main")
 }
 
 // When the seat that has the thread is gone, another one can hand it over.
@@ -366,6 +321,10 @@ func TestThreadHandOver_ArrivalFollowsTheTakingSeat(t *testing.T) {
 	}
 	wantWoken(t, r.woken(t, line()))
 	requireArrivalInput(t, inputs, false)
+	tag := line()
+	tag.Text = "<@" + botSam + "> please"
+	wantWoken(t, r.woken(t, tag), "sam-main")
+	requireArrivalInput(t, inputs, true)
 	if status, answer := r.handOver(t, threadHandOverRequest{Session: "sam-main", To: "riley", ThreadTS: root}); status != http.StatusOK {
 		t.Fatalf("status %d, %v", status, answer)
 	}

@@ -212,7 +212,8 @@ def test_supervised_city_admin(monkeypatch, capsys, args, method, path, socket_o
             assert (host, port) == ("/fake/city.sock", None)
         else:
             assert (host, port) == ("localhost", 9876)
-        return _FakeConn([(200, {"acknowledged": 1})], calls)
+        return _FakeConn([(200, {"acknowledged": 1, "room": "team", "channel_id": "CFAKE",
+                                 "thread_ts": "420.01", "from": "ollie", "to": "riley"})], calls)
 
     monkeypatch.setattr(mod, "_UnixHTTPConnection", connect)
     monkeypatch.setattr(mod.http.client, "HTTPConnection", connect)
@@ -721,7 +722,7 @@ def test_company_status_shows_each_seats_reply_command_check(monkeypatch, capsys
 _HAND_OVER = ["hand-over-thread", "--conversation-id", "C0AAAAAAA",
               "--thread-ts", "1700000000.050000", "--to", "riley"]
 _HANDED_OVER = {"room": "orchestrator-team", "channel_id": "C0AAAAAAA",
-                "thread_ts": "1700000000.050000", "from": "ollie", "to": "riley", "seen": True}
+                "thread_ts": "1700000000.050000", "from": "ollie", "to": "riley"}
 
 
 def test_hand_over_thread_prints_the_thread_and_both_seats(monkeypatch, capsys) -> None:
@@ -739,13 +740,41 @@ def test_hand_over_thread_prints_the_thread_and_both_seats(monkeypatch, capsys) 
     assert out.err == ""
 
 
-def test_hand_over_thread_says_when_the_thread_is_unknown_here(monkeypatch, capsys) -> None:
+@pytest.mark.parametrize("answer", [
+    None, {}, [_HANDED_OVER], {**_HANDED_OVER, "from": ""}, {**_HANDED_OVER, "thread_ts": None},
+    {**_HANDED_OVER, "to": "sam"}, {**_HANDED_OVER, "channel_id": "C0BBBBBBB"},
+])
+def test_hand_over_thread_wants_the_thread_and_both_seats_in_the_answer(monkeypatch, capsys, answer) -> None:
     mod = _mod()
-    _mock_conn(mod, monkeypatch, [(200, {**_HANDED_OVER, "seen": False})])
-    assert mod.main(_HAND_OVER) == 0
+    _mock_conn(mod, monkeypatch, [(200, answer)])
+    assert mod.main(_HAND_OVER) == 1
     out = capsys.readouterr()
-    assert json.loads(out.out)["to"] == "riley"
-    assert "no message of this thread" in out.err
+    assert out.out == ""
+    assert "the outcome is not known" in out.err
+
+
+@pytest.mark.parametrize("status", [500, 502, 503])
+def test_hand_over_thread_does_not_know_the_outcome_after_a_server_error(monkeypatch, capsys, status) -> None:
+    """The adapter can fail after it wrote the hand-over, and gc can lose its answer."""
+    mod = _mod()
+    _mock_conn(mod, monkeypatch, [(status, {"error": "record the hand-over: no space left"})])
+    assert mod.main(_HAND_OVER) == 1
+    out = capsys.readouterr()
+    assert out.out == ""
+    assert "the outcome is not known: record the hand-over: no space left" in out.err
+    assert "Run the same command again" in out.err
+    assert "nothing was changed" not in out.err
+
+
+def test_hand_over_thread_does_not_know_the_outcome_without_an_answer(monkeypatch, capsys) -> None:
+    mod = _mod()
+
+    def no_answer(*_args, **_kwargs):
+        raise mod.AdminConnectionError("adapter internal listener unreachable (TimeoutError)")
+
+    monkeypatch.setattr(mod, "_internal_request", no_answer)
+    assert mod.main(_HAND_OVER) == 1
+    assert "the outcome is not known: adapter internal listener unreachable (TimeoutError)" in capsys.readouterr().err
 
 
 def test_hand_over_thread_prints_the_refusal(monkeypatch, capsys) -> None:
@@ -754,7 +783,7 @@ def test_hand_over_thread_prints_the_refusal(monkeypatch, capsys) -> None:
     assert mod.main(_HAND_OVER) == 1
     out = capsys.readouterr()
     assert out.out == ""
-    assert "the thread is with sam" in out.err
+    assert "nothing was changed: the thread is with sam" in out.err
 
 
 def test_hand_over_thread_on_an_older_adapter(monkeypatch, capsys) -> None:

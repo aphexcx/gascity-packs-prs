@@ -559,27 +559,41 @@ def cmd_hand_over_thread(argv: list[str]) -> int:
     if not session:
         raise AdminError("GC_SESSION_NAME is not set: the seat that leaves the thread runs this command itself")
 
-    status, data = _internal_request("POST", "/internal/company/thread-handover", {
-        "session": session,
-        "city": os.environ.get("GC_CITY_NAME", "").strip(),
-        "channel_id": args.conversation_id,
-        "thread_ts": args.thread_ts,
-        "to": args.to,
-    })
-    if status != 200 or not isinstance(data, dict):
-        reason = _redrive_reason(data, f"HTTP {status}")
-        if status == 404 and data is None:
-            reason = "the running Slack adapter is older than this command"
-        print(f"hand-over-thread: nothing was changed: {reason}", file=sys.stderr)
-        return 1
-    print(json.dumps({
-        "room": data.get("room"), "conversation_id": data.get("channel_id"),
-        "thread_ts": data.get("thread_ts"), "from": data.get("from"), "to": data.get("to"),
-    }, indent=2))
-    if data.get("seen") is False:
-        print("hand-over-thread: note: no message of this thread is on record here (records are "
-              "kept seven days); check the channel and the timestamp", file=sys.stderr)
+    try:
+        status, data = _internal_request("POST", "/internal/company/thread-handover", {
+            "session": session,
+            "city": os.environ.get("GC_CITY_NAME", "").strip(),
+            "channel_id": args.conversation_id,
+            "thread_ts": args.thread_ts,
+            "to": args.to,
+        })
+    except AdminConnectionError as exc:
+        return _hand_over_not_known(str(exc))
+    if status == 404 and data is None:
+        return _hand_over_refused("the running Slack adapter is older than this command")
+    if 400 <= status < 500:
+        return _hand_over_refused(_redrive_reason(data, f"HTTP {status}"))
+    if status != 200:
+        return _hand_over_not_known(_redrive_reason(data, f"HTTP {status}"))
+    done = data if isinstance(data, dict) else {}
+    names = {key: done.get(key) for key in ("room", "channel_id", "thread_ts", "from", "to")}
+    if (not all(isinstance(name, str) and name for name in names.values())
+            or names["channel_id"] != args.conversation_id or names["to"] != args.to):
+        return _hand_over_not_known("the adapter's answer does not name this thread and both seats")
+    names["conversation_id"] = names.pop("channel_id")
+    print(json.dumps({key: names[key] for key in ("room", "conversation_id", "thread_ts", "from", "to")}, indent=2))
     return 0
+
+
+def _hand_over_refused(reason: str) -> int:
+    print(f"hand-over-thread: nothing was changed: {reason}", file=sys.stderr)
+    return 1
+
+
+def _hand_over_not_known(reason: str) -> int:
+    print(f"hand-over-thread: the outcome is not known: {reason}. Run the same command again: "
+          "a hand-over that is already on record stays as it is.", file=sys.stderr)
+    return 1
 
 
 # --- CLI entry point -------------------------------------------------------

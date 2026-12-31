@@ -11,7 +11,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
-	"strings"
+	"sync"
 	"time"
 )
 
@@ -22,16 +22,23 @@ import (
 //
 // One small file per handed-over thread is the whole state. The routing reads
 // it for each untagged line of a thread, so a hand-over counts from the moment
-// the command answers and outlives a restart. It has no end date: only the next
-// hand-over of the thread replaces it.
+// the command answers and outlives a restart. It has no end date: the next
+// hand-over of the thread takes its place, and it stays in the file below that.
 
+type handOver struct {
+	From string    `json:"from"`
+	To   string    `json:"to"`
+	At   time.Time `json:"at"`
+}
+
+// threadHandOver is one thread's file: the newest hand-over, by which the
+// routing goes, and the earlier ones, the oldest first.
 type threadHandOver struct {
-	TeamID       string    `json:"team_id"`
-	ChannelID    string    `json:"channel_id"`
-	ThreadRootTS string    `json:"thread_root_ts"`
-	From         string    `json:"from"`
-	To           string    `json:"to"`
-	At           time.Time `json:"at"`
+	TeamID       string `json:"team_id"`
+	ChannelID    string `json:"channel_id"`
+	ThreadRootTS string `json:"thread_root_ts"`
+	handOver
+	Earlier []handOver `json:"earlier,omitempty"`
 }
 
 // threadHandOverPath names the thread's file by a digest, so that nothing a
@@ -42,7 +49,7 @@ func (g *companyGateway) threadHandOverPath(key threadParticipantKey) string {
 	return filepath.Join(g.cfg.companyHandOversDir, hex.EncodeToString(sum[:])+".json")
 }
 
-// readThreadHandOver returns the thread's last hand-over, nil when it has none.
+// readThreadHandOver returns what the thread's file says, nil when it has none.
 func (g *companyGateway) readThreadHandOver(key threadParticipantKey) (*threadHandOver, error) {
 	if g.cfg.companyHandOversDir == "" {
 		return nil, nil
@@ -61,70 +68,133 @@ func (g *companyGateway) readThreadHandOver(key threadParticipantKey) (*threadHa
 	return &h, nil
 }
 
-// threadTaker returns the seat that has the thread since a hand-over, for a line
-// that tags no seat. It answers nil when the thread was never
-// handed over, and also when that seat cannot get the line: it left the room, or
-// Slack does not say who is there. The line then keeps its usual readers, because
-// a line that one seat too many hears is better than a line that nobody hears.
-// members is Slack's member list of the channel, for a seat the roster lacks.
-func (g *companyGateway) threadTaker(dir *CompanyDirectory, room *CompanyRoom, msg CompanyMessage, root string, members func(string) (map[string]bool, bool)) *CompanyAgent {
+// lineAnswer is who has the thread of one line; taker is set once done is closed.
+type lineAnswer struct {
+	at    time.Time
+	done  chan struct{}
+	taker *CompanyAgent
+}
+
+// lineAnswerKept is how long an answer is kept in memory: as long as the
+// mention-only road's claim on a line. A line routed later goes by its receipt.
+const lineAnswerKept = 10 * time.Minute
+
+// lineTaker returns the seat that has the thread of msg since a hand-over, when
+// msg is a person's untagged line of a thread. It answers nil when the thread was
+// never handed over, and also when that seat cannot get the line. The line then
+// keeps its usual readers, because a line that one seat too many hears is better
+// than a line that nobody hears.
+//
+// The delivery, the mention-only road and the arrival reaction all ask here. The
+// first one finds the answer and the others get the same, so that no road keeps
+// silent for a seat that another road did not wake.
+func (g *companyGateway) lineTaker(dir *CompanyDirectory, room *CompanyRoom, msg CompanyMessage, root string) *CompanyAgent {
 	if !isCompanyThreadReply(msg) || len(companyMentionAgents(dir, msg)) > 0 {
 		return nil
 	}
-	last, err := g.readThreadHandOver(threadParticipantKey{TeamID: msg.TeamID, ChannelID: msg.ChannelID, ThreadRootTS: root})
+	line := ReceiptOrigin{TeamID: msg.TeamID, ChannelID: msg.ChannelID, TS: msg.TS}
+	now := g.now()
+	g.lineAnswersMu.Lock()
+	for other, a := range g.lineAnswers {
+		if now.Sub(a.at) > lineAnswerKept {
+			delete(g.lineAnswers, other)
+		}
+	}
+	a, asked := g.lineAnswers[line]
+	if !asked {
+		a = &lineAnswer{at: now, done: make(chan struct{})}
+		if g.lineAnswers == nil {
+			g.lineAnswers = make(map[ReceiptOrigin]*lineAnswer)
+		}
+		g.lineAnswers[line] = a
+	}
+	g.lineAnswersMu.Unlock()
+	if asked {
+		<-a.done
+		return a.taker
+	}
+	defer close(a.done)
+	a.taker = g.findLineTaker(dir, room, line, root)
+	return a.taker
+}
+
+// findLineTaker finds lineTaker's answer and, for a handed-over thread, puts it
+// on the line's receipt.
+func (g *companyGateway) findLineTaker(dir *CompanyDirectory, room *CompanyRoom, line ReceiptOrigin, root string) *CompanyAgent {
+	last, err := g.readThreadHandOver(threadParticipantKey{TeamID: line.TeamID, ChannelID: line.ChannelID, ThreadRootTS: root})
 	if err != nil {
-		log.Printf("company: read hand-over channel=%s thread=%s: %v; the line keeps its usual readers", msg.ChannelID, root, err)
+		log.Printf("company: read hand-over channel=%s thread=%s: %v; the line keeps its usual readers", line.ChannelID, root, err)
 		return nil
 	}
 	if last == nil {
 		return nil
 	}
-	agent, ok := dir.AgentByName(last.To)
-	if !ok {
-		return nil
-	}
-	if !dir.IsMember(room, agent.Name) {
-		if live, ok := members(room.ChannelID); !ok || !live[agent.BotUserID] {
-			return nil
+	var receipt *IngressReceipt
+	if store := g.storeOrNil(); store != nil {
+		if receipt, err = store.Get(line); err != nil {
+			log.Printf("company: read receipt channel=%s ts=%s: %v", line.ChannelID, line.TS, err)
 		}
 	}
-	return agent
+	if receipt != nil && receipt.ThreadTaker != nil {
+		taker, _ := dir.AgentByName(*receipt.ThreadTaker)
+		return taker
+	}
+	name := ""
+	taker, err := g.threadSeat(dir, room, last.To, func() (map[string]bool, bool) { return g.freshChannelMembers(room.ChannelID) })
+	if err != nil {
+		log.Printf("company: line channel=%s thread=%s ts=%s keeps the thread's usual readers: %v", line.ChannelID, root, line.TS, err)
+	} else {
+		name = taker.Name
+		if !dir.IsMember(room, name) {
+			g.noteRosterDrift(room, taker)
+		}
+	}
+	if receipt != nil {
+		if err := g.commitReceipt(receipt, func(cur *IngressReceipt) { cur.ThreadTaker = &name }); err != nil {
+			log.Printf("company: record who has the thread channel=%s ts=%s: %v", line.ChannelID, line.TS, err)
+		}
+	}
+	return taker
 }
 
 // handOverWakes gives a person's untagged line in a handed-over thread to the
-// seat that took the thread, in place of every other reader. A seat the roster
-// lacks goes on as a candidate, like any such participant.
-func (g *companyGateway) handOverWakes(dir *CompanyDirectory, room *CompanyRoom, current *IngressReceipt, msg CompanyMessage, decision RouteDecision, members func(string) (map[string]bool, bool)) RouteDecision {
+// seat that took the thread, in place of every other reader.
+func (g *companyGateway) handOverWakes(dir *CompanyDirectory, room *CompanyRoom, current *IngressReceipt, msg CompanyMessage, decision RouteDecision) RouteDecision {
 	if decision.Author != AuthorHuman {
 		return decision
 	}
-	taker := g.threadTaker(dir, room, msg, receiptRootTS(current, msg), members)
+	taker := g.lineTaker(dir, room, msg, receiptRootTS(current, msg))
 	if taker == nil {
 		return decision
 	}
-	alone := []WakeTarget{{Agent: *taker, Kind: wakeKindThreadAmbient}}
-	if dir.IsMember(room, taker.Name) {
-		decision.Wakes, decision.OverlayCandidates, decision.Reason = alone, nil, ""
-	} else {
-		decision.Wakes, decision.OverlayCandidates, decision.Reason = nil, alone, wakeReasonNoAmbientMembers
-	}
+	decision.Wakes = []WakeTarget{{Agent: *taker, Kind: wakeKindThreadAmbient, Overlay: !dir.IsMember(room, taker.Name)}}
+	decision.OverlayCandidates, decision.Reason = nil, ""
 	return decision
 }
 
-// outsidersLeftThread reports whether ev is an untagged line of a handed-over
-// thread. A mention-only session outside the room's membership that posted in
-// the thread follows it by a rule of its own, which ends there as well.
-func (g *companyGateway) outsidersLeftThread(teamID string, ev slackMessageEvent) bool {
+// outsidersAfterHandOver reports whether ev is an untagged line of a handed-over
+// thread, and returns which of bindings, the mention-only sessions outside the
+// roster, can still get it, by a handle or a tag of the switchboard: all but the
+// session of the seat that took the thread, which gets the line as that seat.
+func (g *companyGateway) outsidersAfterHandOver(teamID string, ev slackMessageEvent, bindings []mentionOnlyBinding) (rest []mentionOnlyBinding, handedOver bool) {
 	dir := g.dirStore.Snapshot()
 	room, ok := dir.RoomByChannel(teamID, ev.Channel)
 	if !ok {
-		return false
+		return bindings, false
 	}
 	msg := CompanyMessage{TeamID: teamID, ChannelID: ev.Channel, TS: ev.TS, ThreadTS: ev.ThreadTS, Text: ev.Text, Blocks: ev.Blocks}
-	return g.threadTaker(dir, room, msg, ev.ThreadTS, g.liveChannelMembers) != nil
+	taker := g.lineTaker(dir, room, msg, ev.ThreadTS)
+	if taker == nil {
+		return bindings, false
+	}
+	bound, ok := g.bindStore.Snapshot().BindingFor(room.Name, taker.Name)
+	return slices.DeleteFunc(slices.Clone(bindings), func(b mentionOnlyBinding) bool {
+		return ok && b.matchesSession(bound.Session)
+	}), true
 }
 
-// handOverRefusal is a refused command: nothing was changed.
+// handOverRefusal is a refused command: nothing was changed. Its status is a 4xx,
+// always: the command reads a 5xx as an outcome that is not known.
 type handOverRefusal struct {
 	status int
 	reason string
@@ -136,8 +206,15 @@ func refuseHandOver(status int, format string, args ...any) error {
 	return &handOverRefusal{status: status, reason: fmt.Sprintf(format, args...)}
 }
 
+// errNoMemberList is a refusal for want of Slack's member list: whether the seat
+// is in the room is not known.
+type errNoMemberList struct{ error }
+
+func (e errNoMemberList) Unwrap() error { return e.error }
+
 // threadHandOverRequest is the POST /internal/company/thread-handover body. The
-// session is the caller's: the seat that leaves runs the command itself.
+// session is the caller's: the seat that leaves runs the command itself, and the
+// adapter takes its word for who it is.
 type threadHandOverRequest struct {
 	Session   string `json:"session"`
 	City      string `json:"city"`
@@ -146,16 +223,13 @@ type threadHandOverRequest struct {
 	To        string `json:"to"`
 }
 
-// threadHandOverAnswer says what the command did. Seen is false when no message
-// of the thread is on record here, as with a mistyped timestamp or a thread that
-// was quiet for longer than receipts are kept.
+// threadHandOverAnswer says what the command did.
 type threadHandOverAnswer struct {
 	Room      string `json:"room"`
 	ChannelID string `json:"channel_id"`
 	ThreadTS  string `json:"thread_ts"`
 	From      string `json:"from"`
 	To        string `json:"to"`
-	Seen      bool   `json:"seen"`
 }
 
 func (g *companyGateway) handleThreadHandOver(w http.ResponseWriter, req *http.Request) {
@@ -186,51 +260,25 @@ func (g *companyGateway) handOverThread(req threadHandOverRequest) (*threadHandO
 	if _, _, ok := splitSlackTS(req.ThreadTS); !ok {
 		return nil, refuseHandOver(http.StatusBadRequest, "%q is not a Slack timestamp", req.ThreadTS)
 	}
-	store := g.storeOrNil()
-	if store == nil {
-		return nil, refuseHandOver(http.StatusServiceUnavailable, "receipt store unavailable")
-	}
-	// Any message of the thread names it; its receipt knows the root.
-	key := threadParticipantKey{TeamID: team, ChannelID: req.ChannelID, ThreadRootTS: req.ThreadTS}
-	r, err := store.Get(ReceiptOrigin{TeamID: team, ChannelID: req.ChannelID, TS: req.ThreadTS})
+	key, receipts, err := g.threadOnRecord(team, req.ChannelID, req.ThreadTS)
 	if err != nil {
-		return nil, fmt.Errorf("read receipt: %w", err)
+		return nil, err
 	}
-	seen := r != nil
-	if seen && r.ThreadRootTS != "" {
-		key.ThreadRootTS = r.ThreadRootTS
-	}
-	if !seen {
-		replies, err := store.ThreadReceipts(team, req.ChannelID, req.ThreadTS)
-		if err != nil {
-			return nil, fmt.Errorf("list receipts: %w", err)
-		}
-		seen = len(replies) > 0
-	}
-
-	leaving, err := g.seatsOfSession(dir, room, req.Session, req.City)
+	// One look at who is in the channel, for every seat the roster lacks.
+	members := sync.OnceValues(func() (map[string]bool, bool) { return g.freshChannelMembers(room.ChannelID) })
+	leaving, err := g.seatsOfSession(dir, room, req.Session, req.City, members)
 	if err != nil {
 		return nil, err
 	}
 	if len(leaving) == 0 {
 		return nil, refuseHandOver(http.StatusForbidden, "session %q holds no seat in room %s", req.Session, room.Name)
 	}
-	to, ok := dir.AgentByName(req.To)
-	if !ok {
-		return nil, refuseHandOver(http.StatusNotFound, "no agent %q in the company directory", req.To)
+	if slices.Contains(leaving, req.To) {
+		return nil, refuseHandOver(http.StatusConflict, "%s is the calling session's own seat", req.To)
 	}
-	if slices.Contains(leaving, to.Name) {
-		return nil, refuseHandOver(http.StatusConflict, "%s is the calling session's own seat", to.Name)
-	}
-	in, err := g.seatInRoom(dir, room, to)
+	to, err := g.threadSeat(dir, room, req.To, members)
 	if err != nil {
 		return nil, err
-	}
-	if !in {
-		return nil, refuseHandOver(http.StatusConflict, "%s is not in room %s", to.Name, room.Name)
-	}
-	if _, _, ok := g.seatSession(dir, room, to.Name); !ok {
-		return nil, refuseHandOver(http.StatusConflict, "no session is bound to %s in room %s, so nobody would hear the thread", to.Name, room.Name)
 	}
 
 	g.handOverMu.Lock()
@@ -239,73 +287,136 @@ func (g *companyGateway) handOverThread(req threadHandOverRequest) (*threadHandO
 	if err != nil {
 		return nil, fmt.Errorf("read the thread's last hand-over: %w", err)
 	}
-	from := strings.Join(leaving, ", ")
-	answer := func() *threadHandOverAnswer {
-		return &threadHandOverAnswer{Room: room.Name, ChannelID: key.ChannelID, ThreadTS: key.ThreadRootTS, From: from, To: to.Name, Seen: seen}
-	}
-	if last != nil && !slices.Contains(leaving, last.To) {
-		if last.To == to.Name && last.From == from {
-			return answer(), nil // the same command again, after a lost answer
+	answer := &threadHandOverAnswer{Room: room.Name, ChannelID: key.ChannelID, ThreadTS: key.ThreadRootTS, To: to.Name}
+	next := threadHandOver{TeamID: key.TeamID, ChannelID: key.ChannelID, ThreadRootTS: key.ThreadRootTS}
+	switch {
+	case last == nil:
+		if len(receipts) == 0 {
+			return nil, refuseHandOver(http.StatusNotFound, "no message of thread %s is on record here (messages are kept seven days), so nothing shows who holds it", key.ThreadRootTS)
 		}
-		// Only the seat that has the thread can leave it, as long as it is there.
-		if holder, ok := dir.AgentByName(last.To); ok {
-			in, err := g.seatInRoom(dir, room, holder)
-			if err != nil {
-				return nil, err
-			}
-			if in {
-				return nil, refuseHandOver(http.StatusConflict, "the thread is with %s, so %s has to hand it over", last.To, last.To)
-			}
+		holding := slices.IndexFunc(leaving, func(seat string) bool { return holdsThread(room, seat, receipts) })
+		if holding < 0 {
+			return nil, refuseHandOver(http.StatusForbidden, "nothing shows that %s holds thread %s: it neither posted nor was woken there, and it does not read the whole room", leaving[0], key.ThreadRootTS)
 		}
+		answer.From = leaving[holding]
+	case slices.Contains(leaving, last.To):
+		answer.From = last.To
+	case last.To == to.Name && slices.Contains(leaving, last.From):
+		answer.From = last.From
+		return answer, nil // the same command again, after a lost answer
+	default:
+		// Only the seat that has the thread can leave it, as long as it can hear it.
+		_, err := g.threadSeat(dir, room, last.To, members)
+		if errors.As(err, new(errNoMemberList)) {
+			return nil, err
+		}
+		if err == nil {
+			return nil, refuseHandOver(http.StatusConflict, "the thread is with %s, so %s has to hand it over", last.To, last.To)
+		}
+		answer.From = leaving[0]
 	}
-	if last != nil && slices.Contains(leaving, last.To) {
-		from = last.To
+	if last != nil {
+		next.Earlier = append(last.Earlier, last.handOver)
 	}
-	data, err := json.MarshalIndent(threadHandOver{
-		TeamID: key.TeamID, ChannelID: key.ChannelID, ThreadRootTS: key.ThreadRootTS,
-		From: from, To: to.Name, At: g.now().UTC(),
-	}, "", "  ")
+	next.handOver = handOver{From: answer.From, To: to.Name, At: g.now().UTC()}
+	data, err := json.MarshalIndent(next, "", "  ")
 	if err != nil {
 		return nil, err
 	}
 	if err := companyWriteFileAtomic(g.threadHandOverPath(key), data); err != nil {
 		return nil, fmt.Errorf("record the hand-over: %w", err)
 	}
-	log.Printf("company: thread handed over room=%s channel=%s thread=%s from=%s to=%s", room.Name, key.ChannelID, key.ThreadRootTS, from, to.Name)
-	return answer(), nil
+	log.Printf("company: thread handed over room=%s channel=%s thread=%s from=%s to=%s", room.Name, key.ChannelID, key.ThreadRootTS, answer.From, to.Name)
+	return answer, nil
 }
 
-// seatSession returns the session that a wake of agent in room goes to, by the
-// rule of ensureTargets: the room's binding, else, for an agent the roster
-// lacks, its direct-message binding.
-func (g *companyGateway) seatSession(dir *CompanyDirectory, room *CompanyRoom, agent string) (session, city string, ok bool) {
-	if bd, ok := g.bindStore.Snapshot().BindingFor(room.Name, agent); ok {
-		return bd.Session, bd.City, true
+// threadOnRecord names the thread of ts, which can be any message of it, and
+// returns what is on record of the thread.
+func (g *companyGateway) threadOnRecord(team, channel, ts string) (threadParticipantKey, []*IngressReceipt, error) {
+	key := threadParticipantKey{TeamID: team, ChannelID: channel, ThreadRootTS: ts}
+	store := g.storeOrNil()
+	if store == nil {
+		return key, nil, refuseHandOver(http.StatusConflict, "the adapter cannot read its receipts, try again")
 	}
-	if !dir.IsMember(room, agent) {
-		if bd, ok := g.dmBindStore.Snapshot().BindingFor(agent); ok {
-			return bd.Session, bd.City, true
+	named, err := store.Get(ReceiptOrigin{TeamID: team, ChannelID: channel, TS: ts})
+	if err != nil {
+		return key, nil, fmt.Errorf("read receipt: %w", err)
+	}
+	if named != nil {
+		body, _ := store.loadBody(named)
+		key.ThreadRootTS = receiptRootTS(named, decodeCompanyMessage(named.Origin, body))
+	}
+	receipts, err := store.ThreadReceipts(team, channel, key.ThreadRootTS)
+	if err != nil {
+		return key, nil, fmt.Errorf("list receipts: %w", err)
+	}
+	if named != nil {
+		receipts = append(receipts, named) // the list lacks one that names no root
+	}
+	return key, receipts, nil
+}
+
+// holdsThread reports whether seat hears the thread by its receipts or by the
+// room: it posted there, was woken there, or reads the whole room. A wake counts
+// before gc has reported its end, for the seat runs the command in that turn.
+func holdsThread(room *CompanyRoom, seat string, receipts []*IngressReceipt) bool {
+	return slices.Contains(room.AmbientWake, seat) || slices.ContainsFunc(receipts, func(r *IngressReceipt) bool {
+		if r.ThreadParticipantAgent == seat {
+			return true
 		}
+		for _, target := range r.Targets {
+			if target.Agent == seat && target.Status != companyTargetFailed {
+				return true
+			}
+		}
+		return false
+	})
+}
+
+// threadSeat returns the agent called name if it can have a thread of room: it is
+// in the room, and a session of this city is bound to it for the room. Then it
+// hears the thread, can answer there and can hand it on. The error says what is
+// missing.
+func (g *companyGateway) threadSeat(dir *CompanyDirectory, room *CompanyRoom, name string, members func() (map[string]bool, bool)) (*CompanyAgent, error) {
+	agent, ok := dir.AgentByName(name)
+	if !ok {
+		return nil, refuseHandOver(http.StatusNotFound, "no agent %q in the company directory", name)
 	}
-	return "", "", false
+	bound, ok := g.bindStore.Snapshot().BindingFor(room.Name, name)
+	if !ok {
+		return nil, refuseHandOver(http.StatusConflict, "no session is bound to %s for room %s, so it could not answer there: run gc slack bind-company-agent --room %s --agent %s --session <its session>, then reload the adapter", name, room.Name, room.Name, name)
+	}
+	if bound.City != "" && bound.City != g.cfg.cityName {
+		return nil, refuseHandOver(http.StatusConflict, "the session of %s is in city %s: its command to hand the thread on would reach that city's adapter, not this one", name, bound.City)
+	}
+	in, err := g.seatInRoom(dir, room, agent, members)
+	if err != nil {
+		return nil, err
+	}
+	if !in {
+		return nil, refuseHandOver(http.StatusConflict, "%s is not in room %s", name, room.Name)
+	}
+	return agent, nil
 }
 
 // seatInRoom reports whether agent is on the room's roster or, by Slack's member
-// list, in its channel. The error says that Slack gave no list.
-func (g *companyGateway) seatInRoom(dir *CompanyDirectory, room *CompanyRoom, agent *CompanyAgent) (bool, error) {
+// list, in its channel.
+func (g *companyGateway) seatInRoom(dir *CompanyDirectory, room *CompanyRoom, agent *CompanyAgent, members func() (map[string]bool, bool)) (bool, error) {
 	if dir.IsMember(room, agent.Name) {
 		return true, nil
 	}
-	members, ok := g.liveChannelMembers(room.ChannelID)
+	list, ok := members()
 	if !ok {
-		return false, refuseHandOver(http.StatusServiceUnavailable, "Slack did not say whether %s is in room %s, try again", agent.Name, room.Name)
+		return false, errNoMemberList{refuseHandOver(http.StatusConflict, "Slack did not say whether %s is in room %s, try again", agent.Name, room.Name)}
 	}
-	return members[agent.BotUserID], nil
+	return list[agent.BotUserID], nil
 }
 
-// seatsOfSession names the seats that session holds in room. It is one seat as
-// a rule; nothing keeps one session from holding two.
-func (g *companyGateway) seatsOfSession(dir *CompanyDirectory, room *CompanyRoom, session, city string) ([]string, error) {
+// seatsOfSession names the seats that session holds in room, by the rule of
+// ensureTargets: the room's binding, else, for an agent the roster lacks, its
+// direct-message binding. It is one seat as a rule; nothing keeps one session from
+// holding two.
+func (g *companyGateway) seatsOfSession(dir *CompanyDirectory, room *CompanyRoom, session, city string, members func() (map[string]bool, bool)) ([]string, error) {
 	inCity := func(name string) string {
 		if name == "" {
 			return g.cfg.cityName
@@ -314,11 +425,16 @@ func (g *companyGateway) seatsOfSession(dir *CompanyDirectory, room *CompanyRoom
 	}
 	var seats []string
 	for _, agent := range dir.Agents() {
-		bound, boundCity, ok := g.seatSession(dir, room, agent.Name)
-		if !ok || canonicalSessionKey(bound) != canonicalSessionKey(session) || inCity(boundCity) != inCity(city) {
+		var bound, boundCity string
+		if bd, ok := g.bindStore.Snapshot().BindingFor(room.Name, agent.Name); ok {
+			bound, boundCity = bd.Session, bd.City
+		} else if bd, ok := g.dmBindStore.Snapshot().BindingFor(agent.Name); ok && !dir.IsMember(room, agent.Name) {
+			bound, boundCity = bd.Session, bd.City
+		}
+		if bound == "" || canonicalSessionKey(bound) != canonicalSessionKey(session) || inCity(boundCity) != inCity(city) {
 			continue
 		}
-		in, err := g.seatInRoom(dir, room, &agent)
+		in, err := g.seatInRoom(dir, room, &agent, members)
 		if err != nil {
 			return nil, err
 		}
