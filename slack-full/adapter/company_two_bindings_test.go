@@ -2,10 +2,14 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"io"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -196,5 +200,93 @@ func TestLaneWhoseSessionIsGoneStopsNobody(t *testing.T) {
 		if _, riley := arrivals(gc); riley == 0 {
 			t.Errorf("the reply did not arrive (%s %s)", r.Status, r.Reason)
 		}
+	})
+}
+
+// The adapter is killed while a reply waits for the post above it. The session that the
+// lane has is gone. The next run brings the reply to the session that riley runs now.
+func TestKillDuringTheWaitLosesNoReply(t *testing.T) {
+	const (
+		root  = "1700000001.186000"
+		post  = "1700000002.186000"
+		reply = "1700000003.186000"
+	)
+	gc := newFakeGC(t)
+	run := adapterRun
+	t.Cleanup(func() { adapterRun = run })
+	synctest.Test(t, func(t *testing.T) {
+		killed := twoBindingsHarness(t, gc, false, true)
+		killed.gw.cfg.gcAPIBase = "http://127.0.0.1:9" // what does not go to gc in process ends at once
+		killed.gw.cfg.draining = &atomic.Bool{}
+		killed.gw.cfg.ownThreads.record(testChannelID, root, "gc-riley")
+		killed.gw.authors = slowAuthors{killed.gw.authors, 20 * time.Second}
+		killed.admitAndGoOn(t, rileyThreadPost(post, root, "on it"))
+		killed.admitAndGoOn(t, replyIn(root, reply, "any update?"))
+		if _, r := killed.turns(t, reply); r.Reason != companyReasonPostAbove {
+			t.Fatalf("the reply does not wait: %s %q", r.Status, r.Reason)
+		}
+
+		h := twoBindingsHarness(t, gc, false, true) // the next run, with the store as the kill left it
+		h.gw.cfg.gcAPIBase = killed.gw.cfg.gcAPIBase
+		if err := os.CopyFS(h.ingressDir, os.DirFS(killed.ingressDir)); err != nil {
+			t.Fatal(err)
+		}
+		killed.gw.cfg.draining.Store(true)
+		killed.wait()
+		if _, riley := arrivals(gc); riley != 0 {
+			t.Fatalf("riley has %d lines from the run that was killed", riley)
+		}
+		adapterRun = "the next run"
+		h.gw.cfg.ownThreads.record(testChannelID, root, "gc-riley")
+		replays, err := h.gw.readLastRun(h.gw.recoverPending)
+		if err != nil {
+			t.Fatal(err)
+		}
+		h.gw.replayMentionOnly(replays)
+		h.sweepsFor(6 * time.Minute)
+		_, above := h.turns(t, post)
+		_, r := h.turns(t, reply)
+		if _, riley := arrivals(gc); riley == 0 || above.ThreadParticipantAgent != "riley" {
+			t.Errorf("after the start the reply arrived %d times (%s %s), and the post above it counts for %q", riley, r.Status, r.Reason, above.ThreadParticipantAgent)
+		}
+	})
+}
+
+// While a reply waits for the post above it, a line that tags the same session in
+// another channel is posted at once.
+func TestWaitingReplyHoldsNoLineOfAnotherChannel(t *testing.T) {
+	const (
+		root  = "1700000001.187000"
+		post  = "1700000002.187000"
+		reply = "1700000003.187000"
+		other = "1700000004.187000"
+	)
+	gc := newFakeGC(t)
+	synctest.Test(t, func(t *testing.T) {
+		h := twoBindingsHarness(t, gc, false, false)
+		h.gw.authors = fakeAuthorResolver{transient: map[string]bool{"B0RILEY": true}}
+		h.gw.cfg.ownThreads.record(testChannelID, root, "gc-riley")
+		if err := h.gw.cfg.mentionOnly.Set("C0OTHER", mentionOnlyBinding{SessionID: "gc-riley", SessionName: "riley-main", Handle: "riley"}); err != nil {
+			t.Fatal(err)
+		}
+		cfg := h.gw.cfg
+		cfg.slackSigningKey, cfg.companyGateway, cfg.eventWG = "test-signing-secret", h.gw, &sync.WaitGroup{}
+		handler := handleSlackEvents(cfg, newTestHandleAliasRegistry(t), nil, nil, nil, nil)
+
+		h.admitAndGoOn(t, rileyThreadPost(post, root, "on it"))
+		h.admitAndGoOn(t, replyIn(root, reply, "any update?"))
+		event, _ := json.Marshal(slackMessageEvent{Type: "message", User: "Uhuman", Channel: "C0OTHER", TS: other, Text: "<@" + companyMOBotUserID + "> ELSEWHERE"})
+		body, _ := json.Marshal(slackEventEnvelope{Type: "event_callback", TeamID: testTeamID, EventID: "Ev-" + other, Event: event,
+			Authorizations: []slackEventAuthorization{{UserID: companyMOBotUserID, IsBot: true}}})
+		w := httptest.NewRecorder()
+		handler(w, signedSlackEventRequest(t, cfg.slackSigningKey, body))
+		time.Sleep(5 * time.Second)
+		synctest.Wait()
+		_, r := h.turns(t, reply)
+		if got := linesTo(gc, "gc-riley", "ELSEWHERE"); len(got) != 1 || r.Reason != companyReasonPostAbove {
+			t.Errorf("the line of the other channel arrived %d times while the reply stands at %s %q, want once and %q", len(got), r.Status, r.Reason, companyReasonPostAbove)
+		}
+		h.sweepsFor(7 * time.Minute)
+		cfg.eventWG.Wait()
 	})
 }
