@@ -25,16 +25,42 @@ OUTCOMES = ("shipped", "ran", "no-op", "blocked", "abandoned", "staged", "waits"
 GC_BIN = os.environ.get("GC_BIN") or "gc"
 
 
+def front_scope(parser) -> list[str]:
+    """Name the city, and the rig, that stood in front of the binding.
+
+    A gc that keeps those flags lists them in GC_FRONT_SCOPE ("city", "rig" or
+    "city,rig"). GC_CITY_PATH and GC_RIG hold the choice, but they are set
+    without a flag too, and gc bd then goes by the bead's prefix, GC_RIG and the
+    folder. An older gc sets no GC_FRONT_SCOPE and hands the flags on to us.
+    """
+    front = os.environ.get("GC_FRONT_SCOPE", "")
+    if not front:
+        return []
+    words = front.split(",")
+    if set(words) - {"city", "rig"}:
+        parser.error(f"GC_FRONT_SCOPE is {front!r}: expected city, rig or city,rig")
+    named = [("--city", "GC_CITY_PATH")]  # for a rig too: its name counts in its own city
+    if "rig" in words:
+        named.append(("--rig", "GC_RIG"))
+    command = []
+    for option, variable in named:
+        value = os.environ.get(variable, "")
+        if not value:
+            parser.error(f"GC_FRONT_SCOPE is {front!r} and {variable} is empty")
+        command.extend([option, value])
+    return command
+
+
 def dispatch_arguments(argv: list[str], parser) -> tuple[list[str], list[str]]:
     """Consume the pack dispatch prefix; preserve explicit scope on every call.
 
     PackRuntimeEnv pins GC_CITY/GC_CITY_PATH, but post-leaf scope flags belong
-    to us and GC_RIG may still name the caller's rig. gc hands a scope flag in
-    front of the binding to us as well. Forward flags explicitly
+    to us and GC_RIG may still name the caller's rig. An older gc hands a scope
+    flag in front of the binding to us as well. Forward flags explicitly
     rather than relying on that ambient context. Stop at the subcommand so its
     values (including scope-looking refs) remain untouched.
     """
-    command = [GC_BIN]
+    command = [GC_BIN, *front_scope(parser)]
     index = 0
     while index < len(argv):
         token = argv[index]

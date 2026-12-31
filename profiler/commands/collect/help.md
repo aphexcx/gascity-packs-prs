@@ -7,12 +7,18 @@ runs that crashed, were never marked for profiling, or are still in flight.
 ## Usage
 
 ```bash
-gc profiler collect <root-bead-id> [--rig <path>] [--city <path>] [--out <dir>]
+gc profiler collect <root-bead-id> [--rig <path|name>] [--city <path>] [--out <dir>]
 ```
 
-Run it from the run's rig root, or pass `--rig`; the root bead must be
-resolvable in that rig's store. Output defaults to
+Name the run's rig with `--rig`, behind the command or in front of it
+(`gc --rig <path> profiler collect <root-bead-id>`). Without it the rig is the
+one in `GC_RIG_ROOT`, as in an agent's session, and then the one that holds the
+working folder. The root bead must be in that rig's store. Output defaults to
 `<city>/.gc/runtime/profiles/<root-bead-id>/`.
+
+For a run in the city's own store, pass the city's folder as `--rig`. A folder
+that lies in no rig of the city, such as a git worktree kept elsewhere, reads
+the city's own store too, and the manifest's `gaps` say so.
 
 ## What it captures
 

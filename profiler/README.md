@@ -13,7 +13,7 @@ same way the other derived packs in this repo do.
 ## Commands
 
 ```
-gc profiler collect <root-bead-id> [--rig <path>] [--out <dir>]
+gc profiler collect <root-bead-id> [--rig <path|name>] [--out <dir>]
 gc profiler report  <root-bead-id> [--json] [--html] [--out <dir>]
 gc profiler compare <root-a> <root-b>
 ```
@@ -49,8 +49,9 @@ re-rendering a capture later does not move the axis).
 `compare` diffs two `report.json` files: total, dispatch wait, session count,
 and per-step wait/active deltas for steps whose titles match.
 
-Run `collect` from the rig root (or pass `--rig`); the root bead must be
-resolvable in that rig's store.
+Name the run's rig with `collect --rig`. Without it the rig is the one in
+`GC_RIG_ROOT`, as in an agent's session, and then the one that holds the working
+folder. The root bead must be in that rig's store.
 
 ## Agent + analysis formula
 

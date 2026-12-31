@@ -35,7 +35,7 @@ Analyze the profile capture for workflow root {{root}}.
 
 1. Resolve the capture directory: {{capture_dir}}, or
    <city>/.gc/runtime/profiles/{{root}} when empty. If no capture exists,
-   run `gc profiler collect {{root}}` first (from the run's rig root).
+   run `gc profiler collect {{root}} --rig <the run's rig root>` first.
 2. Ensure the mechanical report exists:
    `gc profiler report {{root}} --json --html`.
 3. Read report.json, manifest.json, and formula-provenance.json. For each of

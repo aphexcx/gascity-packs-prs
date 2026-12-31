@@ -13,6 +13,14 @@ The binding is idempotent: re-binding the same channel preserves the
 original CreatedAt and overwrites the target fields. --remove always
 exits 0 (no-op when no binding exists).
 
-For rig→channel bindings, use 'gc slack map-rig' instead.
+Write --session, --rig and --remove behind the command. A --rig in front
+of it (gc --rig NAME slack map-channel ...) is gc's own flag. A gc that
+keeps a --rig in front of the command for itself does not hand it on, so
+that --rig binds nothing and no longer stops --remove: the binding is
+removed. Behind the command, --rig with --remove is an error and nothing
+is removed.
+
+To bind a rig, use 'gc slack map-rig'. The --rig flag of this command is
+deprecated.
 
 Routes to: gc-slack-cli map-channel

@@ -582,6 +582,11 @@ in a worker's session. Without `--rig`, normal rig routing applies: bead
 prefix, `GC_RIG`, and working directory. To select a city's own store with
 that routing disabled, as `gc --city PATH bd` does, put `--city` before the
 binding: `gc --city /path/to/city <binding> provenance summary BEAD`.
+A `--city` or `--rig` before the binding names one store for `summary` and for
+`record`: a bead that lies in another store is not found, and nothing is
+recorded for it. An older gc hands the flag on to the command. A newer one keeps
+it and says so in `GC_FRONT_SCOPE` (`city`, `rig` or `city,rig`); the command
+then names `GC_CITY_PATH`, and `GC_RIG` for a rig, on every nested `gc bd` call.
 Do not put `--city` behind the command, or `--city` and `--rig` together before
 the binding: gc 1.6.0 refuses both when they select another city than the
 caller's. The Python entry point consumes the dispatch prefix and forwards both
