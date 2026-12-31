@@ -33,14 +33,24 @@ type lostLineRig struct {
 	queue []json.RawMessage // of the session's own file
 	mails func() string
 	form  string
+	ts    string
+	words string
+	posts int // to the room, which gets no line again
 }
 
 // newLostLineRig posts one line that gc calls delivered, to a session that is at
 // work in a turn. form is the way it goes: "room", "handle" or "ledger".
 func newLostLineRig(t *testing.T, form string) *lostLineRig {
 	t.Helper()
-	base := time.Date(2026, 1, 17, 10, 20, 14, 0, time.UTC)
-	r := &lostLineRig{t: t, base: base, now: base, form: form}
+	r := newLostLineRigAt(t, form, time.Date(2026, 1, 17, 10, 20, 14, 0, time.UTC), lostTS)
+	r.post(lostWords, nil)
+	return r
+}
+
+// newLostLineRigAt has posted nothing yet.
+func newLostLineRigAt(t *testing.T, form string, base time.Time, ts string) *lostLineRig {
+	t.Helper()
+	r := &lostLineRig{t: t, base: base, now: base, form: form, ts: ts, words: lostWords, posts: 1}
 	r.city = newFakeHandoffCity(lostSession, lostConv, func() time.Time { return r.now })
 	r.city.autoAppendNewConv = false
 	r.city.pane = emptyInputLine
@@ -58,13 +68,12 @@ func newLostLineRig(t *testing.T, form string) *lostLineRig {
 	r.obs.cfg = r.cfg
 	r.obs.notify = r.obs.mailUnseen
 	r.queued("enqueue", "an earlier prompt", base.Add(-10*time.Minute))
-	r.post(lostWords, nil)
 	return r
 }
 
 func (r *lostLineRig) message(words string) externalInboundMessage {
-	return externalInboundMessage{ProviderMessageID: lostTS, Conversation: conversationRef{Provider: "slack", ConversationID: lostRoom, Kind: "room"},
-		Actor: externalActor{ID: "UTEST1", DisplayName: lostSender}, Text: words, DedupKey: "slack-" + lostTS, ReceivedAt: r.now, injectionStartedAt: r.now}
+	return externalInboundMessage{ProviderMessageID: r.ts, Conversation: conversationRef{Provider: "slack", ConversationID: lostRoom, Kind: "room"},
+		Actor: externalActor{ID: "UTEST1", DisplayName: lostSender}, Text: words, DedupKey: "slack-" + r.ts, ReceivedAt: r.now, injectionStartedAt: r.now}
 }
 
 func (r *lostLineRig) post(words string, windows []injectionWindow) {
@@ -124,11 +133,11 @@ func (r *lostLineRig) queued(operation, text string, at time.Time) {
 // text is the line's reminder as gc gives it to the session.
 func (r *lostLineRig) text() string {
 	if r.form == "handle" {
-		return renderAliasDispatch(r.cfg, r.message(lostWords), "one")
+		return renderAliasDispatch(r.cfg, r.message(r.words), "one")
 	}
 	r.city.mu.Lock()
 	defer r.city.mu.Unlock()
-	return fakeExtmsgReminder(lostRoom, lostSender, r.city.extmsgPosts[0].Text, lostTS, "")
+	return fakeExtmsgReminder(lostRoom, lostSender, r.city.extmsgPosts[0].Text, r.ts, "")
 }
 
 // until lets the adapter look every five seconds up to an age of the line, and less
@@ -169,8 +178,8 @@ func (r *lostLineRig) copies() []string {
 	r.t.Helper()
 	r.city.mu.Lock()
 	defer r.city.mu.Unlock()
-	if len(r.city.extmsgPosts) > 1 {
-		r.t.Fatalf("the room got the line %d times", len(r.city.extmsgPosts))
+	if len(r.city.extmsgPosts) > r.posts {
+		r.t.Fatalf("the room got %d posts, want %d", len(r.city.extmsgPosts), r.posts)
 	}
 	return append([]string(nil), r.city.sessionDirectPosts...)
 }
@@ -182,7 +191,7 @@ func (r *lostLineRig) mustHaveSent(n int) {
 		r.t.Fatalf("%s after the hand-off %d second copies went out, want %d", r.now.Sub(r.base), len(got), n)
 	}
 	for _, text := range got {
-		if strings.Count(text, lostWords) != 1 {
+		if strings.Count(text, r.words) != 1 {
 			r.t.Fatalf("a second copy does not have the words once: %q", text)
 		}
 	}
@@ -205,10 +214,10 @@ func (r *lostLineRig) rows() (rows []map[string]any) {
 			if err := json.Unmarshal([]byte(line), &row); err != nil {
 				r.t.Fatal(err)
 			}
-			if strings.Contains(line, lostWords) {
+			if strings.Contains(line, lostWords) || strings.Contains(line, olderWords) {
 				r.t.Fatal("the journal holds the words of a line")
 			}
-			if row["message_ts"] == lostTS && row["session_act"] == nil {
+			if row["message_ts"] == r.ts && row["session_act"] == nil {
 				rows = append(rows, row)
 			}
 		}

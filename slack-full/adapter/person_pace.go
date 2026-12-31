@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"log"
+	"strings"
 	"sync/atomic"
 	"time"
 )
@@ -14,6 +15,39 @@ import (
 const personRetryPause = 30 * time.Second
 
 func fromPerson(msg externalInboundMessage) bool { return !msg.Actor.IsBot }
+
+const (
+	voicePerson   = "person"
+	voiceAgent    = "agent"    // another bot's line, and no person's
+	voiceReaction = "reaction" // no line at all
+)
+
+// postVoice says whose post it is that several lines went out in. The envelope of such a
+// post names the sender of its newest part alone, and that can be a reaction.
+func postVoice(batch []pendingChannelInbound) string {
+	voice := voiceReaction
+	for _, p := range batch {
+		if !p.reaction && fromPerson(p.inbound) {
+			return voicePerson
+		}
+		if !p.reaction {
+			voice = voiceAgent
+		}
+	}
+	return voice
+}
+
+func (c inboundHandoffCarry) voice() string {
+	switch actor := c.Inbound.Actor; {
+	case c.Voice != "":
+		return c.Voice
+	case !actor.IsBot:
+		return voicePerson
+	case strings.HasPrefix(actor.DisplayName, reactionActorPrefix):
+		return voiceReaction
+	}
+	return voiceAgent
+}
 
 func (c *inboundCoalescer) hasPersonPendingLocked(channel string) bool {
 	for _, p := range c.pending[channel] {

@@ -36,8 +36,9 @@ type inboundJournal struct {
 	busyEmoji           string          // cfg.busyReaction
 	busyReacted         map[string]bool // where a session put busyEmoji itself: no cap, a session seldom does
 	preparedBatches     map[string]ingestionAlertBatch
-	coverageDays        map[string]string  // latest self-contained source for each message/target pair
-	attemptWriteHook    func(string) error // crash-boundary injection; nil in production
+	coverageDays        map[string]string    // latest self-contained source for each message/target pair
+	secondCopies        map[string]time.Time // when the last second copy of a line went to a session
+	attemptWriteHook    func(string) error   // crash-boundary injection; nil in production
 	onSessionAct        func(ingestionSessionAct)
 	channelDeliveries   map[string]channelDelivery // the last delivery of each channel
 }
@@ -72,8 +73,9 @@ type inboundJournalRecord struct {
 	Evidence           *ingestionEvidence       `json:"ingestion_evidence,omitempty"`
 	Alerted            bool                     `json:"alerted,omitempty"`
 	Late               bool                     `json:"late,omitempty"`
-	Reason             string                   `json:"reason,omitempty"`      // why the line is held, given up or sent again (lost_line.go)
-	TextUnseen         string                   `json:"text_unseen,omitempty"` // an answered line whose text was not seen: its ProofKind before the answer's
+	Reason             string                   `json:"reason,omitempty"`         // why the line is held, given up or sent again (lost_line.go)
+	LastWordTold       bool                     `json:"last_word_told,omitempty"` // a mail said that the line gets no second copy any more
+	TextUnseen         string                   `json:"text_unseen,omitempty"`    // an answered line whose text was not seen: its ProofKind before the answer's
 	SessionAct         *ingestionSessionAct     `json:"session_act,omitempty"`
 	AlertBatch         *ingestionAlertBatch     `json:"alert_batch,omitempty"`
 	AlertBatchID       string                   `json:"alert_batch_id,omitempty"`
@@ -81,6 +83,8 @@ type inboundJournalRecord struct {
 	AlertCoverage      []ingestionAlertCoverage `json:"alert_coverage,omitempty"`
 	AlertSelection     []ingestionAlertCoverage `json:"-"` // exact message/target pairs in this mail
 	MailKey            string                   `json:"-"` // from this attempt's sidecar
+	SecondMail         bool                     `json:"-"` // about a line that was mailed as held
+	Reasons            []unseenReason           `json:"-"` // of every session, in this mail
 }
 
 func (j *inboundJournal) record(cfg config, msg externalInboundMessage, receipt deliveryReceipt, phase ...string) (inboundJournalRecord, error) {

@@ -353,15 +353,16 @@ type recoverySubmission struct {
 	Windows          []injectionWindow      `json:"windows,omitempty"`
 	Direct           bool                   `json:"direct,omitempty"`
 	Started          time.Time              `json:"started,omitempty"`
+	Voice            string                 `json:"voice,omitempty"` // see postVoice
 }
 
 func captureRecoverySubmission(msg externalInboundMessage) *recoverySubmission {
-	return &recoverySubmission{Inbound: msg, Windows: msg.injectionWindows, Direct: msg.injectionDirect, Started: msg.injectionStartedAt, TrustedFilePaths: append([]string(nil), msg.trustedFilePaths...)}
+	return &recoverySubmission{Inbound: msg, Windows: msg.injectionWindows, Direct: msg.injectionDirect, Started: msg.injectionStartedAt, Voice: msg.injectionVoice, TrustedFilePaths: append([]string(nil), msg.trustedFilePaths...)}
 }
 
 func (s *recoverySubmission) message() externalInboundMessage {
 	msg := s.Inbound
-	msg.injectionWindows, msg.injectionDirect, msg.injectionStartedAt = s.Windows, s.Direct, s.Started
+	msg.injectionWindows, msg.injectionDirect, msg.injectionStartedAt, msg.injectionVoice = s.Windows, s.Direct, s.Started, s.Voice
 	msg.trustedFilePaths = s.TrustedFilePaths
 	return msg
 }
@@ -1347,6 +1348,14 @@ func (r *inboundRecovery) pollOpenHandoffs(polls map[string]recoveryPollResult) 
 		observed, missed := snapshot.handoffMembers(result.receipt, r.gated, false)
 		failed := concluded && result.receipt.verdict(r.gated) == receiptUnconfirmed && len(missed) == 0 &&
 			len(h.Proven) == 0 && len(h.Missed) == 0
+		if concluded && !failed && r.onConcludedHandoff != nil {
+			// gc's quick answer had not named every session that got the line.
+			unproven := result.receipt
+			unproven.members = slices.DeleteFunc(slices.Clone(unproven.members), func(m deliveryReceiptMember) bool { return slices.Contains(h.Proven, m.SessionID) })
+			if len(unproven.members) > 0 {
+				r.onConcludedHandoff(snapshot, unproven)
+			}
+		}
 		pending, tried := journaled[h.ReceiptID]
 		if !tried && h.PendingJournal != nil {
 			pending = h.PendingJournal
@@ -1677,6 +1686,10 @@ func (r *inboundRecovery) redact(channel, ts string) {
 		r.state.Entries[key] = e
 	}
 	for key, carry := range r.state.HandoffCarry {
+		if carry.Channel == channel && slices.Contains(carry.PostLines, ts) {
+			carry.LineDeleted = true
+			r.state.HandoffCarry[key] = carry
+		}
 		if carry.Channel != channel || carry.MessageTS != ts {
 			continue
 		}

@@ -3358,6 +3358,7 @@ func deliverCoalescedBatch(cfg config, channel string, batch []pendingChannelInb
 		}
 	}
 	env := batch[len(batch)-1].inbound
+	env.injectionVoice = postVoice(batch)
 	peerItems, peerDropped := cfg.peerContext.flush(channel)
 	firstHelp := injectionReplyHelp(cfg, channel)
 	helpBlock := ""

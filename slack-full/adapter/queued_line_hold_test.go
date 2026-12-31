@@ -8,6 +8,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -44,8 +45,9 @@ type queuedLineRig struct {
 	pollState   string // the poll's state; "" = concluded
 	polls       int
 	landedAt    time.Time
-	landedFor   map[string]time.Time // per session, when set; overrides landedAt
-	transcripts bool                 // served over HTTP too, for the ledger's own look
+	landedFor   map[string]time.Time         // per session, when set; overrides landedAt
+	transcripts bool                         // served over HTTP too, for the ledger's own look
+	talk        map[string][]json.RawMessage // what a session's transcript has besides the line
 
 	lossMails   atomic.Int32
 	lossMailAt  []time.Time
@@ -142,11 +144,11 @@ func (rig *queuedLineRig) shown(session string) []json.RawMessage {
 	if rig.landedFor != nil {
 		landed = rig.landedFor[session]
 	}
+	entries := slices.Clone(rig.talk[session])
 	if landed.IsZero() || rig.now.Before(landed) || len(rig.posted) == 0 {
-		return nil
+		return entries
 	}
 	if direct := rig.direct[session]; len(direct) > 0 {
-		var entries []json.RawMessage
 		for i, body := range direct {
 			if rig.directQueue != "" {
 				entries = append(entries, hookEntry(rig.t, fmt.Sprintf("queued-%s-%d", session, i), landed, gcDeferredBlock(body)))
@@ -165,7 +167,7 @@ func (rig *queuedLineRig) shown(session string) []json.RawMessage {
 	}
 	mine := gcExtmsgReminder("C1", got.ProviderMessageID, "Example Person", got.Text)
 	other := gcExtmsgReminder("C2", "1700000000.000100", "Someone Else", "an earlier line elsewhere")
-	return []json.RawMessage{hookEntry(rig.t, "hook-drain-"+session, landed, gcDeferredBlock(other, mine))}
+	return append(entries, hookEntry(rig.t, "hook-drain-"+session, landed, gcDeferredBlock(other, mine)))
 }
 
 // wire attaches the clock, the mail counters and a fresh observer to the

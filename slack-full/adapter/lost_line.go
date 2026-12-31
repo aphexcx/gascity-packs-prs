@@ -2,14 +2,18 @@ package main
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
+	"regexp"
 	"slices"
 	"strings"
 	"time"
 	"unicode"
+	"unicode/utf8"
 )
 
 // gc's "delivered" says that a line's text was typed at the session's pane. The
@@ -17,17 +21,19 @@ import (
 // while a turn runs, Claude Code keeps typed lines in a queue. It gives most of them
 // to the model during the turn. One that was typed in the turn's first moment it
 // keeps until the turn ends, and its queue's record has no text of that one: of 751
-// lines in seven days two waited so, 11 and 84 minutes, and none was lost.
+// lines in seven days two waited so, 11 and 84 minutes, and one had no input with its
+// number within two hours.
 //
 // So when a line's time is over without its text, a reaction or a reply, the adapter
 // looks where the first copy stands:
 //
-//   - somewhere with its own words: it will be read, and there is no second copy;
+//   - somewhere with its own words: there is no second copy for as long as it stands
+//     there, and the adapter has no bound of its own for that;
 //   - nobody can tell: the line is held, for ingestionQueuedWindow at most;
 //   - else one second copy goes to that session. It says that it may be a repeat.
 //
-// A conversation gets one second copy. Every line that is held or given up has the
-// reason in its journal row, and in the mail about it.
+// A conversation gets one second copy, of a post that holds a person's line. Every line
+// that is held or given up has the reason in its journal row, and in the mail about it.
 
 const (
 	// lostLineLook is the pace of the looks for a line whose time is over. Each reads
@@ -36,6 +42,11 @@ const (
 	// answeredTextLook is the pace of the looks for the text of a line that its session
 	// answered before the adapter saw it there.
 	answeredTextLook = time.Minute
+	// lastCopyAge is the age from which a line gets no copy any more. The adapter looks
+	// for proof of a line for ingestionLateWindow, and a copy needs its time to be read.
+	lastCopyAge = ingestionLateWindow - ingestionWindow
+	// fewWords is the number of letters and digits that tells a line from another text.
+	fewWords = 12
 )
 
 const (
@@ -46,18 +57,47 @@ const (
 	whyLedger       = "the ledger of acknowledged delivery sends it"
 	whyHoldQueue    = "the hold queue sends it"
 	whyNoTranscript = "the session's transcript cannot be read"
+	whyRefused      = "gc did not take a second copy, the adapter tries again"
+	whyNoRecord     = "the adapter could not write down that it sends a second copy, so it sent none and tries again"
+
+	// After these no second copy goes out (lastWord).
+	whyGivenUp      = "a second copy went out, and the session shows neither"
+	whyNotKnown     = "the adapter stopped while it sent a second copy, nobody knows whether that one went out, and the session shows none"
+	whyTooOld       = "it is given up for its age, the adapter sends no copy of a line that is almost two hours old"
+	whyLineDeleted  = "a line of the same post was deleted, and the adapter cannot take one line out of its copy, so no second copy goes out"
+	whyLineAnswered = "the session answered another line of the same post, so no second copy goes out"
+	whyNoPerson     = "the post holds no person's line, so no second copy goes out"
 	whyNoCopy       = "the adapter no longer has its text"
 	whyOtherCopy    = "a second copy of the same message went out for its other form"
 	whyItsWords     = "the session has its words, in a text that does not prove the line"
-	whyRefused      = "gc did not take a second copy, the adapter tries again"
-	whyGivenUp      = "a second copy went out, and the session shows neither"
 
 	// These say that nobody can tell. The line is held until ingestionQueuedWindow is over.
 	whyLeaving     = "its conversation is on its way out, the next one gets it"
 	whyInputLine   = "a pasted text stands in the session's input line"
 	whyQueueUnread = "the session's own input queue cannot be read"
 	whyGCUnread    = "gc's queue cannot be read"
+	whyFewWords    = "the line has too few words to tell it from another text in the session that names it"
 )
+
+// lastWord reports a reason after which the adapter sends no second copy of a line.
+func lastWord(why string) bool {
+	switch why {
+	case whyGivenUp, whyNotKnown, whyTooOld, whyLineDeleted, whyLineAnswered, whyNoPerson, whyNoCopy, whyOtherCopy, whyItsWords:
+		return true
+	}
+	return false
+}
+
+// owesLastWord reports a line whose mail said why it was held, and whose end nobody was
+// told. One whose words the session has is not given up, and the hold queue and the ledger
+// tell about theirs.
+func (r inboundJournalRecord) owesLastWord() bool {
+	return r.Reason != "" && !r.LastWordTold && r.Reason != whyItsWords && r.Reason != whyHoldQueue && r.Reason != whyLedger
+}
+
+func (r inboundJournalRecord) tooOld(now time.Time) bool {
+	return !now.Before(r.DeliveredAt.Add(lastCopyAge))
+}
 
 // lostLineState is what the observer keeps between two looks at a line.
 type lostLineState struct {
@@ -82,22 +122,105 @@ func (o *ingestionObserver) mayBeLost(ctx context.Context, r inboundJournalRecor
 	if last := o.lost[key]; now.Before(last.next) {
 		return last.why, false
 	}
-	// The second copy may not double the words, so where they stand is enough, also in a
-	// text that does not prove the line: ingestionMatches is strict about whose text it is.
-	// Only letters and digits count, because a paste can lose a space or a sign. A line
-	// without any has its id alone.
-	words := lettersOnly(stripLateMarks(ingestionSanitize(redactInboundMessage(carry.Inbound).Text)))
-	hasThem := func(text string) bool {
-		return strings.Contains(text, r.MessageTS) && strings.Contains(lettersOnly(text), words)
+	line, sure := wordsOfLine(r, carry), true
+	given, named := line.givenIn(messages)
+	if why = whyItsWords; !given {
+		why, sure = o.whereFirstCopyIs(ctx, r, session, info, line, named)
 	}
-	if why = whyItsWords; !givenSince(messages, r, hasThem) {
-		why = o.whereFirstCopyIs(ctx, r, session, info, hasThem)
+	if !sure {
+		why = cmp.Or(whyNotAsOne(r, carry), why)
 	}
 	if o.lost == nil {
 		o.lost = map[string]lostLineState{}
 	}
 	o.lost[key] = lostLineState{next: now.Add(lostLineLook), why: why}
-	return why, why == "" && !o.arrivedMeanwhile(ctx, r, session)
+	return why, why == "" && !o.arrivedMeanwhile(ctx, r, session, line)
+}
+
+// whyNotAsOne says why a post of several lines does not go out again as it was. The adapter
+// has it as one text: it cannot take out a line that was deleted, or one that was answered.
+func whyNotAsOne(r inboundJournalRecord, carry inboundHandoffCarry) string {
+	switch {
+	case carry.LineDeleted:
+		return whyLineDeleted
+	case len(r.UnseenWindows) > 0 && len(r.UnseenWindows) < len(ingestionMessageWindows(r)):
+		return whyLineAnswered
+	}
+	return ""
+}
+
+// lineWords finds one line in the texts of its session. The second copy may not double
+// the words, so where they stand is enough, also in a text that does not prove the line:
+// ingestionMatches is strict about whose text it is. Only letters and digits count,
+// because a paste can lose a space or a sign. The line's number, the marks of a late copy
+// and what the adapter and gc write around every line are not its words.
+type lineWords struct {
+	row   inboundJournalRecord
+	since time.Time // the hand-off
+	words string
+	whole string // the post with the marks and headers in it, "" when it has none
+}
+
+func wordsOfLine(r inboundJournalRecord, carry inboundHandoffCarry) lineWords {
+	text := ingestionSanitize(redactInboundMessage(carry.Inbound).Text)
+	l := lineWords{row: r, since: earlierIngestionTime(r.StartedAt, r.DeliveredAt).Add(-30 * time.Second), words: writtenWords(text)}
+	if whole := lettersOnly(text); whole != l.words {
+		l.whole = whole
+	}
+	return l
+}
+
+// in reports that a text has the line. named says that it can have it: the text names a
+// line of so few words that only a proof tells it from what somebody else wrote.
+func (l lineWords) in(text string) (has, named bool) {
+	if !strings.Contains(text, l.row.MessageTS) {
+		return false, false
+	}
+	if utf8.RuneCountInString(l.words) < fewWords {
+		has = ingestionMatchesQueued(text, l.row) || ingestionMatchesDeferred(text, l.row)
+		return has, !has
+	}
+	// A paste that lost its line breaks still has the whole post, but no header to tell.
+	return strings.Contains(writtenWords(text), l.words) || l.whole != "" && strings.Contains(lettersOnly(text), l.whole), false
+}
+
+// givenIn looks for the line in what the session was given since the hand-off.
+func (l lineWords) givenIn(messages []json.RawMessage) (has, named bool) {
+	for _, raw := range messages {
+		in, ok := readTranscriptInput(raw)
+		if !ok || in.At.Before(l.since) {
+			continue
+		}
+		for _, text := range slices.Concat(in.Texts, in.Rendered, in.Hook, in.ToolContext) {
+			is, may := l.in(text)
+			has, named = has || is, named || may
+		}
+	}
+	return has, named
+}
+
+// reminderFrame matches what stands around a line and is not somebody's text: gc's two
+// envelopes and its queue block, the forms by handle and for one session, and the headers
+// of a line and of a post of several.
+var reminderFrame = regexp.MustCompile(`(?m)</?system-reminder>|^(?:` + strings.Join([]string{
+	`(?:New message in shared conversation \S+|[A-Z]\w* \S+):$`,
+	`(?:Message id: |ts=)\d+\.\d+(?: \((?:in thread |thread=)\d+\.\d+\))?$`,
+	`You have (?:a|\d+) deferred reminders? that (?:was|were) queued until a safe boundary:$`,
+	`Handle them after this turn\.$`,
+	`- \[[^\]\n]*\] ?$`,
+	`- [^\n]*? \((?:human|agent)\): `,
+	`\[[^\n]*; ts=\d+\.\d+\]$`,
+	`\[\d+ messages in [^\n]*\]$`,
+	`\[\d+\.\d+\] [^\n]*?: `,
+	`Message text:$`,
+	`(?:Slack address-by-handle: |Slack \S+ delivery: |React to this message with |To reply in |This bypasses your local |Reply: |reply-to |Context: gc slack read | +gc slack | +--)[^\n]*$`,
+}, "|") + `)`)
+
+var slackNumber = regexp.MustCompile(`\d{10}\.\d{6}`)
+
+// writtenWords are the letters and digits of a text that somebody wrote.
+func writtenWords(text string) string {
+	return lettersOnly(slackNumber.ReplaceAllString(stripLateMarks(reminderFrame.ReplaceAllString(text, "")), ""))
 }
 
 // sentOtherwise reports that a conversation got a second copy of the same message for
@@ -122,27 +245,47 @@ func notTaken(receipt deliveryReceipt, err error, gated bool) bool {
 		err == nil && receipt.verdict(gated) == receiptUnconfirmed && !receipt.partlyLanded()
 }
 
-// whyUnseen says in the mail about unseen lines what is known of each.
-func whyUnseen(rows []inboundJournalRecord) string {
-	var b strings.Builder
-	for _, r := range rows {
-		if r.Reason != "" {
-			fmt.Fprintf(&b, "\nmessage_ts=%s: %s.", r.MessageTS, r.Reason)
-		}
-	}
-	if b.Len() == 0 {
-		return ""
-	}
-	return "\n\nWhat the adapter knows:" + b.String() + "\n"
+// unseenReason is what is known of the lines of one post in one session.
+type unseenReason struct {
+	messages, session, why string
+	handedOff              time.Time
 }
 
-// givenSince reports that the session was given such a text since the hand-off of a line.
-func givenSince(messages []json.RawMessage, r inboundJournalRecord, such func(text string) bool) bool {
-	return slices.ContainsFunc(messages, func(raw json.RawMessage) bool {
-		in, ok := readTranscriptInput(raw)
-		return ok && !in.At.Before(earlierIngestionTime(r.StartedAt, r.DeliveredAt).Add(-30*time.Second)) &&
-			slices.ContainsFunc(slices.Concat(in.Texts, in.Rendered, in.Hook, in.ToolContext), such)
-	})
+func reasonsOf(r inboundJournalRecord) []unseenReason {
+	if r.Reasons != nil || r.Reason == "" {
+		return r.Reasons
+	}
+	var messages []string
+	for _, w := range ingestionAlertWindows(r) {
+		messages = append(messages, w.MessageTS)
+	}
+	return []unseenReason{{messages: strings.Join(messages, " and "), session: cmp.Or(r.CanonicalSessionID, r.TargetSessions[0]), why: r.Reason, handedOff: r.DeliveredAt}}
+}
+
+// reasonsRoom is what a mail keeps free of its budget, to say how many reasons are not in it.
+const reasonsRoom = 1 << 10
+
+// whyUnseen says in the mail about unseen lines what is known of each, in room bytes.
+func whyUnseen(rows []inboundJournalRecord, room int) string {
+	var reasons []unseenReason
+	for _, r := range rows {
+		reasons = append(reasons, reasonsOf(r)...)
+	}
+	if len(reasons) == 0 {
+		return ""
+	}
+	var b strings.Builder
+	b.WriteString("\n\nWhat the adapter knows:")
+	for i, r := range reasons {
+		line := fmt.Sprintf("\nmessage_ts=%s in session %s, handed off at %s: %s.", r.messages, r.session, r.handedOff.UTC().Format(time.RFC3339), r.why)
+		leftOut := fmt.Sprintf("\n%d more reasons do not fit into this mail. Each stands as \"reason\" on its line's row in the inbound journal.", len(reasons)-i)
+		if b.Len()+len(line)+len(leftOut)+1 > room {
+			b.WriteString(leftOut)
+			break
+		}
+		b.WriteString(line)
+	}
+	return b.String() + "\n"
 }
 
 func lettersOnly(text string) string {
@@ -163,73 +306,96 @@ func matchesRow(r inboundJournalRecord) lineMatch {
 }
 
 // whereFirstCopyIs says why no second copy of a line goes to its session now, "" when
-// one does. A line moves from gc's messages for a tool call to gc's queue, from there
-// to the session and into its transcript, never back. It is looked for in that order.
-func (o *ingestionObserver) whereFirstCopyIs(ctx context.Context, r inboundJournalRecord, session string, info transcriptConversationInfo, hasThem func(text string) bool) string {
+// one does. sure says that the line was seen where why says. A line moves from gc's
+// messages for a tool call to gc's queue, from there to the session and into its
+// transcript, never back. It is looked for in that order. named says that a text in the
+// transcript can be the line.
+func (o *ingestionObserver) whereFirstCopyIs(ctx context.Context, r inboundJournalRecord, session string, info transcriptConversationInfo, line lineWords, named bool) (why string, sure bool) {
 	match, unsure := matchesRow(r), ""
 	if sessions, err := sessionsBeforeToolCall(o.cfg.cityPath, match); err != nil {
 		unsure = whyGCUnread
 	} else if slices.Contains(sessions, session) || slices.Contains(sessions, r.TargetSessions[0]) {
-		return whyToolCall
+		return whyToolCall, true
 	}
 	if waits, err := lineInGCQueue(o.cfg.cityPath, match, session, r.TargetSessions[0]); err != nil {
 		unsure = whyGCUnread
 	} else if waits {
-		return whyGCQueue
+		return whyGCQueue, true
 	}
 	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
 	pane := inputLineClear(ctx, o.cfg.gcAPIBase, o.cfg.cityName, session)
-	has, readable := o.inSessionQueue(info.convID, hasThem)
+	waits, queueNames, readable := o.inSessionQueue(info.convID, line)
 	switch {
-	case has:
-		return whySessionQueue
+	case waits:
+		return whySessionQueue, true
 	case info.endingFor(info.convID):
 		unsure = whyLeaving
 	case pane != nil && !errors.Is(pane, errPaneUnread) && !errors.Is(pane, errNoInputLine):
 		unsure = whyInputLine
 	case !readable:
 		unsure = whyQueueUnread
+	case named || queueNames:
+		unsure = whyFewWords
 	}
 	if unsure != "" && o.now().Before(r.DeliveredAt.Add(ingestionQueuedWindow)) {
-		return unsure
+		return unsure, false
 	}
-	return ""
+	return "", false
 }
 
 // inSessionQueue looks for a line in the records that Claude Code writes of a
 // conversation's input queue. gc's transcript leaves them out, the conversation's own
-// file has them. A record with the line's words says that the session has the line,
-// also after it left the queue. readable is false when there is no record at all: the
-// agent is another one, or its files are not here.
-func (o *ingestionObserver) inSessionQueue(conversation string, hasThem func(text string) bool) (has, readable bool) {
+// file has them. A line waits from its "enqueue", since the hand-off, to its "remove". A
+// "dequeue" does not say what it took, so after one the line waits until the queue is
+// empty. named says that an entry can be the line. readable is false when there is no
+// record at all: the agent is another one, or its files are not here.
+func (o *ingestionObserver) inSessionQueue(conversation string, line lineWords) (waits, named, readable bool) {
 	for _, entries := range endedConversation(o.cfg.claudeProjectsDir, conversation) {
+		copies, all, size := 0, 0, 0
 		for _, raw := range entries {
+			size += len(raw)
 			if !bytes.Contains(raw, []byte(`"queue-operation"`)) {
 				continue
 			}
 			var e struct {
-				Type    string          `json:"type"`
-				Content json.RawMessage `json:"content"`
+				Type      string          `json:"type"`
+				Operation string          `json:"operation"`
+				Timestamp time.Time       `json:"timestamp"`
+				Content   json.RawMessage `json:"content"`
 			}
 			if json.Unmarshal(raw, &e) != nil || e.Type != "queue-operation" {
 				continue
 			}
 			readable = true
-			has = has || hasThem(ingestionJSONString(e.Content))
+			has, may := false, false
+			if !e.Timestamp.Before(line.since) {
+				has, may = line.in(ingestionJSONString(e.Content))
+			}
+			named = named || may
+			change := map[string]int{"enqueue": 1, "dequeue": -1, "remove": -1}[e.Operation]
+			if all += change; has {
+				copies += change
+			}
 		}
+		// The beginning of a file over the limit is missing, and with it entries that wait.
+		empty := all <= 0 && size < ingestionReadLimit/2
+		waits = waits || copies > 0 && !empty
 	}
-	return has, readable
+	return waits, named, readable
 }
 
 // arrivedMeanwhile looks once more, after the look at the queues: what was in none of
 // them can have gone from one into the transcript just then.
-func (o *ingestionObserver) arrivedMeanwhile(ctx context.Context, r inboundJournalRecord, session string) bool {
+func (o *ingestionObserver) arrivedMeanwhile(ctx context.Context, r inboundJournalRecord, session string, line lineWords) bool {
 	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
 	messages, err := o.fetch(ctx, session)
 	if err != nil || ingestionTranscriptProof(messages, r) != nil {
 		return true // the next pass settles it, or looks again
+	}
+	if has, _ := line.givenIn(messages); has {
+		return true
 	}
 	proof, _, err := o.cfg.inboundJournal.sessionActProof(r)
 	return err != nil || proof != nil
@@ -237,7 +403,7 @@ func (o *ingestionObserver) arrivedMeanwhile(ctx context.Context, r inboundJourn
 
 // answeredText goes on looking for the text of a line that its session answered
 // before the adapter saw it there. A line whose row still says text_unseen when its
-// time is over never reached the session.
+// time is over had no text that the adapter found in its session.
 func (o *ingestionObserver) answeredText(r inboundJournalRecord, messages []json.RawMessage, present string) error {
 	look := r
 	look.ProofKind = r.TextUnseen
@@ -262,6 +428,40 @@ func (o *ingestionObserver) answeredText(r inboundJournalRecord, messages []json
 		return nil
 	}
 	return o.cfg.inboundJournal.append(r)
+}
+
+// tellLastWord sends one more mail about each line that was mailed as held and is given up
+// now, one for each post. The key of the mail makes gc drop a repeat, after a stop between
+// the mail and the row that says that it went out.
+func (o *ingestionObserver) tellLastWord(ctx context.Context, rows []inboundJournalRecord) error {
+	if o.now().Before(o.tellAgainAt) {
+		return nil
+	}
+	posts := map[string][]inboundJournalRecord{}
+	for _, r := range rows {
+		posts[ingestionKey(r, "")] = append(posts[ingestionKey(r, "")], r)
+	}
+	for _, key := range slices.Sorted(maps.Keys(posts)) {
+		lines, id := posts[key], key
+		for i := range lines {
+			lines[i].SecondMail = true
+			id += "\x00" + lines[i].TargetSessions[0]
+		}
+		for i := range lines {
+			lines[i].MailKey = "slack-given-up:" + lines[i].Channel + ":" + lines[i].MessageTS + ":" + ingestionDigest(id)[:16]
+		}
+		if err := o.notify(ctx, ingestionAlertRows(lines)); err != nil {
+			o.tellAgainAt = o.now().Add(time.Minute)
+			return fmt.Errorf("mail about a line that is given up: %w", err)
+		}
+		for _, r := range lines {
+			r.LastWordTold = true
+			if err := o.cfg.inboundJournal.append(r); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
 }
 
 // gaveItOnce reports that the ledger of acknowledged delivery posted its line once, to

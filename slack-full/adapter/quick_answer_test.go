@@ -191,6 +191,43 @@ func TestALineWaitsForTheSessionsThatTheQuickAnswerLeftOut(t *testing.T) {
 	}
 }
 
+// The same line for s2, "was given it and never shows it", with a transcript of s2 that can
+// be read: s2 gets one second copy, as after a conclusion that needed no quick answer.
+func TestASessionThatOnlyTheConclusionNamesGetsItsSecondCopy(t *testing.T) {
+	for _, restart := range []bool{false, true} {
+		t.Run(fmt.Sprintf("restart=%t", restart), func(t *testing.T) {
+			rig := quickRoom(t, quickAnswer)
+			rig.cfg.claudeProjectsDir = t.TempDir()
+			rig.o.cfg = rig.cfg
+			rig.talk = map[string][]json.RawMessage{}
+			for _, session := range []string{"s1", "s2"} {
+				conv := "conv-" + session
+				rig.talk[session] = []json.RawMessage{
+					fakeUserEntry(conv, "first", rig.start.Add(-10*time.Minute), "an earlier prompt"),
+					fakeAssistantEntry(conv, "at-work", rig.start.Add(-time.Minute), "tool_use")}
+				keepRaw(t, rig.cfg.claudeProjectsDir, []json.RawMessage{mustMarshalRaw(map[string]any{
+					"type": "queue-operation", "operation": "enqueue", "sessionId": conv, "timestamp": rig.start.Add(-10 * time.Minute), "content": "an earlier prompt"})})
+			}
+			rig.landedFor = map[string]time.Time{"s1": rig.start.Add(time.Second)}
+			rig.send()
+			rig.walk(0, 55*time.Second, 5*time.Second)
+			rig.conclude("concluded", quickConclusion("delivered", quickMember("s1", "delivered", 90), quickMember("s2", "delivered", 90)))
+			rig.walk(time.Minute, 2*time.Minute, 5*time.Second)
+			if restart {
+				rig.restart()
+			}
+			rig.walk(2*time.Minute, 3*time.Minute+50*time.Second, 5*time.Second)
+			if len(rig.direct) != 0 {
+				t.Fatalf("copies %q before the three minutes after the conclusion were over", rig.direct)
+			}
+			rig.walk(3*time.Minute+55*time.Second, 40*time.Minute, 20*time.Second)
+			if len(rig.direct["s1"]) != 0 || len(rig.direct["s2"]) != 1 || !strings.Contains(rig.direct["s2"][0], "a line for the room's session") {
+				t.Errorf("copies %q, want one of the line for s2 and none for s1", rig.direct)
+			}
+		})
+	}
+}
+
 // Where nobody was left out the line ends as early as before, with the proof. An
 // answer that counts bytes comes after the delivery and names everybody, so not
 // even the receipt is read again, and a session that left the channel since is
