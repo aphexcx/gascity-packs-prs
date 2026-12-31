@@ -2,6 +2,18 @@
 
 ## Unreleased
 
+- `gc teams status` says `not-hearing`, and `gc doctor` fails with the reason,
+  when Microsoft's notices of messages fail a check and none was taken since:
+  how many, which check and when the newest came. Before, only another
+  company's notices showed, and a box that dropped every message for a missing
+  proof token went on saying `ready`. For that one the reason names Microsoft's
+  cause, an app that the company's administrator has limited to certain
+  accounts, and the README has the step. The first message that gets through
+  ends it and brings the dropped lines from the chats' history.
+- `ops/teams-code.py list` shows for each box how many notifications came
+  without Microsoft's proof token since the last one that had it, and when the
+  newest came. The gateway counts them and opens none. With an older gateway
+  the command says that it does not count them yet.
 - The opening line of a new chat reaches the agent also when Microsoft sends no
   notice of it. It can be written a moment before the event that announces the
   chat, and Microsoft's list of the chat can have it later than that event.

@@ -6,7 +6,8 @@ from the gateway and hands it to that box in the same run.
   teams-code.py enrol BOX --customer --live   does it once, for a customer's box (for one of our own: --ours)
   teams-code.py end BOX                       the plan: which enrolment it is. It asks the gateway, and changes nothing
   teams-code.py end BOX --customer --live --id ID --owner-yes WORDS   ends that key, once (one of our own: --ours, no words)
-  teams-code.py list                          the gateway's boxes: name, enrolled or not, when the last notification came
+  teams-code.py list                          the gateway's boxes: name, enrolled or not, when the last notification came,
+                                              and what came without Microsoft's proof token, which the box drops
 
 THE KEY THIS PROGRAM OPENS, the only one: ~/.config/citadel-mayor/teams/ADMIN_TOKEN, once in a run. It goes to
 https://teams.dynasty.computer and nowhere else. It never goes to a box.
@@ -586,14 +587,25 @@ def enrol(args, settings):
         "NEXT: write one line to the assistant in Teams. Its answer says that messages arrive.")
 
 
+def without_proof(row):
+    """How many notifications came without Microsoft's proof token since the last one that had it. None: this gateway does not say."""
+    count = row.get("tokenless")
+    return count if type(count) is int and count >= 0 else None
+
+
 def show(args, settings):
-    rows = [(called(row), "enrolled" if row["credentials"] > 0 else ENDED, last_heard(row)) for row in Gateway().rows()]
-    if not rows:
+    boxes = Gateway().rows()
+    if not boxes:
         say("No box is enrolled.")
-    rows = [[on_one_line(word) for word in row] for row in rows]
+    rows = [[on_one_line(word) for word in (called(row), "enrolled" if row["credentials"] > 0 else ENDED, last_heard(row))] for row in boxes]
     wide = [max(map(len, column)) for column in zip(*rows)]
-    for name, enrolled, last in rows:
+    for box, (name, enrolled, last) in zip(boxes, rows):
         say(f"{name:{wide[0]}}  {enrolled:{wide[1]}}  {last}")
+        if count := without_proof(box):
+            say(f"    {count} notification{'s' if count > 1 else ''} came without Microsoft's proof token, the newest {clock(box.get('last_tokenless_at'))}. "
+                "The box drops such notifications: teams-code.md, \"Notifications without a proof token\"")
+    if any(without_proof(box) is None for box in boxes):
+        say("This gateway does not count yet what comes without Microsoft's proof token. `gc teams status` on the box says it.")
 
 
 # -- the words at the keyboard -----------------------------------------------------------------------------------------

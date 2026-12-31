@@ -329,14 +329,23 @@ The box may not hear when
   back. The reader sees that at its next look and renews;
 - the company's id is not known, or `inbound.json` belongs to another account
   or app (above);
-- a notice was thrown away because it is not for the box's company: `company
-  not ours`, `token company` or `token issuer or version` (below). Microsoft
-  then sends and the box refuses, so the times in the status look well. The
-  reason has the count since the last message that was taken, also after a
-  restart. The next message that passes the checks ends it. The reader then
+- a notice of a message was thrown away because it failed a check (below), and
+  no message was taken since. Microsoft then sends and the box refuses, so the
+  times in the status look well. The reason has the count since the last
+  message that was taken, also after a restart, and the time of the newest
+  drop. The next message that passes the checks ends it. The reader then
   looks for what was thrown away before, as after a time without notices (see
   below): in every chat it knows, and in one that began since, for which the
   line can wait for the next daily look.
+
+These drops do not count there. An item without the box's `clientState`:
+nothing shows that it was meant for this box. A message that Graph refuses
+with 403 or 404, or that gc refuses: it is in the number `dropped` alone,
+because it says nothing about other chats. In a box with one chat that can be
+every message. And a lifecycle notice, which is no message, unless it is not for
+the box's company. A token that ended while the box was away, for ten minutes or
+more, counts only until the chat's history was read, mostly in the same cycle:
+then the line has come. When Graph refuses that chat, it goes on counting.
 
 `gc teams status` then says `not-hearing` in place of `ready`, with the
 reason, and `gc doctor` fails with the same words. Sending does not change:
@@ -382,17 +391,17 @@ fixed words. `reason` names the check, among them `item shape`, `clientState`,
 `company absent`, `company not ours`, `token list shape`, `token missing`, `token
 unreadable`, `token key or signature`, `token time`, `token audience`, `token
 company`, `token issuer or version` and `token publisher`. `kind` is
-`lifecycle`, `notification` or `other`. A lifecycle line also names the
-event, says which of the five fields on Microsoft's page were there, in any
-capitals, and whether a token list was, and counts the other fields. No value
-from the notice is logged, and no name of a field that is not one of the five.
+`lifecycle`, `notification` or `other`. A notification's line also says whether
+there was a token list, whether the notice named a message and whether it held
+sealed content. A lifecycle line also names the event, says which of the five
+fields on Microsoft's page were there, in any capitals, and whether a token
+list was, and counts the other fields. No value from the notice is logged, and
+no name of a field that is not one of the five.
 
-On a test box a notice that was most likely Microsoft's request to confirm
-failed one of these checks, twice, in a version that did not log which. The
-code leaves four causes: no company, another spelling of it, the shape of the
-token list, or a token that fails. The reader does not need that request,
-because it confirms by its own clock, and the log names the cause the next
-time.
+On a test box Microsoft's request to confirm (`reauthorizationRequired`) came
+without a company, so it is dropped as `company absent`. The reader does not
+need that request, because it confirms by its own clock, and the status does
+not count it.
 
 The reader drains the inbox at startup, on a WebSocket wake and every five
 minutes. It reads the affected chat from ten minutes before its newest line,
@@ -433,6 +442,35 @@ a message unacknowledged, for up to 72 hours. After that the reader finds a
 kept message in the chat's history. See
 [T4 measurements](docs/MEASURE.md#t4-inbound) for the recovery rules.
 
+### Notices without a proof token
+
+`gc teams status` says that notices came without Microsoft's proof token, and
+the log has `token missing`. The list `validationTokens` was absent, null or
+empty then. The box cannot tell such a notice from one that somebody made up,
+so it drops it.
+
+Microsoft names one cause, in "Application configuration for notifications" on
+its page about
+[change notifications with resource data](https://learn.microsoft.com/graph/change-notifications-with-resource-data#application-configuration-for-notifications)
+(read 2026-12-31). The app is limited to assigned accounts in the company:
+"Assignment required?" is on for it, which is `appRoleAssignmentRequired`. One
+of two steps ends that. Both are the company's administrator's, and nothing
+has to be done on the box:
+
+- Turn it off. Microsoft recommends this. In the Entra admin center: Enterprise
+  apps, All applications, the app, Properties, "Assignment required?", No,
+  Save. Other people of the company can then sign in to the app with their own
+  accounts.
+- Leave it on, and give Microsoft's service "Microsoft Graph Change Tracking"
+  (`0bf30f3b-4a52-48df-9a82-234910c4a086`) an app role. Microsoft shows how to
+  assign one service to another under "Restrict access to an app (resource) by
+  assigning other services" on its page about
+  [restricting an app to a set of users](https://learn.microsoft.com/entra/identity-platform/howto-restrict-your-app-to-a-set-of-users):
+  by a command, not in the admin center. This pack has not tried it.
+
+Then one line from a person shows whether it helped. When that one gets
+through, the dropped lines come in with it, as above.
+
 ## What the customer's admin does
 
 1. Create the work account the box will use, and assign it a licence that
@@ -441,7 +479,9 @@ kept message in the chat's history. See
 2. Consent, for that account, to `offline_access`, `User.Read`, `Chat.Read`
    and `ChatMessage.Send` on the app registration the box signs in through.
    None needs admin consent under Microsoft's default policy; a tenant on the
-   "microsoft-user-default-low" policy needs the admin to grant it.
+   "microsoft-user-default-low" policy needs the admin to grant it. Whoever
+   limits the app to certain accounts reads "Notices without a proof token"
+   above first: messages may not arrive then.
 3. Sign in as that account once, on the box's connect step. The admin holds
    the account's password and second factor; the box never sees them.
 4. Start the group chat in the customer's own tenant, with the account in

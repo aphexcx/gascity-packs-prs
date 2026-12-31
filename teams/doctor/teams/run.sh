@@ -21,7 +21,8 @@ teams_init
 status=$(teams_get "$teams_service_url/status") || teams_die 'could not read the service state from /status'
 state=$(printf '%s' "$status" | jq -r '.state // "unknown"')
 reason=$(printf '%s' "$status" | jq -r '.reason // "no reason given"')
-# not-hearing is one of these states: the sign-in is good, and Microsoft has
-# not confirmed the subscription for so long that messages may not arrive.
+# not-hearing is one of these states: the sign-in is good, and messages may not
+# arrive. Microsoft has not confirmed the subscription for long, for example, or
+# its notices fail a check of the box.
 [ "$state" = ready ] || teams_die "the service is $state; expected ready: $reason (see gc teams status)"
 printf '%s\n' 'teams: secrets valid, key holder token accepted by Graph, service ready'
