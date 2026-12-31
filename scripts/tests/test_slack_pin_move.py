@@ -129,7 +129,7 @@ else echo go version stand-in; fi
 
 GC = r'''#!@PYTHON@
 """gc's answers and log lines, as gc 0a7679499 writes them. A file in ROOT that is named below makes it do otherwise."""
-import datetime, hashlib, json, os, re, signal, subprocess, sys, time
+import contextlib, datetime, fcntl, hashlib, json, os, re, signal, subprocess, sys, time
 ROOT = "@ROOT@"
 CITY = ROOT + "/city"
 
@@ -160,8 +160,16 @@ def up():
     except (OSError, TypeError):
         return False
 
+@contextlib.contextmanager
+def alone():
+    """gc's controller does one act on its services at a time: a restart and a reload that come together wait for each other"""
+    with open(ROOT + "/services.lock", "w") as f:
+        fcntl.flock(f, fcntl.LOCK_EX)
+        yield
+
 def start(sha):
-    """as gc: the new process gets a socket of its own; it counts as up when it listens"""
+    """as gc: the new process gets a socket of its own; it counts as up when it listens, and one that comes too late is ended.
+    gc gives it five seconds; a busy machine that runs the tests gets more"""
     door = "%s/t/gcsvc-%d/%s" % (ROOT, os.getuid(), hashlib.sha256(CITY.encode()).hexdigest()[:8])
     os.makedirs(door, exist_ok=True)
     sock = "%s/slack-%d.sock" % (door, time.time_ns() % 10**12)
@@ -169,7 +177,7 @@ def start(sha):
     p = subprocess.Popen(["bash", "./adapter/run.sh"], cwd=pack, start_new_session=True, stdin=subprocess.DEVNULL,
                          env=dict(os.environ, GC_SERVICE_SOCKET=sock, **json.loads(told("service-env") or "{}")),
                          stdout=open(ROOT + "/service.log", "a"), stderr=subprocess.STDOUT)
-    for _ in range(100):
+    for _ in range(600):
         if p.poll() is not None:
             note("gc.log", "service slack: exit status %d" % p.returncode)
             return False
@@ -177,6 +185,8 @@ def start(sha):
             open(ROOT + "/pid", "w").write(str(p.pid))
             return True
         time.sleep(0.05)
+    p.kill()
+    return False
 
 def stop(pid):
     if pid:
@@ -188,9 +198,10 @@ def stop(pid):
 def reload():
     kept = told("keeps-the-process") is not None  # the same pin again: gc has nothing to start
     if not kept:
-        old = told("pid")
-        start(sha)  # the new one first, then the old one's end, as gc's reload does
-        stop(old)
+        with alone():
+            old = told("pid")
+            start(sha)  # the new one first, then the old one's end, as gc's reload does
+            stop(old)
     if told("event-meanwhile") is not None:
         time.sleep(1.1)
         open(ROOT + "/last", "w").write(datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"))
@@ -229,8 +240,10 @@ if what == "version":
 elif what == "service list":
     print(json.dumps({"live": True, "services": [{"service_name": "slack", "state": "ready" if up() else "degraded"}]}))
 elif what == "service restart slack":
-    stop(told("pid"))
-    sys.exit(0 if start(sha) else 1)
+    with alone():
+        stop(told("pid"))
+        up_again = start(sha)
+    sys.exit(0 if up_again else 1)
 elif what == "import install":
     if told("no-install") is not None:
         sys.exit("gc import install: no network")
