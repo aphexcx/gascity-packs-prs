@@ -1,0 +1,15 @@
+{
+  "schema_version": 1,
+  "turn_ref": "gct-36a7ff110f4f1fa9958e",
+  "session": "riley-main",
+  "receipt_id": "in-example",
+  "team_id": "T0AAAAAAA",
+  "channel_id": "C0AAAAAAA",
+  "ts": "1700000000.000500",
+  "room": "orchestrator-team",
+  "kind": "targeted",
+  "thread_root_ts": "1700000000.000100",
+  "agent": "riley",
+  "via_dm_binding": true,
+  "delivered_at": "2026-07-17T12:00:06Z"
+}

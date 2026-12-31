@@ -40,6 +40,9 @@ type companyCurrentTurn struct {
 	// session against the owner agent's dm binding. Empty (omitted) on room
 	// pointers, keeping their bytes unchanged.
 	OwnerAppID string `json:"owner_app_id,omitempty"`
+	// ViaDMBinding is the target's ViaDMBinding: when the room has no row for the
+	// agent, the reply command asks the agent's direct-message binding instead.
+	ViaDMBinding bool `json:"via_dm_binding,omitempty"`
 	// City is the target session's gc city when a city-qualified binding
 	// delivered this turn cross-city; empty = the adapter's own city.
 	City        string `json:"city,omitempty"`
@@ -48,11 +51,14 @@ type companyCurrentTurn struct {
 
 // companyTurnReference derives one stable opaque reference for a frozen
 // receipt target. Redrives of the same target reuse it; different agents,
-// sessions, cities, or wake kinds under one receipt cannot collide.
+// sessions, cities, wake kinds, or roads to the session (ViaDMBinding) under one
+// receipt cannot collide.
 func companyTurnReference(receiptID string, td TargetDelivery) string {
-	sum := sha256.Sum256([]byte(strings.Join([]string{
-		receiptID, td.City, td.Session, td.Agent, td.Kind,
-	}, "\x00")))
+	parts := []string{receiptID, td.City, td.Session, td.Agent, td.Kind}
+	if td.ViaDMBinding {
+		parts = append(parts, "via_dm_binding")
+	}
+	sum := sha256.Sum256([]byte(strings.Join(parts, "\x00")))
 	return fmt.Sprintf("gct-%x", sum[:10])
 }
 
@@ -315,6 +321,7 @@ func companyPointerFromTarget(r *IngressReceipt, room *CompanyRoom, td TargetDel
 		Agent:         td.Agent,
 		DelegationKey: td.DelegationKey,
 		OwnerAppID:    r.OwnerAppID,
+		ViaDMBinding:  td.ViaDMBinding,
 		DeliveredAt:   now.UTC().Format(time.RFC3339),
 	}
 }

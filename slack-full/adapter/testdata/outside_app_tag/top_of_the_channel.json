@@ -1,0 +1,33 @@
+{
+  "type": "message",
+  "user": "U0OUTSIDE",
+  "text": "<@U0AAAAAA2>",
+  "ts": "1700000000.300200",
+  "event_ts": "1700000000.300200",
+  "bot_id": "B0OUTSIDE",
+  "app_id": "A0OUTSIDE",
+  "bot_profile": {
+    "id": "B0OUTSIDE",
+    "app_id": "A0OUTSIDE",
+    "user_id": "U0OUTSIDE",
+    "name": "Example App",
+    "deleted": false,
+    "updated": 1700000000,
+    "team_id": "T0AAAAAAA"
+  },
+  "blocks": [
+    {
+      "type": "rich_text",
+      "block_id": "b1",
+      "elements": [
+        {
+          "type": "rich_text_section",
+          "elements": [{"type": "user", "user_id": "U0AAAAAA2"}]
+        }
+      ]
+    }
+  ],
+  "team": "T0AAAAAAA",
+  "channel": "C0AAAAAAA",
+  "channel_type": "channel"
+}

@@ -6,16 +6,15 @@ import (
 )
 
 // AuthorClass is the fail-closed classification of a company-room message's
-// author. Only human authors can wake sessions in Phase 1; every bot class
-// is retained so the reason a message delivered nothing is machine
-// readable and so the Phase 2 company-bot mention leg can turn on without
-// changing the classifier.
+// author. Any author but the switchboard wakes the seats it tags natively; only
+// a human wakes a room's ambient readers, and only a proven member agent can
+// delegate or answer a delegation.
 type AuthorClass int
 
 const (
 	AuthorHuman      AuthorClass = iota // has a user id, no bot id, allowlisted subtype
 	AuthorCompanyBot                    // bot resolving to a registered agent (single-agent resolution lands in Phase 2)
-	AuthorBot                           // any other bot / webhook / integration author
+	AuthorBot                           // any other bot / webhook / integration author; only its tags wake (company_outside_bot.go)
 	AuthorSelf                          // the switchboard's own bot user
 )
 
@@ -64,11 +63,12 @@ const (
 	wakeReasonSubtypeNotAdmissible = "subtype_not_admissible" // defense-in-depth subtype gate
 	wakeReasonCompanySelf          = "company_self"           // switchboard's own post
 	wakeReasonCompanyBotNoMention  = "company_bot_no_mention" // registered company bot with no native company mention
-	wakeReasonCompanyBotNotMember  = "company_bot_not_member" // resolved company bot is not a member of this room
-	wakeReasonUnknownBot           = "unknown_bot"            // unknown bot / webhook / integration
+	wakeReasonCompanyBotNotMember  = "company_bot_not_member" // resolved company bot is not a member of this room and tags no agent
+	wakeReasonUnknownBot           = "unknown_bot"            // unknown bot / webhook / integration that tags no agent
 	wakeReasonNoAmbientMembers     = "no_ambient_members"     // unmentioned human, room has no ambient wake set
 	wakeReasonMentionedNoEligible  = "mentioned_no_eligible"  // mentioned agents are not member+eligible
-	wakeReasonPeerTurnLimit        = "peer_turn_limit"        // seats woke each other peerTurnLimit times with no human turn between
+	wakeReasonPeerTurnLimit        = "peer_turn_limit"        // bots woke seats peerTurnLimit times in the thread with no human turn between
+	wakeReasonHourlyTagLimit       = "hourly_tag_limit"       // the author is no member seat and had its tags of the hour (company_outside_bot.go)
 	// DM no-delivery reasons (Phase 4). A DM that wakes nobody carries one
 	// of these on the terminal receipt so the denial is machine-readable
 	// (policy denials must never be silent drops).
@@ -97,6 +97,7 @@ func AdmissibleSubtype(subtype string) bool {
 }
 
 // CompanyMessage is the minimal decoded inner Slack event the router needs.
+// Text is what the message says, with the words of its blocks (messageText).
 // Blocks is the raw `blocks` array so the mention extractor can walk
 // rich_text without the router committing to Slack's full block schema.
 type CompanyMessage struct {
@@ -111,8 +112,15 @@ type CompanyMessage struct {
 	AppID           string
 	BotProfileAppID string
 	// BotProfileUser is the bot user that the event's bot_profile names. It only
-	// says whose post an unresolved one claims to be (parkUnresolvedAuthor).
+	// says whose post an unresolved one claims to be (parkUnresolvedAuthor,
+	// saysItIsBy). BotProfileName is the name the bot gave itself, for display.
+	// Where the event is silent, all three can be Slack's word (withBotInfo).
 	BotProfileUser string
+	BotProfileName string
+	// BySwitchboard says that the city's own switchboard app wrote the post
+	// (companyGateway.wakeSet). OutsideBot says that the delivery worker routed it
+	// as a post by a bot that is no agent of the company.
+	BySwitchboard, OutsideBot bool
 	// ResolvedBotUserID is the authoritative bots.info -> user_id resolution
 	// for a bot author, populated by the delivery worker so ComputeWakeSet
 	// stays pure. Empty means "not (yet) resolved to a company agent".
@@ -150,9 +158,9 @@ type RouteDecision struct {
 	Wakes  []WakeTarget
 	Reason string
 	// OverlayCandidates require live channel membership before delivery.
-	// ComputeWakeSet proposes otherwise ineligible mentions only when no
-	// mention qualified. Untagged replies can instead propose authenticated
-	// prior participants in that exact thread. Neither changes room defaults.
+	// ComputeWakeSet proposes the mentions that the roster does not admit, beside
+	// those it does. Untagged replies can instead propose authenticated prior
+	// participants in that exact thread. Neither changes room defaults.
 	OverlayCandidates []WakeTarget
 }
 
@@ -239,10 +247,11 @@ func mentionIDsFromBlocks(blocks json.RawMessage) []string {
 //
 //   - non-company channel                -> Room == nil (fall through to legacy)
 //   - non-allowlisted subtype            -> no wakes (defense in depth)
-//   - switchboard self / any bot author  -> no wakes in Phase 1, reason recorded
+//   - switchboard self                   -> no wakes, reason recorded
+//   - any bot, no native company mention -> no wakes, reason recorded
 //   - human, no native company mention   -> the room's ambient_wake members
-//   - human, one+ native company mention -> only the mentioned member+eligible
-//     agents (ambient suppressed; mentions are exclusive)
+//   - any author, one+ native company mention -> only the mentioned
+//     member+eligible agents (ambient suppressed; mentions are exclusive)
 //
 // Native mentions are matched exactly against directory bot_user_ids;
 // a matched id still passes membership and mention-eligibility before it
@@ -278,8 +287,7 @@ func ComputeWakeSet(dir *CompanyDirectory, msg CompanyMessage, selfBotUserID str
 		// worker; here every bot-authored wake is a peer_delegation.
 		author, _ := dir.AgentByBotUserID(msg.ResolvedBotUserID)
 		if author == nil || !dir.IsMember(room, author.Name) {
-			dec.Reason = wakeReasonCompanyBotNotMember
-			return dec
+			return outsideBotWakes(dir, room, msg, dec, wakeReasonCompanyBotNotMember)
 		}
 		companyMentions := companyMentionAgents(dir, msg)
 		if len(companyMentions) == 0 {
@@ -305,8 +313,7 @@ func ComputeWakeSet(dir *CompanyDirectory, msg CompanyMessage, selfBotUserID str
 		}
 		return dec
 	case AuthorBot:
-		dec.Reason = wakeReasonUnknownBot
-		return dec
+		return outsideBotWakes(dir, room, msg, dec, wakeReasonUnknownBot)
 	}
 
 	// AuthorHuman.
@@ -315,32 +322,9 @@ func ComputeWakeSet(dir *CompanyDirectory, msg CompanyMessage, selfBotUserID str
 	if len(companyMentions) > 0 {
 		// Exclusive mention routing: ambient is suppressed entirely, even
 		// when no mentioned agent turns out member+eligible.
-		seen := make(map[string]bool)
-		var driftCandidates []WakeTarget
-		candidateSeen := make(map[string]bool)
-		for _, a := range companyMentions {
-			if !dir.IsMember(room, a.Name) || !dir.IsMentionEligible(room, a.Name) {
-				// Excluded ONLY by roster membership/mention_wake — and because
-				// companyMentions is already directory-resolved, this is exactly
-				// the candidate set the delivery worker's live-membership overlay
-				// may admit when the roster has drifted from live channel state.
-				if !candidateSeen[a.BotUserID] {
-					candidateSeen[a.BotUserID] = true
-					driftCandidates = append(driftCandidates, WakeTarget{Agent: *a, Kind: wakeKindTargeted})
-				}
-				continue
-			}
-			if seen[a.BotUserID] {
-				continue
-			}
-			seen[a.BotUserID] = true
-			dec.Wakes = append(dec.Wakes, WakeTarget{Agent: *a, Kind: wakeKindTargeted})
-		}
+		dec.Wakes, dec.OverlayCandidates = mentionWakes(dir, room, companyMentions, wakeKindTargeted)
 		if len(dec.Wakes) == 0 {
-			// Terminal mentioned_no_eligible — surface the drift candidates so the
-			// delivery worker can verify live membership before terminalizing.
 			dec.Reason = wakeReasonMentionedNoEligible
-			dec.OverlayCandidates = driftCandidates
 		}
 		return dec
 	}
@@ -365,6 +349,29 @@ func ComputeWakeSet(dir *CompanyDirectory, msg CompanyMessage, selfBotUserID str
 	return dec
 }
 
+// mentionWakes returns a wake of the given kind for each mentioned agent that the
+// room's roster lets a mention wake, and as candidates the other mentioned
+// agents: only roster membership or mention_wake excludes them, and they are
+// directory agents, so this is exactly the set that the delivery worker's
+// live-membership overlay may admit when the roster has drifted from live channel
+// state.
+func mentionWakes(dir *CompanyDirectory, room *CompanyRoom, mentioned []*CompanyAgent, kind string) (wakes, candidates []WakeTarget) {
+	seen := make(map[string]bool)
+	for _, a := range mentioned {
+		if seen[a.BotUserID] {
+			continue
+		}
+		seen[a.BotUserID] = true
+		wake := WakeTarget{Agent: *a, Kind: kind}
+		if dir.IsMember(room, a.Name) && dir.IsMentionEligible(room, a.Name) {
+			wakes = append(wakes, wake)
+		} else {
+			candidates = append(candidates, wake)
+		}
+	}
+	return wakes, candidates
+}
+
 // companyMentionAgents returns the directory agents named by the message's
 // native mention set (union of rich_text user leaves and canonical text
 // tokens), in mention order.
@@ -379,12 +386,13 @@ func companyMentionAgents(dir *CompanyDirectory, msg CompanyMessage) []*CompanyA
 }
 
 // classifyAuthor applies the fail-closed author classification. Self is
-// checked first (the switchboard's own bot user id, matched against either
-// the raw or resolved author id); then any bot author (bot_message subtype or
-// a non-empty bot id) is a registered company bot ONLY when its authoritative
-// bots.info resolution (ResolvedBotUserID) maps to a directory agent —
-// otherwise an unknown bot. A message with neither a user nor a bot identity is
-// malformed and treated as a bot (no delivery).
+// checked first (the switchboard's own bot user id, matched against the raw or
+// resolved author id, or against bot_profile, the only one of them on a post
+// under another name); then any bot author (bot_message subtype or a non-empty
+// bot id) is a registered company bot ONLY when its authoritative bots.info
+// resolution (ResolvedBotUserID) maps to a directory agent; otherwise it is the
+// switchboard by its app, or an unknown bot. A message with neither a user nor a
+// bot identity is malformed and treated as an unknown bot.
 //
 // A bot author is NEVER classified company-bot from the raw event `user`
 // fallback: during delivery resolveCompanyAuthor runs first, so a definitive
@@ -392,7 +400,7 @@ func companyMentionAgents(dir *CompanyDirectory, msg CompanyMessage) []*CompanyA
 // function must fail closed to unknown rather than re-open the bot on a raw id
 // that merely happens to equal a registered agent's bot_user_id.
 func classifyAuthor(dir *CompanyDirectory, msg CompanyMessage, selfBotUserID string) AuthorClass {
-	if selfBotUserID != "" && (msg.UserID == selfBotUserID || msg.ResolvedBotUserID == selfBotUserID) {
+	if selfBotUserID != "" && (msg.UserID == selfBotUserID || msg.ResolvedBotUserID == selfBotUserID || msg.BotProfileUser == selfBotUserID) {
 		return AuthorSelf
 	}
 	if msg.Subtype == "bot_message" || msg.BotID != "" {
@@ -400,6 +408,9 @@ func classifyAuthor(dir *CompanyDirectory, msg CompanyMessage, selfBotUserID str
 			if _, ok := dir.AgentByBotUserID(msg.ResolvedBotUserID); ok {
 				return AuthorCompanyBot
 			}
+		}
+		if msg.BySwitchboard {
+			return AuthorSelf
 		}
 		return AuthorBot
 	}

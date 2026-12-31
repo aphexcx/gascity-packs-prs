@@ -424,38 +424,12 @@ func (g *companyGateway) applyRedrive(r *IngressReceipt, body companyRedriveRequ
 		targetFilter[s] = true
 	}
 	room, _ := g.dirStore.Snapshot().RoomByChannel(r.Origin.TeamID, r.Origin.ChannelID)
-	bindings := g.bindStore.Snapshot()
-	// resolveBinding re-resolves a target from its recorded Agent name against the
-	// CURRENT bindings: a dm-family receipt resolves through dm_bindings (keyed by
-	// agent), a room receipt through the room bindings (keyed by room+agent). Used
-	// for both bound (session re-resolution) and unbound (session materialization)
-	// targets so the operator redrive and the retry path re-resolve identically.
-	resolveBinding := func(agent string) (session, city string) {
-		if isDMFamilyKind(r.Kind) {
-			// dm-family (dm + mpim): re-resolve via dm_bindings keyed by agent
-			// (spec §Kind-dispatch inventory). An mpim receipt's failed_dm_unbound
-			// / failed_mpim_not_member target rebinds through the same registry.
-			if bd, ok := g.dmBindStore.Snapshot().BindingFor(agent); ok {
-				return bd.Session, bd.City
-			}
-			return "", ""
-		}
-		if room != nil {
-			if bd, ok := bindings.BindingFor(room.Name, agent); ok {
-				return bd.Session, bd.City
-			}
-		}
-		return "", ""
-	}
 
 	resetSessions := []string{}
 	unresolvable := []string{}
 	// plan maps a current target key to the session it will be reset under; a
 	// key present here is committed to pending.
-	// redrivePlanEntry carries the target session plus, for a re-resolved
-	// unbound target, the binding's city qualifier.
-	type redrivePlanEntry struct{ Session, City string }
-	plan := map[string]redrivePlanEntry{}
+	plan := map[string]seatSession{}
 	for key, td := range r.Targets {
 		if td.Status != companyTargetFailed {
 			continue
@@ -467,32 +441,30 @@ func (g *companyGateway) applyRedrive(r *IngressReceipt, body companyRedriveRequ
 			// Re-resolve a bound failed target from the CURRENT bindings. A missing
 			// binding row (or an unrecorded agent) leaves the recorded session in
 			// place — never worse than the pre-P0 behavior.
-			planSession, planCity := td.Session, td.City
-			if td.Agent != "" {
-				if s, c := resolveBinding(td.Agent); s != "" {
-					planSession, planCity = s, c
-				}
+			to := seatSession{Session: td.Session, City: td.City, ViaDMBinding: td.ViaDMBinding}
+			if now, ok := g.currentBindingSession(r, room, td); ok && now.Session != "" {
+				to = now
 			}
-			plan[key] = redrivePlanEntry{Session: planSession, City: planCity}
-			resetSessions = append(resetSessions, planSession)
+			plan[key] = to
+			resetSessions = append(resetSessions, to.Session)
 			continue
 		}
 		// Failed-unbound target: re-resolve from the recorded Agent name.
 		if td.Agent == "" {
 			continue // no agent recorded — cannot re-resolve (defensive)
 		}
-		session, city := resolveBinding(td.Agent)
+		to, _ := g.currentBindingSession(r, room, td)
 		// Scope: default (no --target) selects every failed-unbound target; a
 		// --target filter matches the recorded agent name or the resolved session.
-		if len(targetFilter) > 0 && !targetFilter[td.Agent] && (session == "" || !targetFilter[session]) {
+		if len(targetFilter) > 0 && !targetFilter[td.Agent] && (to.Session == "" || !targetFilter[to.Session]) {
 			continue
 		}
-		if session == "" {
+		if to.Session == "" {
 			unresolvable = append(unresolvable, td.Agent)
 			continue
 		}
-		plan[key] = redrivePlanEntry{Session: session, City: city}
-		resetSessions = append(resetSessions, session)
+		plan[key] = to
+		resetSessions = append(resetSessions, to.Session)
 	}
 
 	if len(resetSessions) == 0 {
@@ -520,8 +492,7 @@ func (g *companyGateway) applyRedrive(r *IngressReceipt, body companyRedriveRequ
 				// session (petra). Adopt the new session + city, re-derive the
 				// idempotency key (a new session is a genuinely new delivery), and
 				// relocate to the bound key namespace under the new session.
-				td.Session = pt.Session
-				td.City = pt.City
+				td.Session, td.City, td.ViaDMBinding = pt.Session, pt.City, pt.ViaDMBinding
 				td.forgetSession() // the other session had the copies
 				td.IdempotencyKey = companyIdempotencyKey(cur.ID, pt.Session)
 				// A view frozen for the old session never describes the new one;
@@ -540,7 +511,7 @@ func (g *companyGateway) applyRedrive(r *IngressReceipt, body companyRedriveRequ
 					td.PastViews = append(td.PastViews, companyPastView{City: td.City, View: td.View})
 				}
 				td = g.dropCompanyView(td)
-				td.City = pt.City
+				td.City, td.ViaDMBinding = pt.City, pt.ViaDMBinding
 			}
 			// A same-session re-resolution leaves the IdempotencyKey untouched.
 			td.Status = companyTargetPending

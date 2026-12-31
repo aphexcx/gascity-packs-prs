@@ -135,9 +135,12 @@
 //   - SLACK_PEER_BOT_TAG_STATE_PATH Default "<GC_CITY_PATH>/.gc/slack/peer_bot_tag_alarms.json"
 //     (or /tmp/gc-slack-adapter/...). Persists
 //     each bot's tag-alarm quiet hour, held
-//     tags and outstanding alarm key, so a
-//     restart neither re-alarms inside the hour
-//     nor sends one alarm twice (gp-00be).
+//     tags, outstanding alarm key and admitted
+//     tags of the hour, so a restart neither
+//     re-alarms inside the hour nor sends one
+//     alarm twice nor gives new places
+//     (gp-00be). Tags of seats in company rooms:
+//     beside it, ....seats.json
 //     Set-but-empty disables persistence.
 //
 //   - SLACK_BACKFILL_MAX_WINDOW    Default "1h". How far back a reconnect/
@@ -846,6 +849,10 @@ type config struct {
 	// peerBotTags enforces that cap and alarms every tag of our bot user
 	// that is not delivered at once. Nil admits no unlisted tag.
 	peerBotTags *peerBotTags
+	// seatTags is the same guard for tags of seats in company rooms, with its
+	// own number, outsideTagsPerHour, for every author that is no member seat
+	// (company_outside_bot.go). Nil admits none.
+	seatTags *peerBotTags
 	// peerBotTagStatePath is SLACK_PEER_BOT_TAG_STATE_PATH: where the tag
 	// alarms' quiet hours, held tags and outstanding alarm keys survive a
 	// restart (gp-00be). Default <city>/.gc/slack/peer_bot_tag_alarms.json;
@@ -2113,10 +2120,14 @@ func main() {
 	cfg.peerBots = peerBots
 	cfg.peerContext = newPeerContextBuffer()
 	cfg.peerAuthors = newBotInfoResolver(cfg.slackBotToken)
-	cfg.peerBotTags = loadPeerBotTags(cfg.peerBotTagStatePath, cfg.unlistedBotTagsPerHour, botTagAlarmMail(cfg), nil)
+	cfg.peerBotTags = loadPeerBotTags(cfg.peerBotTagStatePath, cfg.unlistedBotTagsPerHour, botTagAlarmMail(cfg, botTagAlarmText), nil)
 	cfg.peerBotTags.resume()
 	log.Printf("peer bots: a bot outside the registry that tags our bot user is delivered at most %d time(s) an hour per bot (SLACK_UNLISTED_BOT_TAGS_PER_HOUR); the rest are held and alarmed; alarm state=%q (SLACK_PEER_BOT_TAG_STATE_PATH; empty: memory only)",
 		cfg.unlistedBotTagsPerHour, cfg.peerBotTagStatePath)
+	cfg.seatTags = loadPeerBotTags(seatTagStatePath(cfg.peerBotTagStatePath), outsideTagsPerHour, botTagAlarmMail(cfg, seatTagAlarmText), nil)
+	cfg.seatTags.resume()
+	log.Printf("company: an author that is no member seat of a room wakes seats with at most %d tags an hour, over all threads; the rest are withheld and alarmed; state=%q (beside SLACK_PEER_BOT_TAG_STATE_PATH)",
+		outsideTagsPerHour, seatTagStatePath(cfg.peerBotTagStatePath))
 
 	channelMapReg, err := newChannelMappingRegistry(cfg.channelMappingPath)
 	if err != nil {

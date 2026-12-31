@@ -96,6 +96,41 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **A native tag of a seat reaches that seat whoever wrote it** (gp-0p72s). In a
+  company room a tag by an app outside the company directory was dropped with the
+  reason `unknown_bot`, and one by an agent that is no member of the room with
+  `company_bot_not_member`. Both now wake the tagged seat as `peer_input`. The
+  reminder shows an outside app as `unlisted bot <name>`, or by its label in
+  `peer_bots.json`. Such an author still cannot delegate or answer a delegation,
+  and its untagged posts wake nobody. Two limits end two bots that tag each other:
+  three posts in a row without a human in a thread, which now counts outside bots
+  too, and 30 posts an hour over all threads for every author that is no member
+  seat, a listed app included (reason `hourly_tag_limit`). A tag that a limit
+  withholds from such a post writes a log line and is told in a mail to the mayor
+  (`SLACK TAG NOT GIVEN TO A SEAT`). `SLACK_UNLISTED_BOT_TAGS_PER_HOUR` still
+  counts only tags of the adapter's own bot user.
+- **A line that tags a member and a seat the roster lacks reaches both**
+  (gp-cb69c), a person's line too, when Slack has that seat in the channel. Until
+  now only the member got it.
+- **A seat that the roster lacks can answer the tag that woke it** (gp-knj3g). A
+  tagged seat that Slack has in the channel, and that is bound for direct messages
+  only, got the turn, but `gc slack reply-current` refused its answer. The turn's
+  record now says that it came through the direct-message binding, and the session
+  which that binding still names may reply. Any other session is refused as before,
+  and `delegate`, its `--cancel`, a result and a synthesis still need a binding of
+  the room; their refusal now names it as what is missing. A retry and
+  `gc slack company-redrive` find such a seat's new session too, also when the seat
+  had no binding at the first try. It needs the new adapter and the new scripts;
+  with one of them older, the reply is refused as before.
+- **A request that stands in a message's `rich_text` blocks reaches the seat**
+  (gp-cb69c), also when the message's text is empty or says something else.
+- **A tag not delivered in the hour after an alarm mail is told when that hour
+  ends** (gp-cb69c), also when the bot never tags again. The hourly count of a
+  bot's tags survives a restart. Tags that an older version never told are told in
+  a mail soon after the first start.
+- **The switchboard's own posts are known by its app too** (gp-0p72s), so a post
+  under another name, or without `SLACK_SWITCHBOARD_BOT_USER_ID`, ends as
+  `company_self`. It ended as `unknown_bot` and woke nobody either.
 - **The first line ever written in a channel is no longer lost when it is written
   while the adapter is down.** After a start and after a socket reconnect the
   adapter now asks Slack for the rooms the bot is in and reads the ones that have

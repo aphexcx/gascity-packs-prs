@@ -754,6 +754,10 @@ def parse_current_turn(data: dict[str, Any]) -> dict[str, Any]:
     # root without a record.
     if kind in ("peer_delegation", "peer_result"):
         _require_str(data, "delegation_key", ctx)
+    # ``via_dm_binding`` is additive: true on a room turn that the adapter
+    # delivered through the agent's direct-message binding, absent otherwise.
+    if not isinstance(data.setdefault("via_dm_binding", False), bool):
+        raise OutboundError("current_turn via_dm_binding must be true or false")
     # ``turn_ref`` is additive so pre-immutable mutable pointers remain
     # readable during rollout.  Immutable records require it at their reader
     # boundary below; when present anywhere it must use the opaque, filename-
@@ -1728,10 +1732,10 @@ def _load_context():
     return agents, rooms, bindings
 
 
-def _session_for_binding(bindings: list[dict[str, Any]], room: str, agent: str) -> str | None:
+def _room_row(bindings: list[dict[str, Any]], room: str, agent: str) -> dict[str, Any] | None:
     for entry in bindings:
         if entry.get("room") == room and entry.get("agent") == agent:
-            return entry.get("session")
+            return entry
     return None
 
 
@@ -1849,16 +1853,32 @@ def _verify_pointer_mpim(
     return turn
 
 
-def _verify_binding(rooms, bindings, turn: dict[str, Any], session_name: str) -> None:
+def _verify_binding(
+    rooms, bindings, turn: dict[str, Any], session_name: str, *, reply: bool = False,
+) -> None:
+    """Room spoof guard: refuse a session that speaks for another seat.
+
+    The room's binding row for the seat decides alone when there is one. Without
+    it only an ordinary ``reply`` can pass, by :func:`_verify_live_seat`. A
+    delegation and what follows from it work among roster members.
+    """
     room = turn["room"]
     agent = turn["agent"]
     if room not in rooms:
         raise OutboundError(f"room {room!r} is not in the company directory")
-    bound = _session_for_binding(bindings, room, agent)
-    if bound not in session_name_aliases(session_name):
+    row = _room_row(bindings, room, agent)
+    if row is not None:
+        if row.get("session") not in session_name_aliases(session_name):
+            raise OutboundError(
+                f"(room={room}, agent={agent}) is not bound to session "
+                f"{session_name!r} (bound to {row.get('session')!r}); refusing to act (spoof guard)")
+    elif reply and turn["via_dm_binding"]:
+        _verify_live_seat(bindings, turn, session_name)
+    else:
         raise OutboundError(
-            f"(room={room}, agent={agent}) is not bound to session "
-            f"{session_name!r} (bound to {bound!r}); refusing to act (spoof guard)")
+            f"room {room!r} has no binding for agent {agent!r}; refusing to act for it from "
+            f"session {session_name!r} (spoof guard). An operator can add the binding with "
+            "`gc slack bind-company-agent`")
     room_rec = rooms[room]
     expected_route = (room_rec.get("team_id"), room_rec.get("channel_id"))
     actual_route = (turn.get("team_id"), turn.get("channel_id"))
@@ -1866,6 +1886,35 @@ def _verify_binding(rooms, bindings, turn: dict[str, Any], session_name: str) ->
         raise OutboundError(
             f"turn route team/channel {actual_route!r} does not match room "
             f"{room!r} directory route {expected_route!r} (spoof guard)")
+
+
+def _verify_live_seat(bindings, turn: dict[str, Any], session_name: str) -> None:
+    """Spoof guard for a seat without a row in the room.
+
+    The adapter's record of this turn says that it went through the seat's
+    direct-message binding, after the seat's bot was seen in the channel's live
+    member list. That binding must still name the calling session in the turn's
+    city, and the session must not be another seat of this room.
+    """
+    room, agent = turn["room"], turn["agent"]
+    aliases = session_name_aliases(session_name)
+    turn_city = turn.get("city") or ""
+    _, dm_bindings = _load_dm_context()
+    own = next((e for e in dm_bindings if e.get("agent") == agent), {})
+    if own.get("session") not in aliases or (own.get("city") or "") != turn_city:
+        raise OutboundError(
+            f"room {room!r} has no binding for agent {agent!r}, and the direct-message binding "
+            f"through which this turn came no longer names session {session_name!r} (bound to "
+            f"{own.get('session')!r}); refusing to act (spoof guard)")
+    # A row can name this city or leave the city out.
+    this_city = {"", os.environ.get("GC_CITY_NAME", "").strip()}
+    for row in bindings:
+        city = row.get("city") or ""
+        if row.get("room") == room and row.get("session") in aliases and (
+                city == turn_city or {city, turn_city} <= this_city):
+            raise OutboundError(
+                f"session {session_name!r} is agent {row.get('agent')!r} in room {room!r}; "
+                f"refusing to speak for agent {agent!r} (spoof guard)")
 
 
 def _load_dm_context():
@@ -2437,7 +2486,7 @@ def post_company_root_reply(
         raise OutboundError(
             f"current turn kind is {turn['kind']!r}, not a room-reply kind")
     agents, rooms, bindings = _load_context()
-    _verify_binding(rooms, bindings, turn, session_name)
+    _verify_binding(rooms, bindings, turn, session_name, reply=True)
 
     acting = turn["agent"]
     if acting not in agents:

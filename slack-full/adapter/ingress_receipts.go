@@ -11,6 +11,7 @@ import (
 	"log"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -260,6 +261,13 @@ type TargetDelivery struct {
 	// current-turn pointer can be rewritten on redrive without recomputing
 	// the route. Empty for a failed-unbound record.
 	Agent string `json:"agent,omitempty"`
+	// ViaDMBinding: the target got its session from the seat's direct-message
+	// binding, in a room that has no row for the seat, after the seat's bot was
+	// seen in the channel's live member list. The turn record carries it, and the
+	// reply command lets that session answer (company-rooms.md, "Who speaks for a
+	// seat"). It changes only when the session or its city does: a redrive to the
+	// same one renders the same bytes under the same key.
+	ViaDMBinding bool `json:"via_dm_binding,omitempty"`
 	// DelegationKey is the delegations-registry filename this peer turn
 	// correlates to (set for peer_delegation / peer_result legs only; empty
 	// for peer_input and the human ambient/targeted legs).
@@ -769,6 +777,21 @@ func (s *IngressReceiptStore) ThreadReceipts(teamID, channelID, rootTS string) (
 		out = append(out, r)
 	}
 	return out, nil
+}
+
+// ReceivedByApp reports whether the copy of an event that made one of the kept
+// receipts came to the given app. Like ThreadReceipts it takes no lock and skips
+// what it cannot read.
+func (s *IngressReceiptStore) ReceivedByApp(appID string) bool {
+	paths, err := s.receiptFiles()
+	if err != nil {
+		log.Printf("company: receipts by app %s: %v", appID, err)
+		return false
+	}
+	return slices.ContainsFunc(paths, func(p string) bool {
+		r, err := s.readReceiptFile(p)
+		return err == nil && r.APIAppID == appID
+	})
 }
 
 // Pending returns non-terminal receipts ordered by (ReceivedAt,

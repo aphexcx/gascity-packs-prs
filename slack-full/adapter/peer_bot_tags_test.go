@@ -340,7 +340,7 @@ func TestPeerBotTags_InFlightAlarmIsNotDoubled(t *testing.T) {
 func TestBotTagAlarmSenderRetriesWithOneKey(t *testing.T) {
 	var mu sync.Mutex
 	var keys []string
-	send := botTagAlarmSender(func(key, subject, body string) error {
+	send := botTagAlarmSender(botTagAlarmText, func(key, subject, body string) error {
 		mu.Lock()
 		defer mu.Unlock()
 		keys = append(keys, key)

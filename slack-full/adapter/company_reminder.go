@@ -1,6 +1,7 @@
 package main
 
 import (
+	"cmp"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -351,7 +352,7 @@ func (g *companyGateway) companyMessageAuthorID(dir *CompanyDirectory, msg Compa
 	if msg.ResolvedBotUserID != "" {
 		return msg.ResolvedBotUserID
 	}
-	if isBotAuthored(msg) && msg.UserID == "" && g.authors != nil && dir != nil {
+	if isBotAuthored(msg) && !msg.OutsideBot && msg.UserID == "" && g.authors != nil && dir != nil {
 		if res := resolveCompanyAuthor(g.authors, dir, msg); res.Outcome == botResolveOK && res.Agent != nil {
 			return res.Agent.BotUserID
 		}
@@ -361,11 +362,25 @@ func (g *companyGateway) companyMessageAuthorID(dir *CompanyDirectory, msg Compa
 
 // freezeCompanyNames records the author and every context author's display
 // name in the hydration before it freezes, so a redrive renders the same
-// names: a directory agent by its agent name, anyone else through the channel
-// path's users.info lookup and cache. A failed lookup keeps the user id and
-// never fails the delivery.
+// names: a directory agent by its agent name, a bot that is none by its listed or
+// marked name (outsideBot), anyone else through the channel path's users.info
+// lookup and cache. A failed lookup keeps the user id and never fails the
+// delivery.
 func (g *companyGateway) freezeCompanyNames(dir *CompanyDirectory, msg CompanyMessage, h *companyHydration) {
 	h.AuthorID = g.companyMessageAuthorID(dir, msg)
+	// A redrive that comes here has no word of the routing any more, and goes by
+	// the author id alone.
+	if _, seat := dir.AgentByBotUserID(h.AuthorID); msg.OutsideBot || isBotAuthored(msg) && !seat {
+		if !msg.OutsideBot {
+			msg = g.withBotInfo(msg)
+		}
+		author := g.outsideBot(msg)
+		h.AuthorID = cmp.Or(msg.authorUser(), author.ID)
+		if h.Names == nil {
+			h.Names = make(map[string]string)
+		}
+		h.Names[h.AuthorID] = author.Name
+	}
 	ids := []string{h.AuthorID}
 	if h.Root != nil {
 		ids = append(ids, h.Root.User)
