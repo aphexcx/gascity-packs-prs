@@ -41,7 +41,7 @@ type Status struct {
 	Rejected    int       `json:"rejected"`    // not delivered, or a notice that failed a check
 	Stalled     bool      `json:"retrying"`
 	lost        string    // why no message is read, in plain words
-	foreign     foreign
+	thrown      thrown
 }
 
 // pause is the longest wait before the next read. A wake can end it sooner.
@@ -99,8 +99,8 @@ func (r *Reader) Status() Status {
 		// Before the enrolment too: such a box could not hear after it.
 		st.NotHearing = st.lost
 	case !st.Enabled || !st.Enrolled:
-	case st.foreign.Count > 0:
-		st.NotHearing, st.Since = st.foreign.String(), st.foreign.Since
+	case st.thrown.Count > 0:
+		st.NotHearing, st.Since = st.thrown.String(), st.thrown.Since
 	case st.Confirmed.IsZero():
 		st.NotHearing = "Microsoft has not confirmed a subscription yet; messages may not arrive"
 	case !st.Expires.After(r.now()):
@@ -125,7 +125,7 @@ func (r *Reader) cycle(ctx context.Context) (err error) {
 		st.Confirmed, st.FailedAt, st.Failure = r.s.Confirmed, r.s.RenewalFailed, r.s.RenewalFailure
 		st.LastNotice, st.LastAck, st.Expires = r.s.LastNotice, r.s.LastAck, r.s.Expires
 		st.Waiting, st.Kept, st.Unconfirmed = len(r.s.Waiting), len(r.s.Kept), r.s.Unconfirmed
-		st.lost, st.foreign = r.lost, r.s.Foreign
+		st.lost, st.thrown = r.lost, r.s.Foreign.copied()
 		st.Rejected = 0
 		for reason, count := range r.s.Drops {
 			// Nobody lost the box's own answers or Teams' system events.
@@ -166,7 +166,7 @@ func (r *Reader) cycle(ctx context.Context) (err error) {
 		return err
 	}
 	show()
-	if r.now().Sub(r.s.LastRead) > 4*time.Hour && !r.s.LastGap.After(r.s.LastRead) {
+	if r.away() && !r.s.LastGap.After(r.s.LastRead) {
 		r.s.Gap = true
 	}
 	if err = r.drain(ctx); err != nil {
@@ -186,6 +186,10 @@ func (r *Reader) cycle(ctx context.Context) (err error) {
 	st.Held, st.Dropped = stats.Held, stats.Dropped
 	return nil
 }
+
+// away says that the last complete read is so long ago that the chats' history
+// is read for what was missed.
+func (r *Reader) away() bool { return r.now().Sub(r.s.LastRead) > 4*time.Hour }
 
 // enrollment waits for the file that gc teams enroll writes while the service
 // runs, so that no restart is needed. It is empty only when ctx ends first.

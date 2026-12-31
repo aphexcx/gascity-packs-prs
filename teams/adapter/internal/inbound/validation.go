@@ -13,6 +13,7 @@ import (
 	"encoding/json"
 	"errors"
 	"math/big"
+	"slices"
 	"strings"
 	"time"
 
@@ -74,6 +75,10 @@ type claims struct {
 // tokens. Every token must verify against the same account used to create the
 // subscription.
 func (r *Reader) validate(ctx context.Context, tokens []string) (string, error) {
+	// A null in the list is read as an empty text.
+	if !slices.ContainsFunc(tokens, func(raw string) bool { return raw != "" }) {
+		return tokenMissing, nil
+	}
 	for _, raw := range tokens {
 		c := &claims{}
 		_, err := jwt.ParseWithClaims(raw, c, func(t *jwt.Token) (any, error) {
@@ -107,9 +112,6 @@ func (r *Reader) validate(ctx context.Context, tokens []string) (string, error) 
 			return "token publisher", nil
 		}
 	}
-	if len(tokens) == 0 {
-		return "token missing", nil
-	}
 	return "", nil
 }
 
@@ -122,7 +124,7 @@ func tokenFault(err error, c *claims) string {
 	case errors.Is(err, jwt.ErrTokenMalformed):
 		return "token unreadable"
 	case errors.Is(err, jwt.ErrTokenExpired), errors.Is(err, jwt.ErrTokenNotValidYet), c.ExpiresAt == nil:
-		return "token time"
+		return tokenTime
 	}
 	return "token audience"
 }
