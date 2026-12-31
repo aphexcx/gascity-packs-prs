@@ -171,7 +171,7 @@ func serve(ctx context.Context, cfg config.Config, log *slog.Logger, send notice
 		defer close(registered)
 		server.Register(runCtx, cfg, source, sender, log)
 	}()
-	srv := &http.Server{Handler: server.WithInbound(source.Status, reader.Status, cfg.CityName, sender, chats), ReadHeaderTimeout: 5 * time.Second,
+	srv := &http.Server{Handler: server.WithInbound(source.Status, reader.Status, reader.Resubscribe, cfg.CityName, sender, chats), ReadHeaderTimeout: 5 * time.Second,
 		ReadTimeout: 10 * time.Second, IdleTimeout: time.Minute}
 	served := make(chan error, 1)
 	go func() { served <- srv.Serve(ln) }()
