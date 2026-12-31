@@ -79,6 +79,14 @@ def test_health_is_held_against_the_old_adapters_page():
     assert tool.health_faults(webhook, webhook) == []
 
 
+def test_a_gate_that_becomes_the_adapter_while_the_tool_looks_is_not_one_from_elsewhere(monkeypatch):
+    move = tool.PinMove(SimpleNamespace(old=OLD, new=NEW, city="/made-up", cache="/made-up/cache"))
+    seen = {11: move.binary(NEW), 12: "/bin/bash " + move.binary(NEW), 13: "/made-up/installed/gc-slack-adapter"}
+    monkeypatch.setattr(tool, "run", lambda *_, **__: "\n".join("%d Thu Dec 31 00:00:00 2026 %s" % row for row in seen.items()))
+    move.door, move.sockets = "/made-up/door", lambda pid: ["/made-up/door/slack-1.sock"]  # lsof comes after ps
+    assert sorted(move.adapters()) == [11, 13]
+
+
 # --- the whole move ---------------------------------------------------------------------------------------------------
 
 ADAPTER = r"""
@@ -92,6 +100,7 @@ __attribute__((used)) static const char stamp[] = STAMP;
 int main(void) {
   const char *path = getenv("GC_SERVICE_SOCKET");
   if (!path) { fprintf(stderr, "config: missing required env vars\n"); return 1; }
+  if (getenv("MADE_UP_ADAPTER_FAULT")) return 3;
   struct sockaddr_un a; memset(&a, 0, sizeof a); a.sun_family = AF_UNIX; strncpy(a.sun_path, path, sizeof a.sun_path - 1);
   int s = socket(AF_UNIX, SOCK_STREAM, 0);
   if (bind(s, (struct sockaddr *)&a, sizeof a) || listen(s, 8)) return 2;
@@ -121,7 +130,7 @@ else echo go version stand-in; fi
 
 GC = r'''#!@PYTHON@
 """gc's answers and log lines, as gc 0a7679499 writes them. A file in ROOT that is named below makes it do otherwise."""
-import datetime, hashlib, json, os, re, signal, subprocess, sys, time
+import contextlib, datetime, fcntl, hashlib, json, os, re, signal, subprocess, sys, time
 ROOT = "@ROOT@"
 CITY = ROOT + "/city"
 
@@ -152,8 +161,20 @@ def up():
     except (OSError, TypeError):
         return False
 
+@contextlib.contextmanager
+def alone():
+    """gc's controller does one act on its services at a time: a restart and a reload that come together wait for each other"""
+    with open(ROOT + "/services.lock", "w") as f:
+        fcntl.flock(f, fcntl.LOCK_EX)
+        yield
+
 def start(sha):
-    """as gc: the new process gets a socket of its own; it counts as up when it listens"""
+    """as gc: the new process gets a socket of its own; it counts as up when it listens, and one that comes too late is ended.
+    gc gives it five seconds; a busy machine that runs the tests gets more"""
+    fails = int(told("starts-that-fail") or 0)
+    if fails:
+        open(ROOT + "/starts-that-fail", "w").write(str(fails - 1))
+        return False
     door = "%s/t/gcsvc-%d/%s" % (ROOT, os.getuid(), hashlib.sha256(CITY.encode()).hexdigest()[:8])
     os.makedirs(door, exist_ok=True)
     sock = "%s/slack-%d.sock" % (door, time.time_ns() % 10**12)
@@ -161,7 +182,7 @@ def start(sha):
     p = subprocess.Popen(["bash", "./adapter/run.sh"], cwd=pack, start_new_session=True, stdin=subprocess.DEVNULL,
                          env=dict(os.environ, GC_SERVICE_SOCKET=sock, **json.loads(told("service-env") or "{}")),
                          stdout=open(ROOT + "/service.log", "a"), stderr=subprocess.STDOUT)
-    for _ in range(100):
+    for _ in range(600):
         if p.poll() is not None:
             note("gc.log", "service slack: exit status %d" % p.returncode)
             return False
@@ -169,6 +190,8 @@ def start(sha):
             open(ROOT + "/pid", "w").write(str(p.pid))
             return True
         time.sleep(0.05)
+    p.kill()
+    return False
 
 def stop(pid):
     if pid:
@@ -180,9 +203,10 @@ def stop(pid):
 def reload():
     kept = told("keeps-the-process") is not None  # the same pin again: gc has nothing to start
     if not kept:
-        old = told("pid")
-        start(sha)  # the new one first, then the old one's end, as gc's reload does
-        stop(old)
+        with alone():
+            old = told("pid")
+            start(sha)  # the new one first, then the old one's end, as gc's reload does
+            stop(old)
     if told("event-meanwhile") is not None:
         time.sleep(1.1)
         open(ROOT + "/last", "w").write(datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"))
@@ -199,14 +223,18 @@ def reload():
     if told("no-sessions") is not None:
         changes = []
     message = "Config reloaded: 1 agents, 0 rigs (rev %s)" % rev[:12]
+    outcome = "applied"
+    if told("watcher-first") is not None:  # gc's watcher took the files before: its line comes first, and the reload finds no change
+        note("supervisor.log", message)
+        message, outcome = "No config changes detected. (rev %s); already applied by the watcher" % rev[:12], "no_change"
     soft = "soft reload: accepted config drift on %d session(s)" % len(changes)
     plan = ["reload plan: %d service(s), %d session(s)" % (not kept, len(changes))]
     plan += [] if kept else ["  service slack: restart (pack source changed)"]
     plan += ["  session %s: %s (%s)" % (c["name"], c["action"], c["reasons"][0]) for c in changes]
-    note("supervisor.log", *plan, message, "gc supervisor: " + soft)
+    note("supervisor.log", *plan, *([message] if outcome == "applied" else []), "gc supervisor: " + soft)
     if "--json" in args:
         print(json.dumps({"schema_version": "1", "ok": True, "command": "reload", "action": "reload", "message": message, "soft": True,
-                          "outcome": "applied", "revision": rev, "changes": changes, "accepted_drift_count": len(changes)}))
+                          "outcome": outcome, "revision": rev, "changes": changes, "accepted_drift_count": len(changes)}))
     else:
         print("\n".join([message] + plan + [soft]))
 
@@ -215,10 +243,17 @@ note("calls", what)
 if what == "version":
     print("dev")
 elif what == "service list":
-    print(json.dumps({"live": True, "services": [{"service_name": "slack", "state": "ready" if up() else "degraded"}]}))
+    state, local = (told("gc-calls-it") or ("ready ready" if up() else "degraded restart_failed")).split()
+    print(json.dumps({"live": True, "services": [{"service_name": "slack", "state": state, "local_state": local}]}))
 elif what == "service restart slack":
-    stop(told("pid"))
-    sys.exit(0 if start(sha) else 1)
+    if told("refuses-a-restart") is not None:
+        sys.exit("gc service restart: controller is not running")
+    with alone():
+        stop(told("pid"))
+        if told("pid"):
+            os.unlink(ROOT + "/pid")
+        up_again = start(sha)
+    sys.exit(0 if up_again else 'gc service restart: restart service "slack": process exited before listener became ready')
 elif what == "import install":
     if told("no-install") is not None:
         sys.exit("gc import install: no network")
@@ -260,20 +295,26 @@ fi
 adapter_bin="$bin_dir/gc-slack-adapter"
 exec "$adapter_bin" "$@"
 '''
+ENDS_EARLY = INSTALLED_FIRST.replace("bash\n", 'bash\n[[ -z "${MADE_UP_LAUNCHER_FAULT:-}" ]] || exit 3\n', 1)
 SERVICE = '[[service]]\nname = "slack"\nkind = "proxy_process"\n\n[service.process]\ncommand = ["./adapter/run.sh"]\n'
 
 
 @pytest.fixture
 def city(request):
     """A city whose adapter runs from the old commit's folder, as gc left it. The fixture's param: both commits' launchers."""
+    # as and ld: some Linux compilers ask PATH for them
+    machine = {name: shutil.which(name) for name in ("cc", "lsof", "git", "as", "ld", "bash", "cat", "cut", "dirname", "env", "grep", "ps")}
     for need in ("cc", "lsof", "git"):
-        if not shutil.which(need):
+        if not machine[need]:
             pytest.skip("needs " + need)
     root = Path(tempfile.mkdtemp(prefix="spm-", dir=os.path.realpath("/tmp")))  # short: a socket's path has about 100 letters
     for d in ("city/.gc", "cache/repos", "bin", "home", "github/slack-full/adapter"):
         (root / d).mkdir(parents=True)
     env = {k: v for k, v in os.environ.items() if not k.startswith(("GIT_", "GC_"))}
-    env.update(PATH="%s:%s" % (root / "bin", env["PATH"]), COLUMNS="60", HOME=str(root / "home"), GIT_CONFIG_NOSYSTEM="1")
+    for name, path in machine.items():
+        if path:
+            (root / "bin" / name).symlink_to(path)
+    env.update(PATH=str(root / "bin"), COLUMNS="60", HOME=str(root / "home"), GIT_CONFIG_NOSYSTEM="1")
     (root / "home/.gitconfig").write_text('[url "file://%s/github"]\n\tinsteadOf = %s\n' % (root, tool.CLONE))
     (root / "adapter.c").write_text(ADAPTER)
     for name, text in (("go", GO), ("gc", GC), ("pgrep", '#!/bin/bash\ncat "@ROOT@/other-gc" 2>/dev/null\n')):  # not this machine's gc
@@ -484,9 +525,20 @@ def test_a_reaction_alone_does_not_finish_the_line_check(city):
     assert "GOOD" not in out
     assert "PASS Slack reaches the adapter" in out and "WAIT your test line" in out
     assert "NOT FINISHED. Shown: Slack reaches the adapter. Not shown: that the assistant answered a line of yours" in out
-    assert "came in since" in city.tool("readback", "--answered", link(time.time() + 60), want=3)  # a line, and nothing after it
     out = city.tool("readback", "--answered", city.event())
     assert "PASS your test line" in out and "by your word" in out and "READ BACK IS GOOD" in out
+
+
+def test_an_answered_line_that_the_adapters_page_does_not_show_is_not_asked_for_again(city):
+    """An assistant with a Slack app of its own gets a direct message through that app, and the page's clock does not move."""
+    city.tool("build")
+    city.tool("move")
+    city.event()  # one that the page shows, after the move
+    out = city.tool("readback", "--answered", link(time.time() + 60), want=3)  # a later line, and the page as it was
+    assert "PASS Slack reaches the adapter" in out and "WAIT your test line" in out and "GOOD" not in out
+    assert "shows no event at or after that second" in out and "nothing came in" not in out
+    assert "do not send it again" in out and "clock" in out and "Slack app of its own" in out
+    assert "READ BACK IS GOOD" in city.tool("readback", "--answered", city.event())
 
 
 def test_a_line_from_before_the_move_that_slack_sends_again_does_not_finish_the_line_check(city):
@@ -555,6 +607,57 @@ def test_a_reload_that_planned_no_session_is_told_apart_from_one_the_log_does_no
         assert "NOT GOOD: gc's log since the move" in city.tool("readback", want=1), other[:80]
 
 
+def reload_lines(rev, sessions=0, accepted=0, watcher=False):
+    """What gc's log holds of one whole soft reload to rev, with no session in its plan"""
+    done = "Config reloaded: 1 agents, 0 rigs (rev %s)\n" % rev[:12]
+    plan = "reload plan: 1 service(s), %d session(s)\n  service slack: restart (pack source changed)\n" % sessions
+    return (done + plan if watcher else plan + done) + "gc supervisor: soft reload: accepted config drift on %d session(s)\n" % accepted
+
+
+@pytest.mark.parametrize("watcher", [False, True], ids=["the reload took the files", "gc's watcher took them before"])
+def test_the_parts_of_two_reloads_in_gcs_log_are_not_taken_for_one(city, watcher):
+    city.tool("build")
+    city.tell("no-sessions")
+    if watcher:
+        city.tell("watcher-first")
+    city.tool("move")
+    line = city.event()
+    rev = json.loads(city.text("city/.gc/slack-pin-move/record.json"))["reload"]["revision"]
+    ours, other = reload_lines(rev, watcher=watcher), reload_lines("0" * 64)
+    alone = "Config reloaded: 1 agents, 0 rigs (rev %s)\n" % rev[:12]
+    assert city.text("supervisor.log") == "before\n" + ours
+    for whole in (ours, other + ours, ours + other):
+        city.tell("supervisor.log", "before\n" + whole)
+        assert "READ BACK IS GOOD" in city.tool("readback", "--answered", line), whole
+    for parts in (other + alone,  # the end of ours, and another one's plan and acceptance before it
+                  alone + other,  # and after it
+                  ours.replace("on 0 session", "on 2 session"),  # not the number that gc told `move`
+                  ours.replace("), 0 session", "), 1 session"),  # a session of its plan is not there
+                  reload_lines(rev, watcher=not watcher)):  # another reload to the same revision than the one gc told of
+        city.tell("supervisor.log", "before\n" + parts)
+        out = city.tool("readback", "--answered", line, want=1)
+        assert "NOT GOOD: gc's log since the move" in out and "not in the log" in out, parts
+
+
+def test_readback_says_that_another_reloads_lines_between_ours_are_settled_by_eye(city):
+    """gc's log is one for all cities of its supervisor. The lines stay as they are, so every later run says the same."""
+    city.tool("build")
+    city.tool("move")
+    line, log = city.event(), city.text("supervisor.log")
+    assert "another reload" not in city.tool("readback", "--answered", line)
+    ours = [l for l in log.split("\n") if re.search("reload plan|session one|Config reloaded|accepted", l)]
+    assert len(ours) == 4
+    other = "reload plan: 7 service(s), 0 session(s)"
+    city.tell("supervisor.log", log.replace(ours[1], ours[1] + "\n" + other))
+    out = city.tool("readback", "--answered", line, want=1)
+    assert "by eye" in out
+    said, below = out[out.index("FAIL gc's log since the move"):].split("by eye", 1)
+    assert "not in the log" in said and "another reload" in said and "also after a good move" in said
+    shown = [l.strip() for l in below.split("\n")]
+    assert [l for l in shown if l in [o.strip() for o in ours + [other]]] == [
+        l.strip() for l in (ours[0], ours[1], other, ours[2], ours[3])]  # all that is needed, in the log's order
+
+
 def test_readback_wants_the_whole_lock_row_and_the_commit_gc_resolved(city):
     city.tool("build")
     city.tool("move")
@@ -598,6 +701,49 @@ def test_nothing_is_built_where_something_points_already(city):
         assert "%s points at" % name in city.tool("build", want=2)
         path.write_text(was)
     assert not city.folder(city.new).exists()
+
+
+TREE = tool.REPO + "/tree/"
+
+
+@pytest.mark.parametrize("name, entry", [
+    ("pack.toml", '[imports.other]\nsource = "%smain/slack-full"\nversion = "sha:NEW"\n' % TREE),
+    ("pack.toml", '[imports.other]\nversion = "sha:NEW"\nsource = "%s.git//slack-full#main"\n' % tool.REPO),
+    ("pack.toml", '[imports.other]\nsource = "%sOLD/slack-full"\nversion = "sha:NEW"\n' % TREE),
+    ("packs.lock", '[packs."%smain/slack-full"]\nversion = "1.2.0"\ncommit = "NEW"\n' % TREE),
+    ("city.toml", '[rigs.imports]\nother = { source = "%smain/slack-full", version = "sha:NEW" }\n' % TREE),
+])
+def test_a_commit_that_is_named_beside_the_source_is_a_reference_too(city, name, entry):
+    path = city.root / "city" / name
+    path.write_text(path.read_text() + "\n" + entry.replace("NEW", city.new).replace("OLD", city.old))
+    city.checkout(city.new)
+    assert "%s points at" % name in city.tool("build", want=2)
+    assert not city.binary(city.new).exists()
+
+
+def test_a_source_in_a_form_that_does_not_tell_its_commit_is_refused_and_another_pack_is_none(city):
+    path = city.root / "city/city.toml"
+    path.write_text('[rigs.imports.other]\nsource = "%smain/slack-full"\n' % TREE)
+    assert "in a form this tool does not know" in city.tool("build", want=2)
+    path.write_text('[rigs.imports.other]\nsource = "%smain/slack-full"\nversion = "sha:%s"\n' % (TREE, city.old))
+    assert "city.toml pins" in city.tool("check", want=2)
+    path.write_text('# slack-full was at %s\n[rigs.imports]\nslack = { source = "%s%s/slack-full" }\nchat = { source = "%s%s/gchat" }\n' % (
+        city.new, TREE, OLD, TREE, city.new))
+    assert "BUILT in" in city.tool("build")
+
+
+def test_a_gate_that_lost_its_mode_is_seen_by_check_and_mended_by_build(city):
+    """The launcher runs a file only when it may be run; else it builds a new one, and that one does not wait for the old adapter."""
+    city.tool("build")
+    gate, before = city.binary(city.new), city.text("city/pack.toml")
+    gate.chmod(0o644)
+    assert "run build" in city.tool("check")
+    assert "build gives it back" in city.tool("move", want=2)
+    assert city.text("city/pack.toml") == before and gate.stat().st_mode & 0o777 == 0o644
+    out = city.tool("build")
+    assert "BUILT already" in out and gate.stat().st_mode & 0o777 == 0o755
+    assert "MOVED" in city.tool("move")
+    assert list(city.adapters().values()) == [city.new]
 
 
 # --- the way back's program -------------------------------------------------------------------------------------------
@@ -657,6 +803,73 @@ def test_a_reload_that_timed_out_is_asked_for_again(city):
     assert "no finished soft reload" in city.tool("move", "--minutes", "0", want=2)
 
 
+class Clock:
+    """The tool's clock: a sleep takes no time in the test, and a call of gc takes as long as the test says."""
+    strftime, gmtime = staticmethod(time.strftime), staticmethod(time.gmtime)
+
+    def __init__(self):
+        self.now = self.begin = 1800000000.0
+
+    def time(self):
+        return self.now
+
+    def sleep(self, seconds):
+        self.now += seconds
+
+
+REVISION = {"ok": True, "outcome": "applied", "revision": "f" * 64, "changes": [], "accepted_drift_count": 0}
+BUSY = {"ok": False, "outcome": "busy", "error": {"message": "the controller is busy"}}
+
+
+@pytest.mark.parametrize("minutes, takes, answer, tries, said", [
+    (1, 120, REVISION, 1, "may still"),  # it ends well, a minute too late
+    (15, 0, BUSY, 280, "refused"),  # at once, and again and again: the time counts, not the tries
+    (0, 0, REVISION, 0, "0 tries"),
+])
+def test_the_reload_ends_with_the_minutes(monkeypatch, minutes, takes, answer, tries, said):
+    clock, calls = Clock(), []
+    move = tool.PinMove(SimpleNamespace(old=OLD, new=NEW, city="/made-up", minutes=minutes))
+
+    def gc_json(*args, timeout=900):
+        """gc ends the wait itself at its --timeout; the one who started it ends it at timeout"""
+        calls.append(args)
+        number, unit = re.fullmatch(r"(\d+)([sm])", args[args.index("--timeout") + 1]).groups()
+        own = int(number) * (60 if unit == "m" else 1)
+        assert 0 < own <= timeout
+        clock.now += min(takes, own)
+        if takes > own:
+            return 1, {"ok": False, "outcome": "timeout"}, "Reload did not finish before timeout; it may still complete later."
+        return 0 if answer["ok"] else 1, answer, json.dumps(answer)
+
+    monkeypatch.setattr(tool, "time", clock)
+    move.gc_json = gc_json
+    with pytest.raises(tool.Stop, match=said):
+        move.reload()
+    assert clock.now - clock.begin <= minutes * 60 and len(calls) >= tries
+    if answer is BUSY:
+        assert clock.now - clock.begin > minutes * 60 - 5
+
+
+def test_a_gc_that_does_not_answer_at_all_ends_with_the_minutes_too(monkeypatch):
+    clock = Clock()
+    move = tool.PinMove(SimpleNamespace(old=OLD, new=NEW, city="/made-up", minutes=2))
+
+    def silent(*args, timeout=900):
+        clock.now += timeout
+        raise subprocess.TimeoutExpired("gc", timeout)
+
+    monkeypatch.setattr(tool, "time", clock)
+    move.gc_json = silent
+    with pytest.raises(tool.Stop, match="may still"):
+        move.reload()
+    assert clock.now - clock.begin <= 120
+    begin = clock.now  # and the minute after gc's last step is a minute
+    move.one_healthy = lambda *_: (1, "", {})
+    with pytest.raises(tool.Stop, match="after gc's last step"):
+        move.settled(NEW, None)
+    assert clock.now - begin <= 61
+
+
 # --- the launcher -----------------------------------------------------------------------------------------------------
 
 def test_the_launchers_the_tool_knows():
@@ -670,17 +883,36 @@ def test_the_launchers_the_tool_knows():
             tool.may_start_an_installed_one(dict(files, **{name: text}).get)
 
 
-@pytest.mark.parametrize("city", [(INSTALLED_FIRST, INSTALLED_FIRST), (INSTALLED_FIRST, LOCAL)], indirect=True)
-def test_a_move_from_a_launcher_that_took_the_folders_own_program(city):
-    city.tool("check")
+@pytest.fixture
+def installed_on_this_machine(tmp_path, monkeypatch):
+    """An adapter on the PATH of whoever runs the tests. It does nothing but note that it was started."""
+    program = tmp_path / "gc-slack-adapter"
+    program.write_text('#!/bin/bash\necho started >> "%s/started"\nexit 1\n' % tmp_path)
+    program.chmod(0o755)
+    monkeypatch.setenv("PATH", "%s:%s" % (tmp_path, os.environ["PATH"]))
+    return tmp_path / "started"
+
+
+@pytest.mark.parametrize("city", [(INSTALLED_FIRST, INSTALLED_FIRST)], indirect=True)
+def test_the_made_up_city_starts_no_adapter_of_this_machine(installed_on_this_machine, city):
+    assert list(city.adapters().values()) == [city.old]
+    assert "CHECK IS GOOD" in city.tool("check")
+    assert not installed_on_this_machine.exists()
+
+
+@pytest.mark.parametrize("city", [(INSTALLED_FIRST, INSTALLED_FIRST)], indirect=True)
+def test_a_move_between_two_launchers_that_took_the_folders_own_program(city):
+    assert "restarts the service once" in city.tool("check")
     city.tool("build")
     city.tool("move")
     assert list(city.adapters().values()) == [city.new]
     city.tool("back")
     assert list(city.adapters().values()) == [city.old]
+    for sha in (city.old, city.new):  # nothing of the look before the move is left in a folder
+        assert not tool.is_script(city.binary(sha)) and not list(city.binary(sha).parent.glob("*.chosen"))
 
 
-@pytest.mark.parametrize("city", [(LOCAL, INSTALLED_FIRST)], indirect=True)
+@pytest.mark.parametrize("city", [(LOCAL, INSTALLED_FIRST), (INSTALLED_FIRST, LOCAL)], indirect=True)
 def test_a_launcher_that_may_start_an_installed_adapter_is_refused_before_the_pin_moves(city):
     before = city.text("city/pack.toml")
     assert "installed gc-slack-adapter" in city.tool("check", want=2)
@@ -699,24 +931,141 @@ def test_an_installed_adapter_on_the_machine_is_refused_before_the_pin_moves(cit
     assert city.text("city/pack.toml") == before
 
 
-@pytest.mark.parametrize("name", ["gc-slack-adapter", "another-name"])
-@pytest.mark.parametrize("city", [(INSTALLED_FIRST, INSTALLED_FIRST)], indirect=True)
-def test_an_installed_adapter_that_gc_starts_all_the_same_ends_the_move_after_one_start_at_most(city, name):
-    """The settings changed after the old adapter's start; the tool cannot read them."""
-    city.tool("build")
+def name_an_installed_one(city, name):
+    """The adapter's settings name an installed program from now on. The tool may not read them."""
     (city.root / "installed").mkdir()
     shutil.copy(city.binary(city.old), city.root / "installed" / name)
     city.tell("service-env", json.dumps({"GC_SLACK_ADAPTER_BIN": str(city.root / "installed" / name)}))
-    (city.root / "calls").unlink()
-    assert "another program" in city.tool("move", want=2)
-    calls = [c for c in city.text("calls").split("\n") if c.startswith("service")]
-    if name == "gc-slack-adapter":  # ps shows it
-        assert "service restart slack" not in calls
-    else:  # gc says it, and is asked only after one start: Slack is deaf until then
-        assert calls[0] == "service restart slack" and calls.count("service restart slack") == 1
+
+
+@pytest.mark.parametrize("name", ["gc-slack-adapter", "another-name"])
+@pytest.mark.parametrize("city", [(INSTALLED_FIRST, INSTALLED_FIRST)], indirect=True)
+def test_an_installed_adapter_that_the_settings_name_since_is_seen_before_the_pin_moves_either_way(city, name):
+    city.tool("build")
+    before = city.text("city/pack.toml")
+    name_an_installed_one(city, name)
+    assert "installed gc-slack-adapter" in city.tool("move", want=2)
+    assert city.text("city/pack.toml") == before and not list((city.root / "city").glob("*.bak-slack-pin-*"))
+    city.tell("service-env", "{}")
+    city.gc("service", "restart", "slack")
+    city.tool("move")
+
+    after = city.text("city/pack.toml")
+    city.tell("service-env", json.dumps({"GC_SLACK_ADAPTER_BIN": str(city.root / "installed" / name)}))
+    assert "installed gc-slack-adapter" in city.tool("back", want=2)
+    assert city.text("city/pack.toml") == after != before
+    assert not tool.is_script(city.binary(city.old)) and not tool.is_script(city.binary(city.new))
     city.tell("service-env", "{}")
     assert "BACK" in city.tool("back")
     assert list(city.adapters().values()) == [city.old]
+
+
+@pytest.mark.parametrize("name", ["gc-slack-adapter", "another-name"])
+@pytest.mark.parametrize("city", [(INSTALLED_FIRST, INSTALLED_FIRST)], indirect=True)
+def test_an_installed_adapter_that_gc_started_itself_is_not_started_again(city, name):
+    """The rest of a move that was cut off: the pin has moved already, and gc's own reload brings the installed one up."""
+    city.tool("build")
+    city.tell("no-install")
+    city.tool("move", want=2)
+    (city.root / "no-install").unlink()
+    name_an_installed_one(city, name)
+    (city.root / "calls").unlink()
+    assert "another program" in city.tool("move", want=2)
+    assert "service restart slack" not in city.text("calls")
+
+
+@pytest.mark.parametrize("city", [(INSTALLED_FIRST, INSTALLED_FIRST)], indirect=True)
+def test_the_way_back_does_not_need_a_new_adapter_that_runs(city):
+    city.tool("build")
+    city.tool("move")
+    for pid in city.adapters():
+        os.kill(pid, 15)
+    for path in city.binary(city.new).parent.glob("gc-slack-adapter*"):
+        path.unlink()
+    assert "BACK" in city.tool("back")
+    assert list(city.adapters().values()) == [city.old] and not city.binary(city.new).exists()
+
+
+def settings(city, **values):
+    """The service's settings from its next start on. The tool may not read them."""
+    city.tell("service-env", json.dumps(values))
+
+
+def copies(city):
+    return list((city.root / "city").glob("*.bak-slack-pin-*"))
+
+
+@pytest.mark.parametrize("city", [(INSTALLED_FIRST, ENDS_EARLY)], indirect=True)
+def test_the_way_back_does_not_need_a_new_launcher_that_comes_to_its_program(city):
+    before = city.text("city/pack.toml")
+    city.tool("build")
+    city.tool("move")
+    settings(city, MADE_UP_LAUNCHER_FAULT="1")  # only the new commit's launcher ends at this one
+    out = city.tool("back")
+    assert "BACK: one adapter runs" in out and list(city.adapters().values()) == [city.old]
+    assert city.text("city/pack.toml") == before
+    assert "process exited before listener became ready" in out and "nothing runs after that" in out  # gc's answer is shown
+
+
+@pytest.mark.parametrize("name, called", [
+    ("another-name", "degraded ready"),  # ps does not show it as an adapter. The local state is ready for all that answers gc
+    ("gc-slack-adapter", "degraded degraded"),  # it does not answer gc well, and ps shows it
+])
+@pytest.mark.parametrize("city", [(INSTALLED_FIRST, INSTALLED_FIRST)], indirect=True)
+def test_the_way_back_stops_at_an_installed_adapter_that_gc_calls_degraded(city, name, called):
+    """The pack's adapter calls itself degraded from its start until gc has taken its registration."""
+    city.tool("build")
+    city.tool("move")
+    after, kept = city.text("city/pack.toml"), copies(city)
+    name_an_installed_one(city, name)
+    city.tell("gc-calls-it", called)
+    assert "installed gc-slack-adapter" in city.tool("back", want=2)
+    assert city.text("city/pack.toml") == after and copies(city) == kept
+
+
+@pytest.mark.parametrize("fault", ["MADE_UP_LAUNCHER_FAULT", "MADE_UP_ADAPTER_FAULT"])
+@pytest.mark.parametrize("city", [(ENDS_EARLY, INSTALLED_FIRST)], indirect=True)
+def test_a_move_that_ended_the_old_adapter_and_cannot_start_it_again_says_so(city, fault):
+    """The launcher ends before its program, or the program ends at its start."""
+    city.tool("build")
+    before = city.text("city/pack.toml")
+    settings(city, **{fault: "1"})
+    out = city.tool("move", "--minutes", "1", want=2)
+    assert city.text("city/pack.toml") == before and not copies(city) and not city.adapters()
+    assert "NO SLACK ADAPTER RUNS" in out and "The pin has not moved" in out and "What to do" in out
+    assert "installed" not in out
+    assert not tool.is_script(city.binary(city.old))  # the folder is as it was, and what the message says works:
+    settings(city)
+    city.gc("service", "restart", "slack")
+    assert "MOVED" in city.tool("move")
+
+
+@pytest.mark.parametrize("city", [(INSTALLED_FIRST, INSTALLED_FIRST)], indirect=True)
+def test_a_move_whose_look_failed_once_ends_with_the_old_adapter_running(city):
+    city.tool("build")
+    before = city.text("city/pack.toml")
+    city.tell("starts-that-fail", "1")
+    out = city.tool("move", want=2)
+    pid, = city.adapters()
+    assert city.adapters() == {pid: city.old} and "process %d from %s runs again" % (pid, city.old[:8]) in out
+    assert city.text("city/pack.toml") == before and not copies(city)
+    assert "The pin has not moved" in out and "installed" not in out
+    assert "MOVED" in city.tool("move")
+
+
+@pytest.mark.parametrize("city", [(INSTALLED_FIRST, INSTALLED_FIRST)], indirect=True)
+def test_a_restart_that_gc_refuses_is_not_told_as_an_installed_adapter(city):
+    """The adapter runs on, and nothing is known of the one that gc would start."""
+    city.tool("build")
+    for command in ("move", "back"):
+        runs, before = city.adapters(), city.text("city/pack.toml")
+        city.tell("refuses-a-restart")
+        out = city.tool(command, want=2)
+        assert city.adapters() == runs and city.text("city/pack.toml") == before
+        assert "controller is not running" in out and "was not seen" in out and "The pin has not moved" in out
+        assert "installed" not in out
+        (city.root / "refuses-a-restart").unlink()
+        city.tool(command)
 
 
 # --- what the children get, and the copies ----------------------------------------------------------------------------
@@ -745,3 +1094,22 @@ def test_the_three_files_lie_beside_themselves_with_their_modes_and_the_way_back
         assert str(kept) in failed
     city.tell("reload-times-out", "0")
     assert str(kept) in city.tool("back")
+
+
+def test_a_way_back_that_fails_names_the_files_from_before_the_move_and_its_own_copies_apart(city):
+    city.tool("build")
+    city.tool("move")
+    first = sorted((city.root / "city").glob("*.bak-slack-pin-*"))
+    time.sleep(1.1)
+    city.tell("no-install")
+    out = city.tool("back", want=2)
+    own = sorted(set((city.root / "city").glob("*.bak-slack-pin-*")) - set(first))
+    assert "gc import install failed" in out and len(first) == len(own) == 3
+    before, = [l for l in out.split("\n") if l.startswith("The files from before the move: ")]
+    edit, = [l for l in out.split("\n") if l.startswith("The files from before this run's own edit of the pin: ")]
+    assert all(str(p) in before and str(p) not in edit for p in first) and all(str(p) in edit and str(p) not in before for p in own)
+    first[0].unlink()
+    out = city.tool("back", want=2)
+    before, = [l for l in out.split("\n") if l.startswith("The files from before the move: ")]
+    gone, = [l for l in out.split("\n") if l.startswith("Not there: ")]
+    assert str(first[0]) in gone and str(first[0]) not in before and all(str(p) in before and str(p) not in gone for p in first[1:])
