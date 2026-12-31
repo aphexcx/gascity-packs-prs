@@ -335,14 +335,15 @@ corroboration when present. Workspace webhooks, unregistered integrations and
 bots whose identity is ambiguous are outside bots: they resolve to no agent, and
 all they can do is tag a seat (see "Tags by outside bots"). The switchboard's own
 posts are ignored except for delegation-intent echo reconciliation. The adapter
-knows them by `SLACK_SWITCHBOARD_BOT_USER_ID` and by `SLACK_APP_ID`, also when
-they stand under another name. Without `SLACK_APP_ID`, the switchboard is the app
-that got the event, or, when this copy went to an agent's app, an app that got
-another event whose receipt is still kept. A directory agent's app is not it, nor
-one registered in `agent_apps.json`, nor one that posts as another bot user than
-`SLACK_SWITCHBOARD_BOT_USER_ID`. A city with an app of its own beside these sets
-`SLACK_APP_ID`: otherwise that app's own tag of a seat can be taken for the
-switchboard's.
+knows them by `SLACK_APP_ID`, by `SLACK_SWITCHBOARD_BOT_USER_ID`, and by what Slack
+says of its own bot token: at the start it asks once for the bot user, the bot id
+and the app behind the token (`auth.test`, `bots.info`), before it takes an event.
+So it knows a post under another name too, and needs no setting. Which app got an
+event says nothing about the switchboard. When Slack does not answer and neither
+setting is given, the log has a warning that names `SLACK_APP_ID`, and the adapter
+asks again after 5 seconds and then ever more slowly, at least once a minute. Until
+it knows, a tag of a seat in the switchboard's own post wakes that seat, within the
+limits of [Tags by outside bots](#tags-by-outside-bots).
 
 A lookup without a result leaves the post parked (`author_resolution_pending`).
 There are two kinds:
@@ -385,8 +386,11 @@ that Slack has in the channel. It wakes them as `peer_input`, and nobody else.
 Without a tag the post ends as `no_delivery` with the reason `unknown_bot` (or
 `company_bot_not_member`). The switchboard's own tags wake nobody.
 
-A tag can stand in the message's text or in its `rich_text` blocks. The seat gets
-the text, and below it the words of those blocks when the text lacks any of them.
+A tag can stand in the message's text or in its `rich_text` blocks, and the blocks
+are what people see in Slack. The seat gets the text, and below it those blocks,
+unless both say the same, sign by sign. Only white space, the form of a bullet and
+the name that Slack's text can give a tag or a channel may differ. A date in the
+blocks is shown by its fallback text, or without one in UTC.
 
 Such an author gets no more than that. Metadata on its post starts no delegation
 and settles none, an app outside the directory never becomes a thread reader, and
@@ -410,10 +414,15 @@ Two limits bring two bots that tag each other to an end:
   all company rooms together. The next one ends as `no_delivery` with the reason
   `hourly_tag_limit`. This holds when every post opens a new thread, and for every
   author that is no member seat: an entry in `peer_bots.json` gives an app a name
-  and no more places. The count survives a restart. An app that posts under two
-  bot ids is one author when its entry there names its `app_id` or `bot_user_id`
-  and no `bot_id`, and two otherwise. Two bots that open a new thread less often than every two
-  minutes stay under the limit.
+  and no more places. The count survives a restart. Two bots that open a new thread
+  less often than every two minutes stay under the limit.
+
+An author is known by its bot id, its app and its bot user. A post can name some of
+them only, and Slack can refuse to tell the others. So ids that came together once,
+in a post, in Slack's answer or in an entry of `peer_bots.json`, share one count from
+then on. An app that posts under two bot ids is one author. Posts that name none of
+the three share one count too, whoever sent them: nobody can tell their senders
+apart.
 
 A tag that a limit withholds from such an author's post is told: each one in a log
 line, and in a mail to the mayor (`SLACK TAG NOT GIVEN TO A SEAT`). The first mail
@@ -757,8 +766,8 @@ switchboard app; add `channels:read`, `groups:read` (Phase 1) and
 `users:read` (Phase 2) to the switchboard manifest and reinstall; invite
 the switchboard bot and member agent bots to each directory room;
 optionally set `SLACK_SWITCHBOARD_BOT_USER_ID` or `SLACK_APP_ID` so the
-switchboard can classify its own posts (with neither, it knows them by its app
-from its first room event on).
+switchboard can classify its own posts also when Slack does not answer at the
+start.
 
 The pilot is a three-app proof in a scratch channel: one human ambient
 request, exclusive `@riley` activation, one visible Ollie→Riley delegation
