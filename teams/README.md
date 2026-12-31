@@ -341,8 +341,9 @@ alone.
 
 After such a time the reader looks for what was written meanwhile. In the
 cycle of the renewal it reads every chat it knows, each from ten minutes
-before its newest line, and it
-lists the chats once more to find one that began in between, at most once
+before its newest line, or from that line itself the first time after an
+update from a version that did not go back. It lists
+the chats once more to find one that began in between, at most once
 between two daily looks. When that list fails, the messages go on and the
 list is tried again after 30 seconds. The chats to read stay on disk until
 each is read, so a failure of gc or Graph delays a message and does not lose
@@ -408,8 +409,8 @@ reason (for example, `gc no_route`), counts the drop and acknowledges
 the row once every item has a durable outcome. Service outages and failed
 acknowledgements leave work for a later cycle. Microsoft can open the list of
 a new chat later than it sends the first notice. A line that was dropped for
-that comes with the reading at which the list opens, one of the two above or
-the daily look, and is not counted any more.
+that comes with the first reading that finds the list open, whatever brings
+that reading about, and is not counted any more.
 
 gc can take a message and answer before it has finished. The reader then
 goes by gc's own word:
