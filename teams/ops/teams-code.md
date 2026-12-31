@@ -44,7 +44,9 @@ git -C <clone> show <merged commit>:teams/ops/teams-code.py | shasum -a 256
    `--ours` for a box of our own, is your word that you mean this box. When the lists
    say something else, it stops.
 3. **`teams-code.py list`** shows what the gateway has: each name, enrolled or not, and
-   when the last notification of Microsoft's came. Not each of them is a message.
+   when the last notification of Microsoft's came. Not each of them is a message. A second
+   line under a box means that it drops what Microsoft sends: "Notifications without a proof
+   token", below.
 
 The box must be ready first: its city imports the teams pack, and `TEAMS_GATEWAY_URL`
 and `TEAMS_GATEWAY_CREDENTIAL` stand in the pack's env. A box's own start writes the two
@@ -69,6 +71,27 @@ answer.
 
 For a box whose owner is asked first, `--owner-yes WORDS` hands the owner's answer to
 the box runner, in the runner's own form.
+
+## Notifications without a proof token
+
+Microsoft signs what it sends about a message, with a token beside it. A box drops a
+notification that comes without one, so the assistant hears nothing, although the box is
+enrolled and Microsoft sends. `teams-code.py list` then has a second line under the box:
+
+```
+corner-bakery  enrolled  last notification 2030-01-02 03:04 UTC
+    3 notifications came without Microsoft's proof token, the newest 2030-01-02 03:04 UTC. ...
+```
+
+- **The count** goes from the last notification that had a token, and the next one that has one
+  ends it. The gateway looks only whether there is a token. The box checks what it is worth, and
+  `gc teams status` on it says `not-hearing` with the same count and its reason.
+- **The cause** that Microsoft names is in the customer's company: its administrator has limited
+  the app to certain accounts. The step is the administrator's, and nothing has to be done on the
+  box: `teams/README.md`, "Notices without a proof token". What was dropped comes in with the
+  first message that gets through.
+- **"This gateway does not count yet"**: the gateway that runs is older than this program. Ask
+  the boxes desk to have it deployed. `gc teams status` on the box says the same.
 
 ## Ending a box's key
 

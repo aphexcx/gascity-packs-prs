@@ -685,6 +685,35 @@ def test_list(world):
     assert "city_" not in run.out and len(lines) == 4
 
 
+def test_list_says_which_box_gets_notifications_without_a_token(world):
+    good, told = {"tokenless": 0, "last_tokenless_at": None}, r"20\d\d-\d\d-\d\d \d\d:\d\d \S+"
+    world.cities += [tw.city(BOX, last_received_at=1798550000, tokenless=3, last_tokenless_at=1798550000), tw.city("quiet-shop", **good),
+                     tw.city("one-shop", tokenless=1, last_tokenless_at=1798550000), tw.city(OURS, credentials=0, tokenless=2, last_tokenless_at=1798550000)]
+    run = world.run("list")
+    lines = run.out.splitlines()
+    assert run.code == 0 and len(lines) == 7
+    said = r"    {} came without Microsoft's proof token, the newest {}\. The box drops such notifications: teams-code\.md, \"Notifications without a proof token\""
+    assert lines[0].startswith(BOX + "  ") and re.fullmatch(said.format("3 notifications", told), lines[1])
+    assert lines[2].startswith("quiet-shop  ")
+    assert lines[3].startswith("one-shop  ") and re.fullmatch(said.format("1 notification", told), lines[4])
+    assert lines[5].startswith(OURS + "  ") and re.fullmatch(said.format("2 notifications", told), lines[6])
+
+
+def test_list_of_a_gateway_that_does_not_count_them(world):
+    world.cities += [tw.city(BOX), tw.city("quiet-shop")]
+    for row in world.cities:
+        del row["tokenless"], row["last_tokenless_at"]
+    lines = world.run("list").out.splitlines()
+    assert len(lines) == 3 and lines[2] == "This gateway does not count yet what comes without Microsoft's proof token. `gc teams status` on the box says it."
+
+
+@pytest.mark.parametrize("odd", ["3", None, -1, True, 1.5, [1], "\x1b[31m9"])
+def test_list_takes_only_a_number_for_a_count(world, odd):
+    world.cities += [tw.city(BOX, tokenless=odd, last_tokenless_at="\x1b[31mnever")]
+    run = world.run("list")
+    assert run.code == 0 and "proof token, the newest" not in run.out and "\x1b" not in run.out and "does not count yet" in run.out
+
+
 def test_list_of_nothing_and_list_refused(world):
     assert "No box is enrolled" in world.run("list").out
     world.faults = {CITIES: (401, {"error": "unauthorized"})}
