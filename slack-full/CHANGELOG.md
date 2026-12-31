@@ -106,6 +106,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **A line that tags a member and a seat the roster lacks reaches both**
   (gp-cb69c), a person's line too, when Slack has that seat in the channel. Until
   now only the member got it.
+- **A seat that the roster lacks can answer the tag that woke it** (gp-knj3g). A
+  tagged seat that Slack has in the channel, and that is bound for direct messages
+  only, got the turn, but `gc slack reply-current` refused its answer. The turn's
+  record now says that it came through the direct-message binding, and the session
+  which that binding still names may reply. Any other session is refused as before,
+  and `delegate`, its `--cancel`, a result and a synthesis still need a binding of
+  the room; their refusal now names it as what is missing. A retry and
+  `gc slack company-redrive` find such a seat's new session too, also when the seat
+  had no binding at the first try. It needs the new adapter and the new scripts;
+  with one of them older, the reply is refused as before.
 - **A request that stands in a message's `rich_text` blocks reaches the seat**
   (gp-cb69c), also when the message's text is empty or says something else.
 - **A tag not delivered in the hour after an alarm mail is told when that hour

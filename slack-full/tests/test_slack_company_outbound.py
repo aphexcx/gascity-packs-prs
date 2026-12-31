@@ -1825,3 +1825,119 @@ def test_delegate_body_file_is_guarded_too(
         ["--to", "riley", "--body-file", str(body_file)]) == 0
     assert captured["body"] == \
         _TILDE_LINE.replace("~", slack_mrkdwn.TILDE_SUBSTITUTE)
+
+
+# --------------------------------------------------------------------------
+# 17. Who speaks for a seat in a room turn. The room's binding row for the seat
+#     decides alone. A seat that the roster lacks has none: it answers the turn
+#     that the adapter recorded as delivered through its direct-message binding.
+# --------------------------------------------------------------------------
+
+LIVE_REF = "gct-0123456789abcdef0123"
+ROOM_VERBS = {
+    "reply": ("targeted", lambda env, **kw: env.post_company_root_reply(body="x", **kw)),
+    "delegate": ("targeted", lambda env, **kw: env.run_delegate(to="ollie", body="x", **kw)),
+    "cancel": ("targeted", lambda env, **kw: env.run_cancel(to="ollie", **kw)),
+    "result": ("peer_delegation", lambda env, **kw: env.post_peer_result(body="x", **kw)),
+    "synthesis": ("peer_result", lambda env, **kw: env.post_peer_synthesis(body="x", **kw)),
+}
+
+
+def _row(session, agent="riley", room="orchestrator-team", **city):
+    return {"room": room, "agent": agent, "session": session, **city}
+
+
+def _live_seat(env, tmp_path, verb="reply", *, caller="riley-dm", woken="riley-dm",
+               rows=(), dm=({"session": "riley-dm"},), **turn):
+    """Run ``verb`` as ``caller`` on riley's turn, which went to ``woken``.
+
+    The roster lacks riley. The room binds ollie, and ``rows``; ``dm`` is riley's
+    direct-message binding. Returns what Slack was asked to post.
+    """
+    slackdir = tmp_path / ".gc" / "slack"
+    room = dict(DIRECTORY["rooms"][0], members=["ollie"], mention_wake=["ollie"])
+    (slackdir / "company_directory.json").write_text(json.dumps(dict(DIRECTORY, rooms=[room])))
+    (slackdir / "company_bindings.json").write_text(json.dumps(
+        {"schema_version": 1, "bindings": [_row("ollie-main", "ollie"), *rows]}))
+    _write_dm_bindings(tmp_path, {
+        "schema_version": 1, "dm_bindings": [{"agent": "riley", **entry} for entry in dm]})
+    kind, run = ROOM_VERBS[verb]
+    record = _write_turn(env, woken, **{
+        "agent": "riley", "kind": kind, "via_dm_binding": True, "turn_ref": LIVE_REF,
+        "delegation_key": "" if kind == "targeted" else "dg-gone.json", **turn})
+    by_ref = env.turns_dir() / "by-ref"
+    by_ref.mkdir(exist_ok=True)
+    (by_ref / f"{LIVE_REF}.json").write_text(json.dumps(record))
+    captured: list = []
+    env._slack_web_post = _mock_ok(captured)
+    try:
+        run(env, origin_ts="", session_name=caller, turn_ref=LIVE_REF)
+    finally:
+        posts = [c["payload"] for c in captured]
+        assert not posts or verb == "reply"
+    return posts
+
+
+@pytest.mark.parametrize("change", [
+    pytest.param({}, id="as delivered"),
+    pytest.param({"caller": "teams__riley", "woken": "teams.riley", "dm": [{"session": "teams.riley"}]},
+                 id="dot and dunder"),
+    pytest.param({"city": "other-city", "dm": [{"session": "riley-dm", "city": "other-city"}]},
+                 id="a session of another city"),
+    pytest.param({"rows": [_row("riley-dm", "casey", city="other-city")]}, id="a namesake in another city"),
+    pytest.param({"rows": [_row("riley-dm", "ollie", room="another-room")]}, id="another seat in another room"),
+    pytest.param({"rows": [_row("riley-dm")], "dm": []}, id="the room binds the seat"),
+])
+def test_live_seat_answers_its_room_turn(env, tmp_path, change) -> None:
+    [post] = _live_seat(env, tmp_path, **change)
+    assert (post["channel"], post["thread_ts"], post["text"]) == ("C0AAAAAAA", "1700000000.000100", "x")
+
+
+@pytest.mark.parametrize("change,because", [
+    pytest.param({"caller": "ollie-main"}, "belongs to session", id="another seat's session"),
+    pytest.param({"rows": [_row("riley-room")]}, "bound to 'riley-room'", id="the room binds another session"),
+    pytest.param({"rows": [_row("")]}, "bound to ''", id="the room's row names no session"),
+    pytest.param({"dm": []}, "direct-message binding", id="the binding is gone"),
+    pytest.param({"dm": [{"session": "riley-two"}]}, "direct-message binding", id="the binding names another session"),
+    pytest.param({"dm": [{"session": "riley-dm", "city": "other-city"}]}, "direct-message binding",
+                 id="the binding names another city"),
+    pytest.param({"rows": [_row("riley-dm", "casey")]}, "'casey'", id="the session is another seat here"),
+    pytest.param({"woken": "teams.riley", "caller": "teams__riley", "dm": [{"session": "teams.riley"}],
+                  "rows": [_row("teams__riley", "casey")]}, "'casey'", id="the same, by its other spelling"),
+    pytest.param({"rows": [_row("riley-dm", "casey", city="test-city")]}, "'casey'",
+                 id="the same, with this city's name"),
+    pytest.param({"via_dm_binding": False}, "no binding for", id="delivered through a row that is gone"),
+    pytest.param({"channel_id": "C0ELSEWHERE"}, "does not match room", id="a turn of another channel"),
+    pytest.param({"via_dm_binding": "yes"}, "via_dm_binding", id="a record that is not ours"),
+])
+def test_live_seat_is_refused(env, tmp_path, change, because) -> None:
+    with pytest.raises(env.OutboundError) as exc:
+        _live_seat(env, tmp_path, **change)
+    assert because in str(exc.value)
+
+
+@pytest.mark.parametrize("verb", [v for v in ROOM_VERBS if v != "reply"])
+def test_live_seat_has_the_ordinary_reply_alone(env, tmp_path, verb) -> None:
+    with pytest.raises(env.OutboundError) as exc:
+        _live_seat(env, tmp_path, verb)
+    assert "no binding for agent 'riley'" in str(exc.value)
+    assert "bind-company-agent" in str(exc.value)
+
+
+@pytest.mark.parametrize("via_dm_binding", [True, False])
+@pytest.mark.parametrize("change", [
+    pytest.param({"caller": "ollie-main"}, id="another seat's session"),
+    pytest.param({"rows": [_row("riley-room")]}, id="the room binds another session"),
+])
+@pytest.mark.parametrize("verb", ROOM_VERBS)
+def test_no_session_speaks_for_another_seat(env, tmp_path, verb, change, via_dm_binding) -> None:
+    with pytest.raises(env.OutboundError) as exc:
+        _live_seat(env, tmp_path, verb, via_dm_binding=via_dm_binding, **change)
+    assert "spoof guard" in str(exc.value)
+
+
+def test_live_seat_turn_golden_fixture_parses(env) -> None:
+    turn = json.loads((FIXTURES / "live_seat_current_turn.json").read_text())
+    assert env.parse_current_turn(turn)["via_dm_binding"] is True
+    older = json.loads((FIXTURES / "current_turn.json").read_text())
+    assert env.parse_current_turn(older)["via_dm_binding"] is False

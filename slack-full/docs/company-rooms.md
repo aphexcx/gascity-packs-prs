@@ -398,8 +398,8 @@ ids, also when Slack sends the bot id alone: the adapter then asks Slack for the
 others.
 
 A tagged seat that is missing from the roster and bound for direct messages only
-gets the turn in that session, but `gc slack reply-current` refuses its reply.
-Bind it to the room to let it answer.
+gets the turn in that session and answers it there with `gc slack reply-current`
+(see "Who speaks for a seat"). It cannot delegate.
 
 Two limits bring two bots that tag each other to an end:
 
@@ -575,6 +575,40 @@ that thread: the post stands in Slack as written, its receipt ends as
 `peer_turn_limit`, and the adapter logs one line with the thread, the author and
 the seats it did not wake. Delegations and results always arrive and do not
 count.
+
+### Who speaks for a seat
+
+The commands that act on a room turn act for the seat named in the turn's record.
+They refuse every session that this record does not name, and then look at the
+bindings:
+
+- **The room has a binding for the seat.** It decides alone: only the session it
+  names may act.
+- **The room has none.** Only an ordinary reply can pass, and only when all of
+  this holds: the record says that the turn came through the seat's direct-message
+  binding (`via_dm_binding`, which the adapter sets after it saw the seat's bot in
+  the channel's live member list); that binding still names the same session in the
+  same city; and the room binds that session to no other seat.
+
+`delegate`, `delegate --cancel`, a delegation's result and a synthesis always need
+the room's binding: delegations work among roster members only. The refusal says
+that the binding is missing.
+
+A retry and `gc slack company-redrive` look for the seat's session in the same
+order. They ask the direct-message binding only for a turn that already went that
+way, or that failed because the seat had no binding at all
+(`failed_dm_unbound`). A turn that went through a room binding which is gone by now
+keeps the session it had, and that session cannot answer it.
+
+Nobody looks at the member list again for the reply. Slack itself refuses the post
+of a bot that has left the channel, unless its app has the scope
+`chat:write.public`. The check guards against a mix-up of sessions. It does not
+stop a program that can write the state folder: such a program could change the
+bindings as well.
+
+A turn that an older adapter recorded has no `via_dm_binding`, so its reply is
+refused until the room binds the seat. The same holds while the commands are older
+than the adapter.
 
 ## Command Contract
 

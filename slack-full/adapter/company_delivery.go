@@ -1356,6 +1356,33 @@ func (g *companyGateway) freezeWakes(dir *CompanyDirectory, room *CompanyRoom, m
 	return frozen, ""
 }
 
+// seatSession is where a target goes: the session, its city qualifier, and
+// whether it came from the seat's direct-message binding in a room without a row
+// for the seat (TargetDelivery.ViaDMBinding).
+type seatSession struct {
+	Session, City string
+	ViaDMBinding  bool
+}
+
+// roomSeatSession finds the session of a seat in a room. The room's binding row
+// decides alone when there is one. Without it, a seat that the live member list
+// admitted has its direct-message binding, the one session it already runs. The
+// first delivery, the retry and the operator's redrive all ask here.
+func (g *companyGateway) roomSeatSession(bindings *CompanyBindings, room *CompanyRoom, agent string, liveMember bool) (seatSession, bool) {
+	if room == nil {
+		return seatSession{}, false
+	}
+	if row, ok := bindings.BindingFor(room.Name, agent); ok {
+		return seatSession{Session: row.Session, City: row.City}, true
+	}
+	if liveMember {
+		if own, ok := g.dmBindStore.Snapshot().BindingFor(agent); ok {
+			return seatSession{Session: own.Session, City: own.City, ViaDMBinding: true}, true
+		}
+	}
+	return seatSession{}, false
+}
+
 // ensureTargets adds a TargetDelivery for every frozen wake not already
 // recorded, preserving the state of any target from a prior attempt (a
 // delivered target stays delivered). Bound and unbound targets live under
@@ -1368,20 +1395,7 @@ func (g *companyGateway) ensureTargets(r *IngressReceipt, room *CompanyRoom, wak
 		r.Targets = make(map[string]TargetDelivery, len(wakes))
 	}
 	for _, wt := range wakes {
-		var session, targetCity string
-		binding, bound := bindings.BindingFor(room.Name, wt.Agent.Name)
-		if bound {
-			// Existing room bindings win when present, even for an overlay agent.
-			session, targetCity = binding.Session, binding.City
-		} else if wt.RosterDriftOverlay {
-			// An overlay-admitted agent has no room binding for this room by
-			// construction (it is not a declared roster member). Resolve its
-			// canonical per-agent session via dm_bindings — the singleton session
-			// the agent already runs — carrying that binding's city.
-			if db, ok := g.dmBindStore.Snapshot().BindingFor(wt.Agent.Name); ok {
-				session, targetCity, bound = db.Session, db.City, true
-			}
-		}
+		to, bound := g.roomSeatSession(bindings, room, wt.Agent.Name, wt.RosterDriftOverlay)
 		if !bound {
 			key := companyUnboundTargetKeyPrefix + wt.Agent.Name
 			if _, exists := r.Targets[key]; exists {
@@ -1404,18 +1418,19 @@ func (g *companyGateway) ensureTargets(r *IngressReceipt, room *CompanyRoom, wak
 			}
 			continue
 		}
-		key := companyBoundTargetKeyPrefix + session
+		key := companyBoundTargetKeyPrefix + to.Session
 		if _, exists := r.Targets[key]; exists {
 			continue // preserve prior attempt state
 		}
 		r.Targets[key] = TargetDelivery{
-			Session:        session,
-			City:           targetCity,
+			Session:        to.Session,
+			City:           to.City,
 			Kind:           wt.Kind,
 			Status:         companyTargetPending,
-			IdempotencyKey: companyIdempotencyKey(r.ID, session),
+			IdempotencyKey: companyIdempotencyKey(r.ID, to.Session),
 			UpdatedAt:      now,
 			Agent:          wt.Agent.Name,
+			ViaDMBinding:   to.ViaDMBinding,
 			DelegationKey:  wt.DelegationKey,
 		}
 	}
@@ -1814,29 +1829,26 @@ func looksLikeTemplateName(session string) bool {
 	return strings.Contains(session, ".") || strings.Contains(session, "__")
 }
 
-// currentBindingSession resolves the CURRENT bound session (and its city
-// qualifier) for a target's (agent, room-or-dm) from the loaded registries. A
-// dm-family receipt resolves through dm_bindings (keyed by agent); a room
-// receipt through the room bindings (keyed by room+agent). bound=false means the
+// currentBindingSession resolves the CURRENT bound session of a target's seat
+// from the loaded registries, for the retry path and the operator's redrive
+// alike. A dm-family receipt resolves through dm_bindings (keyed by agent); a
+// room receipt as its first delivery did (roomSeatSession). bound=false means the
 // binding row is gone — the caller must NOT re-resolve or materialize (unbound
-// semantics stay intact). This mirrors applyRedrive's resolver so the retry path
-// and the operator redrive re-resolve identically.
-func (g *companyGateway) currentBindingSession(r *IngressReceipt, room *CompanyRoom, agent string) (session, city string, bound bool) {
-	if agent == "" {
-		return "", "", false
+// semantics stay intact).
+func (g *companyGateway) currentBindingSession(r *IngressReceipt, room *CompanyRoom, td TargetDelivery) (to seatSession, bound bool) {
+	if td.Agent == "" {
+		return seatSession{}, false
 	}
 	if isDMFamilyKind(r.Kind) {
-		if bd, ok := g.dmBindStore.Snapshot().BindingFor(agent); ok {
-			return bd.Session, bd.City, true
+		if bd, ok := g.dmBindStore.Snapshot().BindingFor(td.Agent); ok {
+			return seatSession{Session: bd.Session, City: bd.City}, true
 		}
-		return "", "", false
+		return seatSession{}, false
 	}
-	if room != nil {
-		if bd, ok := g.bindStore.Snapshot().BindingFor(room.Name, agent); ok {
-			return bd.Session, bd.City, true
-		}
-	}
-	return "", "", false
+	// Admitted by the live member list: the target went through the
+	// direct-message binding, or failed because the seat had none.
+	liveMember := td.ViaDMBinding || (td.Session == "" && td.Detail == companyReasonFailedDMUnbound)
+	return g.roomSeatSession(g.bindStore.Snapshot(), room, td.Agent, liveMember)
 }
 
 // sessionMissingHealResult carries the outcome of one self-heal pass. td is the
@@ -1880,23 +1892,22 @@ func (g *companyGateway) healSessionMissing(r *IngressReceipt, room *CompanyRoom
 	if postMissing {
 		td = g.dropCompanyView(td)
 	}
-	session, city, bound := g.currentBindingSession(r, room, td.Agent)
+	to, bound := g.currentBindingSession(r, room, td)
 	switch {
-	case bound && session != "" && session != td.Session:
+	case bound && to.Session != "" && to.Session != td.Session:
 		// A new session under a new key: a view frozen for the old one never
 		// describes it.
 		td = g.dropCompanyView(td)
 		old := td.Session
-		td.Session = session
-		td.City = city
+		td.Session, td.City, td.ViaDMBinding = to.Session, to.City, to.ViaDMBinding
 		td.forgetSession() // the other session had the copies
-		td.IdempotencyKey = companyIdempotencyKey(r.ID, session)
+		td.IdempotencyKey = companyIdempotencyKey(r.ID, to.Session)
 		td.Detail = companyDetailSessionMissing // stays guard-held → swept on the 60s cadence
 		g.targetReresolved.Add(1)
 		log.Printf("company: target re-resolved receipt=%s agent=%s session %s->%s (stale frozen binding)",
-			r.ID, td.Agent, old, session)
-		return sessionMissingHealResult{td: td, newKey: companyBoundTargetKeyPrefix + session, oldKey: key, rekeyed: true}
-	case bound && session == td.Session:
+			r.ID, td.Agent, old, to.Session)
+		return sessionMissingHealResult{td: td, newKey: companyBoundTargetKeyPrefix + to.Session, oldKey: key, rekeyed: true}
+	case bound && to.Session == td.Session:
 		if g.tryMaterialize(r, td) {
 			td.Detail = companyDetailMaterializing
 		} else {

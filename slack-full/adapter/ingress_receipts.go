@@ -261,6 +261,13 @@ type TargetDelivery struct {
 	// current-turn pointer can be rewritten on redrive without recomputing
 	// the route. Empty for a failed-unbound record.
 	Agent string `json:"agent,omitempty"`
+	// ViaDMBinding: the target got its session from the seat's direct-message
+	// binding, in a room that has no row for the seat, after the seat's bot was
+	// seen in the channel's live member list. The turn record carries it, and the
+	// reply command lets that session answer (company-rooms.md, "Who speaks for a
+	// seat"). It changes only when the session or its city does: a redrive to the
+	// same one renders the same bytes under the same key.
+	ViaDMBinding bool `json:"via_dm_binding,omitempty"`
 	// DelegationKey is the delegations-registry filename this peer turn
 	// correlates to (set for peer_delegation / peer_result legs only; empty
 	// for peer_input and the human ambient/targeted legs).
