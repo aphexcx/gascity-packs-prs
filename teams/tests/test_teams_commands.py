@@ -210,7 +210,8 @@ class ProxyFixture(unittest.TestCase):
 
 
 SEND_USAGE = {
-    "reply-current": "Usage: gc teams reply-current --to <item> (--body TEXT | --body-file PATH) [--idempotency-key KEY]",
+    "reply-current": "Usage: gc teams reply-current (--conversation-id <chatId> | --to <item>) "
+                     "(--body TEXT | --body-file PATH) [--idempotency-key KEY]",
     "publish": "Usage: gc teams publish --conversation-id <chatId> (--body TEXT | --body-file PATH) [--idempotency-key KEY]",
 }
 
@@ -289,8 +290,17 @@ class ChatCommandTest(ProxyFixture):
 class SendCommandTest(ProxyFixture):
     def test_bad_arguments_print_usage_without_calling_the_proxy(self):
         item = "teams:19:chat@thread.v2/123"
+        chat = ["--conversation-id", "19:chat@thread.v2"]
         for verb, args in (
             ("reply-current", ["--to", item]),
+            ("reply-current", chat),
+            ("reply-current", ["--body", "text"]),
+            ("reply-current", ["--to", item, *chat, "--body", "text"]),
+            ("reply-current", [*chat, "--to", item, "--body", "text"]),
+            ("reply-current", [*chat, *chat, "--body", "text"]),
+            ("reply-current", ["--to", item, "--to", item, "--body", "text"]),
+            *((verb, ["--conversation-id", bad, "--body", "text"]) for verb in SEND_USAGE for bad in
+              ("..", "../me", "bad chat", "chat/1", "chat?x", "chat\n", item)),
             ("reply-current", ["--to", item, "--body", "text", "--body-file", "file"]),
             ("publish", ["--conversation-id", "chat", "--body", ""]),
             ("publish", ["--to", item, "--body", "text"]),
@@ -303,8 +313,7 @@ class SendCommandTest(ProxyFixture):
             with self.subTest(verb=verb, args=args):
                 result = subprocess.run(["sh", str(PACK / "commands" / f"{verb}.sh"), *args],
                                         env=self.env, text=True, capture_output=True, timeout=5)
-                self.assertNotEqual(result.returncode, 0)
-                self.assertIn(SEND_USAGE[verb], result.stderr)
+                self.assertEqual((result.returncode, result.stdout, result.stderr), (2, "", SEND_USAGE[verb] + "\n"))
         self.assertEqual(self.requests, [])
 
 

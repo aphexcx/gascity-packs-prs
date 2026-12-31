@@ -69,7 +69,7 @@ class SkillTest(unittest.TestCase):
 
     def test_when_to_write_and_what_to_say_if_asked(self):
         text = " ".join(self.text.split())
-        for phrase in ("gc teams reply-current --to", "gc teams publish --conversation-id",
+        for phrase in ("gc teams reply-current --conversation-id", "gc teams publish --conversation-id",
                        "When unsure, stay silent.", "something specific", "every message",
                        "asked directly", "say you are an AI", "Never claim to be a person",
                        "Do not add an AI line"):
@@ -93,6 +93,19 @@ class SkillTest(unittest.TestCase):
         source = (PACK / "adapter/internal/keyholder/keyholder.go").read_text()
         for code in re.findall(r"^- `([a-z_]+)`:", self.text, re.M):
             self.assertIn(f'case "{code}"', source)
+
+
+class ReplyLineTest(unittest.TestCase):
+    """The pages name the line that stands under a message first, and the item second."""
+
+    def test_the_printed_form_comes_first(self):
+        source = (PACK / "adapter/internal/server/outbound.go").read_text()
+        printed = re.search(r'gc teams reply-current (--\S+) ', source)[1]
+        for page in (SKILL, README, PACK / "commands/reply-current/help.md"):
+            with self.subTest(page=page.relative_to(PACK).as_posix()):
+                text = page.read_text()
+                forms = re.findall(r"(?<![\w-])--(?:conversation-id|to)(?![\w-])", text[text.index("gc teams reply-current"):])
+                self.assertEqual((forms[0], forms[1]), (printed, "--to"))
 
 
 class ReadmeTest(unittest.TestCase):

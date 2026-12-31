@@ -43,10 +43,12 @@ hands incoming messages to gc.
   `teams` and the signed-in user's Graph id. It tells gc that it sends text
   only, without attachments or threads, and that a message holds up to 80 KB
   ([Microsoft's advice](https://learn.microsoft.com/microsoftteams/limits-specifications-teams#chat)
-  for a chat message). gc sends routed messages to `/publish`. Both commands
-  reach `/commands/publish` through the city API. All three paths share one
-  queue. A refusal stops it immediately. Signing back in never releases old
-  messages.
+  for a chat message). It also gives gc the reply line that stands under each
+  message. A gc older than that field gets the registration without it and
+  prints its own general line, which the command takes as well. gc sends
+  routed messages to `/publish`. Both commands reach `/commands/publish`
+  through the city API. All three paths share one queue. A refusal stops it
+  immediately. Signing back in never releases old messages.
 - For inbound, the adapter keeps a notification RSA private key on the
   box. It opens only messages the account can already read through Graph.
   The Microsoft refresh token stays with the key holder.
@@ -56,10 +58,12 @@ is in [docs/MEASURE.md](docs/MEASURE.md).
 
 ## Commands
 
-- `gc teams reply-current --to <item> --body TEXT` answers the
-  `teams:<chatId>/<messageId>` item in its chat, without a quote or thread.
+- `gc teams reply-current --conversation-id <chatId> --body-file PATH` answers
+  in the chat, without a quote or thread. It is the line that stands under
+  each message, and `--to` with the turn's `teams:<chatId>/<messageId>` item
+  does the same.
 - `gc teams publish --conversation-id <chatId> --body TEXT` sends a new
-  message. Both verbs accept `--body-file PATH` instead of `--body TEXT`.
+  message. Both verbs accept `--body TEXT` or `--body-file PATH`.
   Text is escaped for Teams HTML and line breaks are kept. Both print an
   idempotency key before sending and the message id on success. Supply
   `--idempotency-key KEY` to retry the same message after a lost answer.
