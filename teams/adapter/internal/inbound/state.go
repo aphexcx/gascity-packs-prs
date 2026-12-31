@@ -49,6 +49,7 @@ type state struct {
 	RenewalFailure                                             string          // fixed words
 	Began                                                      bool            // a chat can have begun in the gap
 	LastExtra                                                  time.Time       // the last discovery for such a chat
+	Look                                                       bool            // gc teams resubscribe wants a discovery of its own
 	Unread                                                     map[string]bool // chats to read again, after a gap or a discovery
 	Domain, Company                                            string          // the domain that was last looked up, and its company's id
 	Person                                                     string          // whose state this is: the app and the user

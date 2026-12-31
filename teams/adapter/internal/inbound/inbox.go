@@ -354,11 +354,12 @@ func (r *Reader) drain(ctx context.Context) (err error) {
 }
 
 // wanted says that a chat can have begun while Microsoft was quiet, and that
-// the one more discovery between two daily ones is still to be made. It waits
-// until Microsoft tells the box of new chats again.
+// the one more discovery between two daily ones is still to be made, or the one
+// that gc teams resubscribe asks for. It waits until Microsoft tells the box of
+// new chats again.
 func (r *Reader) wanted() bool {
 	s := &r.s
-	return s.Began && !s.LastExtra.After(s.LastDaily) && !r.silent(s.Confirmed)
+	return (s.Look || s.Began && !s.LastExtra.After(s.LastDaily)) && !r.silent(s.Confirmed)
 }
 
 // readBack is how long before its newest version a chat is read again. It is
@@ -421,10 +422,10 @@ func (r *Reader) reconcile(ctx context.Context, batch map[string][]message) (map
 			r.relist = r.up() + retryAfter
 			r.log.Warn("Teams chats not listed")
 		} else {
-			s.Began = false
-			if !daily {
+			if !daily && !s.Look {
 				s.LastExtra = now
 			}
+			s.Began, s.Look = false, false
 		}
 		if err := r.save(); err != nil {
 			return nil, err

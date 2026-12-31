@@ -18,7 +18,10 @@ import (
 	"teams-adapter/internal/token"
 )
 
-const end = "DELETE /v1.0/subscriptions/sub"
+const (
+	end       = "DELETE /v1.0/subscriptions/sub"
+	listChats = "GET /v1.0/me/chats"
+)
 
 // unproven sends the notice of m without Microsoft's proof token, as
 // Microsoft does for an app that is limited to chosen accounts.
@@ -180,8 +183,13 @@ func TestAServiceKilledAfterTheEndMakesTheNewOneAtItsStart(t *testing.T) {
 				f.messages = append(f.messages, m)
 				f.unproven(id, m)
 			}
+			m := f.message("4")
+			m["chatId"] = "second"
+			f.began = append(f.began, m)
+			f.unproven(4, m)
+			f.r.s.LastExtra = f.now // the command's own look has to bring that chat
 			f.poll()
-			if len(f.sent) != 0 || f.r.s.Drops["token missing"] != 3 {
+			if len(f.sent) != 0 || f.r.s.Drops["token missing"] != 4 {
 				t.Fatalf("gc has %v, drops %v", f.arrived(), f.r.s.Drops)
 			}
 			var disk string
@@ -212,8 +220,12 @@ func TestAServiceKilledAfterTheEndMakesTheNewOneAtItsStart(t *testing.T) {
 			if f.gone || f.count(create) != 1 || f.count(end) != 0 || f.r.s.Subscription != "sub" {
 				t.Errorf("after the start the box asked %v", f.events)
 			}
-			if got := f.arrived(); !slices.Equal(got, numbers(3)) {
-				t.Errorf("gc got %v", got)
+			got4 := f.arrived()
+			if n := len(got4); n > 0 && got4[0] == "teams:second/4" { // of two chats either comes first
+				got4 = append(got4[1:], got4[0])
+			}
+			if !slices.Equal(got4, append(numbers(3), "teams:second/4")) {
+				t.Errorf("gc got %v", got4)
 			}
 		})
 	}
@@ -268,6 +280,84 @@ func TestDroppedLinesComeInOnceEachInOrder(t *testing.T) {
 		}
 		q.pass(26 * time.Hour)
 		check("after late notices and a day")
+	})
+}
+
+// The command looks at the list of chats by itself. The automatic look between
+// two daily ones is still there afterwards: at a company that has lifted the
+// limit for some accounts only, the first notice with the proof brings a chat
+// that began since then, before anybody has edited its line.
+func TestTheCommandLeavesTheAutomaticLookAsItWas(t *testing.T) {
+	for name, tc := range map[string]struct{ silent, gone bool }{
+		"answered":                       {},
+		"no answer, and it still stands": {silent: true},
+		"no answer, and it has ended":    {silent: true, gone: true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			inNewChats(t, func(q *quiet) {
+				q.one = true
+				extra, looks := q.r.s.LastExtra, q.count(listChats)
+				q.gone = tc.gone
+				if tc.silent {
+					q.hang = end
+				}
+				if got := q.ask(40 * time.Second); got.Done == tc.silent {
+					t.Fatalf("the answer is %+v", got)
+				}
+				q.hang = ""
+				q.pass(time.Minute)
+				if q.count(listChats) != looks+1 || !q.r.s.LastExtra.Equal(extra) || q.r.s.Look {
+					t.Errorf("%d looks by the command, the automatic one was at %v and is at %v", q.count(listChats)-looks, extra, q.r.s.LastExtra)
+				}
+				line := q.in("second", "1")
+				line["body"] = object{"contentType": "text", "content": "as first written"}
+				q.began = append(q.began, line)
+				q.lines++
+				q.unproven(q.lines, line)
+				q.wake()
+				q.pass(time.Minute)
+				if got := q.arrived(); len(got) != 0 {
+					t.Fatalf("without the proof gc got %v", got)
+				}
+				known := q.in(chat, "2")
+				q.messages = append(q.messages, known)
+				q.tell(known)
+				q.pass(5 * time.Second)
+				got := q.arrived()
+				slices.Sort(got)
+				if !slices.Equal(got, []string{"2", "teams:second/1"}) {
+					t.Fatalf("after a notice with the proof gc got %v", got)
+				}
+				if !slices.ContainsFunc(q.sent, func(m object) bool { return strings.Contains(fmt.Sprint(m["text"]), "as first written") }) {
+					t.Errorf("gc did not get the line as it was first written: %v", q.sent)
+				}
+				if q.count(listChats) != looks+2 {
+					t.Errorf("%d looks, want the command's and the automatic one", q.count(listChats)-looks)
+				}
+			})
+		})
+	}
+}
+
+// A list that cannot be read does not use up the command's look.
+func TestTheCommandsLookIsTriedAgain(t *testing.T) {
+	inNewChats(t, func(q *quiet) {
+		q.r.s.LastExtra = q.now // the automatic one is spent
+		line := q.in("second", "1")
+		q.began = append(q.began, line)
+		q.fail = listChats
+		if got := q.ask(time.Second); !got.Done {
+			t.Fatalf("the answer is %+v", got)
+		}
+		q.pass(5 * time.Second)
+		if got := q.arrived(); len(got) != 0 {
+			t.Fatalf("without the list gc got %v", got)
+		}
+		q.fail = ""
+		q.pass(6 * time.Minute)
+		if got := q.arrived(); !slices.Equal(got, []string{"teams:second/1"}) {
+			t.Errorf("after the list was back gc got %v", got)
+		}
 	})
 }
 
@@ -397,27 +487,51 @@ func TestTheNamedTimeIsNotTooEarly(t *testing.T) {
 }
 
 // From the end of the old subscription on the status names none, also while
-// the ingress or Microsoft keeps the box waiting for the new one.
+// the ingress or Microsoft keeps the box waiting for the new one, and when the
+// box learns of the end by its renewal alone. A proof that was missing before
+// does not hide it.
 func TestTheStatusNamesNoEndedSubscription(t *testing.T) {
-	f := setup(t)
-	var between []Status
-	f.seen = func(event string) {
-		if event == "GET /v1/addresses" || event == create {
-			between = append(between, f.r.Status())
-		}
-	}
-	got, err := f.resubscribe()
-	must(t, err)
-	if len(between) != 2 || !got.Done {
-		t.Fatalf("%d looks, %+v", len(between), got)
-	}
-	for _, st := range between {
-		if !st.Expires.IsZero() || !strings.Contains(st.NotHearing, "has ended and there is no new one yet") {
-			t.Errorf("between the two: until %v, %q", st.Expires, st.NotHearing)
-		}
-	}
-	if st := f.r.Status(); !st.Expires.Equal(got.Expires) || st.NotHearing != "" {
-		t.Errorf("afterwards: until %v, %q", st.Expires, st.NotHearing)
+	const none = "has ended and there is no new one yet"
+	const proof = "came without Microsoft's proof token"
+	for name, tc := range map[string]struct{ dropped, silent bool }{
+		"answered":              {},
+		"after dropped notices": {dropped: true},
+		"without an answer":     {silent: true},
+		"both":                  {dropped: true, silent: true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := setup(t)
+			if tc.dropped {
+				f.now = f.now.Add(time.Minute)
+				f.unproven(1, f.message("1"))
+				f.poll()
+			}
+			if st := f.r.Status(); strings.Contains(st.NotHearing, none) || tc.dropped != strings.Contains(st.NotHearing, proof) {
+				t.Fatalf("before: %q", st.NotHearing)
+			}
+			if tc.silent {
+				f.gone, f.drop = true, end
+			}
+			var between []Status
+			f.seen = func(event string) {
+				if event == "GET /v1/addresses" || event == create {
+					between = append(between, f.r.Status())
+				}
+			}
+			got, err := f.resubscribe()
+			must(t, err)
+			if len(between) != 2 || got.Done == tc.silent {
+				t.Fatalf("%d looks, %+v", len(between), got)
+			}
+			for _, st := range between {
+				if !st.Expires.IsZero() || !strings.Contains(st.NotHearing, none) || tc.dropped != strings.Contains(st.NotHearing, proof) {
+					t.Errorf("between the two: until %v, %q", st.Expires, st.NotHearing)
+				}
+			}
+			if st := f.r.Status(); !st.Expires.Equal(f.now.Add(23*time.Hour)) || strings.Contains(st.NotHearing, none) || tc.dropped != strings.Contains(st.NotHearing, proof) {
+				t.Errorf("afterwards: until %v, %q", st.Expires, st.NotHearing)
+			}
+		})
 	}
 }
 

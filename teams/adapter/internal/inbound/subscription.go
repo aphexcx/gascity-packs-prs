@@ -97,6 +97,10 @@ func (r *Reader) replace(ctx context.Context) error {
 		s.Subscription = ""
 		s.Expires = time.Time{}
 		s.Retry = time.Time{} // it was for a PATCH of the old one
+		// The new one can take minutes. The status does not go on naming the old one.
+		r.mu.Lock()
+		r.status.Expires = time.Time{}
+		r.mu.Unlock()
 	}
 	s.Gap = true
 	if err := r.save(); err != nil {

@@ -475,8 +475,9 @@ through, the dropped lines come in with it, as above.
 When the status still says so after that line, run `gc teams resubscribe`. It
 ends the box's subscription at Microsoft and makes a new one, and the dropped
 lines come in from the chats' history. They are no sign that it helped. The
-next line from a person is: `gc teams status` then says `ready`, with a `Last
-notice` that is later than the line.
+next line from a person can be one. Before it, note `Last notice` and the
+reader's `dropped` in `gc teams status`. It helped when the status then says
+`ready`, `Last notice` has moved and `dropped` has not grown.
 
 ## What the customer's admin does
 

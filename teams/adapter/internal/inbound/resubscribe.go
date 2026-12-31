@@ -131,10 +131,11 @@ func (r *Reader) resubscribe(ctx context.Context) error {
 	// Written down before Microsoft is asked. A service that stops after the
 	// end owes a renewal at its next start, and the 404 to that one makes the
 	// new subscription. The chats' history has the lines that were dropped,
-	// also in a chat that began since the last look at the list of chats.
+	// also in a chat that began since the last look at the list of chats. The
+	// look for that one is the command's own: the automatic one stays as it was.
 	before := *s
-	s.Resubscribed, s.Owed, s.Retry, s.LastExtra = r.wall(), true, time.Time{}, time.Time{}
-	r.missed()
+	s.Resubscribed, s.Owed, s.Retry = r.wall(), true, time.Time{}
+	s.Gap, s.Look = true, true
 	if err := r.save(); err != nil {
 		*s = before
 		return err
@@ -160,10 +161,6 @@ func (r *Reader) resubscribe(ctx context.Context) error {
 		r.reply(Resubscribed{Reason: why + "nothing was changed on the box"})
 		return nil
 	}
-	// The new one can take minutes. The status does not go on naming the old one.
-	r.mu.Lock()
-	r.status.Expires = time.Time{}
-	r.mu.Unlock()
 	if err := r.replace(ctx); err != nil {
 		why := failure(err)
 		if err == errRemote { // replace asks the ingress first

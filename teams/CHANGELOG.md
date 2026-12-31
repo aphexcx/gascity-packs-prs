@@ -18,6 +18,7 @@
   cause, an app that the company's administrator has limited to certain
   accounts, and the README has the step. The first message that gets through
   ends it and brings the dropped lines from the chats' history.
+  While there is no live subscription either, the reason names that too.
 - `ops/teams-code.py list` shows for each box how many notifications came
   without Microsoft's proof token since the last one that had it, and when the
   newest came. The gateway counts them and opens none. With an older gateway

@@ -89,6 +89,8 @@ func New(cfg config.Config, source *token.Source, log *slog.Logger) *Reader {
 		status: Status{Enabled: cfg.GatewayURL != "" && cfg.Credential != "", Gateway: origin(cfg.GatewayURL), lost: unsettled}}
 }
 
+const hasEnded = "The subscription with Microsoft has ended and there is no new one yet; messages may not arrive"
+
 // Status is worked out when it is asked for, so that a reader at a standstill
 // does not go on saying that it hears.
 func (r *Reader) Status() Status {
@@ -103,11 +105,14 @@ func (r *Reader) Status() Status {
 	case !st.Enabled || !st.Enrolled:
 	case st.thrown.Count > 0:
 		st.NotHearing, st.Since = st.thrown.String(), st.thrown.Since
+		if !st.Expires.After(r.now()) {
+			st.NotHearing += ". " + hasEnded
+		}
 	case st.Confirmed.IsZero():
 		st.NotHearing = "Microsoft has not confirmed a subscription yet; messages may not arrive"
 	case !st.Expires.After(r.now()):
 		// However fresh the last good call is.
-		st.NotHearing = "The subscription with Microsoft has ended and there is no new one yet; messages may not arrive"
+		st.NotHearing = hasEnded
 		st.Since = st.Expires
 	case st.Confirmed.After(r.now()):
 		st.NotHearing = "The box's clock was set back, so the age of Microsoft's last confirmation is not known; messages may not arrive"
