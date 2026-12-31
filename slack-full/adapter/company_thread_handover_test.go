@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -268,7 +269,7 @@ func TestThreadHandOver_Refusals(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			r := newHandOverRoom(t, tc.room)
-			r.gw.channelMembersProbe = func(string) (map[string]bool, bool) { return map[string]bool{botOllie: true}, true }
+			r.gw.channelMembersProbe = func(context.Context, string) (map[string]bool, bool) { return map[string]bool{botOllie: true}, true }
 			after := "ollie-main"
 			if tc.first != nil {
 				r.mustHandOver(t, tc.first.Session, tc.first.To)
@@ -287,7 +288,7 @@ func TestThreadHandOver_Refusals(t *testing.T) {
 // When the seat that has the thread is gone, another one can hand it over.
 func TestThreadHandOver_OfASeatThatIsGone(t *testing.T) {
 	r := newHandOverRoom(t, nil)
-	r.gw.channelMembersProbe = func(string) (map[string]bool, bool) { return map[string]bool{botOllie: true}, true }
+	r.gw.channelMembersProbe = func(context.Context, string) (map[string]bool, bool) { return map[string]bool{botOllie: true}, true }
 	r.mustHandOver(t, "ollie-main", "riley")
 	df := r.df
 	df.Rooms = slices.Clone(df.Rooms)

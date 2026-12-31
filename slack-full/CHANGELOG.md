@@ -112,6 +112,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **A failed look at Slack's member list no longer costs an agent its thread in a
+  company room.** An agent that the saved roster lacks, but whose bot is in the
+  room, takes part in a thread by its own post there. When Slack did not answer
+  for the member list at that moment, the post did not count, and no later
+  untagged reply reached the agent until it posted again. The post now counts,
+  and the agent must still be on the member list when a reply is to wake it. Where
+  a reply's other readers wait for the list, all the requests for it now end
+  together after 15 seconds. An agent that a person tags, or that a reply would
+  wake alone, still gets its turn from a list that takes longer.
 - **The first line ever written in a channel is no longer lost when it is written
   while the adapter is down.** After a start and after a socket reconnect the
   adapter now asks Slack for the rooms the bot is in and reads the ones that have

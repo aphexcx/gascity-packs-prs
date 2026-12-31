@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -42,6 +43,7 @@ type slackMembers struct {
 	mu      sync.Mutex
 	answers []memberAnswer // one for each question, the last one for all that follow
 	asked   int
+	short   int // the questions with a limit in all
 }
 
 func (m *slackMembers) questions() int {
@@ -50,16 +52,30 @@ func (m *slackMembers) questions() int {
 	return m.asked
 }
 
+// wantOneLook checks that Slack was asked once, and whether that look had to end
+// within companyChannelMembersMaxWait.
+func (m *slackMembers) wantOneLook(t *testing.T, who string, short bool) {
+	t.Helper()
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.asked != 1 || (m.short == 1) != short {
+		t.Errorf("%s: %d looks, %d of them short, want one, short %t", who, m.asked, m.short, short)
+	}
+}
+
 // slackSays sets Slack's answers from here on. The kept member list goes.
 func (r *handOverRoom) slackSays(answers ...memberAnswer) *slackMembers {
 	m := &slackMembers{answers: answers}
 	r.gw.channelMembersMu.Lock()
 	r.gw.channelMembersCache = make(map[string]channelMemberSet)
 	r.gw.channelMembersMu.Unlock()
-	r.gw.channelMembersProbe = func(string) (map[string]bool, bool) {
+	r.gw.channelMembersProbe = func(ctx context.Context, _ string) (map[string]bool, bool) {
 		m.mu.Lock()
 		defer m.mu.Unlock()
 		m.asked++
+		if end, limited := ctx.Deadline(); limited && time.Until(end) <= companyChannelMembersMaxWait {
+			m.short++
+		}
 		return m.answers[min(m.asked, len(m.answers))-1]()
 	}
 	return m
@@ -184,6 +200,79 @@ func TestThreadHandOver_OneAnswerForEachLine(t *testing.T) {
 			t.Errorf("after the restart: mention-only %v, others %v, want the line for outsider-session", lane, other)
 		}
 	})
+}
+
+// A line that others can get in the taker's place must not keep them waiting for a
+// long member list. When it can wake nobody else, a look cut short would lose it.
+// The delivery and the mention-only road find the same, whichever asks first. No
+// line waits for the command's own look.
+func TestThreadHandOver_WhichLookIsAShortOne(t *testing.T) {
+	outsider := func(t *testing.T, r *handOverRoom) { withMentionOnlyLane(t, r.companyHarness, outsiderBinding()) }
+	for _, tc := range []struct {
+		name  string
+		room  func(*companyDirectoryFile)
+		setUp func(*testing.T, *handOverRoom)
+		text  string
+		short bool
+	}{
+		{name: "nobody else"},
+		{name: "a configured reader", short: true, room: func(df *companyDirectoryFile) { df.Rooms[0].AmbientWake = []string{"ollie"} }},
+		{name: "a participant on the roster", short: true, setUp: func(t *testing.T, r *handOverRoom) {
+			r.woken(t, botEvent("B0OLLIE", botOllie, "A0AAAAAA1", r.nextTS(), handOverRoot, "on it", nil))
+		}},
+		{name: "a participant that the roster lacks", room: func(df *companyDirectoryFile) {
+			df.Rooms[0].Members, df.Rooms[0].MentionWake = []string{"sam"}, []string{"sam"}
+		}, setUp: func(t *testing.T, r *handOverRoom) {
+			r.woken(t, botEvent("B0OLLIE", botOllie, "A0AAAAAA1", r.nextTS(), handOverRoot, "on it", nil))
+		}},
+		{name: "a mention-only session that posted there", short: true, setUp: func(t *testing.T, r *handOverRoom) {
+			outsider(t, r)
+			r.gw.cfg.ownThreads.record(testChannelID, handOverRoot, "outsider-session")
+		}},
+		{name: "a mention-only session that posted elsewhere", setUp: func(t *testing.T, r *handOverRoom) {
+			outsider(t, r)
+			r.gw.cfg.ownThreads.record(testChannelID, "1600000000.000001", "outsider-session")
+		}},
+		{name: "a mention-only session by its handle", short: true, setUp: outsider, text: "@outsider: and you?"},
+		{name: "a mention-only session by a tag of the switchboard", short: true, setUp: func(t *testing.T, r *handOverRoom) {
+			outsider(t, r)
+			r.gw.cfg.companySelfBotUserID = companyMOBotUserID
+		}, text: "<@" + companyMOBotUserID + "> any update?"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := newHandOverRoom(t, func(df *companyDirectoryFile, bf *companyBindingsFile) {
+				offTheRoster(df, bf)
+				df.Rooms[0].AmbientWake = nil
+				if tc.room != nil {
+					tc.room(df)
+				}
+			})
+			wantWoken(t, r.says(t, "<@"+botSam+"> please"), "sam-main")
+			command := r.slackSays(inChannel(botRiley))
+			r.mustHandOver(t, "sam-main", "riley")
+			command.wantOneLook(t, "the command", false)
+			if tc.setUp != nil {
+				tc.setUp(t, r)
+			}
+
+			line := humanMessage(r.nextTS(), tc.text)
+			if tc.text == "" {
+				line.Text = "any update?"
+			}
+			line.ThreadTS = handOverRoot
+			road := r.slackSays(inChannel(botRiley))
+			if _, handedOver := r.gw.outsidersAfterHandOver(testTeamID, line, nil); !handedOver {
+				t.Error("the mention-only road does not know that the thread was handed over")
+			}
+			road.wantOneLook(t, "the mention-only road", tc.short)
+
+			line.TS = r.nextTS()
+			r.gw.mentionOnlyLaneStart = func() bool { return false }
+			delivery := r.slackSays(inChannel(botRiley))
+			wantWoken(t, r.woken(t, line), "riley-main")
+			delivery.wantOneLook(t, "the delivery", tc.short)
+		})
+	}
 }
 
 // The first hand-over of a thread needs a sign that the caller holds it.

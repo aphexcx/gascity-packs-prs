@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -115,13 +116,13 @@ func (g *companyGateway) lineTaker(dir *CompanyDirectory, room *CompanyRoom, msg
 		return a.taker
 	}
 	defer close(a.done)
-	a.taker = g.findLineTaker(dir, room, line, root)
+	a.taker = g.findLineTaker(dir, room, msg, line, root)
 	return a.taker
 }
 
 // findLineTaker finds lineTaker's answer and, for a handed-over thread, puts it
 // on the line's receipt.
-func (g *companyGateway) findLineTaker(dir *CompanyDirectory, room *CompanyRoom, line ReceiptOrigin, root string) *CompanyAgent {
+func (g *companyGateway) findLineTaker(dir *CompanyDirectory, room *CompanyRoom, msg CompanyMessage, line ReceiptOrigin, root string) *CompanyAgent {
 	last, err := g.readThreadHandOver(threadParticipantKey{TeamID: line.TeamID, ChannelID: line.ChannelID, ThreadRootTS: root})
 	if err != nil {
 		log.Printf("company: read hand-over channel=%s thread=%s: %v; the line keeps its usual readers", line.ChannelID, root, err)
@@ -141,7 +142,17 @@ func (g *companyGateway) findLineTaker(dir *CompanyDirectory, room *CompanyRoom,
 		return taker
 	}
 	name := ""
-	taker, err := g.threadSeat(dir, room, last.To, func() (map[string]bool, bool) { return g.freshChannelMembers(room.ChannelID) })
+	taker, err := g.threadSeat(dir, room, last.To, func() (map[string]bool, bool) {
+		ctx := context.Background()
+		if g.othersWait(dir, room, msg, receipt) {
+			// They get the line when this look is cut short. Without them the taker
+			// is all that the line can wake, and a look cut short would end that.
+			var cancel context.CancelFunc
+			ctx, cancel = context.WithTimeout(ctx, companyChannelMembersMaxWait)
+			defer cancel()
+		}
+		return g.freshChannelMembers(ctx, room.ChannelID)
+	})
 	if err != nil {
 		log.Printf("company: line channel=%s thread=%s ts=%s keeps the thread's usual readers: %v", line.ChannelID, root, line.TS, err)
 	} else {
@@ -156,6 +167,29 @@ func (g *companyGateway) findLineTaker(dir *CompanyDirectory, room *CompanyRoom,
 		}
 	}
 	return taker
+}
+
+// othersWait reports whether the line can wake somebody beside the seat that took
+// its thread: a reader on the room's roster, or a mention-only session that is on
+// record as having posted in the thread or that the line names. It goes by the
+// line alone, so that it does not matter which road asks lineTaker first.
+func (g *companyGateway) othersWait(dir *CompanyDirectory, room *CompanyRoom, msg CompanyMessage, receipt *IngressReceipt) bool {
+	usual := g.addThreadAmbientWakes(dir, room, receipt, msg, ComputeWakeSet(dir, msg, g.cfg.companySelfBotUserID))
+	if len(usual.Wakes) > 0 {
+		return true
+	}
+	in := mentionOnlyInput{
+		bindings:      g.mentionOnlyOutsiders(slackMessageEvent{Channel: msg.ChannelID, User: msg.UserID}, room, false),
+		botMentioned:  slackTextMentionsUser(msg.Text, g.cfg.companySelfBotUserID),
+		isThreadReply: true,
+		threadKnown:   true,
+	}
+	in.threadPosters, _ = g.cfg.ownThreads.posters(msg.ChannelID, msg.ThreadTS)
+	in.target, _ = resolveAddressTarget(g.cfg, g.cfg.handleAliases, g.cfg.subteamAliases, msg.Text)
+	if in.target != "" && g.cfg.handleAliases != nil {
+		in.aliasedSessionID, _ = g.cfg.handleAliases.Get(in.target)
+	}
+	return len(selectMentionOnlyTargets(in)) > 0
 }
 
 // handOverWakes gives a person's untagged line in a handed-over thread to the
@@ -183,7 +217,7 @@ func (g *companyGateway) outsidersAfterHandOver(teamID string, ev slackMessageEv
 	if !ok {
 		return bindings, false
 	}
-	msg := CompanyMessage{TeamID: teamID, ChannelID: ev.Channel, TS: ev.TS, ThreadTS: ev.ThreadTS, Text: ev.Text, Blocks: ev.Blocks}
+	msg := CompanyMessage{TeamID: teamID, ChannelID: ev.Channel, TS: ev.TS, ThreadTS: ev.ThreadTS, UserID: ev.User, Text: ev.Text, Blocks: ev.Blocks}
 	taker := g.lineTaker(dir, room, msg, ev.ThreadTS)
 	if taker == nil {
 		return bindings, false
@@ -268,8 +302,10 @@ func (g *companyGateway) handOverThread(req threadHandOverRequest) (*threadHandO
 	if err != nil {
 		return nil, err
 	}
-	// One look at who is in the channel, for every seat the roster lacks.
-	members := sync.OnceValues(func() (map[string]bool, bool) { return g.freshChannelMembers(room.ChannelID) })
+	// One look at who is in the channel, for every seat the roster lacks. No line
+	// waits for it, and cut short it would refuse the hand-over, so like the look
+	// for a tagged agent it has no limit beyond the probe's own.
+	members := sync.OnceValues(func() (map[string]bool, bool) { return g.freshChannelMembers(context.Background(), room.ChannelID) })
 	leaving, err := g.seatsOfSession(dir, room, req.Session, req.City, members)
 	if err != nil {
 		return nil, err

@@ -5,6 +5,7 @@ import importlib.util
 import json
 import os
 from pathlib import Path
+import re
 import subprocess
 import sys
 
@@ -795,10 +796,18 @@ def test_documented_sums_command_records_nested_files(fixture, artifact):
     for doc in (HELP, PACK / 'README.md', PACK / 'template-fragments/gc-role-worker.template.md'):
         text = doc.read_text(encoding='utf-8')
         assert command in text
-        assert ('SHA256SUMS must not list itself and must name files relative to its own folder.'
-                in ' '.join(text.replace('`', '').split()))
         assert ('rejects any unlisted regular file or link in the folder tree except the manifest itself.'
                 in ' '.join(text.split()))
+        # One unbroken run of words down to the command: only the Markdown marks may differ.
+        assert ('SHA256SUMS must not list itself and must name files relative to its own folder. '
+                'A sealed folder holds the sealed files and nothing else. A note written after the '
+                'seal, such as STATE, READY or a list of reviews, lies beside the folder, not in it. '
+                'When the recorder refuses an older folder for such a note, move the note beside the '
+                'folder and run the recorder again with the unchanged SHA256SUMS and the same digest; '
+                'do not write the sums again. An unlisted file that belongs to the work is not moved '
+                'out: the work is unfinished until a new seal names it, and a new seal needs its own '
+                f'review. Only to make a new seal, run this command inside the folder. {command}'
+                in ' '.join(re.sub(r'```\w*|`', '', text).split())), doc
     folder = artifact[0].parent / 'stage'
     (folder / 'sub').mkdir(parents=True)
     (folder / 'first').write_bytes(b'first')
