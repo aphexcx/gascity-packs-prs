@@ -282,10 +282,11 @@ type companyGateway struct {
 	// Roster-drift live-membership eligibility overlay. channelMembersProbe
 	// fetches the LIVE conversations.members id set for a channel over the
 	// switchboard token (swappable in tests; nil or a probe failure fails the
-	// overlay closed). channelMembersCache keeps the complete set of the look at a
-	// channel that began last, for companyChannelMembersTTL from that beginning.
-	// Whoever needs the set in that time does not ask Slack. Looks that begin while
-	// there is no such set run side by side, each with requests of its own.
+	// overlay closed). channelMembersCache keeps a complete set for
+	// companyChannelMembersTTL from the beginning of its look. Whoever needs the set
+	// in that time does not ask Slack. Looks that begin while there is no such set
+	// run side by side, each with requests of its own, and which set each of them
+	// goes by, and which one stays, is told at liveChannelMembers.
 	// rosterDriftWakes counts the targets the overlay admitted
 	// (company_roster_drift_wakes) — the operator's signal that the declarative
 	// roster has drifted from live channel membership and should be recaptured.
@@ -984,8 +985,8 @@ func (g *companyGateway) deliverReceiptAt(place *deliveryPlace, origin ReceiptOr
 		// Persist authenticated in-thread company-agent authorship before any
 		// terminalization or gc delivery. Later untagged human replies derive their
 		// ambient readers from this receipt-backed evidence, including after a
-		// restart. A failed write leaves this receipt retryable; participation that
-		// is decided must never exist only in memory.
+		// restart. A failed write leaves this receipt retryable; participation must
+		// never exist only in memory.
 		participant, err := g.verifiedThreadParticipant(place, r, dir, room, msg, decision, authorAgent)
 		if err != nil {
 			log.Printf("company: receipt %s left pending for sweep: %v", id, err)
@@ -999,6 +1000,14 @@ func (g *companyGateway) deliverReceiptAt(place *deliveryPlace, origin ReceiptOr
 				return deliverError
 			}
 			g.rememberThreadParticipant(r)
+		}
+		waits, err := g.waitsForPostAbove(dir, r, msg, decision)
+		if err != nil {
+			log.Printf("company: look at the posts above receipt %s: %v", id, err)
+			return deliverError
+		}
+		if waits {
+			return deliverParkedPreclaim
 		}
 		// Native mentions remain exclusive inside addThreadAmbientWakes. Untagged
 		// human thread replies retain configured ambient wakes and add prior
@@ -1469,8 +1478,8 @@ func (g *companyGateway) ensureTargets(r *IngressReceipt, room *CompanyRoom, wak
 // admitRosterDriftWakes checks mentions or authenticated prior thread
 // participants excluded by the roster. A candidate keeps its original wake
 // kind and qualifies only if its bot_user_id is a live channel member
-// (liveChannelMembers). Any probe failure admits nobody (fail closed) so the
-// check can only ADD availability, never reduce it. Each admitted target
+// (liveChannelMembers). Without a member list nobody is admitted (fail closed),
+// so the check can only ADD availability, never reduce it. Each admitted target
 // increments company_roster_drift_wakes and logs the drift so operators can
 // recapture the roster declaratively. Returns nil when the overlay admits
 // nobody. The one error is errNoLookPlace: nothing is decided then.
@@ -1535,10 +1544,13 @@ func (g *companyGateway) cachedChannelMembers(channel string) (map[string]bool, 
 
 // liveChannelMembers returns the LIVE member id set for a channel: the kept one for
 // companyChannelMembersTTL, else a new one from Slack, for which the delivery moves to
-// a place for looks (errNoLookPlace when there is none). A failed look is never kept
-// and returns errNoMemberList: nobody is woken on it. Of two looks at once the one
-// that began last is the newer, whichever ends first: its set stays, and it is the
-// answer of the older look too. ctx limits the probe, never a kept answer.
+// a place for looks (errNoLookPlace when there is none). Looks can run at once. One
+// that ends when the set of a look that began after it is already kept returns that
+// set, also when it has failed itself. Any other goes by its own answer and does not
+// wait for a newer look: a complete set is returned and kept in place of an older one,
+// a failure returns errNoMemberList and is never kept. Of two that began at the same
+// moment neither is the newer, so each goes by its own answer, and the set of the one
+// that ended last stays. ctx limits the probe, never a kept answer.
 func (g *companyGateway) liveChannelMembers(ctx context.Context, place *deliveryPlace, channel string) (map[string]bool, error) {
 	if members, ok := g.cachedChannelMembers(channel); ok {
 		return members, nil

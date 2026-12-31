@@ -321,13 +321,24 @@ mention remains exclusive and adds no thread readers. The verified author name i
 stored on the ingress receipt, so participation survives adapter restarts and
 expires with receipt retention.
 
+An untagged reply is not decided while a bot's post above it in the thread is
+undecided, because whom the reply wakes hangs on whether that post counts. This also
+holds for a post that the adapter has not begun on. The reply stays on its receipt
+with the reason `post_above_undecided`, and each sweep looks again. All its readers
+wait, the configured ones too. The wait has an end: the fifth sweep, four to five
+minutes after the reply came in, decides it without the post, and an agent whose post
+is still undecided then misses that reply. Time in which the adapter is down does not
+count. A post whose bot Slack has refused to show, and that names no app or bot user
+of the directory, holds no reply. A reply with a native company-agent mention never
+waits.
+
 The roster can lack an agent whose bot is already in the channel, for example
 until the next directory import. For such an agent the adapter looks at Slack's
 live member list (`conversations.members`):
 
 - **At the agent's post**, the post does not count when the list lacks its bot.
-  When Slack gives no list, the post counts. It counts already while the look runs,
-  so a reply written in that time finds the agent.
+  When Slack gives no list, the post counts. An untagged reply written while the look
+  runs waits for its end.
 - **At a later untagged reply**, the agent is woken only when the list shows its
   bot. When the list lacks it, or Slack gives no list, that reply wakes the
   room's other readers without it. The agent stays a participant.

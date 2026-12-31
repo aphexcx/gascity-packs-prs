@@ -112,9 +112,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   ordinary channel was answered with 200 and dropped. A delivery that needs a look
   now moves to one of as many places of its own. When those are all taken, the
   message is kept and the next sweep tries again.
-- **A quick reply reaches the agent whose post it answers** (gp-ey5m6). While the
-  adapter still asked Slack whether an agent that the saved roster lacks is in the
-  room, an untagged reply to its post passed it by.
+- **A quick reply reaches the agent whose post it answers** (gp-ey5m6, gp-ljw3v). An
+  untagged reply passed the agent by when the adapter had not yet decided the
+  agent's post above it: the post still waited for a place, or Slack was still asked
+  who wrote it or whether an agent that the saved roster lacks is in the room. Such a
+  reply now waits for the post, for five minutes at most, and a sweep brings it to
+  all its readers.
 - **Of two looks at one channel's member list at once, the newer list stays**
   (gp-ey5m6). The one that ended last was kept for five minutes, also when it had
   begun first.

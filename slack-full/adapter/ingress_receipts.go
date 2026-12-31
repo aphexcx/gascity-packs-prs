@@ -750,16 +750,22 @@ func (s *IngressReceiptStore) List() ([]*IngressReceipt, error) {
 // ThreadReceipts returns the room receipts of one thread, terminal or not, in
 // no particular order. It takes no lock, so admission does not wait for it:
 // every write replaces a receipt file whole. An unreadable file is skipped; the
-// sweep quarantines it.
+// sweep quarantines it. A message whose file name says that it is older than the
+// root is not read: a room keeps seven days of them.
 func (s *IngressReceiptStore) ThreadReceipts(teamID, channelID, rootTS string) ([]*IngressReceipt, error) {
 	paths, err := s.receiptFiles()
 	if err != nil {
 		return nil, err
 	}
 	prefix := receiptRoomPrefix(teamID, channelID)
+	_, _, rootOK := splitSlackTS(rootTS)
 	var out []*IngressReceipt
 	for _, p := range paths {
-		if !strings.HasPrefix(filepath.Base(p), prefix) {
+		name, inRoom := strings.CutPrefix(filepath.Base(p), prefix)
+		if !inRoom {
+			continue
+		}
+		if ts, _, _ := strings.Cut(name, "-"); rootOK && compareSlackTS(ts, rootTS) < 0 {
 			continue
 		}
 		r, rerr := s.readReceiptFile(p)

@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"log"
-	"slices"
 	"sort"
 	"time"
 )
@@ -49,20 +48,15 @@ func isCompanyThreadOrRoot(msg CompanyMessage) bool {
 // classify it as a company bot. An agent the roster of this room lacks does not
 // count when Slack's member list says that its bot is not in the room. When
 // Slack gives no list, the post counts: it is the one proof of authorship, while
-// membership is asked again before a later reply wakes such an agent. For the same
-// reason the post counts already while Slack is asked: a person can answer it in that
-// time. The one error is errNoLookPlace: the post is not decided yet, and counts on.
+// membership is asked again before a later reply wakes such an agent. A person can
+// answer the post before this is decided: that reply waits (waitsForPostAbove). The
+// one error is errNoLookPlace: the post is not decided yet.
 func (g *companyGateway) verifiedThreadParticipant(place *deliveryPlace, r *IngressReceipt, dir *CompanyDirectory, room *CompanyRoom, msg CompanyMessage, decision RouteDecision, author *CompanyAgent) (string, error) {
 	if dir == nil || room == nil || author == nil || decision.Author != AuthorCompanyBot || !isCompanyThreadOrRoot(msg) {
 		return "", nil
 	}
 	if dir.IsMember(room, author.Name) || r.ThreadParticipantAgent == author.Name {
 		return author.Name, nil
-	}
-	undecided := *r
-	undecided.ThreadParticipantAgent = author.Name
-	if g.loadThreadParticipants() { // a later scan of the receipts would drop it
-		g.rememberThreadParticipant(&undecided)
 	}
 	// The post is on record only once this look is over, so the look is a short one.
 	ctx, cancel := context.WithTimeout(context.Background(), companyChannelMembersMaxWait)
@@ -72,10 +66,81 @@ func (g *companyGateway) verifiedThreadParticipant(place *deliveryPlace, r *Ingr
 		return "", err
 	}
 	if err == nil && !members[author.BotUserID] {
-		g.forgetThreadParticipant(&undecided)
 		return "", nil
 	}
 	return author.Name, nil
+}
+
+// companyReasonPostAbove is the state of an untagged reply that waits for a post above
+// it (waitsForPostAbove). RecoveryAttempts counts its passes.
+const companyReasonPostAbove = "post_above_undecided"
+
+// companyPostWaitPasses is how many passes of such a reply end with it still waiting:
+// the one when it came in and those of the next four sweeps. The fifth sweep, four to
+// five minutes after the reply came in, decides it whatever has become of the post. A
+// post that finds no place at once, whose author Slack does not name at the first try,
+// or whose look at the member list finds no place is decided within two or three
+// sweeps; the others are for a Slack that is down or slow for a few minutes. Passes are
+// counted and not minutes, so that the time in which the adapter is down, asleep or has
+// no place for the post does not use the wait up.
+const companyPostWaitPasses = 5
+
+// waitsForPostAbove reports whether a person's untagged reply is not to be decided yet,
+// because a bot's post above it in the thread is not: whom the reply wakes hangs on
+// whether that post counts (verifiedThreadParticipant), and a reply that wakes nobody
+// ends for good. Such a reply stays on its receipt for the next sweep and holds no
+// place. It goes by the receipts, so it sees a post that no worker has had yet, and
+// after a start what the last run left.
+func (g *companyGateway) waitsForPostAbove(dir *CompanyDirectory, r *IngressReceipt, msg CompanyMessage, decision RouteDecision) (bool, error) {
+	if decision.Author != AuthorHuman || !isCompanyThreadReply(msg) || len(companyMentionAgents(dir, msg)) > 0 {
+		return false, nil
+	}
+	store := g.store()
+	posts, err := store.ThreadReceipts(r.Origin.TeamID, r.Origin.ChannelID, receiptRootTS(r, msg))
+	if err != nil {
+		return false, err
+	}
+	above := ""
+	for _, post := range posts {
+		if compareSlackTS(post.Origin.TS, r.Origin.TS) >= 0 {
+			continue
+		}
+		if undecidedBotPost(store, post) {
+			above = post.ID
+		}
+		// Its worker writes the author on the receipt first and tells the index next.
+		g.rememberThreadParticipant(post)
+	}
+	if above == "" {
+		return false, nil
+	}
+	passes := 1
+	if r.RecoveryReason == companyReasonPostAbove {
+		passes = r.RecoveryAttempts + 1
+	}
+	if passes > companyPostWaitPasses {
+		log.Printf("company: receipt %s is decided without the post above it, %s, which is still undecided after %d passes", r.ID, above, companyPostWaitPasses)
+		return false, nil
+	}
+	log.Printf("company: receipt %s waits for the post above it, %s: pass %d of %d", r.ID, above, passes, companyPostWaitPasses)
+	return true, g.commitReceipt(r, func(cur *IngressReceipt) {
+		cur.Status, cur.Reason = ingressStatusReceived, companyReasonPostAbove
+		cur.RecoveryReason, cur.RecoveryAttempts = companyReasonPostAbove, passes
+	})
+}
+
+// undecidedBotPost reports a bot's post of which nobody knows yet whether it makes its
+// author a participant. One with an author, with targets or with an end on its receipt
+// is decided, and so is one that waits for the record of a task: it was routed before
+// that. A post whose bot Slack has refused to show, and that names no seat, is taken
+// for an outside bot's (parkUnresolvedAuthor): it can stay open for half an hour.
+func undecidedBotPost(store *IngressReceiptStore, r *IngressReceipt) bool {
+	if isTerminalStatus(r.Status) || len(r.Targets) > 0 || r.ThreadParticipantAgent != "" || isReplayChainReceipt(r) ||
+		(r.RecoveryReason == peerParkResolutionPending && r.RecoveryAttempts > 0) {
+		return false
+	}
+	body, status := store.loadBody(r)
+	return (status == bodyOK || status == bodyEmbedded) && isBotAuthored(decodeCompanyMessage(r.Origin, body))
 }
 
 // addThreadAmbientWakes augments an untagged human thread reply with every
@@ -124,13 +189,11 @@ func (g *companyGateway) addThreadAmbientWakes(dir *CompanyDirectory, room *Comp
 	return decision
 }
 
-// rememberThreadParticipant updates the derived index after the caller has durably
-// committed ThreadParticipantAgent to the receipt. If the index has not been
-// hydrated yet, the later ledger scan replaces this provisional entry and
+// rememberThreadParticipant updates the derived index only after the caller has
+// durably committed ThreadParticipantAgent to the receipt. If the index has not
+// been hydrated yet, the later ledger scan replaces this provisional entry and
 // includes the same receipt; if it has, this makes the new participant visible
-// without another filesystem scan. The one entry without such a commit is that of a
-// post whose author's membership is still being asked for (verifiedThreadParticipant):
-// it wakes nobody by itself, and goes when Slack's list lacks the author.
+// without another filesystem scan.
 func (g *companyGateway) rememberThreadParticipant(r *IngressReceipt) {
 	key, event, ok := threadParticipantFromReceipt(r)
 	if g == nil || !ok {
@@ -147,24 +210,6 @@ func (g *companyGateway) rememberThreadParticipant(r *IngressReceipt) {
 		}
 	}
 	g.threadParticipants[key] = append(g.threadParticipants[key], event)
-}
-
-// forgetThreadParticipant takes one post out of the derived index.
-func (g *companyGateway) forgetThreadParticipant(r *IngressReceipt) {
-	key, event, ok := threadParticipantFromReceipt(r)
-	if g == nil || !ok {
-		return
-	}
-	g.threadParticipantsMu.Lock()
-	defer g.threadParticipantsMu.Unlock()
-	kept := slices.DeleteFunc(g.threadParticipants[key], func(e threadParticipantEvent) bool {
-		return e.Agent == event.Agent && e.TS == event.TS
-	})
-	if len(kept) == 0 {
-		delete(g.threadParticipants, key)
-		return
-	}
-	g.threadParticipants[key] = kept
 }
 
 // loadThreadParticipants hydrates the process index once from retained durable

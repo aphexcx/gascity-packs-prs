@@ -265,6 +265,64 @@ func TestNewerMemberListStays(t *testing.T) {
 	})
 }
 
+// Two looks at one channel at once, each for a tag of riley. A look goes by its own
+// list, but by the list of one that began after it when that list is there already.
+func TestWhichListALookGets(t *testing.T) {
+	type look struct {
+		took time.Duration
+		list map[string]bool // none: the look fails
+	}
+	with, without := map[string]bool{botRiley: true}, map[string]bool{botOllie: true}
+	for _, tc := range []struct {
+		name          string
+		gap           time.Duration // between the beginnings
+		looks         [2]look
+		first, second bool // whether that tag wakes riley
+	}{
+		{name: "the older look ends first and gets its own list", gap: time.Second,
+			looks: [2]look{{2 * time.Second, without}, {10 * time.Second, with}}, first: false, second: true},
+		{name: "the older look fails and gets the newer list", gap: time.Second,
+			looks: [2]look{{10 * time.Second, nil}, {2 * time.Second, with}}, first: true, second: true},
+		{name: "both begin at the same moment, and each gets its own list",
+			looks: [2]look{{2 * time.Second, without}, {10 * time.Second, with}}, first: false, second: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			gc := newFakeGC(t)
+			synctest.Test(t, func(t *testing.T) {
+				h, connect := unlistedRileyHarness(t, gc.server.URL, false)
+				connect()
+				h.useInProcess(gc)
+				begun := 0 // a look begins only when the one before it waits for Slack
+				h.gw.channelMembersProbe = func(context.Context, string) (map[string]bool, bool) {
+					look := tc.looks[begun]
+					begun++
+					time.Sleep(look.took)
+					return look.list, look.list != nil
+				}
+				tag := func(ts string) {
+					t.Helper()
+					admitCompanyRoomMessage(t, h, humanMessage(ts, driftMention(botRiley)))
+					synctest.Wait()
+				}
+				tag("1700000000.180000")
+				time.Sleep(tc.gap)
+				tag("1700000001.180000")
+				h.wait()
+				tag("1700000002.180000") // goes by the list that stays, without a look
+				h.wait()
+				for ts, want := range map[string]bool{"1700000000.180000": tc.first, "1700000001.180000": tc.second, "1700000002.180000": true} {
+					if got, r := h.turns(t, ts); len(got) == 1 != want {
+						t.Errorf("turns of %s = %v (%s %s), want one: %t", ts, got, r.Status, r.Reason, want)
+					}
+				}
+				if begun != 2 {
+					t.Errorf("%d looks, want 2", begun)
+				}
+			})
+		})
+	}
+}
+
 // A person answers a post of an agent that the roster lacks, while the adapter still
 // asks Slack whether that agent is in the room.
 func TestReplyDuringTheLookForThePostAboveIt(t *testing.T) {
