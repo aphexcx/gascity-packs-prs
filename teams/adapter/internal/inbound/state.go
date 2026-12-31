@@ -52,7 +52,7 @@ type state struct {
 	Unread                                                     map[string]bool // chats to read again, after a gap or a discovery
 	Domain, Company                                            string          // the domain that was last looked up, and its company's id
 	Person                                                     string          // whose state this is: the app and the user
-	Foreign                                                    foreign         // the notices thrown away as another company's
+	Foreign                                                    thrown          // the notices thrown away; once only another company's counted
 
 	Trail map[string]trail       // by chat
 	Again map[string][]time.Time // when a new chat is still to be read again

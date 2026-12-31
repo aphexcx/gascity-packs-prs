@@ -422,31 +422,37 @@ func TestTheStatusNamesNoEndedSubscription(t *testing.T) {
 }
 
 // How a person tells that the proof is back, in the help of the command: the
-// last notice is a new one and no more were dropped. A line alone does not
-// tell it, because the history brings it too.
+// status hears again and the last notice is a new one. The lines alone do not
+// tell it, because the history brings them too.
 func TestTheStatusTellsAProvenNoticeFromTheHistory(t *testing.T) {
 	f := setup(t)
+	look := func(when string, hears bool, last time.Time) {
+		t.Helper()
+		st := f.r.Status()
+		if hears != (st.NotHearing == "") || !hears && !strings.Contains(st.NotHearing, "came without Microsoft's proof token") || !st.LastNotice.Equal(last) {
+			t.Errorf("%s: %q, last notice %v, want %v", when, st.NotHearing, st.LastNotice, last)
+		}
+	}
 	f.now = f.now.Add(time.Minute)
 	f.messages = append(f.messages, f.message("1"))
-	if got, err := f.resubscribe(); err != nil || !got.Done || !slices.Equal(f.arrived(), numbers(1)) {
+	f.unproven(1, f.messages[0])
+	f.poll()
+	under := f.now
+	look("under the limit", false, under)
+	f.now = f.now.Add(time.Minute)
+	f.messages = append(f.messages, f.message("2")) // no notice of this one came
+	if got, err := f.resubscribe(); err != nil || !got.Done || !slices.Equal(f.arrived(), numbers(2)) {
 		t.Fatalf("%+v, %v, gc has %v", got, err, f.arrived())
 	}
-	dropped := f.r.Status().Rejected
-	if last := f.r.Status().LastNotice; !last.IsZero() {
-		t.Errorf("the history alone counts as a notice, of %v", last)
-	}
+	look("with the lines from the history", false, under)
 	f.now = f.now.Add(time.Minute)
-	f.unproven(1, f.message("2"))
+	f.unproven(2, f.message("3"))
 	f.poll()
-	if st := f.r.Status(); !st.LastNotice.Equal(f.now) || st.Rejected != dropped+1 {
-		t.Errorf("without the proof: last notice %v, %d dropped", st.LastNotice, st.Rejected)
-	}
+	look("after a notice without the proof", false, f.now)
 	f.now = f.now.Add(time.Minute)
-	f.notice(2, f.message("3"), "created")
+	f.notice(3, f.message("4"), "created")
 	f.poll()
-	if st := f.r.Status(); !st.LastNotice.Equal(f.now) || st.Rejected != dropped+1 {
-		t.Errorf("with the proof: last notice %v, %d dropped", st.LastNotice, st.Rejected)
-	}
+	look("after a notice with the proof", true, f.now)
 }
 
 func TestResubscribeRefusesABoxThatCannotHear(t *testing.T) {

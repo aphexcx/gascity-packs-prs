@@ -498,8 +498,11 @@ class DoctorTest(ProxyFixture):
             "set the key holder to the company's id or to one of its domains, and restart the service",
             "The state file /example/inbound.json belongs to another account or app than the one that is signed in now, so no message from Teams is read. "
             "If the sign-in is right, move that file away and restart the service; what people wrote before that restart does not come in",
-            'Teams notices are thrown away (2 so far, "company not ours"): they are not for the company that this box is set to, so messages may not arrive; '
-            "check that company at the key holder (after a change restart the service), and if it is right, tell whoever runs the box. The next message that gets through clears this",
+            '2 Teams notices did not name the company that this box is set to ("company not ours") and were dropped, the newest at 2030-01-02T03:04:05Z, so messages may not arrive. '
+            "Check that company at the key holder (after a change restart the service), and if it is right, tell whoever runs the box. The next message that gets through clears this",
+            '3 Teams notices came without Microsoft\'s proof token ("token missing") and were dropped, the newest at 2030-01-02T03:04:05Z, so messages may not arrive. '
+            "Microsoft names one cause: the company's administrator has limited the app to certain accounts. Tell whoever runs the box: the pack's README has the step, "
+            'under "Notices without a proof token". The next message that gets through clears this',
         ):
             with self.subTest(reason=reason):
                 self.respond("/status", {"state": "not-hearing", "reason": reason})

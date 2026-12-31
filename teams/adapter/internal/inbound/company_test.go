@@ -191,7 +191,8 @@ func TestTheStateFileOfAnOlderVersionStays(t *testing.T) {
 func (f *fixture) older(setting string) {
 	f.t.Helper()
 	s := &f.r.s
-	s.Account, s.Person, s.Domain, s.Company, s.Foreign = digest([]byte("our-app\x00"+setting+"\x00self")), "", "", "", foreign{}
+	zero(&s.Foreign)
+	s.Account, s.Person, s.Domain, s.Company = digest([]byte("our-app\x00"+setting+"\x00self")), "", "", ""
 	must(f.t, f.r.save())
 	f.restart()
 }
@@ -299,21 +300,6 @@ func (f *fixture) foreign(id int) {
 	f.notice(id, f.message(strconv.Itoa(id)), "created")["tenantId"] = theirs
 }
 
-func (f *fixture) red(count int, reason string) {
-	f.t.Helper()
-	want := ""
-	if count > 0 {
-		why, cure := "they are not for the company that this box is set to", "check that company at the key holder (after a change restart the service), and if it is right, tell whoever runs the box"
-		if reason == "token issuer or version" {
-			why, cure = "the issuer or the version of their token is not one that this pack knows", "tell whoever runs the box"
-		}
-		want = "Teams notices are thrown away (" + strconv.Itoa(count) + " so far, \"" + reason + "\"): " + why + ", so messages may not arrive; " + cure + ". The next message that gets through clears this"
-	}
-	if got := f.r.Status().NotHearing; got != want {
-		f.t.Errorf("the status says %q\nwant %q", got, want)
-	}
-}
-
 // A notice of another company is dropped as before, and now it is seen: with
 // the count, over a restart, until a notice is taken.
 func TestAnotherCompanysNoticeIsDroppedAndSeen(t *testing.T) {
@@ -346,42 +332,6 @@ func TestAnotherCompanysNoticeIsDroppedAndSeen(t *testing.T) {
 	f.foreign(6)
 	f.poll()
 	f.red(1, "company not ours")
-}
-
-// The three checks that compare with the box's company show. No other drop does.
-func TestWhichDropsAreSeen(t *testing.T) {
-	seen := map[string]int{}
-	f := setup(t)
-	for i, c := range f.refusals() {
-		f.r.s.Foreign = foreign{}
-		var item, collection object
-		if c.kind == "lifecycle" {
-			item, collection = f.lifecycleRow(i + 1)
-		} else {
-			item = f.notice(i+1, f.message(marker), "created")
-			collection = f.rows[0]["payload"].(object)
-			f.rows[0]["kind"] = c.kind
-		}
-		c.change(item, collection)
-		f.poll()
-		switch c.reason {
-		case "company not ours", "token company", "token issuer or version":
-			f.red(1, c.reason)
-			seen[c.reason]++
-		default:
-			f.red(0, "")
-		}
-	}
-	for _, refusal := range []string{"no_route", "409"} {
-		f.refusal = refusal
-		f.notice(100, f.message(refusal), "created")
-		f.r.wait = 0
-		f.poll()
-		f.red(0, "")
-	}
-	if len(seen) != 3 {
-		t.Errorf("seen: %v", seen)
-	}
 }
 
 // A message that gc holds is read again at every cycle. It came before the

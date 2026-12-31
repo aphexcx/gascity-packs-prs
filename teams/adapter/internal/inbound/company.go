@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"regexp"
-	"slices"
 	"strings"
 	"time"
 
@@ -136,51 +135,3 @@ const (
 	tokenCompany = "token company"
 	tokenIssuer  = "token issuer or version"
 )
-
-// foreign counts the notices that were thrown away because they are not for
-// the box's company, since the last message that was taken. Every message can
-// go that way while all else looks well, so the status shows it.
-type foreign struct {
-	Count         int
-	Reason        string    // of the last one
-	Since         time.Time // when the first one came
-	Received, Row int64     // of the last one
-}
-
-func (f *foreign) refused(v row, reason string) {
-	if !slices.Contains([]string{notOurs, tokenCompany, tokenIssuer}, reason) {
-		return
-	}
-	if f.Count == 0 {
-		f.Since = time.Unix(v.Received, 0).UTC()
-	}
-	f.Count++
-	f.Reason = reason
-	if f.before(v) {
-		f.Received, f.Row = v.Received, v.ID
-	}
-}
-
-// taken forgets them at a message that came later, and says whether there were
-// any. A row that gc holds is read again at every cycle, and says nothing
-// about what came after it.
-func (f *foreign) taken(v row) bool {
-	if f.Count == 0 || !f.before(v) {
-		return false
-	}
-	*f = foreign{}
-	return true
-}
-
-func (f *foreign) before(v row) bool {
-	return v.Received > f.Received || (v.Received == f.Received && v.ID > f.Row)
-}
-
-func (f foreign) String() string {
-	why, cure := "they are not for the company that this box is set to", "check that company at the key holder (after a change restart the service), and if it is right, tell whoever runs the box"
-	if f.Reason == tokenIssuer {
-		why, cure = "the issuer or the version of their token is not one that this pack knows", "tell whoever runs the box"
-	}
-	return fmt.Sprintf("Teams notices are thrown away (%d so far, %q): %s, so messages may not arrive; %s. The next message that gets through clears this",
-		f.Count, f.Reason, why, cure)
-}
