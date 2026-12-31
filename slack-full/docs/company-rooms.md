@@ -374,6 +374,11 @@ no look only when `mention_wake` has the agent too. In both the turn goes to the
 session that `gc slack bind-company-agent` bound the agent to in this room; its
 direct-message binding serves only an agent that Slack's list let in.
 
+Such an agent's session can get one line twice: when its direct-message binding names
+a session that is also bound to the channel with `--mentions-only`, an untagged reply
+in a thread where it wrote comes by both roads. On the roster and bound in the room,
+the agent gets it once.
+
 Plain text such as `riley` is intentionally not adapter-level addressing. A
 thread participant or configured ambient reader receives that turn and applies
 the agent response policy; an agent outside those reader sets must first be
