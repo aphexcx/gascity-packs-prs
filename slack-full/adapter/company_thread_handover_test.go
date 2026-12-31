@@ -249,7 +249,6 @@ func TestThreadHandOver_Refusals(t *testing.T) {
 		status int
 		says   string
 	}{
-		{name: "no company room", req: with(func(r *threadHandOverRequest) { r.ChannelID = "C0OTHER" }), status: 404, says: "not a company room"},
 		{name: "no timestamp", req: with(func(r *threadHandOverRequest) { r.ThreadTS = "../ollie" }), status: 400, says: "not a Slack timestamp"},
 		{name: "no such agent", req: with(func(r *threadHandOverRequest) { r.To = "nobody" }), status: 404, says: "no agent"},
 		{name: "no seat", req: with(func(r *threadHandOverRequest) { r.Session = "stranger" }), status: 403, says: "holds no seat"},

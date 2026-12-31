@@ -740,7 +740,22 @@ def test_hand_over_thread_prints_the_thread_and_both_seats(monkeypatch, capsys) 
     assert out.err == ""
 
 
+_IN_A_CHANNEL = {"channel_id": "C0AAAAAAA", "thread_ts": "1700000000.050000",
+                 "from": "mayor", "to": "riley", "to_session": "riley-main"}
+
+
+def test_hand_over_thread_prints_the_session_in_an_ordinary_channel(monkeypatch, capsys) -> None:
+    """There is no room there, and --to can be an agent's name."""
+    mod = _mod()
+    _mock_conn(mod, monkeypatch, [(200, _IN_A_CHANNEL)])
+    assert mod.main(_HAND_OVER) == 0
+    assert json.loads(capsys.readouterr().out) == {
+        "conversation_id": "C0AAAAAAA", "thread_ts": "1700000000.050000",
+        "from": "mayor", "to": "riley", "to_session": "riley-main"}
+
+
 @pytest.mark.parametrize("answer", [
+    {**_IN_A_CHANNEL, "to_session": ""}, {**_IN_A_CHANNEL, "from": None}, {**_IN_A_CHANNEL, "to": "riley-main"},
     None, {}, [_HANDED_OVER], {**_HANDED_OVER, "from": ""}, {**_HANDED_OVER, "thread_ts": None},
     {**_HANDED_OVER, "to": "sam"}, {**_HANDED_OVER, "channel_id": "C0BBBBBBB"},
 ])

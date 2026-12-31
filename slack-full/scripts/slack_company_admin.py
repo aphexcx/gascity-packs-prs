@@ -550,10 +550,12 @@ def cmd_company_redact(argv: list[str]) -> int:
 
 def cmd_hand_over_thread(argv: list[str]) -> int:
     parser = argparse.ArgumentParser(prog="slack hand-over-thread")
-    parser.add_argument("--conversation-id", required=True, help="The company room's channel id (Cxxx)")
+    parser.add_argument("--conversation-id", required=True, help="The channel's id (Cxxx)")
     parser.add_argument("--thread-ts", required=True,
                         help="The thread: its thread= value, or the ts of any message in it")
-    parser.add_argument("--to", required=True, help="The agent that takes the thread (its name in the directory)")
+    parser.add_argument("--to", required=True,
+                        help="Who takes the thread: an agent of the directory or, in a channel "
+                             "that is no company room, a session")
     args = parser.parse_args(argv)
     session = os.environ.get("GC_SESSION_NAME", "").strip()
     if not session:
@@ -576,12 +578,15 @@ def cmd_hand_over_thread(argv: list[str]) -> int:
     if status != 200:
         return _hand_over_not_known(_redrive_reason(data, f"HTTP {status}"))
     done = data if isinstance(data, dict) else {}
-    names = {key: done.get(key) for key in ("room", "channel_id", "thread_ts", "from", "to")}
+    # A channel that is no company room has no room: its answer names the session.
+    side = "room" if done.get("room") else "to_session"
+    names = {key: done.get(key) for key in ("channel_id", "thread_ts", "from", "to", side)}
     if (not all(isinstance(name, str) and name for name in names.values())
             or names["channel_id"] != args.conversation_id or names["to"] != args.to):
         return _hand_over_not_known("the adapter's answer does not name this thread and both seats")
     names["conversation_id"] = names.pop("channel_id")
-    print(json.dumps({key: names[key] for key in ("room", "conversation_id", "thread_ts", "from", "to")}, indent=2))
+    order = ("room", "conversation_id", "thread_ts", "from", "to", "to_session")
+    print(json.dumps({key: names[key] for key in order if key in names}, indent=2))
     return 0
 
 

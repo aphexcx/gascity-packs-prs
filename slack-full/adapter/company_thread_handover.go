@@ -18,7 +18,8 @@ import (
 // company_thread_handover.go is the adapter side of `gc slack
 // hand-over-thread`: a seat that leaves a thread of a company room names the
 // seat that takes it, and from then on the thread's untagged lines wake that
-// seat alone. Tags keep their own rule.
+// seat alone. Tags keep their own rule. channel_thread_handover.go has the threads
+// of other channels, whose files are here too.
 //
 // One small file per handed-over thread is the whole state. The routing reads
 // it for each untagged line of a thread, so a hand-over counts from the moment
@@ -34,7 +35,7 @@ type handOver struct {
 // threadHandOver is one thread's file: the newest hand-over, by which the
 // routing goes, and the earlier ones, the oldest first.
 type threadHandOver struct {
-	TeamID       string `json:"team_id"`
+	TeamID       string `json:"team_id"` // empty in a channel that is no company room
 	ChannelID    string `json:"channel_id"`
 	ThreadRootTS string `json:"thread_root_ts"`
 	handOver
@@ -59,7 +60,7 @@ func (g *companyGateway) readThreadHandOver(key threadParticipantKey) (*threadHa
 		return nil, nil
 	}
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("read the thread's last hand-over: %w", err)
 	}
 	var h threadHandOver
 	if err := json.Unmarshal(data, &h); err != nil {
@@ -206,11 +207,11 @@ func refuseHandOver(status int, format string, args ...any) error {
 	return &handOverRefusal{status: status, reason: fmt.Sprintf(format, args...)}
 }
 
-// errNoMemberList is a refusal for want of Slack's member list: whether the seat
-// is in the room is not known.
-type errNoMemberList struct{ error }
+// errNotKnown is a refusal because Slack or gc did not answer: whether the seat or
+// the session can have the thread is not known.
+type errNotKnown struct{ error }
 
-func (e errNoMemberList) Unwrap() error { return e.error }
+func (e errNotKnown) Unwrap() error { return e.error }
 
 // threadHandOverRequest is the POST /internal/company/thread-handover body. The
 // session is the caller's: the seat that leaves runs the command itself, and the
@@ -223,13 +224,16 @@ type threadHandOverRequest struct {
 	To        string `json:"to"`
 }
 
-// threadHandOverAnswer says what the command did.
+// threadHandOverAnswer says what the command did. From is a seat of Room, or a
+// session in a channel that is no company room. There ToSession is the session that
+// To names.
 type threadHandOverAnswer struct {
-	Room      string `json:"room"`
+	Room      string `json:"room,omitempty"`
 	ChannelID string `json:"channel_id"`
 	ThreadTS  string `json:"thread_ts"`
 	From      string `json:"from"`
 	To        string `json:"to"`
+	ToSession string `json:"to_session,omitempty"`
 }
 
 func (g *companyGateway) handleThreadHandOver(w http.ResponseWriter, req *http.Request) {
@@ -251,14 +255,14 @@ func (g *companyGateway) handleThreadHandOver(w http.ResponseWriter, req *http.R
 }
 
 func (g *companyGateway) handOverThread(req threadHandOverRequest) (*threadHandOverAnswer, error) {
+	if _, _, ok := splitSlackTS(req.ThreadTS); !ok {
+		return nil, refuseHandOver(http.StatusBadRequest, "%q is not a Slack timestamp", req.ThreadTS)
+	}
 	dir := g.dirStore.Snapshot()
 	team, _ := dir.RoomTeam(req.ChannelID)
 	room, ok := dir.RoomByChannel(team, req.ChannelID)
 	if !ok {
-		return nil, refuseHandOver(http.StatusNotFound, "%q is not a company room", req.ChannelID)
-	}
-	if _, _, ok := splitSlackTS(req.ThreadTS); !ok {
-		return nil, refuseHandOver(http.StatusBadRequest, "%q is not a Slack timestamp", req.ThreadTS)
+		return g.handOverChannelThread(req)
 	}
 	key, receipts, err := g.threadOnRecord(team, req.ChannelID, req.ThreadTS)
 	if err != nil {
@@ -285,10 +289,9 @@ func (g *companyGateway) handOverThread(req threadHandOverRequest) (*threadHandO
 	defer g.handOverMu.Unlock()
 	last, err := g.readThreadHandOver(key)
 	if err != nil {
-		return nil, fmt.Errorf("read the thread's last hand-over: %w", err)
+		return nil, err
 	}
 	answer := &threadHandOverAnswer{Room: room.Name, ChannelID: key.ChannelID, ThreadTS: key.ThreadRootTS, To: to.Name}
-	next := threadHandOver{TeamID: key.TeamID, ChannelID: key.ChannelID, ThreadRootTS: key.ThreadRootTS}
 	switch {
 	case last == nil:
 		if len(receipts) == 0 {
@@ -307,7 +310,7 @@ func (g *companyGateway) handOverThread(req threadHandOverRequest) (*threadHandO
 	default:
 		// Only the seat that has the thread can leave it, as long as it can hear it.
 		_, err := g.threadSeat(dir, room, last.To, members)
-		if errors.As(err, new(errNoMemberList)) {
+		if errors.As(err, new(errNotKnown)) {
 			return nil, err
 		}
 		if err == nil {
@@ -315,19 +318,29 @@ func (g *companyGateway) handOverThread(req threadHandOverRequest) (*threadHandO
 		}
 		answer.From = leaving[0]
 	}
+	if err := g.recordHandOver(key, last, answer.From, to.Name); err != nil {
+		return nil, err
+	}
+	return answer, nil
+}
+
+// recordHandOver writes the thread's file: the new hand-over, and the ones before
+// it from last. g.handOverMu is held.
+func (g *companyGateway) recordHandOver(key threadParticipantKey, last *threadHandOver, from, to string) error {
+	next := threadHandOver{TeamID: key.TeamID, ChannelID: key.ChannelID, ThreadRootTS: key.ThreadRootTS,
+		handOver: handOver{From: from, To: to, At: g.now().UTC()}}
 	if last != nil {
 		next.Earlier = append(last.Earlier, last.handOver)
 	}
-	next.handOver = handOver{From: answer.From, To: to.Name, At: g.now().UTC()}
 	data, err := json.MarshalIndent(next, "", "  ")
 	if err != nil {
-		return nil, err
+		return err
 	}
 	if err := companyWriteFileAtomic(g.threadHandOverPath(key), data); err != nil {
-		return nil, fmt.Errorf("record the hand-over: %w", err)
+		return fmt.Errorf("record the hand-over: %w", err)
 	}
-	log.Printf("company: thread handed over room=%s channel=%s thread=%s from=%s to=%s", room.Name, key.ChannelID, key.ThreadRootTS, answer.From, to.Name)
-	return answer, nil
+	log.Printf("company: thread handed over channel=%s thread=%s from=%s to=%s", key.ChannelID, key.ThreadRootTS, from, to)
+	return nil
 }
 
 // threadOnRecord names the thread of ts, which can be any message of it, and
@@ -407,7 +420,7 @@ func (g *companyGateway) seatInRoom(dir *CompanyDirectory, room *CompanyRoom, ag
 	}
 	list, ok := members()
 	if !ok {
-		return false, errNoMemberList{refuseHandOver(http.StatusConflict, "Slack did not say whether %s is in room %s, try again", agent.Name, room.Name)}
+		return false, errNotKnown{refuseHandOver(http.StatusConflict, "Slack did not say whether %s is in room %s, try again", agent.Name, room.Name)}
 	}
 	return list[agent.BotUserID], nil
 }

@@ -357,6 +357,11 @@ For such a seat Slack is asked afresh with each line. The delivery, the
 mention-only sessions and the arrival reaction go by one answer, which the line's
 receipt keeps.
 
+The same command works in a channel that is no company room, by other rules: both
+sides are sessions there (README.md, "Architecture", and the command's help). The
+two kinds are kept apart: when a channel becomes a company room, or stops being
+one, its hand-overs from before do not count.
+
 The adapter keeps one file per handed-over thread under
 `company-thread-handovers/`, with the newest hand-over and every earlier one, and
 reads it when it routes a line. So a hand-over counts at once, survives a restart
