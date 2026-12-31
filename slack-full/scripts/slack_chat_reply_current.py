@@ -47,7 +47,8 @@ def _derive_idempotency_key(
     *same* logical reply (same session, conversation, thread anchor and
     body) must reuse the same key so the adapter replays the original
     receipt instead of posting a duplicate after a delivered-but-timed-out
-    POST (gpk-lbhl). The fingerprint is deterministic, matching the bead's
+    POST (gpk-lbhl). The answer to a company turn has the turn's reference in its
+    thread anchor. The fingerprint is deterministic, matching the bead's
     "client-supplied idempotency key / message fingerprint" contract.
     """
     fingerprint = "\x00".join((session_id, conversation_id, reply_to, body))
@@ -628,7 +629,7 @@ def main(argv: list[str]) -> int:
     parser.add_argument("--idempotency-key", default="",
                         help=("Caller-supplied idempotency key. When omitted, a "
                               "deterministic key is derived from the session, "
-                              "conversation, thread anchor and body so a retry of "
+                              "conversation, thread anchor, --turn-ref and body so a retry of "
                               "the same reply dedupes instead of double-posting."))
     parser.add_argument("--body", default="")
     parser.add_argument("--body-file", default="")
