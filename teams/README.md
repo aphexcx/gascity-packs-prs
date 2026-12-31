@@ -401,11 +401,12 @@ and its own notice may not come. The reader discovers
 active chats once per 24 hours, and once more after a time in which the box
 may not have heard. What was written while the account was not in a chat is not
 handed to gc, however much of the history was shared when it was added: the
-chat's own events name the account when it is added or taken out. In a new chat
-without such an event a line that had no notice waits for one of the two
-readings above. After the last one, what is older than the chat's first notice
-is passed over with a line in the log, unless the chat itself is not older than
-ten minutes before that notice. A replacement or more than four hours without a complete
+chat's own events name the account when it is added or taken out. In a chat
+that is new to the box and has no such event yet, what is older than the first
+notice waits for the two readings above. It is handed on at the first of them
+when the chat was made less than a minute before that notice, because such a
+chat was made with the account in it. Else it is passed over after the last
+one, with a line in the log. A replacement or more than four hours without a complete
 read triggers catch-up for known chats. A new installation starts
 at the time it first creates local state. For a retired certificate the
 reader fetches the named resource from Graph.

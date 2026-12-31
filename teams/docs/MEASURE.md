@@ -269,14 +269,19 @@ reader. Paths below are relative to the repository root.
     `0001-01-01T00:00:00Z`. The three lines written while it was out were in
     the list, and the version before handed them over four seconds after the
     adding.
-  - The member's own row says `0001-01-01T00:00:00Z` in every case, so it does
-    not tell when the member came.
+  - The account added once more without history: the same event, with
+    `visibleHistoryStartDateTime` 58 ms before the event's own time. The line
+    written while it was out did not reach the box.
+  - The member's own row has that moment only in the last case. In a new group
+    and with all history it says `0001-01-01T00:00:00Z`, so it does not tell
+    when the member came.
 
   So a line is history when it was created while the account was out by these
   events. An adding counts from `visibleHistoryStartDateTime` when that is
   less than a minute before the event, and from the event otherwise. The
-  notice of a new line goes to members alone, so within a minute before an
-  adding, or after a removal, it counts more than the events. `membersJoined`
+  notice of a new line goes to members alone, so one that is told within a
+  minute before an adding, or after a removal, says that the account was in
+  the chat by then. The minute is this pack's figure. `membersJoined`
   and `membersLeft` are taken the same way from Microsoft's list of events and
   were not seen. Nor was a chat that shares the history of some days, or an
   adding that is listed late.

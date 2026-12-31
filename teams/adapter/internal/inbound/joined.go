@@ -19,8 +19,9 @@ type turn struct {
 // history can be shared with somebody who is added, and what was written
 // before is not for the agent.
 type stay struct {
-	Turns []turn    // in their order
-	First time.Time // the first notice of a chat that was new to the box
+	Turns []turn    // as the chat's events and its notices tell them, in their order
+	Since time.Time // the first notice of a chat that was new to the box: by then the account was in it
+	Open  bool      // Microsoft may still list the event of the adding
 }
 
 // atOnce is how far Microsoft's times for one adding lie apart at the most. On
@@ -63,42 +64,8 @@ func (m message) turn(me string) (t turn, ok bool) {
 	return t, true
 }
 
-// learn adds what these messages say of the account's time in the chat.
-func (r *Reader) learn(chat string, messages []message) {
-	s := r.s.Stay[chat]
-	turns := slices.Clone(s.Turns)
-	for _, m := range messages {
-		t, ok := m.turn(r.me)
-		if ok && !slices.ContainsFunc(turns, func(v turn) bool { return v.In == t.In && v.At.Equal(t.At) }) {
-			turns = append(turns, t)
-		}
-	}
-	if len(turns) > len(s.Turns) {
-		slices.SortStableFunc(turns, func(a, b turn) int { return a.At.Compare(b.At) })
-		s.Turns = turns
-		r.s.Stay[chat] = s
-	}
-}
-
-// history says that a line was written while the account was not in the chat,
-// or that an event is from such a time.
-func (s stay) history(m message) bool {
-	at := m.written()
-	next := 0
-	for next < len(s.Turns) && !s.Turns[next].At.After(at) {
-		next++
-	}
-	if next > 0 && s.Turns[next-1].In || next == 0 && (len(s.Turns) == 0 || !s.Turns[0].In) {
-		return false
-	}
-	// By the events the account was not in it. But the notice of a new line
-	// goes to members alone, and the event can be stamped or listed after it.
-	announced := m.change == "created" && (next == len(s.Turns) || s.Turns[next].At.Sub(at) < atOnce)
-	return !announced
-}
-
-// met keeps the moment of a new chat's first notice. The time of change is the
-// one to take: the notice can be of a like on a line that is years old.
+// met begins the stay in a chat that is new to the box. The notice can be of a
+// like on a line that is years old, so the time of change counts.
 func (r *Reader) met(chat string, live []message) {
 	if oneToOne(chat) {
 		return // nobody is added to one
@@ -109,44 +76,101 @@ func (r *Reader) met(chat string, live []message) {
 			first = at
 		}
 	}
-	r.s.Stay[chat] = stay{Turns: r.s.Stay[chat].Turns, First: first}
+	r.s.Stay[chat] = stay{Turns: r.s.Stay[chat].Turns, Since: first, Open: true}
 }
 
-// waiting names the lines that nothing announced, in a chat that is new to the
-// box, while nothing says since when the account is in it. Microsoft can list
-// the event later than the lines, so they wait for one of the two readings of
-// a new chat. After the last one the first notice counts.
-func (r *Reader) waiting(ctx context.Context, chat string, all []message, announced map[string]bool) (map[string]bool, error) {
-	s := r.s.Stay[chat]
-	if len(s.Turns) > 0 || s.First.IsZero() {
-		return nil, nil
+// next is the place of the first turn after that moment.
+func (s stay) next(at time.Time) int {
+	i := slices.IndexFunc(s.Turns, func(t turn) bool { return t.At.After(at) })
+	if i < 0 {
+		return len(s.Turns)
 	}
-	lines := map[string]bool{}
-	for _, m := range all {
-		if key := m.deliveryKey(); !m.event() && !announced[key] && !r.known(chat, key) {
-			lines[key] = true
+	return i
+}
+
+// history says that a line was written while the account was not in the chat,
+// or that an event is from such a time.
+func (s stay) history(m message) bool {
+	at := m.written()
+	if i := s.next(at); i > 0 {
+		return !s.Turns[i-1].In
+	}
+	came := s.Since
+	if len(s.Turns) > 0 && s.Turns[0].In && (came.IsZero() || s.Turns[0].At.Before(came)) {
+		came = s.Turns[0].At
+	}
+	return at.Before(came)
+}
+
+// learn takes from these messages, the oldest first, what they say of the
+// account's time in the chat.
+func (r *Reader) learn(chat string, messages []message) {
+	if oneToOne(chat) {
+		return
+	}
+	s := r.s.Stay[chat]
+	s.Turns = slices.Clone(s.Turns)
+	add := func(t turn) {
+		if !slices.ContainsFunc(s.Turns, func(v turn) bool { return v.In == t.In && v.At.Equal(t.At) }) {
+			s.Turns = slices.Insert(s.Turns, s.next(t.At), t)
 		}
 	}
-	if len(lines) == 0 {
-		return nil, nil
+	for _, m := range messages {
+		if t, ok := m.turn(r.me); ok {
+			add(t)
+		}
+	}
+	// The notice of a new line goes to members alone. So the account was in
+	// the chat, although the event is stamped a little later or is not known.
+	for _, m := range messages {
+		if m.change != "created" || m.event() || !s.history(m) {
+			continue
+		}
+		at := m.written()
+		switch i := s.next(at); {
+		case i < len(s.Turns) && s.Turns[i].At.Sub(at) >= atOnce:
+			// Told as new long before the account came. The event counts.
+		case i == 0:
+			s.Since = at
+		default:
+			add(turn{At: at, In: true})
+		}
+	}
+	if len(s.Turns) > 0 || !s.Since.IsZero() {
+		r.s.Stay[chat] = s
+	}
+}
+
+// open says that lines from before the first notice of a new chat have to wait
+// for the event of the adding. Microsoft can list it later than the lines, so
+// they wait for the two readings of a new chat. A chat that was made at the
+// time of its first notice was made with the account in it. After the last
+// reading the first notice counts.
+func (r *Reader) open(ctx context.Context, chat string, all []message) (bool, error) {
+	s, left := r.s.Stay[chat], len(r.s.Again[chat])
+	if !s.Open || len(s.Turns) > 0 || !slices.ContainsFunc(all, func(m message) bool { return !m.event() && s.history(m) }) {
+		return false, nil
+	}
+	if left == len(readAgain) {
+		return true, nil
 	}
 	var made struct{ CreatedDateTime time.Time }
 	if _, err := readResource(ctx, func() error {
 		return r.graph(ctx, "GET", "chats/"+url.PathEscape(chat), nil, &made)
 	}); err != nil {
-		return nil, err
+		return true, ctx.Err() // the new lines do not wait for this
 	}
 	switch {
-	case !made.CreatedDateTime.Before(s.First.Add(-readBack)):
-		s.Turns = []turn{{In: true}} // since there is the chat
-	case len(r.s.Again[chat]) > 0:
-		return lines, nil
+	case !made.CreatedDateTime.Before(s.Since.Add(-atOnce)):
+		s.Since = time.Time{}
+	case left > 0:
+		return true, nil
 	default:
-		s.Turns = []turn{{At: s.First, In: true}}
 		r.log.Warn("Teams does not say since when the account is in a chat; lines from before its first notice are passed over")
 	}
+	s.Open = false
 	r.s.Stay[chat] = s
-	return nil, nil
+	return false, nil
 }
 
 // oneToOne says that a chat is between two people.

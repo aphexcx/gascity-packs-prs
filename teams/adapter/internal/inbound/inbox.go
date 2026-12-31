@@ -466,6 +466,8 @@ func (r *Reader) reconcile(ctx context.Context, batch map[string][]message) (map
 	return rows, nil
 }
 
+func older(a, b message) int { return a.LastModifiedDateTime.Compare(b.LastModifiedDateTime) }
+
 func (r *Reader) catchUp(ctx context.Context, chat string, live []message) error {
 	cursor := r.s.Cursor[chat]
 	if cursor.IsZero() {
@@ -508,13 +510,16 @@ func (r *Reader) catchUp(ctx context.Context, chat string, live []message) error
 	if reason != "" {
 		// Leave the cursor in place. Do not accidentally advance it past
 		// unread pages or count an already delivered version as rejected.
-		// Who was taken out of a chat learns it by this notice alone.
-		r.learn(chat, live)
 		if len(live) == 0 {
 			r.log.Warn("Teams chat unavailable", "reason", reason)
 		}
+		for i, m := range live {
+			live[i] = named(m)
+		}
+		// Who was taken out of a chat learns it by this notice alone.
+		slices.SortStableFunc(live, older)
+		r.learn(chat, live)
 		for _, m := range live {
-			m = named(m)
 			key := m.deliveryKey()
 			if r.known(chat, key) || m.event() {
 				// A saved receipt can still be pending. Resume it before ack.
@@ -523,6 +528,9 @@ func (r *Reader) catchUp(ctx context.Context, chat string, live []message) error
 					return err
 				}
 				continue
+			}
+			if r.s.Stay[chat].history(m) {
+				continue // a like on an old line is no lost message
 			}
 			r.drop(reason)
 			if err := r.remember(key, reason); err != nil {
@@ -533,30 +541,22 @@ func (r *Reader) catchUp(ctx context.Context, chat string, live []message) error
 	}
 	// The API orders newest first. Stable sorting prefers an equally recent
 	// sealed change (which names its change type) over the list snapshot.
-	slices.SortStableFunc(all, func(a, b message) int { return a.LastModifiedDateTime.Compare(b.LastModifiedDateTime) })
-	_, fresh := r.s.Again[chat]
-	announced := map[string]bool{} // new lines, not a like or an edit
-	for _, m := range live {
-		announced[m.deliveryKey()] = m.change != "updated" && m.change != "deleted"
-	}
+	slices.SortStableFunc(all, older)
 	for i, m := range all {
 		all[i] = named(m)
+	}
+	r.learn(chat, all)
+	open, err := r.open(ctx, chat, all)
+	if err != nil {
+		return err
+	}
+	_, fresh := r.s.Again[chat]
+	for _, m := range all {
 		// A new chat's list can open later than its first notice comes. What
 		// was refused with it is not lost any more.
 		if key := m.deliveryKey(); fresh && strings.HasPrefix(r.s.Results[key], refusedByGraph) {
 			r.s.Drops[r.s.Results[key]]--
 			r.forget(key)
-			announced[key] = true
-		}
-	}
-	r.learn(chat, all)
-	waiting, err := r.waiting(ctx, chat, all, announced)
-	if err != nil {
-		return err
-	}
-	for _, m := range all {
-		if waiting[m.deliveryKey()] {
-			continue
 		}
 		if !r.s.Stay[chat].history(m) {
 			if err := r.deliver(ctx, m); err != nil {
@@ -568,16 +568,19 @@ func (r *Reader) catchUp(ctx context.Context, chat string, live []message) error
 		}
 	}
 	r.s.Cursor[chat] = cursor
-	if back := cursor.Add(-readBack); back.After(from) && len(waiting) == 0 {
+	if back := cursor.Add(-readBack); back.After(from) && !open {
 		from = back
 	}
-	// What was seen before stays, also when this list did not have it.
+	// What was seen before stays, also when this list did not have it. History
+	// is not kept: an event that is listed late can show that it is none.
 	seen := map[string]time.Time{}
 	maps.Copy(seen, r.s.Trail[chat].Seen)
 	for _, m := range all {
-		seen[m.deliveryKey()] = m.LastModifiedDateTime
+		if !r.s.Stay[chat].history(m) {
+			seen[m.deliveryKey()] = m.LastModifiedDateTime
+		}
 	}
-	maps.DeleteFunc(seen, func(key string, at time.Time) bool { return waiting[key] || !at.After(from) })
+	maps.DeleteFunc(seen, func(_ string, at time.Time) bool { return !at.After(from) })
 	r.s.Trail[chat] = trail{From: from, Seen: seen}
 	return r.save()
 }
