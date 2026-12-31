@@ -145,10 +145,10 @@ func (g *companyGateway) waitsForPostAbove(dir *CompanyDirectory, r *IngressRece
 // whose wait is over.
 //
 // There can be fewer places than workers, and a seat's post whose bot Slack refuses to
-// show takes one at every scan. So a scan that has no place for a reply that waits counts as
-// one of its passes, and a thread whose wait is over goes before everything else. All
-// that is undecided in it goes with its replies: a post above them may have found no
-// place either, and is tried before a reply is decided without it.
+// show takes one at every scan. So a scan that has no place for a reply that waits
+// counts as one of its passes, and a thread whose wait is over goes before everything
+// else. All that is undecided in it goes with its replies: a post above them may have
+// found no place either, and is tried before a reply is decided without it.
 func (g *companyGateway) triggerScan(eligible []*IngressReceipt) {
 	chains, rest := g.orderPendingForReplay(eligible)
 	var threads []threadParticipantKey // in store order
