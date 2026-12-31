@@ -402,6 +402,7 @@ def test_outbound_lost_response_checks_receipt_once(monkeypatch, capsys, ending)
 
 @pytest.mark.parametrize("delivered", [True, False])
 def test_lost_response_uses_settled_answer(monkeypatch, capsys, delivered):
+    """Outside a mention-only room the looked-up answer stands as it is."""
     rc, common = _import_modules()
     calls = []
 
@@ -412,9 +413,93 @@ def test_lost_response_uses_settled_answer(monkeypatch, capsys, delivered):
         return io.BytesIO(json.dumps({"Delivered": delivered, "FailureKind": "auth"}).encode())
 
     monkeypatch.setattr(common.urllib.request, "urlopen", urlopen)
-    monkeypatch.setattr(common, "session_is_mention_only_in", lambda *_: True)
+    monkeypatch.setattr(common, "session_is_mention_only_in", lambda *_: False)
     code = rc.main(["--conversation-id", "C0123ROOM", "--reply-to", "1690.5", "--body", "hi"])
     assert calls == ["POST", "GET"]
+    assert json.loads(capsys.readouterr().out)["delivered"] is delivered
+    assert code == (0 if delivered else 1)
+
+
+def _lost_post_then_lookup(calls, lookup, adapter):
+    """gc loses the answer to its POST; lookup and adapter answer the rest."""
+    def urlopen(req, *, timeout):
+        last = urllib.parse.urlsplit(req.full_url).path.rsplit("/", 1)[-1]
+        calls.append((req.get_method(), last))
+        if last == "outbound":
+            raise http.client.RemoteDisconnected()
+        if last == "receipt":
+            return lookup(req)
+        assert last == "publish"
+        sent = json.loads(req.data)
+        assert sent["idempotency_key"] == "sent-key"
+        assert sent["text"] == "hello" and sent["reply_to_message_id"] == "1690.5"
+        return adapter(req)
+    return urlopen
+
+
+LOOKUP_ARGS = ["--conversation-id", "C0123ROOM", "--reply-to", "1690.5",
+               "--body", "hello", "--idempotency-key", "sent-key"]
+
+
+@pytest.mark.parametrize("ending", ["delivered", "refused", "timeout", 503])
+def test_refusal_learnt_from_lookup_sends_once_through_adapter(monkeypatch, capsys, ending):
+    rc, common = _import_modules()
+    calls = []
+
+    def adapter(req):
+        if ending == "delivered":
+            return io.BytesIO(b'{"delivered":true,"message_id":"1700.009"}')
+        if ending == "refused":
+            return io.BytesIO(b'{"delivered":false,"failure_kind":"not_found"}')
+        return _lost_response(req, ending)
+
+    monkeypatch.setattr(common.urllib.request, "urlopen", _lost_post_then_lookup(
+        calls, lambda _: io.BytesIO(b'{"Delivered":false,"FailureKind":"auth"}'), adapter))
+    monkeypatch.setattr(common, "session_is_mention_only_in", lambda *_: True)
+    code = rc.main(LOOKUP_ARGS)
+    output = capsys.readouterr()
+    receipt = json.loads(output.out)
+    assert calls == [("POST", "outbound"), ("GET", "receipt"), ("POST", "publish")]
+    assert "publishing via the adapter" in output.err
+    if ending == "delivered":
+        assert code == 0 and receipt["delivered"] is True
+        assert receipt["message_id"] == "1700.009"
+    elif ending == "refused":
+        assert code == 1 and receipt["delivered"] is False
+        assert receipt["failure_kind"] == "not_found"
+    else:
+        assert code == 1 and receipt["delivered"] is None
+        assert receipt["failure_kind"] == "unknown" and receipt["idempotency_key"] == "sent-key"
+
+
+@pytest.mark.parametrize("answer, delivered", [
+    ({"Delivered": None, "FailureKind": "unknown"}, None),
+    ({"Delivered": None, "FailureKind": "auth"}, None),
+    ({}, None),
+    ({"FailureKind": "auth"}, None),
+    ({"Delivered": "false", "FailureKind": "auth"}, None),
+    ({"Delivered": False, "FailureKind": "auth", "IdempotencyKey": "other"}, None),
+    ({"Delivered": True, "FailureKind": "auth", "MessageID": "1700.003"}, True),
+    ({"Delivered": False, "FailureKind": "auth", "MessageID": "1700.003"}, True),
+    ({"Delivered": False, "FailureKind": "rate_limited"}, False),
+    ({"Delivered": False, "FailureKind": "permanent"}, False),
+    ({"Delivered": False}, False),
+    *[(ending, None) for ending in ("timeout", 404, 500, "closed", "reset_read", "cut_body", "bad_json", "empty")],
+])
+def test_any_other_lookup_answer_never_reaches_the_adapter(monkeypatch, capsys, answer, delivered):
+    rc, common = _import_modules()
+    calls = []
+
+    def lookup(req):
+        if isinstance(answer, dict):
+            return io.BytesIO(json.dumps(answer).encode())
+        return _lost_response(req, answer)
+
+    monkeypatch.setattr(common.urllib.request, "urlopen", _lost_post_then_lookup(
+        calls, lookup, lambda _: pytest.fail("second send")))
+    monkeypatch.setattr(common, "session_is_mention_only_in", lambda *_: True)
+    code = rc.main(LOOKUP_ARGS)
+    assert calls == [("POST", "outbound"), ("GET", "receipt")]
     assert json.loads(capsys.readouterr().out)["delivered"] is delivered
     assert code == (0 if delivered else 1)
 

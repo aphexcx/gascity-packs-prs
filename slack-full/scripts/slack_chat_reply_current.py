@@ -762,13 +762,14 @@ def main(argv: list[str]) -> int:
                 if not common.has_publish_receipt(result):
                     raise common.GCAPIResponseLost("missing outbound receipt")
             except common.GCAPIResponseLost:
-                # The original POST may still land. Only read its receipt,
-                # never try another send through the mention-only fallback.
+                # The original POST may still land, so a mention-only listing
+                # alone never starts another send here. Read its receipt once:
+                # only gc's settled refusal opens the fallback below.
                 result = {"Receipt": common.lookup_outbound_receipt(session_id, idempotency_key)}
             except common.GCAPIError as gc_exc:
                 refusal = str(gc_exc)
                 result = None
-            else:
+            if result is not None:
                 delivered, kind = common.interpret_publish_receipt(result)
                 if delivered is False and kind == "auth":
                     refusal = "receipt: not delivered, failure_kind=auth"
