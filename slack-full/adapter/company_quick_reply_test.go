@@ -26,6 +26,14 @@ func (s slowAuthors) Resolve(botID string) (companyBotInfo, botResolveOutcome) {
 	return s.companyAuthorResolver.Resolve(botID)
 }
 
+// refusingAuthors is Slack refusing, after a while, to show any bot.
+type refusingAuthors struct{ took time.Duration }
+
+func (s refusingAuthors) Resolve(string) (companyBotInfo, botResolveOutcome) {
+	time.Sleep(s.took)
+	return companyBotInfo{}, botResolveRefused
+}
+
 // admitAndGoOn takes a message in and lets a second pass.
 func (h *companyHarness) admitAndGoOn(t *testing.T, ev slackMessageEvent) {
 	t.Helper()
@@ -180,6 +188,140 @@ func TestWaitForThePostAboveEnds(t *testing.T) {
 			})
 		})
 	}
+}
+
+// rileyResult is a post of riley's that brings the result of a task.
+func rileyResult(ts, root string) slackMessageEvent {
+	ev := rileyThreadPost(ts, root, "done")
+	ev.Metadata = resultMetadata("gcs-0123456789abcdef0123", root)
+	return ev
+}
+
+// There is one place for all work, and at every sweep something else has it: a post
+// whose bot Slack refuses to show each time. The wait of a reply ends all the same, and
+// the room's configured reader gets it, once.
+func TestWaitEndsAlsoWithoutAPlace(t *testing.T) {
+	const (
+		elsewhere = "1700000000.131000"
+		root      = "1700000001.131000"
+		post      = "1700000002.131000"
+		reply     = "1700000003.131000"
+	)
+	for _, tc := range []struct {
+		name  string
+		write func(t *testing.T, h *companyHarness)
+	}{
+		{name: "the post above has it", write: func(t *testing.T, h *companyHarness) {
+			admitCompanyRoomMessage(t, h, rileyThreadPost(post, root, "on it"))
+			h.wait() // the first refusal
+			admitCompanyRoomMessage(t, h, replyIn(root, reply, "any update?"))
+		}},
+		{name: "the replay chain of the post above has it", write: func(t *testing.T, h *companyHarness) {
+			admitCompanyRoomMessage(t, h, rileyResult(post, root))
+			h.wait()
+			admitCompanyRoomMessage(t, h, replyIn(root, reply, "any update?"))
+		}},
+		{name: "a post in another thread has it", write: func(t *testing.T, h *companyHarness) {
+			admitCompanyRoomMessage(t, h, rileyThreadPost(elsewhere, "", "I look at the other thing"))
+			h.wait()
+			admitCompanyRoomMessage(t, h, rileyThreadPost(post, root, "on it"))
+			h.wait()
+			admitCompanyRoomMessage(t, h, replyIn(root, reply, "any update?"))
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			gc := newFakeGC(t)
+			synctest.Test(t, func(t *testing.T) {
+				h, _ := onePlaceHarness(t, gc, true)
+				h.gw.authors = refusingAuthors{time.Second}
+				tc.write(t, h)
+				h.wait()
+				ended := 0
+				for sweep := 1; sweep <= 10; sweep++ {
+					h.sweeps(1)
+					if _, r := h.turns(t, reply); ended == 0 && isTerminalStatus(r.Status) {
+						ended = sweep
+					}
+				}
+				got, r := h.turns(t, reply)
+				if !slices.Equal(got, readersOf(true)) || len(gc.sessionCalls()) != 1 {
+					t.Errorf("after ten sweeps: turns = %v (%s %s) by %d calls, want %v by one", got, r.Status, r.Reason, len(gc.sessionCalls()), readersOf(true))
+				}
+				if ended == 0 || ended > companyPostWaitPasses+1 {
+					t.Errorf("the wait ended with sweep %d, want one of the first %d", ended, companyPostWaitPasses+1)
+				}
+			})
+		})
+	}
+}
+
+// Nothing in the thread found a place for longer than a reply waits. The post above the
+// reply is then decided first, so that its author gets the reply too.
+func TestPostIsTriedBeforeAReplyWhoseWaitIsOver(t *testing.T) {
+	const (
+		root  = "1700000001.132000"
+		post  = "1700000002.132000"
+		reply = "1700000003.132000"
+	)
+	for name, above := range map[string]slackMessageEvent{"a post": rileyThreadPost(post, root, "on it"), "a post that brings a result": rileyResult(post, root)} {
+		t.Run(name, func(t *testing.T) {
+			gc := newFakeGC(t)
+			synctest.Test(t, func(t *testing.T) {
+				h, _ := onePlaceHarness(t, gc, true)
+				h.gw.channelMembersProbe = func(context.Context, string) (map[string]bool, bool) {
+					time.Sleep(10 * time.Second)
+					return map[string]bool{botRiley: true}, true
+				}
+				authors := h.gw.authors
+				h.gw.authors = refusingAuthors{time.Second}
+				h.gw.cfg.dispatchSem <- struct{}{}
+				admitCompanyRoomMessage(t, h, above)
+				<-h.gw.cfg.dispatchSem
+				admitCompanyRoomMessage(t, h, replyIn(root, reply, "any update?"))
+				h.wait()
+				h.gw.cfg.dispatchSem <- struct{}{}
+				h.sweeps(companyPostWaitPasses + 2)
+				h.gw.authors = slowAuthors{authors, time.Second}
+				<-h.gw.cfg.dispatchSem
+				h.sweeps(2)
+				if got, r := h.turns(t, reply); !slices.Equal(got, readersOf(true, "riley "+wakeKindThreadAmbient)) {
+					t.Errorf("turns = %v (%s %s), want ollie's and riley's", got, r.Status, r.Reason)
+				}
+			})
+		})
+	}
+}
+
+// The older of two replies found no place when it came in, and at each sweep the post
+// above has the one place. The newer reply's wait ends first, and does not overtake it.
+func TestOrderHoldsWhereTheOlderReplyHadNoWorker(t *testing.T) {
+	const (
+		root   = "1700000001.133000"
+		post   = "1700000002.133000"
+		first  = "1700000003.133000"
+		second = "1700000004.133000"
+	)
+	gc := newFakeGC(t)
+	synctest.Test(t, func(t *testing.T) {
+		h, _ := onePlaceHarness(t, gc, true)
+		h.gw.authors = refusingAuthors{time.Second}
+		admitCompanyRoomMessage(t, h, rileyThreadPost(post, root, "on it"))
+		admitCompanyRoomMessage(t, h, replyIn(root, first, "FIRST"))
+		h.wait()
+		admitCompanyRoomMessage(t, h, replyIn(root, second, "SECOND"))
+		h.sweeps(2 * companyPostWaitPasses)
+		var got []string
+		for _, c := range gc.sessionCalls() {
+			for _, word := range []string{"FIRST", "SECOND"} {
+				if strings.Contains(c.body, word) {
+					got = append(got, word)
+				}
+			}
+		}
+		if !slices.Equal(got, []string{"FIRST", "SECOND"}) {
+			t.Errorf("ollie got %v, want both in their order", got)
+		}
+	})
 }
 
 // Replies of one thread come to each session in the order in which they were written,

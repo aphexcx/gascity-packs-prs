@@ -116,8 +116,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   untagged reply passed the agent by when the adapter had not yet decided the
   agent's post above it: the post still waited for a place, or Slack was still asked
   who wrote it or whether an agent that the saved roster lacks is in the room. Such a
-  reply now waits for the post, for about five minutes at most, and a sweep brings it
-  to all its readers. A newer untagged reply in the thread waits behind it.
+  reply now waits for the post, for about five minutes as a rule, and a sweep brings it
+  to all its readers. A newer untagged reply in the thread waits behind it. The wait
+  ends also when other messages take every place for work at each sweep (gp-gcwzd).
 - **Of two looks at one channel's member list at once, the newer list stays**
   (gp-ey5m6). The one that ended last was kept for five minutes, also when it had
   begun first.

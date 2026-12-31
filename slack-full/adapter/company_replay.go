@@ -15,12 +15,15 @@ import (
 // sequentially and synchronously so snapshot order at the requester equals
 // delivery order (S5). All other receipts pass through in the store's existing
 // (ReceivedAt, Origin.TS) order and are triggered concurrently, except for replies
-// that wait for the post above them (triggerRest).
+// that wait for the post above them (triggerScan).
 
 // replayChain is one root's ordered run of receipts. Origins are delivered in
 // slice order; the sequencer stops at the first receipt whose outcome is not
 // safe-to-advance and lets the next sweep pass rebuild and resume the remainder.
-type replayChain struct{ Origins []ReceiptOrigin }
+type replayChain struct {
+	Root    rootTriple
+	Origins []ReceiptOrigin
+}
 
 // deliverOutcome is the typed result the chain sequencer needs: the bare void
 // deliverReceipt cannot distinguish "safe to advance the chain" from "must
@@ -275,7 +278,7 @@ func (g *companyGateway) orderPendingForReplay(pending []*IngressReceipt) (chain
 		for _, r := range b.snapshot {
 			origins = append(origins, r.Origin)
 		}
-		chains = append(chains, replayChain{Origins: origins})
+		chains = append(chains, replayChain{Root: root, Origins: origins})
 	}
 	return chains, rest
 }
