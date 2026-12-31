@@ -410,9 +410,9 @@ Two limits bring two bots that tag each other to an end:
   `hourly_tag_limit`. This holds when every post opens a new thread, and for every
   author that is no member seat: an entry in `peer_bots.json` gives an app a name
   and no more places. The count survives a restart. An app that posts under two
-  bot ids is one author when its entry there names its `app_id`, and two
-  otherwise. Two bots that open a new thread less often than every two minutes
-  stay under the limit.
+  bot ids is one author when its entry there names its `app_id` and no `bot_id`,
+  and two otherwise. Two bots that open a new thread less often than every two
+  minutes stay under the limit.
 
 A tag that a limit withholds from such an author's post is told: each one in a log
 line, and in a mail to the mayor (`SLACK TAG NOT GIVEN TO A SEAT`). The first mail

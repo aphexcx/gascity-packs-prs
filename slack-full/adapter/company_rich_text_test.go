@@ -27,6 +27,11 @@ func TestMessageText(t *testing.T) {
 		{"the same with a mark inside a word", "the `seat`s are *un*bound", section(`{"type":"text","text":"the "},` +
 			`{"type":"text","text":"seat","style":{"code":true}},{"type":"text","text":"s are "},` +
 			`{"type":"text","text":"un","style":{"bold":true}},{"type":"text","text":"bound"}`), "the `seat`s are *un*bound"},
+		{"the same with a code block beside a word", "run:```make test```then report",
+			`[{"type":"rich_text","elements":[{"type":"rich_text_section","elements":[{"type":"text","text":"run:"}]},` +
+				`{"type":"rich_text_preformatted","elements":[{"type":"text","text":"make test"}]},` +
+				`{"type":"rich_text_section","elements":[{"type":"text","text":"then report"}]}]}]`,
+			"run:```make test```then report"},
 		{"every element", "",
 			section(`{"type":"user","user_id":"U1"},{"type":"text","text":" a<b & c "},{"type":"link","url":"https://example.com"},` +
 				`{"type":"text","text":" "},{"type":"link","url":"https://example.com/x","text":"x"},{"type":"channel","channel_id":"C1"},` +

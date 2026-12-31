@@ -133,9 +133,10 @@ func (g *companyGateway) outsideAuthor(dir *CompanyDirectory, room *CompanyRoom,
 
 // outsideBot returns a bot that is no agent of the company: by its entry in
 // peer_bots.json, which gives it one count and one name whichever of its ids a
-// post has, or by its own ids. The bot id comes first there: every post has it,
-// while its app and its user can be missing, and Slack can refuse to tell them. A
-// bot chooses its own name, so that one stands behind the adapter's mark.
+// post has, or by its own ids. The bot id comes first there: Slack puts it on every
+// post of an app, while the app and the user can be missing, and Slack can refuse
+// to tell them. A bot chooses its own name, so that one stands behind the adapter's
+// mark.
 func (g *companyGateway) outsideBot(msg CompanyMessage) tagAuthor {
 	if entry, listed := g.listedBot(msg); listed {
 		return tagAuthor{ID: cmp.Or(entry.BotID, entry.AppID, entry.BotUserID), Name: collapseLabel(entry.Label)}

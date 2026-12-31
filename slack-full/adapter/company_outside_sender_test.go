@@ -69,23 +69,25 @@ func TestEveryAuthorThatIsNoMemberSeatHasOneHourlyLimit(t *testing.T) {
 	drew := func(ts string) slackMessageEvent { return drewPost(ts, "") }
 	for _, tc := range []struct {
 		name, id, label string
+		limit           int // the real one once, and a small one where that says as much
 		prepare         func(*outsideRoom)
 		post            func(ts string) slackMessageEvent
 	}{
-		{"an app", outsideBot, "unlisted bot Example App", func(*outsideRoom) {}, app},
-		{"a listed app", outsideBot, "second-city", func(r *outsideRoom) { r.list(`"bot_id":"B0OUTSIDE"`) }, app},
-		{"an agent that is no member of the room", "drew", "drew", (*outsideRoom).addDrew, drew},
+		{"an app", outsideBot, "unlisted bot Example App", outsideTagsPerHour, func(*outsideRoom) {}, app},
+		{"a listed app", outsideBot, "second-city", 5, func(r *outsideRoom) { r.list(`"bot_id":"B0OUTSIDE"`) }, app},
+		{"an agent that is no member of the room", "drew", "drew", 5, (*outsideRoom).addDrew, drew},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			r := newOutsideRoom(t)
+			r.gw.cfg.seatTags.perHour = tc.limit
 			tc.prepare(r)
-			for n := range outsideTagsPerHour {
+			for n := range tc.limit {
 				r.want(tc.post(limitTS(n)), "riley")
 			}
 			if got := r.alarms.snapshot(); len(got) != 0 {
 				t.Fatalf("alarms before the limit: %+v", got)
 			}
-			over := limitTS(outsideTagsPerHour)
+			over := limitTS(tc.limit)
 			r.want(tc.post(over), "")
 			r.wantEnded(over, wakeReasonHourlyTagLimit)
 			alarms := r.alarms.snapshot()
@@ -93,7 +95,7 @@ func TestEveryAuthorThatIsNoMemberSeatHasOneHourlyLimit(t *testing.T) {
 				t.Fatalf("alarms = %+v, want one", alarms)
 			}
 			if a := alarms[0]; a.BotID != tc.id || a.Label != tc.label || a.TS != over || !strings.Contains(a.Reason, "riley") ||
-				a.Admitted != outsideTagsPerHour || a.Cap != outsideTagsPerHour {
+				a.Admitted != tc.limit || a.Cap != tc.limit {
 				t.Errorf("the alarm does not name the author, the line, the seat and the count: %+v", a)
 			}
 			if line := "author=" + tc.id + " not_woken=riley"; strings.Count(r.logs(), line) != 1 {
@@ -104,7 +106,7 @@ func TestEveryAuthorThatIsNoMemberSeatHasOneHourlyLimit(t *testing.T) {
 			other := outsidePost(limitTS(100), "", "<@"+botRiley+"> look")
 			other.BotID, other.AppID, other.User, other.BotProfile = "B0OTHER", "A0OTHER", "U0OTHER", nil
 			r.want(other, "riley")
-			for n := range outsideTagsPerHour + 1 {
+			for n := range tc.limit + 1 {
 				r.want(seatPost("ollie", limitTS(200+n), "", nil, "riley"), "riley")
 			}
 

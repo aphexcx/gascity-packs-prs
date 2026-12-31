@@ -47,8 +47,8 @@ func messageText(text string, blocks json.RawMessage) string {
 }
 
 // slackMarks removes the signs of bold, italic, struck and code text, which can
-// stand inside a word.
-var slackMarks = strings.NewReplacer("*", "", "_", "", "~", "", "`", "")
+// stand inside a word. The sign of a code block parts words.
+var slackMarks = strings.NewReplacer("```", " ", "*", "", "_", "", "~", "", "`", "")
 
 func messageWords(s string) []string {
 	return strings.FieldsFunc(strings.ToLower(slackMarks.Replace(s)), func(r rune) bool { return !unicode.IsLetter(r) && !unicode.IsNumber(r) })
