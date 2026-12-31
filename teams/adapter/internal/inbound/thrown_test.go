@@ -424,10 +424,11 @@ func TestALateLineOfARefusedChat(t *testing.T) {
 	f.poll()
 	f.has()
 	f.redSince(1, "token time", received)
-	f.fail = ""
-	f.notice(2, f.message("2"), "created")
+	other := f.message("2")
+	other["chatId"] = "second"
+	f.notice(2, other, "created")
 	f.poll()
-	f.has("1", "2")
+	f.has("2")
 	f.red(0, "")
 }
 
