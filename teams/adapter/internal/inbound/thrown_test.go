@@ -269,17 +269,47 @@ func TestOneRefusedMessageIsNoSign(t *testing.T) {
 	}
 }
 
-// A box that was away finds notices whose tokens have ended meanwhile. When it
-// reads the chats' history in the same round, that brings those lines, and
-// nothing is wrong with it. The same fault on a box that was there is one: its
-// clock is wrong, for example.
+// short is a line whose token ends a minute after it came.
+func (f *fixture) short(id int, room string) {
+	f.t.Helper()
+	m := f.message(strconv.Itoa(id))
+	m["chatId"] = room
+	if room == chat {
+		f.messages = append(f.messages, m)
+	} else {
+		f.began = append(f.began, m)
+	}
+	f.notice(id, m, "created")
+	f.rows[len(f.rows)-1]["payload"].(object)["validationTokens"] = []string{f.jwt(object{"exp": f.now.Add(time.Minute).Unix()})}
+}
+
+// hears lets time go by as on a box that is there: it reads and renews.
+func (f *fixture) hears(d time.Duration) {
+	f.t.Helper()
+	f.r.sync = func(*os.File) error { return nil }
+	for end := f.now.Add(d); f.now.Before(end); {
+		f.now = f.now.Add(min(29*time.Minute, end.Sub(f.now)))
+		f.poll()
+	}
+}
+
+func (f *fixture) has(want ...string) {
+	f.t.Helper()
+	if got := f.texts(); !slices.Equal(got, want) {
+		f.t.Errorf("gc got %v, want %v; dropped %v", got, want, f.r.s.Drops)
+	}
+}
+
+// A box that was away finds notices whose tokens have ended meanwhile. The
+// status says so only until the chat's history has brought the line. Mostly
+// that is the same cycle.
 func TestTokensThatEndedWhileTheBoxWasAway(t *testing.T) {
 	for _, tc := range []struct {
 		away  time.Duration
 		start bool // the service was off
-		red   bool
+		red   bool // the history is not read yet
 	}{
-		{2 * time.Minute, false, true}, {40 * time.Minute, true, true},
+		{40 * time.Minute, true, true}, {40 * time.Minute, false, true},
 		{46 * time.Minute, false, false}, {46 * time.Minute, true, false},
 		{2 * time.Hour, false, false}, {2 * time.Hour, true, false},
 		{5 * time.Hour, false, false}, {30 * time.Hour, true, false},
@@ -288,28 +318,91 @@ func TestTokensThatEndedWhileTheBoxWasAway(t *testing.T) {
 			t.Parallel()
 			f := setup(t)
 			f.now = f.now.Add(time.Second)
-			m := f.message("1")
-			f.messages = append(f.messages, m)
-			f.notice(1, m, "created")
-			f.rows[0]["payload"].(object)["validationTokens"] = []string{f.jwt(object{"exp": f.now.Add(time.Minute).Unix()})}
+			f.short(1, chat)
 			received := f.now
 			f.now = f.now.Add(tc.away)
 			if tc.start {
 				f.restart()
 			}
 			f.poll()
-			want := numbers(1)
 			if tc.red {
-				want = nil
 				f.redSince(1, "token time", received)
-			} else {
-				f.red(0, "")
+				f.has()
+				f.restart()
+				f.hears(24 * time.Hour) // with the daily look
 			}
-			if got := f.texts(); !slices.Equal(got, want) || f.r.s.Drops["token time"] != 1 {
-				t.Errorf("gc got %v, want %v; dropped %v", got, want, f.r.s.Drops)
-			}
+			f.red(0, "")
+			f.has("1")
 		})
 	}
+}
+
+// A chat that begins in the second absence of a day is found only by the next
+// daily look. Until then nobody has the line, and the status says so.
+func TestALateLineOfANewChatIsNotSilent(t *testing.T) {
+	t.Parallel()
+	f := setup(t)
+	f.now = f.now.Add(2 * time.Hour)
+	f.poll()
+	f.hears(time.Hour)
+	f.now = f.now.Add(time.Second)
+	f.short(1, "second")
+	received := f.now
+	f.now = f.now.Add(2 * time.Hour)
+	f.poll()
+	f.has()
+	f.redSince(1, "token time", received)
+	f.hears(20 * time.Hour)
+	f.has("1")
+	f.red(0, "")
+}
+
+// Microsoft does not answer the first renewal after an absence. The next one
+// brings the line, and the red ends with it.
+func TestALateLineAfterAFailedRenewal(t *testing.T) {
+	t.Parallel()
+	f := setup(t)
+	f.now = f.now.Add(time.Second)
+	f.short(1, chat)
+	received := f.now
+	f.now = f.now.Add(2 * time.Hour)
+	f.fail = renew
+	f.poll()
+	f.has()
+	f.redSince(1, "token time", received)
+	f.fail = ""
+	f.now = f.now.Add(35 * time.Second)
+	f.poll()
+	f.has("1")
+	f.red(0, "")
+}
+
+// On a box that was there the same fault is one: its clock is wrong, for
+// example, and the next notice is dropped too. The daily look brings the line
+// and does not hide that. What is dropped for another cause stays also when a
+// late line has come.
+func TestATokenThatEndedOnABoxThatWasThere(t *testing.T) {
+	t.Parallel()
+	f := setup(t)
+	f.now = f.now.Add(time.Second)
+	f.short(1, chat)
+	received := f.now
+	f.now = f.now.Add(2 * time.Minute)
+	f.poll()
+	f.redSince(1, "token time", received)
+	f.hears(24 * time.Hour)
+	f.has("1")
+	f.redSince(1, "token time", received)
+
+	f = setup(t)
+	f.now = f.now.Add(time.Second)
+	f.short(1, chat)
+	f.tokenless(2, "null")
+	received = f.now
+	f.now = f.now.Add(2 * time.Hour)
+	f.poll()
+	f.has("1", "2")
+	f.redSince(1, "token missing", received)
 }
 
 // Microsoft can put several notices into one POST. One that is taken behind a
@@ -334,6 +427,20 @@ func TestABadNoticeBesideAGoodOne(t *testing.T) {
 		if got := f.texts(); !slices.Equal(got, numbers(1)) {
 			t.Errorf("the bad one first %v: gc got %v", badFirst, got)
 		}
+	}
+	// gc holds the good one, so the row is read again. It still came before.
+	f := setup(t)
+	f.delivery = ended("held", member1("held", 0))
+	good, bad := f.notice(1, f.message("1"), "created"), f.notice(2, f.message("2"), "created")
+	bad["resource"] = marker
+	f.rows = f.rows[:1]
+	f.rows[0]["payload"].(object)["value"] = []object{good, bad}
+	for range 2 {
+		f.poll()
+		f.red(1, "resource")
+	}
+	if len(f.sent) < 2 || len(f.rows) != 1 {
+		t.Errorf("the held message was sent %d times, %d rows", len(f.sent), len(f.rows))
 	}
 }
 

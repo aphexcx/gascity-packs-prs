@@ -166,7 +166,7 @@ func (r *Reader) cycle(ctx context.Context) (err error) {
 		return err
 	}
 	show()
-	if r.away() && !r.s.LastGap.After(r.s.LastRead) {
+	if r.now().Sub(r.s.LastRead) > 4*time.Hour && !r.s.LastGap.After(r.s.LastRead) {
 		r.s.Gap = true
 	}
 	if err = r.drain(ctx); err != nil {
@@ -186,10 +186,6 @@ func (r *Reader) cycle(ctx context.Context) (err error) {
 	st.Held, st.Dropped = stats.Held, stats.Dropped
 	return nil
 }
-
-// away says that the last complete read is so long ago that the chats' history
-// is read for what was missed.
-func (r *Reader) away() bool { return r.now().Sub(r.s.LastRead) > 4*time.Hour }
 
 // enrollment waits for the file that gc teams enroll writes while the service
 // runs, so that no restart is needed. It is empty only when ctx ends first.

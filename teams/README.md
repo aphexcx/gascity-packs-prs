@@ -338,9 +338,9 @@ These drops do not count there. An item without the box's `clientState`:
 nothing shows that it was meant for this box. A message that Graph refuses
 with 403 or 404, or that gc refuses: it is in the number `dropped` alone,
 because it says nothing about other chats. In a box with one chat that can be
-every message. A token that ended while the box was away, when the reader looks
-at the chats' history in the same cycle: that brings those lines. And a
-lifecycle notice, which is no message, unless it is not for the box's company.
+every message. And a lifecycle notice, which is no message, unless it is not for
+the box's company. A token that ended while the box was away counts only until
+the chat's history was read, mostly in the same cycle: then the line has come.
 
 `gc teams status` then says `not-hearing` in place of `ready`, with the
 reason, and `gc doctor` fails with the same words. Sending does not change:

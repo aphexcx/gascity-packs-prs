@@ -211,11 +211,13 @@ func (r *Reader) handle(ctx context.Context, v row, batch map[string][]message) 
 		misshapen := json.Unmarshal(raw, &n) != nil // the fields that can be read are there all the same
 		known := checked || r.matches(n.ClientState)
 		reject := func(reason string) {
-			// Without our clientState nothing shows that it was meant for this
-			// box. Lines whose tokens ended while the box was away come from
-			// the chats' history in this very cycle.
-			if known && counts(v.Kind, reason) && (reason != tokenTime || (!r.away() && !r.s.Gap)) {
+			// Without our clientState nothing shows that it was meant for this box.
+			if known && counts(v.Kind, reason) {
 				r.s.Foreign.add(v, i, reason)
+				if reason == tokenTime && r.now().Sub(r.s.LastRead) > away {
+					chat, _ := resource(n.Resource)
+					r.s.Foreign.late(chat)
+				}
 			}
 			r.reject(v.ID, i, reason, v.about(raw)...)
 		}
@@ -564,5 +566,6 @@ func (r *Reader) catchUp(ctx context.Context, chat string, live []message) error
 	}
 	maps.DeleteFunc(seen, func(_ string, at time.Time) bool { return !at.After(from) })
 	r.s.Trail[chat] = trail{From: from, Seen: seen}
+	r.s.Foreign.caughtUp(chat)
 	return r.save()
 }

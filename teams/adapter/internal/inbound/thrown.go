@@ -24,7 +24,12 @@ type thrown struct {
 	Received, Row int64     // of the last one
 	Item          int       // its place in that row
 	By            map[string]int
+	Late          map[string]int // of tokenTime, by chat: what came while the box was away
 }
+
+// away is longer than any pause of a box that reads. A token that ended since
+// the last read is then no fault of the token or of the box's clock.
+const away = 10 * time.Minute
 
 // counts says that a notice of this box, thrown away for this reason, is a
 // sign that messages do not arrive. A lifecycle notice is no message, and
@@ -57,6 +62,32 @@ func (t *thrown) add(v row, item int, reason string) {
 	}
 }
 
+// late says that the drop for its token's time was for the box's absence: the
+// chat's history still has the line.
+func (t *thrown) late(chat string) {
+	if t.Late == nil {
+		t.Late = map[string]int{}
+	}
+	t.Late[chat]++
+}
+
+// caughtUp takes back what was late in a chat whose history was read since:
+// these lines have come.
+func (t *thrown) caughtUp(chat string) {
+	n := t.Late[chat]
+	if n == 0 {
+		return
+	}
+	delete(t.Late, chat)
+	t.Count -= n
+	if t.By[tokenTime] -= n; t.By[tokenTime] == 0 {
+		delete(t.By, tokenTime)
+	}
+	if t.Count == 0 {
+		*t = thrown{}
+	}
+}
+
 // taken forgets them at a message that came later, and says whether there were
 // any. A row that gc holds is read again at every cycle, and says nothing
 // about what came after it.
@@ -77,7 +108,7 @@ func (t *thrown) before(v row, item int) bool {
 
 // copied shares nothing with the reader, which goes on counting.
 func (t thrown) copied() thrown {
-	t.By = maps.Clone(t.By)
+	t.By, t.Late = maps.Clone(t.By), nil
 	return t
 }
 
@@ -85,13 +116,13 @@ func (t thrown) copied() thrown {
 // log, and names the others.
 func (t thrown) String() string {
 	lead, count, others := t.Reason, t.Count, ""
-	if len(t.By) > 1 {
-		reasons := slices.Sorted(maps.Keys(t.By))
-		for _, reason := range reasons {
-			if t.By[reason] > t.By[lead] {
-				lead = reason
-			}
+	reasons := slices.Sorted(maps.Keys(t.By))
+	for _, reason := range reasons {
+		if t.By[reason] > t.By[lead] {
+			lead = reason
 		}
+	}
+	if len(reasons) > 1 {
 		count = t.By[lead]
 		var names []string
 		for _, reason := range reasons {
