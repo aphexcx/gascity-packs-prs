@@ -2,6 +2,17 @@
 
 ## Unreleased
 
+- Added to a group chat that is there already, the agent gets what is written
+  from then on and not the chat's history. Before, when the history was shared
+  with the account, every line since the box's first start was handed over at
+  once. The same holds for what was written while the account was taken out of
+  a chat and before it was added again. The reader goes by the chat's own
+  events, which name who was added and when. A line from before stays history
+  when somebody likes or edits it later. It is not counted as dropped. When
+  Microsoft has not listed the event of the adding within five minutes, the
+  lines that need it are handed over, as before: a new one can be among them.
+- A line of a new chat that Microsoft refused at first is not lost when Graph
+  fails for a moment at the second reading of that chat.
 - New: `gc teams resubscribe` ends the box's one Teams subscription at Microsoft
   and makes a new one, without a new sign-in. It is for a company whose
   administrator has just lifted a limit on the app, when messages still do not
@@ -17,7 +28,8 @@
   proof token went on saying `ready`. For that one the reason names Microsoft's
   cause, an app that the company's administrator has limited to certain
   accounts, and the README has the step. The first message that gets through
-  ends it and brings the dropped lines from the chats' history.
+  ends it and brings the dropped lines from the chats' history. A token that
+  only ended while the box was away does not count once that history was read.
   While there is no live subscription either, the reason names that too.
 - `ops/teams-code.py list` shows for each box how many notifications came
   without Microsoft's proof token since the last one that had it, and when the

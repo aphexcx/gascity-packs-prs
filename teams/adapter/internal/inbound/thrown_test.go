@@ -309,6 +309,7 @@ func TestTokensThatEndedWhileTheBoxWasAway(t *testing.T) {
 		start bool // the service was off
 		red   bool // the history is not read yet
 	}{
+		{away - time.Second, false, true}, // the line came a second after the last reading, so this is ten minutes to the second
 		{40 * time.Minute, true, true}, {40 * time.Minute, false, true},
 		{46 * time.Minute, false, false}, {46 * time.Minute, true, false},
 		{2 * time.Hour, false, false}, {2 * time.Hour, true, false},
@@ -408,6 +409,31 @@ func TestATokenThatEndedOnABoxThatWasThere(t *testing.T) {
 	f.redSince(1, "token missing", received)
 	if st := f.r.Status(); !st.Since.Equal(received) {
 		t.Errorf("since %v, want %v", st.Since, received)
+	}
+}
+
+// A box was away, and the token has another fault than an end that came while it
+// was. Its line comes from the history, and the red stays: the next notice can
+// have the same fault.
+func TestAnAbsenceExcusesNoOtherFaultOfAToken(t *testing.T) {
+	t.Parallel()
+	for name, claims := range map[string]func(now time.Time) object{
+		"it is not valid yet":              func(now time.Time) object { return object{"nbf": now.Add(24 * time.Hour).Unix()} },
+		"it has no end":                    func(time.Time) object { return object{"exp": nil} },
+		"it ended before the last reading": func(now time.Time) object { return object{"exp": now.Add(-time.Minute).Unix()} },
+		"it ended and is for another app":  func(now time.Time) object { return object{"exp": now.Add(time.Minute).Unix(), "aud": "another"} },
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := setup(t)
+			f.now = f.now.Add(time.Second)
+			f.short(1, chat)
+			f.rows[0]["payload"].(object)["validationTokens"] = []string{f.jwt(claims(f.now))}
+			received := f.now
+			f.now = f.now.Add(2 * time.Hour)
+			f.poll()
+			f.has("1")
+			f.redSince(1, "token time", received)
+		})
 	}
 }
 
