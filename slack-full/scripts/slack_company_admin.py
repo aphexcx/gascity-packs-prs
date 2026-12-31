@@ -591,7 +591,7 @@ def _hand_over_refused(reason: str) -> int:
 
 
 def _hand_over_not_known(reason: str) -> int:
-    print(f"hand-over-thread: the outcome is not known: {reason}. Run the same command again: "
+    print(f"hand-over-thread: the outcome is not known: {reason.rstrip('.')}. Run the same command again: "
           "a hand-over that is already on record stays as it is.", file=sys.stderr)
     return 1
 

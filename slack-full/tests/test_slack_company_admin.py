@@ -770,11 +770,12 @@ def test_hand_over_thread_does_not_know_the_outcome_without_an_answer(monkeypatc
     mod = _mod()
 
     def no_answer(*_args, **_kwargs):
-        raise mod.AdminConnectionError("adapter internal listener unreachable (TimeoutError)")
+        raise mod.AdminConnectionError("adapter internal listener unreachable (TimeoutError).")
 
     monkeypatch.setattr(mod, "_internal_request", no_answer)
     assert mod.main(_HAND_OVER) == 1
-    assert "the outcome is not known: adapter internal listener unreachable (TimeoutError)" in capsys.readouterr().err
+    assert ("the outcome is not known: adapter internal listener unreachable (TimeoutError). "
+            "Run the same command again") in capsys.readouterr().err
 
 
 def test_hand_over_thread_prints_the_refusal(monkeypatch, capsys) -> None:
