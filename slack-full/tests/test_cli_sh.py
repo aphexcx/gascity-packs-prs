@@ -305,5 +305,8 @@ def test_map_channel_help_says_where_the_flags_belong():
     assert "To bind a rig, use 'gc slack map-rig'" in text
     assert (
         "A gc that keeps a --rig in front of the command for itself does not hand it on, "
-        "so that --rig binds nothing and no longer stops --remove: the binding is removed."
+        "so that --rig binds nothing and does not stop --remove: the binding is removed."
     ) in text
+    assert "An older gc hands it on: --remove is then refused, and the binding stays." in text
+    assert "--remove without --rig and --session exits 0 also when no binding exists (a no-op)." in text
+    assert "always exits 0" not in text

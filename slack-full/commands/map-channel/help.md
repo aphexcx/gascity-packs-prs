@@ -10,15 +10,16 @@ Examples:
   gc slack map-channel C0123 --workspace-id T0123 --remove
 
 The binding is idempotent: re-binding the same channel preserves the
-original CreatedAt and overwrites the target fields. --remove always
-exits 0 (no-op when no binding exists).
+original CreatedAt and overwrites the target fields. --remove without
+--rig and --session exits 0 also when no binding exists (a no-op).
 
 Write --session, --rig and --remove behind the command. A --rig in front
 of it (gc --rig NAME slack map-channel ...) is gc's own flag. A gc that
 keeps a --rig in front of the command for itself does not hand it on, so
-that --rig binds nothing and no longer stops --remove: the binding is
-removed. Behind the command, --rig with --remove is an error and nothing
-is removed.
+that --rig binds nothing and does not stop --remove: the binding is
+removed. An older gc hands it on: --remove is then refused, and the
+binding stays. Behind the command, --rig with --remove is an error and
+nothing is removed.
 
 To bind a rig, use 'gc slack map-rig'. The --rig flag of this command is
 deprecated.
