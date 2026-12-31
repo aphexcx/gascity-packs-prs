@@ -203,12 +203,13 @@ Until 2026-12-31 the adapter never sent a delivered line again, because the firs
 could still wait in the session, and a second one would double a person's instruction
 (gp-ylvkc settled that anew). It can see now where a first copy waits. While a turn
 runs, Claude Code keeps typed lines in a queue, and writes a record of each into the
-conversation's own file. Of 334 room lines that had one with their text, over seven
-days, each had it within 15 seconds of the hand-off. Of all 787 lines of those days
-none was lost, and three waited without a text on their record: typed in the first
-moment of a turn, they were kept until it ended, 4, 11 and 84 minutes later. By the
-rule below those three would have had a second copy, which a session reads during the
-turn.
+conversation's own file. A look at the 751 lines that gc delivered in seven days: none
+was lost, and 682 stood on such a record, 99 of 100 within 37 seconds of the hand-off.
+Two waited without a text on their record. They were typed in the first moment of a
+turn, and Claude Code kept them until it ended, 11 and 84 minutes later. Three minutes
+after the hand-off 40 lines were not settled: 38 stood on a record, and two in the
+session, in a form that the adapter does not recognize as the line. The rule below
+sends none of the 40 again.
 
 Three minutes after the hand-off, when the session shows neither the text nor a
 reaction nor a reply, the adapter looks for the first copy, and then every 30 seconds:
@@ -216,7 +217,7 @@ reaction nor a reply, the adapter looks for the first copy, and then every 30 se
 | Where the first copy is | What the adapter does |
 | --- | --- |
 | It waits with its own words: for the session's next tool call, in gc's queue for this session, or on a record of the session's own queue | No second copy, for as long as it waits |
-| Some other text that the session was given has the line's id and all its words | No second copy |
+| Some other text that the session was given has the line's id and all its words, by letters and digits | No second copy |
 | Nobody can tell: the session's own queue cannot be read (another agent than Claude Code, or no file of the conversation here), gc's queue cannot be read, a pasted text stands in the session's input line, or the conversation is on its way out | The line is held. When that is over, or 30 minutes after the hand-off, the second copy goes out |
 | Nowhere | The second copy goes out at once, to this session alone |
 

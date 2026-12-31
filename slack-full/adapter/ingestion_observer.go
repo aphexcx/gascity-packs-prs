@@ -78,7 +78,6 @@ type ingestionObserver struct {
 	preparedBatches []ingestionAlertBatch
 	replayed        map[string]bool // lines that a session was proven to have by the ledger's direct replay
 	lost            map[string]lostLineState
-	shown           map[string]bool // messages whose text a session was seen to have, by message and session
 	textLook        time.Time // the minute of the last look for the texts of answered lines
 }
 
@@ -201,11 +200,7 @@ func (o *ingestionObserver) pending() (map[string]inboundJournalRecord, error) {
 		return a.Created.Before(b.Created)
 	})
 	o.replayed = make(map[string]bool)
-	o.shown = make(map[string]bool)
 	for key, row := range rows {
-		if row.Status == "ingested" && row.TextUnseen == "" && row.Evidence != nil && row.Evidence.Kind != "reaction" && row.Evidence.Kind != "reply" {
-			o.noteShown(row)
-		}
 		if row.Status == "ingested" && row.ledgerReplay() {
 			o.noteReplay(row)
 		}

@@ -9,14 +9,15 @@ import (
 	"slices"
 	"strings"
 	"time"
+	"unicode"
 )
 
 // gc's "delivered" says that a line's text was typed at the session's pane. The
 // session can still show nothing of it (gp-ylvkc). Then the line is lost, or it waits:
 // while a turn runs, Claude Code keeps typed lines in a queue. It gives most of them
 // to the model during the turn. One that was typed in the turn's first moment it
-// keeps until the turn ends, and its queue's record has no text of that one: of 787
-// lines in seven days three waited so, up to 84 minutes, and none was lost.
+// keeps until the turn ends, and its queue's record has no text of that one: of 751
+// lines in seven days two waited so, 11 and 84 minutes, and none was lost.
 //
 // So when a line's time is over without its text, a reaction or a reply, the adapter
 // looks where the first copy stands:
@@ -46,7 +47,7 @@ const (
 	whyHoldQueue    = "the hold queue sends it"
 	whyNoTranscript = "the session's transcript cannot be read"
 	whyNoCopy       = "the adapter no longer has its text"
-	whyOtherCopy    = "the session was given the same message in another form"
+	whyOtherCopy    = "a second copy of the same message went out for its other form"
 	whyItsWords     = "the session has its words, in a text that does not prove the line"
 	whyRefused      = "gc did not take a second copy, the adapter tries again"
 	whyGivenUp      = "a second copy went out, and the session shows neither"
@@ -75,14 +76,22 @@ func (o *ingestionObserver) mayBeLost(ctx context.Context, r inboundJournalRecor
 	if o.cfg.inboundRecovery.sends(r.Channel, r.MessageTS, session) {
 		return whyHoldQueue, false
 	}
-	if o.shownOtherwise(r) || o.cfg.inboundRecovery.sentOtherwise(r, info.convID) {
+	if o.cfg.inboundRecovery.sentOtherwise(r, info.convID) {
 		return whyOtherCopy, false
 	}
 	if last := o.lost[key]; now.Before(last.next) {
 		return last.why, false
 	}
-	if why = whyItsWords; !hasItsWords(messages, r, carry) {
-		why = o.whereFirstCopyIs(ctx, r, session, info)
+	// The second copy may not double the words, so where they stand is enough, also in a
+	// text that does not prove the line: ingestionMatches is strict about whose text it is.
+	// Only letters and digits count, because a paste can lose a space or a sign. A line
+	// without any has its id alone.
+	words := lettersOnly(stripLateMarks(ingestionSanitize(redactInboundMessage(carry.Inbound).Text)))
+	hasThem := func(text string) bool {
+		return strings.Contains(text, r.MessageTS) && strings.Contains(lettersOnly(text), words)
+	}
+	if why = whyItsWords; !givenSince(messages, r, hasThem) {
+		why = o.whereFirstCopyIs(ctx, r, session, info, hasThem)
 	}
 	if o.lost == nil {
 		o.lost = map[string]lostLineState{}
@@ -91,25 +100,9 @@ func (o *ingestionObserver) mayBeLost(ctx context.Context, r inboundJournalRecor
 	return why, why == "" && !o.arrivedMeanwhile(ctx, r, session)
 }
 
-// noteShown remembers under each name of its session a message whose text was seen there.
-func (o *ingestionObserver) noteShown(r inboundJournalRecord) {
-	for _, session := range []string{r.TargetSessions[0], r.CanonicalSessionID} {
-		for _, w := range ingestionMessageWindows(r) {
-			o.shown[originKey(r.Channel, w.MessageTS)+"|"+session] = true
-		}
-	}
-}
-
-// shownOtherwise reports that the session was shown every message of a row by another
-// copy: one message can go to it as the room's line and by its handle.
-func (o *ingestionObserver) shownOtherwise(r inboundJournalRecord) bool {
-	return !slices.ContainsFunc(ingestionMessageWindows(r), func(w injectionWindow) bool {
-		return !o.shown[originKey(r.Channel, w.MessageTS)+"|"+r.TargetSessions[0]]
-	})
-}
-
 // sentOtherwise reports that a conversation got a second copy of the same message for
-// another of its rows.
+// another of its rows: one message can go to a session as the room's line and by its
+// handle.
 func (r *inboundRecovery) sentOtherwise(rec inboundJournalRecord, conversation string) bool {
 	own := ingestionKey(rec, rec.TargetSessions[0])
 	r.mu.Lock()
@@ -143,21 +136,22 @@ func whyUnseen(rows []inboundJournalRecord) string {
 	return "\n\nWhat the adapter knows:" + b.String() + "\n"
 }
 
-// hasItsWords reports that one text which the session was given since the hand-off holds
-// a line's id and all its words. That is no proof of the line (ingestionMatches is
-// strict about whose text it is), but enough not to send the words again.
-func hasItsWords(messages []json.RawMessage, r inboundJournalRecord, carry inboundHandoffCarry) bool {
-	words := ingestionText(stripLateMarks(ingestionSanitize(redactInboundMessage(carry.Inbound).Text)))
-	if strings.TrimSpace(words) == "" {
-		return false
-	}
+// givenSince reports that the session was given such a text since the hand-off of a line.
+func givenSince(messages []json.RawMessage, r inboundJournalRecord, such func(text string) bool) bool {
 	return slices.ContainsFunc(messages, func(raw json.RawMessage) bool {
 		in, ok := readTranscriptInput(raw)
 		return ok && !in.At.Before(earlierIngestionTime(r.StartedAt, r.DeliveredAt).Add(-30*time.Second)) &&
-			slices.ContainsFunc(slices.Concat(in.Texts, in.Rendered, in.Hook, in.ToolContext), func(text string) bool {
-				return strings.Contains(text, r.MessageTS) && strings.Contains(ingestionText(text), words)
-			})
+			slices.ContainsFunc(slices.Concat(in.Texts, in.Rendered, in.Hook, in.ToolContext), such)
 	})
+}
+
+func lettersOnly(text string) string {
+	return strings.Map(func(r rune) rune {
+		if unicode.IsLetter(r) || unicode.IsDigit(r) {
+			return r
+		}
+		return -1
+	}, text)
 }
 
 // matchesRow recognizes the line of a journal row in a text that waits for a session.
@@ -171,7 +165,7 @@ func matchesRow(r inboundJournalRecord) lineMatch {
 // whereFirstCopyIs says why no second copy of a line goes to its session now, "" when
 // one does. A line moves from gc's messages for a tool call to gc's queue, from there
 // to the session and into its transcript, never back. It is looked for in that order.
-func (o *ingestionObserver) whereFirstCopyIs(ctx context.Context, r inboundJournalRecord, session string, info transcriptConversationInfo) string {
+func (o *ingestionObserver) whereFirstCopyIs(ctx context.Context, r inboundJournalRecord, session string, info transcriptConversationInfo, hasThem func(text string) bool) string {
 	match, unsure := matchesRow(r), ""
 	if sessions, err := sessionsBeforeToolCall(o.cfg.cityPath, match); err != nil {
 		unsure = whyGCUnread
@@ -186,7 +180,7 @@ func (o *ingestionObserver) whereFirstCopyIs(ctx context.Context, r inboundJourn
 	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
 	pane := inputLineClear(ctx, o.cfg.gcAPIBase, o.cfg.cityName, session)
-	has, readable := o.inSessionQueue(info.convID, r)
+	has, readable := o.inSessionQueue(info.convID, hasThem)
 	switch {
 	case has:
 		return whySessionQueue
@@ -205,10 +199,10 @@ func (o *ingestionObserver) whereFirstCopyIs(ctx context.Context, r inboundJourn
 
 // inSessionQueue looks for a line in the records that Claude Code writes of a
 // conversation's input queue. gc's transcript leaves them out, the conversation's own
-// file has them. A record with the line's text says that the session has the line,
+// file has them. A record with the line's words says that the session has the line,
 // also after it left the queue. readable is false when there is no record at all: the
 // agent is another one, or its files are not here.
-func (o *ingestionObserver) inSessionQueue(conversation string, r inboundJournalRecord) (has, readable bool) {
+func (o *ingestionObserver) inSessionQueue(conversation string, hasThem func(text string) bool) (has, readable bool) {
 	for _, entries := range endedConversation(o.cfg.claudeProjectsDir, conversation) {
 		for _, raw := range entries {
 			if !bytes.Contains(raw, []byte(`"queue-operation"`)) {
@@ -222,8 +216,7 @@ func (o *ingestionObserver) inSessionQueue(conversation string, r inboundJournal
 				continue
 			}
 			readable = true
-			text := ingestionJSONString(e.Content)
-			has = has || ingestionMatches(text, r) || ingestionMatchesQueued(text, r)
+			has = has || hasThem(ingestionJSONString(e.Content))
 		}
 	}
 	return has, readable

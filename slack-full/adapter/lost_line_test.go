@@ -321,8 +321,11 @@ func TestLostLineThatWaitsWithItsWordsIsNotSentAgain(t *testing.T) {
 			reason string
 		}{
 			"the session's own queue": {func(r *lostLineRig) { r.queued("enqueue", r.text(), r.base.Add(2*time.Second)) }, "the session's own input queue"},
-			"gc's queue":              {func(r *lostLineRig) { r.inGCQueue(lostSession) }, "gc's queue"},
-			"the next tool call":      {func(r *lostLineRig) { putBeforeToolCall(r.t, r.cfg.cityPath, lostSession, r.text()) }, "next tool call"},
+			"the same, and the paste lost a character": {func(r *lostLineRig) {
+				r.queued("enqueue", strings.Replace(r.text(), "green lanterns", "greenlanterns", 1), r.base.Add(2*time.Second))
+			}, "the session's own input queue"},
+			"gc's queue":         {func(r *lostLineRig) { r.inGCQueue(lostSession) }, "gc's queue"},
+			"the next tool call": {func(r *lostLineRig) { putBeforeToolCall(r.t, r.cfg.cityPath, lostSession, r.text()) }, "next tool call"},
 		} {
 			t.Run(form+"/"+place, func(t *testing.T) {
 				r := newLostLineRig(t, form)
@@ -358,6 +361,9 @@ func TestLostLineWhoseWordsTheSessionHasIsNotSentAgain(t *testing.T) {
 				item := strings.TrimSuffix(strings.TrimPrefix(r.text(), "<system-reminder>\n"), "\n</system-reminder>")
 				return "<system-reminder>\nYou have 2 deferred reminders that were queued until a safe boundary:\n\n- [session] " + item +
 					"\n\n- [mail] a list:\n\n- [milk] two bottles\n\nHandle them after this turn.\n</system-reminder>"
+			},
+			"a paste that lost a character": func(r *lostLineRig) string {
+				return strings.Replace(r.text(), "green lanterns", "greenlanterns", 1)
 			},
 			"another watch": func(*lostLineRig) string { return "unanswered: " + lostTS + " " + lostSender + ": " + lostWords },
 		} {
@@ -526,7 +532,7 @@ func TestLostLinesSecondCopyThatGCRefusesGoesOutLater(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			r := newLostLineRig(t, "room")
 			r.city.directAnswer = func(n int) string {
-				if n <= 2 {
+				if n <= 5 {
 					return answer
 				}
 				return ""
@@ -536,13 +542,18 @@ func TestLostLinesSecondCopyThatGCRefusesGoesOutLater(t *testing.T) {
 				t.Fatalf("%d tries at once, want 1", got)
 			}
 			r.mustSay("delivered_unseen", "gc did not take")
-			r.until(ingestionWindow + 5*time.Minute)
-			if got := len(r.copies()); got != 3 {
-				t.Fatalf("%d tries in five minutes, want 3: two that gc refused and one that it took", got)
+			// After 20 seconds, one minute, two and five, and not at every look.
+			r.until(15 * time.Minute)
+			if got := len(r.copies()); got != 5 {
+				t.Fatalf("%d tries in the first quarter of an hour, want 5", got)
 			}
-			r.entry(fakeQueuedCommandEntry(lostConv, "second", r.now, r.copies()[2]))
-			r.until(30 * time.Minute)
-			if got := len(r.copies()); got != 3 {
+			r.until(25 * time.Minute)
+			if got := len(r.copies()); got != 6 {
+				t.Fatalf("%d tries, want 6: five that gc refused and one that it took", got)
+			}
+			r.entry(fakeQueuedCommandEntry(lostConv, "second", r.now, r.copies()[5]))
+			r.until(50 * time.Minute)
+			if got := len(r.copies()); got != 6 {
 				t.Fatalf("%d tries, want none after gc took it", got)
 			}
 			if r.last("ingested") == nil {
@@ -707,6 +718,17 @@ func TestLostLineThatWasDeletedIsNotSentAgainWithItsWords(t *testing.T) {
 	if len(got) != 1 || strings.Contains(got[0], lostWords) || !strings.Contains(got[0], deletedBySenderNotice) {
 		t.Fatalf("a deleted line's second copy = %q, want its notice", got)
 	}
+}
+
+// A line that the hold queue still sends is the hold queue's.
+func TestLostLineThatTheHoldQueueSendsIsNotSentBeside(t *testing.T) {
+	r := newLostLineRig(t, "room")
+	if err := r.cfg.inboundRecovery.hold(pendingChannelInbound{inbound: r.message(lostWords)}, deliveryReceipt{}, true); err != nil {
+		t.Fatal(err)
+	}
+	r.until(20 * time.Minute)
+	r.mustHaveSent(0)
+	r.mustSay("delivered_unseen", "the hold queue")
 }
 
 // With the ledger of acknowledged delivery on, a line that it still owes the session
