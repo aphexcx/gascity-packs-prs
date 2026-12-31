@@ -321,7 +321,10 @@ an older version has none, and the first cycle renews at once.
 When the company's administrator has just lifted a limit of the app to chosen
 accounts and messages still do not arrive (`token missing` in the log), run `gc
 teams resubscribe`. It ends the box's subscription at Microsoft and makes a new
-one, and what was dropped before comes in from the chats' history.
+one, and what was dropped before comes in from the chats' history. That history
+brings the next line too, so its arrival does not show that it helped. `gc teams
+status` does: after a new line `Last notice` is later than the line, and the
+number `dropped` in the line `Reader` has not gone up.
 
 The box may not hear when
 

@@ -50,12 +50,17 @@ func (f *fixture) onDisk() string {
 }
 
 // ask is somebody who runs the command while the service runs.
-func (q *quiet) ask(wait time.Duration) (got Resubscribed) {
+func (q *quiet) ask(wait time.Duration) Resubscribed {
+	q.t.Helper()
+	return q.askUntil(context.Background(), wait)
+}
+
+func (q *quiet) askUntil(ctx context.Context, wait time.Duration) (got Resubscribed) {
 	q.t.Helper()
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		got = q.r.Resubscribe(context.Background())
+		got = q.r.Resubscribe(ctx)
 	}()
 	q.pass(wait)
 	select {
@@ -102,7 +107,7 @@ func TestResubscribeEndsTheOldOneAndMakesANewOne(t *testing.T) {
 }
 
 func TestARefusedEndChangesNothing(t *testing.T) {
-	for _, code := range []int{400, 403, 429, 500, 503} {
+	for _, code := range []int{200, 202, 302, 400, 403, 429, 500, 503} {
 		t.Run(strconv.Itoa(code), func(t *testing.T) {
 			f := setup(t)
 			f.now = f.now.Add(20 * time.Minute)
@@ -133,6 +138,32 @@ func TestARefusedEndChangesNothing(t *testing.T) {
 				t.Errorf("the next one: %+v, %v", got, err)
 			}
 		})
+	}
+}
+
+// The disk is full when the refusal has to be written down. The answer says so,
+// and the service goes on as if nobody had asked.
+func TestARefusedEndThatCannotBeWrittenDownIsSaidAsItIs(t *testing.T) {
+	f := setup(t)
+	f.now = f.now.Add(20 * time.Minute)
+	f.poll()
+	before := f.onDisk()
+	f.fail, f.failCode, f.events = end, 403, nil
+	f.r.sync = func(*os.File) error {
+		if f.count(end) > 0 {
+			return errors.New("full")
+		}
+		return nil
+	}
+	got, err := f.resubscribe()
+	if err == nil || got.Done || got.Ended || !strings.Contains(got.Reason, "HTTP 403") || !strings.Contains(got.Reason, "state file") ||
+		strings.Contains(got.Reason, "nothing was changed") {
+		t.Errorf("%+v, %v", got, err)
+	}
+	f.r.sync = func(*os.File) error { return nil }
+	f.poll()
+	if f.onDisk() != before || f.count(end) != 1 || f.count(create)+f.count(renew) != 0 {
+		t.Errorf("a cycle later the state is another one, or Microsoft was asked again: %v", f.events)
 	}
 }
 
@@ -304,8 +335,8 @@ func TestResubscribeLeavesRoomAtTheIngress(t *testing.T) {
 		}
 		f.now = f.now.Add(10 * time.Minute)
 	}
-	if done < 3 || done > 6 {
-		t.Errorf("%d uses in two hours", done)
+	if done != 5 {
+		t.Errorf("%d uses in two hours, want 5", done)
 	}
 	// Five minutes after the last use both limits hold. The later one is named.
 	named := func(want time.Time) {
@@ -325,6 +356,7 @@ func TestResubscribeLeavesRoomAtTheIngress(t *testing.T) {
 	}
 	// That one takes a place too, so the second use has to be over as well.
 	second := first.Add(4*time.Hour + 10*time.Minute)
+	named(second)
 	f.now = second.Add(-time.Second)
 	named(second)
 	for _, at := range []time.Time{second, second.Add(13 * time.Minute)} {
@@ -336,6 +368,85 @@ func TestResubscribeLeavesRoomAtTheIngress(t *testing.T) {
 	// The next place is free seven minutes from now, and the ten are longer.
 	f.now = f.now.Add(time.Second)
 	named(second.Add(23 * time.Minute))
+}
+
+// Whoever comes back at the time that was named is let in, although the words
+// name no fraction of a second. The sixth use waits for the ingress.
+func TestTheNamedTimeIsNotTooEarly(t *testing.T) {
+	f := setup(t)
+	f.one = true
+	for use := 1; use <= 7; use++ {
+		f.now = f.now.Add(300 * time.Millisecond)
+		got, err := f.resubscribe()
+		must(t, err)
+		if use > 1 {
+			_, after, _ := strings.Cut(got.Reason, "again from ")
+			word, _, _ := strings.Cut(after, " ")
+			at, err := time.Parse(time.RFC3339, word)
+			if got.Ended || err != nil || !at.After(f.now) {
+				t.Fatalf("use %d straight after the last one: %+v", use, got)
+			}
+			f.now = at
+			got, err = f.resubscribe()
+			must(t, err)
+		}
+		if !got.Done {
+			t.Fatalf("use %d at the time that was named: %+v", use, got)
+		}
+	}
+}
+
+// From the end of the old subscription on the status names none, also while
+// the ingress or Microsoft keeps the box waiting for the new one.
+func TestTheStatusNamesNoEndedSubscription(t *testing.T) {
+	f := setup(t)
+	var between []Status
+	f.seen = func(event string) {
+		if event == "GET /v1/addresses" || event == create {
+			between = append(between, f.r.Status())
+		}
+	}
+	got, err := f.resubscribe()
+	must(t, err)
+	if len(between) != 2 || !got.Done {
+		t.Fatalf("%d looks, %+v", len(between), got)
+	}
+	for _, st := range between {
+		if !st.Expires.IsZero() || !strings.Contains(st.NotHearing, "has ended and there is no new one yet") {
+			t.Errorf("between the two: until %v, %q", st.Expires, st.NotHearing)
+		}
+	}
+	if st := f.r.Status(); !st.Expires.Equal(got.Expires) || st.NotHearing != "" {
+		t.Errorf("afterwards: until %v, %q", st.Expires, st.NotHearing)
+	}
+}
+
+// How a person tells that the proof is back, in the help of the command: the
+// last notice is a new one and no more were dropped. A line alone does not
+// tell it, because the history brings it too.
+func TestTheStatusTellsAProvenNoticeFromTheHistory(t *testing.T) {
+	f := setup(t)
+	f.now = f.now.Add(time.Minute)
+	f.messages = append(f.messages, f.message("1"))
+	if got, err := f.resubscribe(); err != nil || !got.Done || !slices.Equal(f.arrived(), numbers(1)) {
+		t.Fatalf("%+v, %v, gc has %v", got, err, f.arrived())
+	}
+	dropped := f.r.Status().Rejected
+	if last := f.r.Status().LastNotice; !last.IsZero() {
+		t.Errorf("the history alone counts as a notice, of %v", last)
+	}
+	f.now = f.now.Add(time.Minute)
+	f.unproven(1, f.message("2"))
+	f.poll()
+	if st := f.r.Status(); !st.LastNotice.Equal(f.now) || st.Rejected != dropped+1 {
+		t.Errorf("without the proof: last notice %v, %d dropped", st.LastNotice, st.Rejected)
+	}
+	f.now = f.now.Add(time.Minute)
+	f.notice(2, f.message("3"), "created")
+	f.poll()
+	if st := f.r.Status(); !st.LastNotice.Equal(f.now) || st.Rejected != dropped+1 {
+		t.Errorf("with the proof: last notice %v, %d dropped", st.LastNotice, st.Rejected)
+	}
 }
 
 func TestResubscribeRefusesABoxThatCannotHear(t *testing.T) {
@@ -389,7 +500,8 @@ func TestAnEndWithoutAnAnswerIsLookedInto(t *testing.T) {
 			f.one, f.gone, f.drop, f.events = true, gone, end, nil
 			got, err := f.resubscribe()
 			must(t, err)
-			if got.Done || got.Ended || !strings.Contains(got.Reason, "did not answer") || strings.Contains(got.Reason, "nothing was changed") {
+			if got.Done || got.Ended || !strings.Contains(got.Reason, "did not answer") || strings.Contains(got.Reason, "nothing was changed") ||
+				!strings.HasSuffix(got.Reason, "again in ten minutes") {
 				t.Errorf("the answer is %+v", got)
 			}
 			made := 0
@@ -398,6 +510,45 @@ func TestAnEndWithoutAnAnswerIsLookedInto(t *testing.T) {
 			}
 			if f.count(renew) != 1 || f.count(create) != made || f.gone || f.r.s.Owed || f.r.s.Subscription != "sub" {
 				t.Errorf("the box asked %v", f.events)
+			}
+		})
+	}
+}
+
+// If the old one has ended after all, the fifth use fills the ingress. The
+// words after a lost answer name both times, and both are right.
+func TestALostAnswerOnTheFifthUseNamesBothLimits(t *testing.T) {
+	for name, gone := range map[string]bool{"it still stands": false, "it has ended": true} {
+		t.Run(name, func(t *testing.T) {
+			f := setup(t)
+			f.one = true
+			free := f.now.Add(4 * time.Hour)
+			for use := 1; use <= 5; use++ {
+				if use >= 4 {
+					f.gone, f.drop = gone && use == 5, end
+				}
+				got, err := f.resubscribe()
+				must(t, err)
+				f.drop = ""
+				if both := strings.Contains(got.Reason, "from "+free.Format(time.RFC3339)+" on"); got.Done != (use < 4) || both != (use == 5) {
+					t.Errorf("use %d: %+v", use, got)
+				}
+				if use == 4 { // it stands, so this one has filled no place
+					f.now = f.now.Add(10 * time.Minute)
+					got, err = f.resubscribe()
+					must(t, err)
+					if !got.Done {
+						t.Errorf("after the lost answer: %+v", got)
+					}
+				}
+				f.now = f.now.Add(10 * time.Minute)
+			}
+			if got, _ := f.resubscribe(); got.Done == gone {
+				t.Errorf("ten minutes later: %+v", got)
+			}
+			f.now = free
+			if got, _ := f.resubscribe(); !got.Done {
+				t.Errorf("at the later time: %+v", got)
 			}
 		})
 	}
@@ -455,6 +606,23 @@ func TestABusyReaderDoesNothingLater(t *testing.T) {
 		}
 		if got := q.ask(time.Second); !got.Done {
 			t.Errorf("at rest the answer is %+v", got)
+		}
+	})
+}
+
+// A request that was given up before the reader took it is void, also when the
+// reader is at rest and would take it at once.
+func TestARequestThatWasGivenUpIsNotTakenUp(t *testing.T) {
+	inNewChats(t, func(q *quiet) {
+		gone, giveUp := context.WithCancel(context.Background())
+		giveUp()
+		for range 20 { // of two ways that are open Go takes either
+			if got := q.askUntil(gone, time.Second); got.Done || got.Ended || !strings.Contains(got.Reason, "given up") {
+				t.Errorf("the answer is %+v", got)
+			}
+		}
+		if q.count(end) != 0 {
+			t.Error("the subscription was ended")
 		}
 	})
 }

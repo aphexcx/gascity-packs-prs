@@ -3,6 +3,7 @@ package server
 import (
 	"context"
 	"encoding/json"
+	"io"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -180,5 +181,34 @@ func TestASenderWhoGivesUpIsNoticed(t *testing.T) {
 	}
 	if !<-ended {
 		t.Error("the service did not notice")
+	}
+}
+
+// The sender is gone before its request was whole, or it sent something else
+// than the command does. The reader is not asked.
+func TestARequestThatIsNotWholeIsNotTakenUp(t *testing.T) {
+	for name, request := range map[string]string{
+		"broken off": "Content-Length: 2\r\n\r\n{",
+		"too long":   "Content-Length: 5000\r\n\r\n" + strings.Repeat(" ", 5000),
+	} {
+		asked := false
+		srv := httptest.NewServer(WithInbound(nil, nil, func(context.Context) inbound.Resubscribed {
+			asked = true
+			return inbound.Resubscribed{}
+		}, "", nil, nil))
+		conn, err := net.Dial("tcp", srv.Listener.Addr().String())
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := io.WriteString(conn, "POST /commands/resubscribe HTTP/1.1\r\nHost: service\r\n"+request); err != nil {
+			t.Fatal(err)
+		}
+		_ = conn.(*net.TCPConn).CloseWrite()
+		answer, _ := io.ReadAll(conn)
+		conn.Close()
+		srv.Close() // waits for the request
+		if asked || !strings.Contains(string(answer), " 400 ") {
+			t.Errorf("%s: asked %v, answer %q", name, asked, answer)
+		}
 	}
 }

@@ -8,6 +8,6 @@ The running service does the work. It asks Microsoft to end the old subscription
 
 After any other answer nothing is changed on the box, and the command names the HTTP status. Should the old one have ended all the same, the service finds that out with its next renewal, within half an hour. When the old one has ended and Microsoft gives no new one yet, the command says so and exits 1. The service keeps trying by itself, and `gc teams status` shows when there is one.
 
-It refuses when the box is not signed in or not enrolled, when there is no subscription, when the service is busy reading, for ten minutes after the last use, and after five new subscriptions within four hours. Nothing calls it by itself.
+It refuses when the box is not signed in or not enrolled, when there is no subscription, when the service is busy reading, for ten minutes after the last use, and after five new subscriptions within four hours. After the last two it names the time from which it can be used again. Nothing calls it by itself.
 
-Afterwards wait until the earlier lines are in. Then somebody writes one new line in a Teams chat. When it arrives within a minute and the service's log has no new `token missing`, the notices carry the proof.
+To see whether it helped, run `gc teams status` and note the number `dropped` in the line `Reader`. Then somebody writes one new line in a Teams chat. When `Last notice` is later than that line and the number is still the same, the notices carry the proof. When the number has gone up, the service's log says why: `token missing` means that they still do not. That the line reached the agent shows nothing, because the chats' history, which the service reads after this command, brings it too.

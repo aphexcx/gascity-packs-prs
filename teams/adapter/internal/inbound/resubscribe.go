@@ -3,6 +3,7 @@ package inbound
 import (
 	"context"
 	"fmt"
+	"net/http"
 	"net/url"
 	"slices"
 	"time"
@@ -45,11 +46,15 @@ func (r *Reader) Resubscribe(ctx context.Context) Resubscribed {
 	case !st.Enrolled:
 		return Resubscribed{Reason: "the box is not enrolled with the Teams ingress, so there is no subscription"}
 	}
+	given := Resubscribed{Reason: "the request was given up, so nothing was changed"}
+	if ctx.Err() != nil {
+		return given // with a reader at rest the select below could take either way
+	}
 	answer := make(chan Resubscribed, 1)
 	select {
 	case r.asks <- answer:
 	case <-ctx.Done():
-		return Resubscribed{Reason: "the request was given up, so nothing was changed"}
+		return given
 	case <-time.After(takeUp):
 		return Resubscribed{Reason: "the service is busy with messages, so nothing was changed. Run the command again in a minute"}
 	}
@@ -69,6 +74,42 @@ func (r *Reader) reply(v Resubscribed) {
 	}
 }
 
+// next is the time from which the command can be used, and why not before. Of
+// the two limits the later one is named. Without a reason nothing is in the way.
+func (r *Reader) next(old []retiring) (from time.Time, why string) {
+	if since := r.now().Sub(r.s.Resubscribed); since >= 0 && since < resubscribeAfter {
+		from, why = r.s.Resubscribed.Add(resubscribeAfter), "the last use was less than ten minutes ago"
+	}
+	old = slices.DeleteFunc(slices.Clone(old), func(o retiring) bool { return !r.now().Before(o.Until) })
+	if n := len(old); n >= resubscribeMost && old[n-resubscribeMost].Until.After(from) {
+		from, why = old[n-resubscribeMost].Until, fmt.Sprintf("the box has had %d new subscriptions within four hours, and the ingress has no room for many more", n)
+	}
+	return from, why
+}
+
+// clock names a time in whole seconds, and never one that is too early.
+func clock(t time.Time) string {
+	return t.Add(time.Second - 1).Truncate(time.Second).UTC().Format(time.RFC3339)
+}
+
+// unsubscribe asks Microsoft to end the subscription. It gives the HTTP status
+// of the answer, or 0 without one.
+func (r *Reader) unsubscribe(ctx context.Context, access string) int {
+	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
+	defer cancel()
+	req, err := http.NewRequestWithContext(ctx, "DELETE", r.cfg.GraphBase+"/v1.0/subscriptions/"+url.PathEscape(r.s.Subscription), nil)
+	if err != nil {
+		return 0
+	}
+	req.Header.Set("Authorization", "Bearer "+access)
+	res, err := httpClient.Do(req)
+	if err != nil {
+		return 0
+	}
+	res.Body.Close()
+	return res.StatusCode
+}
+
 // resubscribe ends the one subscription that the box knows. Microsoft allows
 // no second one beside it. Then replace makes the new one, as it does after a
 // removal.
@@ -78,17 +119,8 @@ func (r *Reader) resubscribe(ctx context.Context) error {
 		r.reply(Resubscribed{Reason: "there is no subscription to end. The service makes a new one by itself"})
 		return nil
 	}
-	var from time.Time // of the two limits the later one is named
-	var why string
-	if since := r.now().Sub(s.Resubscribed); since >= 0 && since < resubscribeAfter {
-		from, why = s.Resubscribed.Add(resubscribeAfter), "the last use was less than ten minutes ago"
-	}
-	old := slices.DeleteFunc(slices.Clone(s.Retiring), func(o retiring) bool { return !r.now().Before(o.Until) })
-	if n := len(old); n >= resubscribeMost && old[n-resubscribeMost].Until.After(from) {
-		from, why = old[n-resubscribeMost].Until, fmt.Sprintf("the box has had %d new subscriptions within four hours, and the ingress has no room for many more", n)
-	}
-	if why != "" {
-		r.reply(Resubscribed{Reason: why + ", so nothing was changed. It can be used again from " + from.UTC().Format(time.RFC3339) + " on"})
+	if from, why := r.next(s.Retiring); why != "" {
+		r.reply(Resubscribed{Reason: why + ", so nothing was changed. It can be used again from " + clock(from) + " on"})
 		return nil
 	}
 	access, err := r.source.Token(ctx)
@@ -107,18 +139,31 @@ func (r *Reader) resubscribe(ctx context.Context) error {
 		*s = before
 		return err
 	}
-	call, cancel := context.WithTimeout(ctx, 30*time.Second)
-	err = request(call, "DELETE", r.cfg.GraphBase+"/v1.0/subscriptions/"+url.PathEscape(s.Subscription), access, nil, nil)
-	cancel()
-	if code, ok := err.(responseCode); ok && code != 404 {
-		*s = before
-		r.reply(Resubscribed{Reason: fmt.Sprintf("Microsoft answered HTTP %d and did not say that the old subscription has ended, so nothing was changed on the box", code)})
-		return r.save()
-	} else if err != nil && !ok {
+	switch code := r.unsubscribe(ctx, access); code {
+	case http.StatusNoContent, http.StatusNotFound:
+	case 0:
 		// The renewal that is owed comes next, and tells whether it has ended.
-		r.reply(Resubscribed{Reason: "Microsoft did not answer, so the old subscription may have ended or not. The service looks by itself and makes a new one if it has. The command can be used again in ten minutes"})
+		// If it has, the new one takes one more place at the ingress.
+		again := "in ten minutes"
+		if from, _ := r.next(append(slices.Clone(s.Retiring), retiring{Until: r.now().Add(4 * time.Hour)})); from.After(s.Resubscribed.Add(resubscribeAfter)) {
+			again += ", or from " + clock(from) + " on if the old one has ended, because the ingress has no room for many more within four hours"
+		}
+		r.reply(Resubscribed{Reason: "Microsoft did not answer, so the old subscription may have ended or not. The service looks by itself and makes a new one if it has. The command can be used again " + again})
+		return nil
+	default:
+		*s = before
+		why := fmt.Sprintf("Microsoft answered HTTP %d and did not say that the old subscription has ended, so ", code)
+		if err := r.save(); err != nil {
+			r.reply(Resubscribed{Reason: why + "the box keeps it. But the service could not write its state file. It tries again by itself. If it is started again before that, it renews the subscription and reads the chats once more"})
+			return err
+		}
+		r.reply(Resubscribed{Reason: why + "nothing was changed on the box"})
 		return nil
 	}
+	// The new one can take minutes. The status does not go on naming the old one.
+	r.mu.Lock()
+	r.status.Expires = time.Time{}
+	r.mu.Unlock()
 	if err := r.replace(ctx); err != nil {
 		why := failure(err)
 		if err == errRemote { // replace asks the ingress first

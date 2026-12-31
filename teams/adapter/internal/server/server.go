@@ -41,8 +41,12 @@ func WithInbound(status func() token.Status, reader func() inbound.Status, resub
 	mux := http.NewServeMux()
 	if resubscribe != nil {
 		mux.HandleFunc("POST /commands/resubscribe", func(w http.ResponseWriter, r *http.Request) {
-			// Go notices that the sender has gone only when the body was read.
-			_, _ = io.Copy(io.Discard, io.LimitReader(r.Body, 4096))
+			// Go notices that the sender has gone only when the body was read to
+			// its end. Before that nothing is asked for.
+			if _, err := io.Copy(io.Discard, http.MaxBytesReader(w, r.Body, 4096)); err != nil {
+				http.Error(w, "invalid Teams command", http.StatusBadRequest)
+				return
+			}
 			respond(w, resubscribe(r.Context()))
 		})
 	}
