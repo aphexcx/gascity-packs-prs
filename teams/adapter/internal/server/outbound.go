@@ -149,16 +149,17 @@ func Register(ctx context.Context, cfg config.Config, source *token.Source, send
 				body := map[string]any{"provider": "teams", "account_id": id, "callback_url": callback,
 					"capabilities": capabilities{MaxMessageLength: maxMessageLength}, "reply_instructions": replyLine}
 				status, err := post(body)
-				if status == http.StatusUnprocessableEntity || status == http.StatusBadRequest {
+				if status == http.StatusUnprocessableEntity {
 					// An older gc refuses a field that it does not know. It then
-					// prints a line of its own, which the command takes too.
+					// prints a line of its own, which the command takes too. Every
+					// refresh asks again, so an upgraded gc gets the line.
 					delete(body, "reply_instructions")
 					status, err = post(body)
 				}
 				if err == nil {
 					if status/100 == 2 {
 						if !registered {
-							log.Info("teams adapter registered with gc", "reply_line", body["reply_instructions"] != nil)
+							log.Info("teams adapter registered with gc")
 						}
 						registered = true
 						delay = time.Minute

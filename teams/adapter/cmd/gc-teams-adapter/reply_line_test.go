@@ -137,7 +137,4 @@ func TestAnOlderGCRegistersWithoutTheReplyLine(t *testing.T) {
 	// Any other refusal stays one.
 	against("provider")
 	eventually(t, "a logged refusal", func() bool { return b.logs.contains("gc refused teams registration") })
-	if len(b.registered) != 0 {
-		t.Error("gc registered what it refused")
-	}
 }

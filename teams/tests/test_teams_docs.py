@@ -95,6 +95,19 @@ class SkillTest(unittest.TestCase):
             self.assertIn(f'case "{code}"', source)
 
 
+class ReplyLineTest(unittest.TestCase):
+    """The pages name the line that stands under a message first, and the item second."""
+
+    def test_the_printed_form_comes_first(self):
+        source = (PACK / "adapter/internal/server/outbound.go").read_text()
+        printed = re.search(r'gc teams reply-current (--\S+) ', source)[1]
+        for page in (SKILL, README, PACK / "commands/reply-current/help.md"):
+            with self.subTest(page=page.relative_to(PACK).as_posix()):
+                text = page.read_text()
+                forms = re.findall(r"(?<![\w-])--(?:conversation-id|to)(?![\w-])", text[text.index("gc teams reply-current"):])
+                self.assertEqual((forms[0], forms[1]), (printed, "--to"))
+
+
 class ReadmeTest(unittest.TestCase):
     def setUp(self):
         self.text = README.read_text()
@@ -129,19 +142,6 @@ class ReadmeTest(unittest.TestCase):
         source = (PACK / "adapter/internal/keyholder/keyholder.go").read_text()
         for code in re.findall(r'case "([a-z_]+)"', source):
             self.assertIn(f"| `{code}` |", self.section("The key holder"))
-
-
-class ReplyLineTest(unittest.TestCase):
-    """The pages name the line that stands under a message first, and the item second."""
-
-    def test_the_printed_form_comes_first(self):
-        source = (PACK / "adapter/internal/server/outbound.go").read_text()
-        printed = re.search(r'gc teams reply-current (--\S+) ', source)[1]
-        for page in (SKILL, README, PACK / "commands/reply-current/help.md"):
-            with self.subTest(page=page.relative_to(PACK).as_posix()):
-                text = page.read_text()
-                forms = re.findall(r"(?<![\w-])--(?:conversation-id|to)(?![\w-])", text[text.index("gc teams reply-current"):])
-                self.assertEqual((forms[0], forms[1]), (printed, "--to"))
 
 
 class HygieneTest(unittest.TestCase):
