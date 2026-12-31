@@ -44,6 +44,14 @@ func (q *quiet) deletes(line object) object {
 	return q.changes(line, object{"deletedDateTime": q.now.Format(time.RFC3339Nano)})
 }
 
+// renamed is the chat getting a new name now. The event does not say who is in
+// the chat.
+func (q *quiet) renamed() object {
+	m := q.event("renamed", "unknownFutureValue")
+	m["chatId"] = "second"
+	return m
+}
+
 // versions are those of one line that gc had, in order.
 func (q *quiet) versions(line string) (got []string) {
 	for _, m := range q.sent {
@@ -284,6 +292,51 @@ func TestADroppedLineIsNotForgivenAndLost(t *testing.T) {
 	})
 }
 
+// The first that the box hears of an old chat is its new name, and Microsoft's
+// list has no line yet. That says nothing about when the account came. The event
+// of the adding comes seconds later and makes the old lines history, also for a
+// like. The new lines from before that event is told come, once.
+func TestAnEventAloneDoesNotOpenAChat(t *testing.T) {
+	inNewChats(t, func(q *quiet) {
+		lines := q.writes(3)
+		adding := q.added("joined", all)
+		q.pass(50 * time.Millisecond)
+		q.happens(q.renamed())
+		q.pass(time.Second)
+		silent := q.in("second", "silent")
+		q.pass(time.Second)
+		q.happens(q.in("second", "new"))
+		q.pass(time.Second)
+		q.want("before the adding is told", "new")
+		q.began = append(append(q.began, lines...), silent)
+		q.happens(adding)
+		q.pass(time.Second)
+		q.want("after it", "new", "silent")
+		q.likes(lines[1])
+		q.pass(25 * time.Hour)
+		q.want("a day later", "new", "silent")
+	})
+}
+
+// A chat's own event does not name the account, and no other one comes. The
+// opening line has no notice. It waits like any line that no event explains, and
+// comes.
+func TestAnOpeningLineThatNoEventExplains(t *testing.T) {
+	for _, late := range []time.Duration{0, 4 * time.Minute} {
+		inNewChats(t, func(q *quiet) {
+			line := q.in("second", "opening")
+			q.pass(200 * time.Millisecond)
+			q.happens(q.renamed())
+			q.pass(late + time.Second)
+			q.began = append(q.began, line)
+			q.pass(11 * time.Minute)
+			q.want("after the last reading", "opening")
+			q.pass(25 * time.Hour)
+			q.want("a day later", "opening")
+		})
+	}
+}
+
 // Somebody else is added while the account is out, and Microsoft lists that
 // event, unannounced. It is no line, so nothing waits for its sake, and it does
 // not say that the account is back.
@@ -412,12 +465,15 @@ func TestTheSecondAddingIsListedVeryLate(t *testing.T) {
 	})
 }
 
-// Microsoft refuses every question about the chat itself while the opening line
-// waits. That is no sign that the chat is an old one: the line comes.
+// No event names the account, and Microsoft refuses every question about the
+// chat itself while the opening line waits. That is no sign that the chat is an
+// old one: the line comes.
 func TestARefusedChatIsNoSignOfAnOldOne(t *testing.T) {
 	for _, code := range []int{403, 404} {
 		inNewChats(t, func(q *quiet) {
-			line := q.begins("second", -200*time.Millisecond)
+			line := q.in("second", "2")
+			q.pass(200 * time.Millisecond)
+			q.happens(q.renamed())
 			q.pass(4 * time.Minute)
 			q.began = append(q.began, line)
 			q.fail, q.failCode = askNew, code

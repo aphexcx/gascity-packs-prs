@@ -38,12 +38,14 @@ func (q *quiet) in(id, line string) object {
 	return m
 }
 
-// begins has a new chat begin: with an event of its own, which is announced
-// and listed at once. The opening line is written so long after the event, or
-// before it. It is not announced, and Microsoft's list does not have it yet.
+// begins has a new chat begin with the account in it: with the event that names
+// its members, half a second after the chat was made, as a test box had it. The
+// event is announced and listed at once. The opening line is written so long
+// after the event, or before it. It is not announced, and Microsoft's list does
+// not have it yet.
 func (q *quiet) begins(id string, after time.Duration) (line object) {
 	q.t.Helper()
-	event := q.event("1", "unknownFutureValue")
+	event := q.added("1", q.now.Add(-500*time.Millisecond))
 	event["chatId"] = id
 	line = q.in(id, "2")
 	line["createdDateTime"] = q.now.Add(after).Format(time.RFC3339Nano)

@@ -565,9 +565,9 @@ func (r *Reader) catchUp(ctx context.Context, chat string, live []message) error
 	stay.learn(r.me, all)
 	lines := slices.DeleteFunc(slices.Clone(all), message.event)
 	// A chat that no notice told of was found by a look, and is read at once
-	// also without an event. In one that a notice told of, a line can wait.
-	_, met := r.s.Stay[chat]
-	if len(stay.Turns) == 0 && (!met && len(live) == 0 || !stay.waits(lines)) {
+	// also without an event. In one that a notice told of, a line can wait, and
+	// a list without a line says nothing yet.
+	if _, met := r.s.Stay[chat]; !met && len(live) == 0 && len(stay.Turns) == 0 {
 		stay.Turns = []turn{always}
 	}
 	// Microsoft can list the event of an adding later than the lines around it.
