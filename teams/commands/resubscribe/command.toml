@@ -1,0 +1,2 @@
+description = "End this box's Teams subscription at Microsoft and make a new one"
+run = "../resubscribe.sh"

@@ -43,10 +43,12 @@ hands incoming messages to gc.
   `teams` and the signed-in user's Graph id. It tells gc that it sends text
   only, without attachments or threads, and that a message holds up to 80 KB
   ([Microsoft's advice](https://learn.microsoft.com/microsoftteams/limits-specifications-teams#chat)
-  for a chat message). gc sends routed messages to `/publish`. Both commands
-  reach `/commands/publish` through the city API. All three paths share one
-  queue. A refusal stops it immediately. Signing back in never releases old
-  messages.
+  for a chat message). It also gives gc the reply line that stands under each
+  message. A gc older than that field gets the registration without it and
+  prints its own general line, which the command takes as well. gc sends
+  routed messages to `/publish`. Both commands reach `/commands/publish`
+  through the city API. All three paths share one queue. A refusal stops it
+  immediately. Signing back in never releases old messages.
 - For inbound, the adapter keeps a notification RSA private key on the
   box. It opens only messages the account can already read through Graph.
   The Microsoft refresh token stays with the key holder.
@@ -56,10 +58,12 @@ is in [docs/MEASURE.md](docs/MEASURE.md).
 
 ## Commands
 
-- `gc teams reply-current --to <item> --body TEXT` answers the
-  `teams:<chatId>/<messageId>` item in its chat, without a quote or thread.
+- `gc teams reply-current --conversation-id <chatId> --body-file PATH` answers
+  in the chat, without a quote or thread. It is the line that stands under
+  each message, and `--to` with the turn's `teams:<chatId>/<messageId>` item
+  does the same.
 - `gc teams publish --conversation-id <chatId> --body TEXT` sends a new
-  message. Both verbs accept `--body-file PATH` instead of `--body TEXT`.
+  message. Both verbs accept `--body TEXT` or `--body-file PATH`.
   Text is escaped for Teams HTML and line breaks are kept. Both print an
   idempotency key before sending and the message id on success. Supply
   `--idempotency-key KEY` to retry the same message after a lost answer.
@@ -76,6 +80,10 @@ is in [docs/MEASURE.md](docs/MEASURE.md).
 - `gc teams enroll --code <code> --name <box name>` exchanges a one-use
   operator code with the ingress. The command writes the returned
   credential to the configured file with mode 0600 and prints no secrets.
+- `gc teams resubscribe` ends the box's one subscription at Microsoft and makes
+  a new one, without a new sign-in. It prints what it did and until when the
+  new one runs, and never an id. Only a person starts it (see
+  [Notices without a proof token](#notices-without-a-proof-token)).
 - `gc teams auth --check` asks the key holder for a token, then asks Graph
   `GET /v1.0/me` with it, and prints `ready` with the account's id and
   principal name, plus the client id and tenant the key holder reports. On a
@@ -273,7 +281,8 @@ subscription, chat cursors, drop counts, the receipts of messages that gc
 is still working on, the last 16,384 delivery results, the delivery keys of
 each chat's last ten minutes, the times at which a chat is still to be
 read again and those at which the account came into a chat or was taken out,
-with the ids of the lines that count as written in between. Preserve this
+with the ids of the lines that count as written in between, and the time of
+the last `gc teams resubscribe`. Preserve this
 file across restarts and moves. The reader registers the clientState hash
 before subscribing to creates, edits and deletes in the signed-in user's
 chats. It requests 23 hours. A replacement keeps the old hash registered for
@@ -354,10 +363,11 @@ cycle of the renewal it reads every chat it knows, each from ten minutes
 before its newest line, or from that line itself the first time after an
 update from a version that did not go back. It lists
 the chats once more to find one that began in between, at most once
-between two daily looks. When that list fails, the messages go on and the
-list is tried again after 30 seconds. The chats to read stay on disk until
-each is read, so a failure of gc or Graph delays a message and does not lose
-it. A message that a late notice also names is handed to gc once.
+between two daily looks and once after each `gc teams resubscribe`. When that
+list fails, the messages go on and the list is tried again after 30 seconds.
+The chats to read stay on disk until each is read, so a failure of gc or Graph
+delays a message and does not lose it. A message that a late notice also names
+is handed to gc once.
 
 One case the reader cannot see: the clock was set back while the service was
 off, and the last good call looks less than 45 minutes old although it is
@@ -474,6 +484,13 @@ has to be done on the box:
 
 Then one line from a person shows whether it helped. When that one gets
 through, the dropped lines come in with it, as above.
+
+When the status still says so after that line, run `gc teams resubscribe`. It
+ends the box's subscription at Microsoft and makes a new one, and the dropped
+lines come in from the chats' history. They are no sign that it helped. The
+next line from a person can be one. Before it, note `Last notice` and the
+reader's `dropped` in `gc teams status`. It helped when the status then says
+`ready`, `Last notice` has moved and `dropped` has not grown.
 
 ## What the customer's admin does
 

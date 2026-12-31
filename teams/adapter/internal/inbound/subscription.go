@@ -97,6 +97,10 @@ func (r *Reader) replace(ctx context.Context) error {
 		s.Subscription = ""
 		s.Expires = time.Time{}
 		s.Retry = time.Time{} // it was for a PATCH of the old one
+		// The new one can take minutes. The status does not go on naming the old one.
+		r.mu.Lock()
+		r.status.Expires = time.Time{}
+		r.mu.Unlock()
 	}
 	s.Gap = true
 	if err := r.save(); err != nil {
@@ -284,15 +288,20 @@ func (r *Reader) maintain(ctx context.Context) error {
 	return r.note(err)
 }
 
+// failure names a failed call in fixed words.
+func failure(err error) string {
+	if code, ok := err.(responseCode); ok {
+		return "HTTP " + strconv.Itoa(int(code))
+	} else if err == errUnusable || err == errUnsent {
+		return err.Error()
+	}
+	return "no answer"
+}
+
 // note writes down a failed POST or PATCH in fixed words, and the time before
 // which there is no next one.
 func (r *Reader) note(err error) error {
-	why := "no answer"
-	if code, ok := err.(responseCode); ok {
-		why = "HTTP " + strconv.Itoa(int(code))
-	} else if err == errUnusable || err == errUnsent {
-		why = err.Error()
-	}
+	why := failure(err)
 	r.s.RenewalFailed, r.s.RenewalFailure = r.wall(), why
 	r.s.Retry = r.s.RenewalFailed.Add(min(max(r.wait, retryAfter), longestRetry))
 	r.log.Warn("Teams subscription not renewed", "answer", why)

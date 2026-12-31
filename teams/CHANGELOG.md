@@ -13,6 +13,14 @@
   lines that need it are handed over, as before: a new one can be among them.
 - A line of a new chat that Microsoft refused at first is not lost when Graph
   fails for a moment at the second reading of that chat.
+- New: `gc teams resubscribe` ends the box's one Teams subscription at Microsoft
+  and makes a new one, without a new sign-in. It is for a company whose
+  administrator has just lifted a limit on the app, when messages still do not
+  arrive. What was dropped before comes in from the chats' history, each line
+  once. When Microsoft does not end the old one, nothing is changed on the box
+  and the command names the HTTP status. Nothing calls it by itself. It
+  refuses for ten minutes after the last use and after five new subscriptions
+  within four hours, and names the time from which it can be used again.
 - `gc teams status` says `not-hearing`, and `gc doctor` fails with the reason,
   when Microsoft's notices of messages fail a check and none was taken since:
   how many, which check and when the newest came. Before, only another
@@ -22,6 +30,7 @@
   accounts, and the README has the step. The first message that gets through
   ends it and brings the dropped lines from the chats' history. A token that
   only ended while the box was away does not count once that history was read.
+  While there is no live subscription either, the reason names that too.
 - `ops/teams-code.py list` shows for each box how many notifications came
   without Microsoft's proof token since the last one that had it, and when the
   newest came. The gateway counts them and opens none. With an older gateway
@@ -110,6 +119,12 @@
   requires: no child conversations, no attachments and 80,000 as the longest
   message. gc refused the empty list with HTTP 422, so it could not send
   through the adapter. The two send commands were not affected.
+- The reply line that stands under each Teams message works when it is copied.
+  gc printed its general line, `gc teams reply-current --conversation-id <chat>
+  --body-file <path>`, and the command refused it with its usage text, because
+  it took `--to` alone. It now takes exactly one of the two. The adapter also
+  registers a line of its own with gc, one line long, with the chat's id. A gc
+  that does not know such lines registers the adapter as before.
 - The running service finds a new enrollment within two seconds, and `gc
   teams status` says `enrolled` at once. Before, the reader looked every 30
   seconds and the status changed only at the end of its first full read, so

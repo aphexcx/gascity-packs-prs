@@ -14,12 +14,14 @@ account, not a bot.
 
 Use the item or chat id you were given. Never guess a destination.
 
-- `gc teams reply-current --to <item> --body TEXT` answers a turn. Copy
-  the whole `teams:<chatId>/<messageId>` item. The answer goes to that
-  chat without quoting the message or starting a thread.
+- `gc teams reply-current --conversation-id <chatId> --body-file PATH`
+  answers a turn. It stands under each message with the chat's id filled
+  in: copy it and name the file with your answer. `--to` with the turn's
+  whole `teams:<chatId>/<messageId>` item does the same. The answer goes to
+  that chat without quoting the message or starting a thread.
 - `gc teams publish --conversation-id <chatId> --body TEXT` starts a
-  message in a known chat. Both commands take plain text. Use
-  `--body-file PATH` in place of `--body TEXT` for a file. If you lose
+  message in a known chat. Both commands take plain text, as `--body TEXT`
+  or from a file with `--body-file PATH`. If you lose
   the answer, repeat the same command with the printed
   `--idempotency-key KEY`. Never use a fresh key to retry an uncertain send.
   A definite refusal stays on that key, even after sign-in recovers.

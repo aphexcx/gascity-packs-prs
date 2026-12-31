@@ -15,8 +15,9 @@ while [ "$#" -gt 0 ]; do
     esac
     [ "$#" -ge 2 ] && [ -n "$2" ] || invalid
     case $1 in
-        --to) [ "$verb" = reply-current ] && [ -z "$item" ] || invalid; item=$2 ;;
-        --conversation-id) [ "$verb" = publish ] && [ -z "$chat" ] || invalid; chat=$2 ;;
+        --to) [ "$verb" = reply-current ] && [ -z "$item$chat" ] || invalid; item=$2 ;;
+        # gc's own line under a message names the chat, for reply-current too.
+        --conversation-id) [ -z "$item$chat" ] || invalid; chat=$2 ;;
         --body) [ -z "$body$file" ] || invalid; body=$2 ;;
         --body-file) [ -z "$body$file" ] && [ -f "$2" ] && [ -s "$2" ] && [ -r "$2" ] || invalid; file=$2 ;;
         --idempotency-key) [ -z "$key" ] || invalid; key=$2 ;;
@@ -25,7 +26,7 @@ while [ "$#" -gt 0 ]; do
     shift 2
 done
 [ -n "$body$file" ] || invalid
-if [ "$verb" = reply-current ]; then
+if [ -n "$item" ]; then
     case $item in teams:*/*) ;; *) invalid ;; esac
     target=${item#teams:}
     chat=${target%/*}

@@ -210,7 +210,8 @@ class ProxyFixture(unittest.TestCase):
 
 
 SEND_USAGE = {
-    "reply-current": "Usage: gc teams reply-current --to <item> (--body TEXT | --body-file PATH) [--idempotency-key KEY]",
+    "reply-current": "Usage: gc teams reply-current (--conversation-id <chatId> | --to <item>) "
+                     "(--body TEXT | --body-file PATH) [--idempotency-key KEY]",
     "publish": "Usage: gc teams publish --conversation-id <chatId> (--body TEXT | --body-file PATH) [--idempotency-key KEY]",
 }
 
@@ -286,11 +287,66 @@ class ChatCommandTest(ProxyFixture):
             self.assertIn(words, result.stderr)
 
 
+class ResubscribeCommandTest(ProxyFixture):
+    ROUTE = "/commands/resubscribe"
+
+    def run_it(self, *args):
+        return subprocess.run(["sh", str(PACK / "commands/resubscribe.sh"), *args],
+                              env=self.env, text=True, capture_output=True, timeout=10)
+
+    def test_only_the_bare_command_asks_the_service(self):
+        for args in (["now"], ["--force"], [""], ["--help", "now"]):
+            result = self.run_it(*args)
+            self.assertEqual((result.returncode, result.stdout, result.stderr), (2, "", "Usage: gc teams resubscribe\n"))
+        result = self.run_it("--help")
+        self.assertEqual((result.returncode, result.stdout), (0, "Usage: gc teams resubscribe\n"))
+        self.assertEqual(self.requests, [])
+
+    def test_it_prints_what_was_done(self):
+        old = "Ended: the box's old subscription with Microsoft\n"
+        for answer, code, out, err in (
+            ({"ended": True, "done": True, "expires": "2030-01-02T03:04:05Z"}, 0,
+             old + "Made new: a subscription until 2030-01-02T03:04:05Z\n", ""),
+            ({"ended": True, "done": False, "reason": "there is no new one yet"}, 1, old, "gc teams: there is no new one yet\n"),
+            ({"ended": False, "done": False, "reason": "nothing was changed"}, 1, "", "gc teams: nothing was changed\n"),
+        ):
+            self.respond(self.ROUTE, answer)
+            result = self.run_it()
+            self.assertEqual((result.returncode, result.stdout, result.stderr), (code, out, err))
+
+    def test_an_answer_without_an_outcome_says_so(self):
+        for answer in ({}, [], "not an answer of the adapter"):
+            self.respond(self.ROUTE, answer)
+            result = self.run_it()
+            self.assertEqual((result.returncode, result.stdout), (1, ""))
+            self.assertIn("named no outcome", result.stderr)
+
+    def test_an_older_adapter_and_a_lost_answer_are_told_apart(self):
+        result = self.run_it()
+        self.assertEqual((result.returncode, result.stdout), (1, ""))
+        self.assertIn("older than this pack", result.stderr)
+        self.assertNotIn("unknown", result.stderr)
+        self.respond(self.ROUTE, {"error": "bad gateway"}, 502)
+        result = self.run_it()
+        self.assertEqual((result.returncode, result.stdout), (1, ""))
+        self.assertIn("HTTP 502", result.stderr)
+        self.assertIn("outcome is unknown", result.stderr)
+
+
 class SendCommandTest(ProxyFixture):
     def test_bad_arguments_print_usage_without_calling_the_proxy(self):
         item = "teams:19:chat@thread.v2/123"
+        chat = ["--conversation-id", "19:chat@thread.v2"]
         for verb, args in (
             ("reply-current", ["--to", item]),
+            ("reply-current", chat),
+            ("reply-current", ["--body", "text"]),
+            ("reply-current", ["--to", item, *chat, "--body", "text"]),
+            ("reply-current", [*chat, "--to", item, "--body", "text"]),
+            ("reply-current", [*chat, *chat, "--body", "text"]),
+            ("reply-current", ["--to", item, "--to", item, "--body", "text"]),
+            *((verb, ["--conversation-id", bad, "--body", "text"]) for verb in SEND_USAGE for bad in
+              ("..", "../me", "bad chat", "chat/1", "chat?x", "chat\n", item)),
             ("reply-current", ["--to", item, "--body", "text", "--body-file", "file"]),
             ("publish", ["--conversation-id", "chat", "--body", ""]),
             ("publish", ["--to", item, "--body", "text"]),
@@ -303,8 +359,7 @@ class SendCommandTest(ProxyFixture):
             with self.subTest(verb=verb, args=args):
                 result = subprocess.run(["sh", str(PACK / "commands" / f"{verb}.sh"), *args],
                                         env=self.env, text=True, capture_output=True, timeout=5)
-                self.assertNotEqual(result.returncode, 0)
-                self.assertIn(SEND_USAGE[verb], result.stderr)
+                self.assertEqual((result.returncode, result.stdout, result.stderr), (2, "", SEND_USAGE[verb] + "\n"))
         self.assertEqual(self.requests, [])
 
 
@@ -478,7 +533,7 @@ class CommandHelpTest(unittest.TestCase):
     def test_every_command_has_gc_help_with_its_options(self):
         commands = sorted(c.parent.name for c in (PACK / "commands").glob("*/command.toml"))
         self.assertEqual(commands, ["add-member", "auth", "enroll", "members", "publish", "reply-current",
-                                    "start-chat", "status"])
+                                    "resubscribe", "start-chat", "status"])
         for name in commands:
             with self.subTest(command=name):
                 declared = tomllib.loads((PACK / "commands" / name / "command.toml").read_text())
@@ -487,6 +542,7 @@ class CommandHelpTest(unittest.TestCase):
                 text = (PACK / "commands" / name / "help.md").read_text()
                 usage = {"auth": "Usage: gc teams auth --check",
                          "enroll": "Usage: gc teams enroll --code <code> --name <box name>",
+                         "resubscribe": "Usage: gc teams resubscribe",
                          "status": "Usage: gc teams status [--json]",
                          **SEND_USAGE, **CHAT_USAGE}[name]
                 self.assertEqual(text.splitlines()[0], usage)
