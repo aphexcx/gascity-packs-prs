@@ -133,7 +133,7 @@ def app(monkeypatch, tmp_path):
     monkeypatch.setenv("GC_CITY_NAME", "test-city")
     monkeypatch.setenv("GC_CITY_PATH", str(tmp_path))
     monkeypatch.setenv("SLACK_WORKSPACE_ID", "T1")
-    monkeypatch.delenv("GC_SLACK_ADAPTER_ENV", raising=False)
+    monkeypatch.setenv("GC_SLACK_ADAPTER_ENV", str(tmp_path / "no-such-env"))
     monkeypatch.delenv("SLACK_MENTION_ONLY_BINDINGS_FILE", raising=False)
     for name in ("slack_intake_common", "slack_chat_bind_room", "slack_chat_status"):
         sys.modules.pop(name, None)

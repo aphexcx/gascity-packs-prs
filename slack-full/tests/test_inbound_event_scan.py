@@ -46,7 +46,7 @@ def _isolate_env(
     # Ambient GC_SESSION_NAME (tests may run inside a gc session) must
     # not leak into the identity-candidate set.
     monkeypatch.delenv("GC_SESSION_NAME", raising=False)
-    monkeypatch.delenv("GC_SLACK_ADAPTER_ENV", raising=False)
+    monkeypatch.setenv("GC_SLACK_ADAPTER_ENV", str(tmp_path / "no-such-env"))
 
 
 def _import_common():

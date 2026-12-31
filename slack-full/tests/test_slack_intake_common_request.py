@@ -30,7 +30,7 @@ sys.path.insert(0, str(SCRIPTS_DIR))
 def _isolate_env(monkeypatch: pytest.MonkeyPatch, tmp_path: pathlib.Path) -> None:
     monkeypatch.setenv("GC_CITY_NAME", "test-city")
     monkeypatch.setenv("GC_CITY_PATH", str(tmp_path))
-    monkeypatch.delenv("GC_SLACK_ADAPTER_ENV", raising=False)
+    monkeypatch.setenv("GC_SLACK_ADAPTER_ENV", str(tmp_path / "no-such-env"))
 
 
 def _import_common():

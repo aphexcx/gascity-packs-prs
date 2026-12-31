@@ -113,10 +113,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   never repeats the send.
 - **A refusal that `reply-current` learns from the receipt lookup counts as one**
   (gp-3vvfl). When gc's answer to a reply in a mention-only room is lost, and the
-  one lookup by the key then says that gc refused it (`failure_kind` "auth"), the
-  reply goes once through the adapter, as after a direct refusal. Before, it was
-  not posted. After any other answer, and after a lost lookup, nothing is sent
-  again.
+  one lookup by the key then says that it was refused (`failure_kind` "auth"), the
+  command itself makes at most one direct send through the adapter, as after a
+  direct refusal. gc may have handed the reply to the adapter once before. Before
+  this change the reply was not posted. After any other answer, and after a lost
+  lookup, there is no direct send. A refusal for want of a binding leaves no
+  receipt, so when that answer is lost the delivery stays unknown.
 
 - **The hourglass goes from every message that was answered** (gp-i9lia). An answer
   in a thread took it off that thread only: four messages at the top of a channel

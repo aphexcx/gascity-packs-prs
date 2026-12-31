@@ -11,6 +11,7 @@ import argparse
 import http.client
 import io
 import json
+import os
 import pathlib
 import sys
 import urllib.error
@@ -30,7 +31,7 @@ def _isolate_env(monkeypatch: pytest.MonkeyPatch, tmp_path: pathlib.Path, empty_
     monkeypatch.setenv("GC_CITY_PATH", str(tmp_path))
     monkeypatch.setenv("SLACK_WORKSPACE_ID", "T0TESTWS")
     monkeypatch.setenv("GC_SESSION_ID", "gc-test-session")
-    monkeypatch.delenv("GC_SLACK_ADAPTER_ENV", raising=False)
+    monkeypatch.setenv("GC_SLACK_ADAPTER_ENV", str(tmp_path / "no-such-env"))
 
 
 def _import_modules():
@@ -39,6 +40,25 @@ def _import_modules():
     import slack_intake_common  # type: ignore
     import slack_chat_reply_current  # type: ignore
     return slack_chat_reply_current, slack_intake_common
+
+
+def test_import_reads_no_default_adapter_settings_file(monkeypatch, tmp_path):
+    """The default file can hold the machine's bot token and signing secret."""
+    home = tmp_path / "home"
+    default = home / ".config" / "gc-slack-adapter" / "env"
+    default.parent.mkdir(parents=True)
+    default.write_text("SLACK_BOT_TOKEN=xoxb-invented\nSLACK_SIGNING_SECRET=invented\n", encoding="utf-8")
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.delenv("XDG_CONFIG_HOME", raising=False)
+    for key in ("SLACK_BOT_TOKEN", "SLACK_SIGNING_SECRET"):
+        # Set first: undoing a delenv of an absent name restores nothing.
+        monkeypatch.setenv(key, "")
+        monkeypatch.delenv(key)
+    read, read_bytes = [], pathlib.Path.read_bytes
+    monkeypatch.setattr(pathlib.Path, "read_bytes", lambda path: read.append(path) or read_bytes(path))
+    _import_modules()
+    assert default not in read
+    assert not {"SLACK_BOT_TOKEN", "SLACK_SIGNING_SECRET"} & os.environ.keys()
 
 
 def test_default_via_routes_through_gc_outbound(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -400,17 +420,25 @@ def test_outbound_lost_response_checks_receipt_once(monkeypatch, capsys, ending)
     assert "read the thread, do not resend" in output.err
 
 
+def _asked_key(req):
+    """The key by which the lookup asks. gc's receipt names the same one."""
+    return urllib.parse.parse_qs(urllib.parse.urlsplit(req.full_url).query)["idempotency_key"][0]
+
+
 @pytest.mark.parametrize("delivered", [True, False])
 def test_lost_response_uses_settled_answer(monkeypatch, capsys, delivered):
     """Outside a mention-only room the looked-up answer stands as it is."""
     rc, common = _import_modules()
-    calls = []
+    calls, sent = [], []
 
     def urlopen(req, *, timeout):
         calls.append(req.get_method())
         if req.get_method() == "POST":
+            sent.append(json.loads(req.data)["idempotency_key"])
             raise http.client.RemoteDisconnected()
-        return io.BytesIO(json.dumps({"Delivered": delivered, "FailureKind": "auth"}).encode())
+        assert [_asked_key(req)] == sent
+        return io.BytesIO(json.dumps({
+            "Delivered": delivered, "FailureKind": "auth", "IdempotencyKey": _asked_key(req)}).encode())
 
     monkeypatch.setattr(common.urllib.request, "urlopen", urlopen)
     monkeypatch.setattr(common, "session_is_mention_only_in", lambda *_: False)
@@ -426,8 +454,10 @@ def _lost_post_then_lookup(calls, lookup, adapter):
         last = urllib.parse.urlsplit(req.full_url).path.rsplit("/", 1)[-1]
         calls.append((req.get_method(), last))
         if last == "outbound":
+            assert json.loads(req.data)["idempotency_key"] == "sent-key"
             raise http.client.RemoteDisconnected()
         if last == "receipt":
+            assert _asked_key(req) == "sent-key"
             return lookup(req)
         assert last == "publish"
         sent = json.loads(req.data)
@@ -441,8 +471,12 @@ LOOKUP_ARGS = ["--conversation-id", "C0123ROOM", "--reply-to", "1690.5",
                "--body", "hello", "--idempotency-key", "sent-key"]
 
 
-@pytest.mark.parametrize("ending", ["delivered", "refused", "timeout", 503])
-def test_refusal_learnt_from_lookup_sends_once_through_adapter(monkeypatch, capsys, ending):
+@pytest.mark.parametrize("ending, key", [
+    ("delivered", "sent-key"), ("refused", "sent-key"), ("timeout", "sent-key"), (503, "sent-key"),
+    # A receipt that names no key answers the key it was asked by.
+    pytest.param("delivered", None, id="delivered-no_key"),
+])
+def test_refusal_learnt_from_lookup_sends_once_through_adapter(monkeypatch, capsys, ending, key):
     rc, common = _import_modules()
     calls = []
 
@@ -453,8 +487,11 @@ def test_refusal_learnt_from_lookup_sends_once_through_adapter(monkeypatch, caps
             return io.BytesIO(b'{"delivered":false,"failure_kind":"not_found"}')
         return _lost_response(req, ending)
 
+    refusal = {"Delivered": False, "FailureKind": "auth"}
+    if key:
+        refusal["IdempotencyKey"] = key
     monkeypatch.setattr(common.urllib.request, "urlopen", _lost_post_then_lookup(
-        calls, lambda _: io.BytesIO(b'{"Delivered":false,"FailureKind":"auth"}'), adapter))
+        calls, lambda _: io.BytesIO(json.dumps(refusal).encode()), adapter))
     monkeypatch.setattr(common, "session_is_mention_only_in", lambda *_: True)
     code = rc.main(LOOKUP_ARGS)
     output = capsys.readouterr()
@@ -479,6 +516,7 @@ def test_refusal_learnt_from_lookup_sends_once_through_adapter(monkeypatch, caps
     ({"FailureKind": "auth"}, None),
     ({"Delivered": "false", "FailureKind": "auth"}, None),
     ({"Delivered": False, "FailureKind": "auth", "IdempotencyKey": "other"}, None),
+    ({"Delivered": True, "FailureKind": "auth"}, True),
     ({"Delivered": True, "FailureKind": "auth", "MessageID": "1700.003"}, True),
     ({"Delivered": False, "FailureKind": "auth", "MessageID": "1700.003"}, True),
     ({"Delivered": False, "FailureKind": "rate_limited"}, False),
@@ -492,7 +530,9 @@ def test_any_other_lookup_answer_never_reaches_the_adapter(monkeypatch, capsys, 
 
     def lookup(req):
         if isinstance(answer, dict):
-            return io.BytesIO(json.dumps(answer).encode())
+            # Name the sent key, so that only the case's own point stops the send.
+            echoed = {"IdempotencyKey": "sent-key"} if answer else {}
+            return io.BytesIO(json.dumps({**echoed, **answer}).encode())
         return _lost_response(req, answer)
 
     monkeypatch.setattr(common.urllib.request, "urlopen", _lost_post_then_lookup(

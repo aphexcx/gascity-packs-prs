@@ -764,7 +764,10 @@ def main(argv: list[str]) -> int:
             except common.GCAPIResponseLost:
                 # The original POST may still land, so a mention-only listing
                 # alone never starts another send here. Read its receipt once:
-                # only gc's settled refusal opens the fallback below.
+                # only a settled refusal opens the fallback below, at most one
+                # direct send by this command. gc may have handed the reply to
+                # the adapter once before. A refusal for want of a binding
+                # leaves no receipt: a lost one stays unknown.
                 result = {"Receipt": common.lookup_outbound_receipt(session_id, idempotency_key)}
             except common.GCAPIError as gc_exc:
                 refusal = str(gc_exc)
