@@ -268,8 +268,12 @@ func TestLineIsKeptWhenTheAdapterStopsBeforeTheGatewayChose(t *testing.T) {
 	r.gw.deliverReceipt(limitOrigin(ev.TS))
 	r.gw.replayMentionOnlyPending()
 	r.wantOnce(1)
-	if got := r.receipt(ev.TS); len(got.Targets) != 2 {
+	got := r.receipt(ev.TS)
+	if len(got.Targets) != 2 {
 		t.Errorf("targets = %+v, want riley's too: nobody posted the line before", got.Targets)
+	}
+	if len(got.MentionOnlyPending) != 0 || got.MentionOnlyLane != nil {
+		t.Errorf("pending = %+v, lane = %+v: a line that the gateway gave is listed as waiting", got.MentionOnlyPending, got.MentionOnlyLane)
 	}
 }
 
@@ -397,6 +401,23 @@ func TestSkippedCopyHoldsNoNewerLine(t *testing.T) {
 	if holds, _ := r.gw.cfg.mentionOnlyOrder.older("gc-riley", limitTS(1)); holds || len(r.gc.sessionCalls()) != 0 {
 		t.Errorf("a newer line waits = %t, posts = %+v, want neither", holds, r.gc.sessionCalls())
 	}
+}
+
+// TestLineTheGatewayHasHoldsNoNewerLine: the gateway took the line after the start
+// had put it on the order record, and before the lane came to it.
+func TestLineTheGatewayHasHoldsNoNewerLine(t *testing.T) {
+	r := newTwoRoadsRoom(t)
+	r.gw.mentionOnlyLaneStart = func() bool { return false }
+	ev := lineForThree(limitTS(0))
+	admitCompanyRoomMessage(t, r.companyHarness, ev)
+	r.wantOnce(1)
+	r.gw.cfg.mentionOnlyOrder.set("gc-riley", ev.TS, true) // as the start does
+	targets := []mentionOnlyTarget{{binding: r.gw.cfg.mentionOnly.ForChannel(testChannelID)[0], reason: mentionOnlyReasonBotMention}}
+	r.gw.runMentionOnlyTargets(limitOrigin(ev.TS), ev, "", targets, false)
+	if holds, _ := r.gw.cfg.mentionOnlyOrder.older("gc-riley", limitTS(1)); holds {
+		t.Error("a newer line waits for one that the gateway gave")
+	}
+	r.wantOnce(1)
 }
 
 // TestClaimTheGatewayGivesBackIsTheLanes: the gateway takes the claim of the line

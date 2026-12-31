@@ -320,8 +320,8 @@ const sessionCacheTTL = 10 * time.Minute
 // follows conversations.members cursor pages to a bounded cap so a pathological
 // channel cannot wedge the delivery worker, and honors at most one Retry-After
 // no longer than companyChannelMembersRetryCap before failing closed. Where
-// others wait for the probe, all of it together, the pages and the wait before
-// the repeat, ends within companyChannelMembersMaxWait.
+// others wait for the probe and no agent is tagged, all of it together, the pages
+// and the wait before the repeat, ends within companyChannelMembersMaxWait.
 const (
 	companyChannelMembersTTL      = 5 * time.Minute
 	companyChannelMembersMaxPages = 20

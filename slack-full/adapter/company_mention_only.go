@@ -337,6 +337,11 @@ func (g *companyGateway) mentionOnlyAlreadyReached(origin ReceiptOrigin, targets
 		if reached(t.binding) {
 			log.Printf("company: mention-only lane session=%s chan=%s ts=%s already delivered, or the gateway's to deliver, per the durable receipt — skipped",
 				t.binding.SessionID, origin.ChannelID, origin.TS)
+			// Nothing may wait for it any more, and no later start look at it.
+			g.cfg.mentionOnlyOrder.set(t.binding.SessionID, origin.TS, false)
+			if slices.ContainsFunc(r.MentionOnlyPending, func(p MentionOnlyPendingTarget) bool { return t.binding.matchesSession(p.SessionID) }) {
+				g.recordMentionOnlyOutcome(origin, []mentionOnlyTarget{t}, nil, false, true)
+			}
 			continue
 		}
 		t.cameIn = r.ReceivedAt
