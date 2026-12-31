@@ -296,3 +296,17 @@ def test_cli_build_heals_doctor_binaries_row(harness, native_binary):
     assert after.stdout.splitlines() == [
         "adapter: local", "cli: local", "adapter and CLI binaries available"
     ]
+
+
+def test_map_channel_help_says_where_the_flags_belong():
+    help_file = PACK_DIR / "commands" / "map-channel" / "help.md"
+    text = " ".join(help_file.read_text(encoding="utf-8").split())
+    assert "Write --session, --rig and --remove behind the command." in text
+    assert "To bind a rig, use 'gc slack map-rig'" in text
+    assert (
+        "A gc that keeps a --rig in front of the command for itself does not hand it on, "
+        "so that --rig binds nothing and does not stop --remove: the binding is removed."
+    ) in text
+    assert "An older gc hands it on: --remove is then refused, and the binding stays." in text
+    assert "--remove without --rig and --session exits 0 also when no binding exists (a no-op)." in text
+    assert "always exits 0" not in text

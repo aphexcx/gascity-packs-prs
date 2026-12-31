@@ -195,6 +195,128 @@ def test_dispatch_stops_at_subcommand_and_preserves_scope_looking_values(fixture
     assert not data(fixture)['calls']
 
 
+@pytest.mark.parametrize('front, prefix, expected', [
+    ('city', [], ['--city', '/front city']),
+    ('rig', [], ['--city', '/front city', '--rig', 'front-rig']),
+    ('city,rig', [], ['--city', '/front city', '--rig', 'front-rig']),
+    ('city', ['--rig', 'selected-rig'], ['--city', '/front city', '--rig', 'selected-rig']),
+    ('', [], []),
+    ('', ['--rig', 'selected-rig'], ['--rig', 'selected-rig']),
+])
+def test_scope_kept_by_gc_is_named_on_every_nested_call(fixture, front, prefix, expected):
+    fixture[2].update(GC_FRONT_SCOPE=front, GC_CITY_PATH='/front city', GC_RIG='front-rig')
+    for args in (['record', 'fixture-1', '--outcome', 'no-op'], ['summary', 'fixture-1']):
+        result = run(fixture, *prefix, *args)
+        assert result.returncode == 0, result.stderr
+    calls = data(fixture)['calls']
+    # Record: show, log, one append, show, log, update. Summary: show, log.
+    assert len(calls) == 8
+    assert all(call[:len(expected) + 1] == [*expected, 'b' + 'd'] for call in calls)
+
+
+@pytest.mark.parametrize('scope, named', [
+    (dict(GC_FRONT_SCOPE='city', GC_CITY_PATH=''), 'GC_CITY_PATH'),
+    (dict(GC_FRONT_SCOPE='rig', GC_CITY_PATH='/front city', GC_RIG=''), 'GC_RIG'),
+    (dict(GC_FRONT_SCOPE='rig', GC_CITY_PATH='', GC_RIG='front-rig'), 'GC_CITY_PATH'),
+    *((dict(GC_FRONT_SCOPE=words, GC_CITY_PATH='/front city', GC_RIG='front-rig'), repr(words))
+      for words in ('planet', 'city,planet', 'city,', ' city', 'city, rig')),
+])
+def test_scope_kept_by_gc_that_cannot_be_named_stops_before_any_nested_call(fixture, scope, named):
+    fixture[2].update(scope)
+    result = run(fixture, 'record', 'fixture-1', '--outcome', 'no-op')
+    assert result.returncode == 2
+    assert named in result.stderr
+    assert not data(fixture)['calls']
+
+
+@pytest.mark.parametrize('command', [['record', 'fixture-1', '--outcome', 'no-op'], ['summary', 'fixture-1']],
+                         ids=lambda command: command[0])
+@pytest.mark.parametrize('front, prefix, named', [
+    ('', ['--city', '/a', '--city', '/b'], "--city: '/a' and '/b'"),
+    ('', ['--rig', 'a', 'provenance', '--rig=b'], "--rig: 'a' and 'b'"),
+    ('city', ['--city', '/b'], "--city: '/front city' and '/b'"),
+    ('rig', ['--rig', 'b'], "--rig: 'front-rig' and 'b'"),
+    ('rig', ['--city', '/b'], "--city: '/front city' and '/b'"),  # the rig in front is one of its city
+])
+def test_one_flag_with_two_values_stops_before_any_nested_call(fixture, front, prefix, named, command):
+    fixture[2].update(GC_FRONT_SCOPE=front, GC_CITY_PATH='/front city', GC_RIG='front-rig')
+    result = run(fixture, *prefix, *command)
+    assert result.returncode == 2
+    assert f'two values for {named}' in result.stderr
+    assert not data(fixture)['calls']
+
+
+@pytest.mark.parametrize('front, prefix, expected', [
+    ('', ['--rig', 'a', '--rig', 'a'], ['--rig', 'a']),
+    ('city', ['--city', '/front city/'], ['--city', '/front city']),
+    ('city,rig', ['--rig=front-rig', '--city=/front city'], ['--city', '/front city', '--rig', 'front-rig']),
+])
+def test_one_flag_given_twice_with_one_value_is_passed_on_once(fixture, front, prefix, expected):
+    fixture[2].update(GC_FRONT_SCOPE=front, GC_CITY_PATH='/front city', GC_RIG='front-rig')
+    result = run(fixture, *prefix, 'summary', 'fixture-1')
+    assert result.returncode == 0, result.stderr
+    calls = data(fixture)['calls']
+    assert calls and all(call[:len(expected) + 1] == [*expected, 'b' + 'd'] for call in calls)
+
+
+@pytest.fixture(params=['hands-on', 'keeps'])
+def two_stores(fixture, tmp_path, request):
+    """gc in front of two stores; fixture-1 lies in the rig's store and not in the city's.
+
+    gc runs the pack command with the flags in front handed on as arguments, or
+    kept and told in the environment. Its bd takes a named rig, then a named
+    city, and without either the store that holds the bead.
+    """
+    gc = tmp_path / 'bin/gc'
+    gc.rename(tmp_path / 'bin/rig-store')
+    gc.write_text(f'#!{sys.executable}\nKEEPS = {request.param == "keeps"}\n' + r'''
+import os, subprocess, sys
+args, scope = sys.argv[1:], []
+while args[0] in ('--city', '--rig'):
+    scope += args[:2]
+    args = args[2:]
+if args[:2] == ['custom', 'provenance']:
+    env = {**os.environ, 'GC_CITY_PATH': '/city', 'GC_RIG': 'repo'}
+    if KEEPS:
+        env['GC_FRONT_SCOPE'] = ','.join(flag[2:] for flag in scope[::2])
+        scope = []
+    sys.exit(subprocess.call([os.environ['PROVENANCE_RUN'], *scope, *args[2:]], env=env))
+if '--city' in scope and '--rig' not in scope:
+    sys.exit('no issue found: ' + repr(args))
+os.execv(os.path.join(os.path.dirname(__file__), 'rig-store'), ['gc', *scope, *args])
+''')
+    gc.chmod(0o755)
+
+    def call(*args):
+        return subprocess.run([str(gc), *args], env=fixture[2], text=True, capture_output=True)
+    return call, fixture
+
+
+@pytest.mark.parametrize('front', [[], ['--rig', 'repo'], ['--city', '/city', '--rig', 'repo']])
+def test_a_bead_of_the_rig_is_recorded_and_summarized(two_stores, front):
+    gc, fixture = two_stores
+    result = gc(*front, 'custom', 'provenance', 'record', 'fixture-1', '--outcome', 'shipped',
+                '--commit', SHA, '--pr', PR)
+    assert result.returncode == 0, result.stderr
+    result = gc(*front, 'custom', 'provenance', 'summary', 'fixture-1')
+    assert result.stdout.strip() == f'PR 123 at {SHA}, gate unknown, read unknown'
+    calls = data(fixture)['calls']
+    # Every call names the rig exactly when a flag in front did.
+    assert calls and all((call[call.index('b' + 'd') - 2:][:2] == ['--rig', 'repo']) == bool(front) for call in calls)
+
+
+@pytest.mark.parametrize('command', [
+    ['summary', 'fixture-1'],
+    ['record', 'fixture-1', '--outcome', 'shipped', '--commit', SHA, '--pr', PR],
+], ids=lambda command: command[0])
+def test_a_city_in_front_pins_its_own_store(two_stores, command):
+    gc, fixture = two_stores
+    result = gc('--city', '/city', 'custom', 'provenance', *command)
+    assert result.returncode == 1
+    assert 'no issue found' in result.stderr
+    assert data(fixture) == dict(events=[], metadata={}, calls=[], closed=False)
+
+
 def close_script(*, include_discovery=True):
     text = (PACK / "template-fragments/gc-role-worker.template.md").read_text()
     discovery = 'PROVENANCE_PACK_ALIAS=' + text.split('```bash\nPROVENANCE_PACK_ALIAS=', 1)[1].split('```', 1)[0]
@@ -1179,3 +1301,23 @@ def test_help_names_the_summary_output_as_one_plain_text_line():
     text = " ".join(HELP.read_text(encoding="utf-8").split())
     assert "Summary prints one plain-text line, not JSON." in text
     assert module.summary([]) == "PR unknown at unknown, gate unknown, read unknown"
+
+
+@pytest.mark.parametrize('doc', [HELP, PACK / 'README.md'])
+def test_docs_say_what_a_flag_in_front_means_for_both_kinds_of_gc(doc):
+    text = ' '.join(doc.read_text(encoding='utf-8').replace('`', '').split())
+    assert ('A --city or --rig before the binding, used alone, names one store for summary and for record: '
+            'a bead that lies in another store is not found, and nothing is recorded for it.') in text
+    assert ('With --city before the binding and --rig before record or summary, the store is that '
+            "rig's in that city. For another city than the caller's, gc 1.6.0 takes this pair only when "
+            'that city is registered and no other registered city has a rig of that name.') in text
+    assert ("Do not put --city behind the command: gc 1.6.0 refuses it for another city than the caller's. "
+            'It takes --city and --rig together before the binding as it takes the pair above.') in text
+    assert ('The command refuses the same flag with two values before it reads anything. A newer gc '
+            'takes the last of two before the binding itself, and the command sees that one alone.') in text
+    assert ('The command refuses a GC_FRONT_SCOPE with any other word than city and rig, an empty word '
+            'or one with a space included, and one that is set while GC_CITY_PATH is empty, or lists '
+            'rig while GC_RIG is empty.') in text
+    assert ('An older gc hands the flag on to the command. A newer one keeps it and says so in '
+            'GC_FRONT_SCOPE (city, rig or city,rig); the command then names GC_CITY_PATH, and '
+            'GC_RIG for a rig, on every nested gc bd call.') in text

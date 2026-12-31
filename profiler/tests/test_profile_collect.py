@@ -1,6 +1,8 @@
 from __future__ import annotations
 
+import contextlib
 import gzip
+import io
 import json
 import os
 import pathlib
@@ -18,16 +20,92 @@ import profile_collect as collect
 ROOT = "ga-root"
 
 FAKE_GC = """#!/bin/sh
-# Stand-in for gc. Only `gc bd list` is exercised; the rig store and the city
+# Stand-in for gc with a city that lists no rig. The rig store and the city
 # store are told apart by --include-infra.
-if [ "$1" != bd ]; then
-  echo "unexpected gc invocation: $*" >&2
-  exit 2
-fi
 case "$*" in
+  *" rig list --json") echo '{"rigs": []}' ;;
   *--include-infra*) cat "$FAKE_BD_CITY" ;;
-  *) cat "$FAKE_BD_RIG" ;;
+  "bd "*) cat "$FAKE_BD_RIG" ;;
+  *) echo "unexpected gc invocation: $*" >&2; exit 2 ;;
 esac
+"""
+
+# A gc with one city, its rigs and a bead store for each. It picks the store as
+# `gc bd` does: a named rig, a named city, GC_RIG, the folder, the city. A pack
+# command gets a --city or --rig from in front of it as arguments
+# (FAKE_GC_FRONT=hands-on) or in its environment alone (FAKE_GC_FRONT=keeps).
+#
+# What it assumes about gc, and what is therefore no proof of the collector:
+# - Both kinds take a --rig in front as a rig's name first and then as a folder,
+#   and refuse one that fits no rig or two. They do not look whether the folder of
+#   a rig that was given by name is on this machine.
+# - One that hands the flag on passes the word as it was typed.
+# - One that keeps it takes the rig that lies deepest around the folder. It tells
+#   the command that rig (GC_RIG, GC_RIG_ROOT) and not the folder that was typed,
+#   and in GC_FRONT_SCOPE which flags stood in front. A real one also clears
+#   GC_RIG when a --city alone names another city than that rig's.
+ROUTING_GC = f"#!{sys.executable}\n" + r"""
+import json, os, sys
+
+def scope(args):
+    named, rest = {}, []
+    while args:
+        if args[0] in ("--city", "--rig"):
+            named[args[0]], args = args[1], args[2:]
+        else:
+            rest.append(args.pop(0))
+    return named, rest
+
+def rig_at(folder):
+    return next((name for name, path in rigs.items()
+                 if (os.path.realpath(folder) + os.sep).startswith(os.path.realpath(path) + os.sep)), None)
+
+def chosen(value):
+    if value in rigs:
+        return value
+    here = os.path.realpath(value) + os.sep
+    around = {n: len(os.path.realpath(p)) for n, p in rigs.items() if here.startswith(os.path.realpath(p) + os.sep)}
+    deepest = [n for n in around if around[n] == max(around.values())]
+    if len(deepest) != 1:
+        sys.exit("gc: rig %r fits %s" % (value, " and ".join(deepest) or "no rig"))
+    return deepest[0]
+
+argv, front = sys.argv[1:], {}
+while argv[0] in ("--city", "--rig"):
+    front[argv[0]], argv = argv[1], argv[2:]
+city = front.get("--city") or os.environ["GC_CITY"]
+with open(os.path.join(city, "rigs.json")) as f:
+    rigs = json.load(f)
+
+if argv == ["rig", "list", "--json"]:
+    rows = [{"name": "town", "path": city, "hq": True}]
+    print(json.dumps({"rigs": rows + [{"name": n, "path": p, "hq": False} for n, p in rigs.items()]}))
+elif argv[:2] == ["profiler", "collect"]:
+    env = {**os.environ, "GC_CITY": city, "GC_CITY_PATH": city, "GC_PACK_DIR": os.environ["PROFILER_PACK"]}
+    handed = []
+    name = chosen(front["--rig"]) if "--rig" in front else None
+    if os.environ["FAKE_GC_FRONT"] == "hands-on":
+        handed = [word for pair in front.items() for word in pair]
+    else:
+        env["GC_FRONT_SCOPE"] = ",".join(flag[2:] for flag in sorted(front))
+        if name:
+            env.update(GC_RIG=name, GC_RIG_ROOT=rigs[name])
+    script = os.path.join(env["GC_PACK_DIR"], "commands", "collect.sh")
+    os.execve(script, [script, *handed, *argv[2:]], env)
+elif argv[:1] == ["bd"]:
+    if os.environ.get("FAKE_GC_LOG"):
+        with open(os.environ["FAKE_GC_LOG"], "a") as f:
+            f.write(json.dumps(sys.argv[1:]) + "\n")
+    named, rest = scope(argv[1:])
+    named = {**front, **named}
+    if named.get("--rig", next(iter(rigs))) not in rigs:
+        sys.exit("gc bd: rig %r not found" % named["--rig"])
+    ambient = os.environ.get("GC_RIG") if os.environ.get("GC_RIG") in rigs else rig_at(os.getcwd())
+    rig = named.get("--rig") or (None if "--city" in named else ambient)
+    with open(os.path.join(rigs[rig] if rig else city, "beads.json")) as f:
+        print(f.read())
+else:
+    sys.exit("unexpected gc invocation: %r" % sys.argv[1:])
 """
 
 
@@ -520,7 +598,14 @@ class CollectFailureTests(unittest.TestCase):
             for d in (rig, city / ".gc", binder):
                 d.mkdir(parents=True)
             gc_stub = binder / "gc"
-            gc_stub.write_text("#!/bin/sh\necho 'store is locked' >&2\nexit 1\n", encoding="utf-8")
+            rigs = json.dumps({"rigs": [{"name": "rig", "path": str(rig)}]})
+            gc_stub.write_text(
+                "#!/bin/sh\n"
+                'case "$*" in\n'
+                f"  '--city {city} rig list --json') echo '{rigs}' ;;\n"
+                f"  *' --city {city} --rig rig list '*) echo 'store is locked' >&2; exit 1 ;;\n"
+                '  *) echo "unexpected gc invocation: $*" >&2; exit 2 ;;\n'
+                "esac\n", encoding="utf-8")
             gc_stub.chmod(0o755)
             proc = subprocess.run(
                 [sys.executable, str(SCRIPTS / "profile_collect.py"), ROOT,
@@ -530,10 +615,372 @@ class CollectFailureTests(unittest.TestCase):
                      "HOME": str(base)})
             self.assertNotEqual(proc.returncode, 0)
             self.assertIn("store is locked", proc.stderr)
+            self.assertFalse((base / "out" / "manifest.json").exists())
 
 
-if __name__ == "__main__":
-    unittest.main()
+class NamedStoreTests(unittest.TestCase):
+    """Which rig a capture is of, and which store each query reads. The rig comes
+    from a flag in front of the command or behind it, and gc hands a flag from in
+    front on or keeps it for itself."""
+
+    @classmethod
+    def setUpClass(cls) -> None:
+        cls.tmp = tempfile.TemporaryDirectory()
+        base = pathlib.Path(cls.tmp.name).resolve()
+        cls.base, cls.city = base, base / "town"
+        cls.product, cls.other, cls.nested = base / "code", base / "other", base / "code" / "nested"
+        cls.elsewhere = base / "elsewhere"
+        for d in (cls.city / ".gc", cls.product / "src", cls.nested / "below", cls.other, cls.elsewhere, base / "bin"):
+            d.mkdir(parents=True)
+        cls.rigs()
+        gc = base / "bin" / "gc"
+        gc.write_text(ROUTING_GC, encoding="utf-8")
+        gc.chmod(0o755)
+
+        def run_of(name):
+            return [bead(f"{name}-root", created_at="2026-07-01T10:00:00Z", closed_at="2026-07-01T12:00:00Z")]
+
+        def session(name):
+            return bead(f"{name}-session", issue_type="session", labels=[f"agent:{name}/worker-1"],
+                        created_at="2026-07-01T10:05:00Z")
+
+        for folder, beads in ((cls.product, run_of("product")), (cls.other, run_of("other")),
+                              (cls.nested, run_of("nested")),
+                              (cls.city, run_of("town") + [session(n) for n in ("product", "other", "nested", "town", "twin")])):
+            (folder / "beads.json").write_text(json.dumps(beads), encoding="utf-8")
+            git = ["git", "-C", str(folder), "-c", "user.email=t@example.com", "-c", "user.name=T"]
+            subprocess.run([*git, "init", "-q"], check=True)
+            subprocess.run([*git, "commit", "-q", "--allow-empty", "-m", f"history of {folder.name}"], check=True)
+
+    @classmethod
+    def tearDownClass(cls) -> None:
+        cls.tmp.cleanup()
+
+    @classmethod
+    def rigs(cls, **more) -> None:
+        # A rig whose folder is not on this machine must not get in the way.
+        rigs = {"gone": cls.base / "gone", "product": cls.product, "other": cls.other, **more}
+        (cls.city / "rigs.json").write_text(json.dumps({n: str(p) for n, p in rigs.items()}), encoding="utf-8")
+
+    def gc(self, *args, front="keeps", cwd=None, **env):
+        out = tempfile.mkdtemp(dir=self.base)
+        proc = subprocess.run(
+            [str(self.base / "bin" / "gc"), *map(str, args), "--out", out], cwd=cwd or self.elsewhere,
+            capture_output=True, text=True,
+            env={"PATH": f"{self.base / 'bin'}:{os.environ.get('PATH', '/usr/bin:/bin')}", "HOME": str(self.base),
+                 "PROFILER_PACK": str(SCRIPTS.parent), "GC_CITY": str(self.city), "FAKE_GC_FRONT": front,
+                 **{k: str(v) for k, v in env.items()}})
+        return proc, pathlib.Path(out)
+
+    def capture(self, *args, **kw):
+        proc, out = self.gc(*args, **kw)
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+
+        def read(name):
+            return json.loads((out / name).read_text(encoding="utf-8"))
+        manifest = read("manifest.json")
+        return {"rig": manifest["rig"], "beads": [b["id"] for b in read("beads.json")],
+                "sessions": [b["id"] for b in read("session-beads.json")],
+                "git": [c["subject"] for c in read("git.json")["commits"]],
+                "strays": [g for g in manifest["gaps"] if "no rig" in g]}
+
+    def of(self, name, folder):
+        return {"rig": str(folder), "beads": [f"{name}-root"], "sessions": [f"{name}-session"],
+                "git": [f"history of {folder.name}"], "strays": []}
+
+    def test_a_rig_in_front_gives_the_capture_of_the_same_rig_behind(self) -> None:
+        want = self.of("product", self.product)
+        collect_root = ("profiler", "collect", "product-root")
+        for front in ("hands-on", "keeps"):
+            for ambient in ({}, {"GC_RIG": "product", "GC_RIG_ROOT": self.product},
+                            {"GC_RIG": "other", "GC_RIG_ROOT": self.other}):
+                for rig in (self.product, "product"):
+                    with self.subTest(gc=front, ambient=ambient.get("GC_RIG"), rig=str(rig)):
+                        self.assertEqual(self.capture("--rig", rig, *collect_root, front=front, **ambient), want)
+                        self.assertEqual(self.capture(*collect_root, "--rig", rig, front=front, **ambient), want)
+            with self.subTest(gc=front, city="in front too"):
+                self.assertEqual(self.capture("--city", self.city, "--rig", "product", *collect_root, front=front), want)
+                self.assertEqual(self.capture("--city", self.city, *collect_root, "--rig", "product", front=front), want)
+
+    def test_without_a_flag_the_rig_of_the_environment_comes_before_the_folder(self) -> None:
+        product = {"GC_RIG": "product", "GC_RIG_ROOT": self.product}
+        self.assertEqual(self.capture("profiler", "collect", "product-root", cwd=self.other, **product),
+                         self.of("product", self.product))
+        self.assertEqual(self.capture("profiler", "collect", "other-root", cwd=self.other),
+                         self.of("other", self.other))
+        # GC_RIG alone names no folder, so the folder decides for both.
+        self.assertEqual(self.capture("profiler", "collect", "other-root", cwd=self.other, GC_RIG="product"),
+                         self.of("other", self.other))
+
+    def test_a_rig_of_another_city_in_the_environment_is_passed_over(self) -> None:
+        self.assertEqual(self.capture("profiler", "collect", "other-root", cwd=self.other,
+                                      GC_RIG="stranger", GC_RIG_ROOT=self.elsewhere),
+                         self.of("other", self.other))
+
+    def test_a_folder_below_a_rig_means_the_deepest_rig_that_holds_it(self) -> None:
+        self.assertEqual(self.capture("profiler", "collect", "product-root", "--rig", self.product / "src"),
+                         self.of("product", self.product))
+        self.addCleanup(self.rigs)
+        self.rigs(nested=self.nested)
+        self.assertEqual(self.capture("profiler", "collect", "nested-root", "--rig", self.nested),
+                         self.of("nested", self.nested))
+
+    def test_a_checkout_of_its_own_inside_a_rig_keeps_its_own_history(self) -> None:
+        # The beads come from the rig that holds the folder, the Git history from
+        # the folder that was asked for. "nested" is no rig of the city here.
+        link, visitor = self.base / "inner-link", self.product / "visitor"
+        link.symlink_to(self.nested / "below")
+        subprocess.run(["git", "-C", str(self.other), "worktree", "add", "-q", "--detach", str(visitor)], check=True)
+        self.addCleanup(subprocess.run, ["git", "-C", str(self.other), "worktree", "remove", str(visitor)], check=True)
+        collect_root = ("profiler", "collect", "product-root")
+        for folder, history in ((self.nested, "nested"), (self.nested / "below", "nested"), (link, "nested"),
+                                (visitor, "other")):
+            want = {**self.of("product", self.product), "git": [f"history of {history}"]}
+            for front, way, args, cwd in (("hands-on", "behind", (*collect_root, "--rig", folder), None),
+                                          ("keeps", "behind", (*collect_root, "--rig", folder), None),
+                                          ("hands-on", "in front", ("--rig", folder, *collect_root), None),
+                                          ("keeps", "no flag", collect_root, folder)):
+                with self.subTest(gc=front, folder=folder.name, flag=way):
+                    self.assertEqual(self.capture(*args, front=front, cwd=cwd), want)
+
+    def test_a_gc_that_keeps_the_flag_gives_the_rigs_own_history_and_the_manifest_says_so(self) -> None:
+        # Such a gc names the rig and not the folder, so the command cannot tell.
+        def path(*args, front):
+            proc, out = self.gc(*args, front=front)
+            self.assertEqual(proc.returncode, 0, proc.stderr)
+            return json.loads((out / "manifest.json").read_text(encoding="utf-8"))["sources"]["git"]["path"]
+        args = ("--rig", self.nested, "profiler", "collect", "product-root")
+        self.assertEqual(self.capture(*args, front="keeps"), self.of("product", self.product))
+        self.assertEqual(path(*args, front="keeps"), str(self.product))
+        self.assertEqual(path(*args, front="hands-on"), str(self.nested))
+
+    def test_the_help_says_whose_history_a_capture_holds(self) -> None:
+        text = (SCRIPTS.parent / "commands" / "collect" / "help.md").read_text(encoding="utf-8")
+        text = " ".join(text.replace("`", "").split())
+        self.assertIn("A checkout of its own inside a rig, or a worktree of another repository there, keeps its own "
+                      "Git history: the beads come from the rig that holds the folder, git.json from the folder.", text)
+        self.assertIn("A gc that keeps a --rig in front of the command names the rig alone and not the folder that was "
+                      "typed, and GC_RIG_ROOT is the rig's folder too: the capture then holds the Git history of the "
+                      "rig's own folder. For the inner checkout's, put --rig behind the command.", text)
+
+    def test_a_rig_inside_a_rig_is_meant_in_front_as_behind(self) -> None:
+        self.addCleanup(self.rigs)
+        self.rigs(nested=self.nested)
+        want = self.of("nested", self.nested)
+        for front in ("hands-on", "keeps"):
+            for rig in (self.nested, self.nested / "below", "nested"):
+                with self.subTest(gc=front, rig=str(rig)):
+                    self.assertEqual(self.capture("--rig", rig, "profiler", "collect", "nested-root", front=front), want)
+                    self.assertEqual(self.capture("profiler", "collect", "nested-root", "--rig", rig, front=front), want)
+
+    def test_of_two_rigs_with_one_folder_the_named_one_is_meant(self) -> None:
+        self.addCleanup(self.rigs)
+        self.rigs(twin=self.product)
+        first, twin = self.of("product", self.product), {**self.of("product", self.product), "sessions": ["twin-session"]}
+        tail = ("profiler", "collect", "product-root")
+        for front in ("hands-on", "keeps"):
+            for name, want in (("product", first), ("twin", twin)):
+                with self.subTest(gc=front, rig=name):
+                    self.assertEqual(self.capture("--rig", name, *tail, front=front), want)
+                    self.assertEqual(self.capture(*tail, "--rig", name, front=front), want)
+            # Behind the command the collector takes the first of them for the
+            # folder. In front gc refuses the folder, and the collector never runs.
+            self.assertEqual(self.capture(*tail, "--rig", self.product, front=front), first)
+            proc, _ = self.gc("--rig", self.product, *tail, front=front)
+            self.assertEqual((proc.returncode, proc.stderr), (1, f"gc: rig '{self.product}' fits product and twin\n"))
+
+    def test_each_query_names_its_store_outright(self) -> None:
+        city = ["--city", str(self.city)]
+        for root, folder, rig in (("product-root", self.product, ["--rig", "product"]), ("town-root", self.city, [])):
+            with self.subTest(folder=folder.name):
+                log = pathlib.Path(tempfile.mkdtemp(dir=self.base)) / "calls"
+                self.capture("profiler", "collect", root, "--rig", folder, GC_RIG="other", FAKE_GC_LOG=log)
+                calls = [json.loads(line) for line in log.read_text(encoding="utf-8").splitlines()]
+                self.assertEqual([c[1:c.index("list")] for c in calls], [[*city, *rig], city])
+                self.assertEqual(["--include-infra" in c for c in calls], [False, True])
+
+    def test_a_rigs_name_comes_before_a_folder_of_that_name(self) -> None:
+        # As in gc: a checkout may hold a folder that is called like another rig.
+        (self.product / "other").mkdir()
+        self.addCleanup((self.product / "other").rmdir)
+        for front in ("hands-on", "keeps"):
+            with self.subTest(gc=front):
+                want = self.of("other", self.other)
+                self.assertEqual(self.capture("--rig", "other", "profiler", "collect", "other-root",
+                                              front=front, cwd=self.product), want)
+                self.assertEqual(self.capture("profiler", "collect", "other-root", "--rig", "other",
+                                              front=front, cwd=self.product), want)
+
+    def test_a_link_and_a_git_worktree_mean_the_rig_they_belong_to(self) -> None:
+        want = self.of("product", self.product)
+        link, lane = self.base / "link", self.base / "lane"
+        link.symlink_to(self.product / "src")
+        subprocess.run(["git", "-C", str(self.product), "worktree", "add", "-q", "--detach", str(lane)], check=True)
+        self.assertEqual(self.capture("profiler", "collect", "product-root", "--rig", link), want)
+        self.assertEqual(self.capture("profiler", "collect", "product-root", "--rig", ".", cwd=lane), want)
+        self.assertEqual(self.capture("profiler", "collect", "product-root", cwd=lane, GC_RIG="other"), want)
+        # The city may know the rig by a link too.
+        by_link = self.base / "code-link"
+        by_link.symlink_to(self.product)
+        self.addCleanup(self.rigs)
+        self.rigs(product=by_link)
+        self.assertEqual(self.capture("profiler", "collect", "product-root", "--rig", self.product),
+                         {**want, "rig": str(by_link)})
+
+    def test_the_citys_own_folder_means_the_citys_own_store(self) -> None:
+        for args, cwd in ((("--rig", self.city), None), ((), self.city)):
+            self.assertEqual(self.capture("profiler", "collect", "town-root", *args, cwd=cwd, GC_RIG="product"),
+                             self.of("town", self.city))
+
+    def test_a_folder_in_no_rig_reads_the_citys_own_store_and_says_so(self) -> None:
+        got = self.capture("profiler", "collect", "town-root", GC_RIG="product")
+        self.assertEqual((got["rig"], got["beads"]), (str(self.elsewhere), ["town-root"]))
+        self.assertEqual(len(got["strays"]), 1)
+        self.assertIn(str(self.elsewhere), got["strays"][0])
+        proc, _ = self.gc("profiler", "collect", "product-root", GC_RIG="product")
+        self.assertEqual(proc.returncode, 1)
+        self.assertIn(f"{self.elsewhere} belongs to no rig", proc.stderr)
+        # The Git history is the folder's own here too.
+        stranger = self.base / "stranger"
+        git = ["git", "-C", str(stranger), "-c", "user.email=t@example.com", "-c", "user.name=T"]
+        stranger.mkdir()
+        subprocess.run([*git, "init", "-q"], check=True)
+        subprocess.run([*git, "commit", "-q", "--allow-empty", "-m", "history of stranger"], check=True)
+        got = self.capture("profiler", "collect", "town-root", "--rig", stranger)
+        self.assertEqual((got["beads"], got["git"]), (["town-root"], ["history of stranger"]))
+
+    def test_an_unknown_rig_is_one_plain_error(self) -> None:
+        # From inside a rig a mistyped name must not pass for a folder below it.
+        # In front gc refuses the mistyped name itself, but not a rig whose folder
+        # is gone.
+        tail = ("profiler", "collect", "product-root")
+        for name, front, args in (("prodct", "keeps", (*tail, "--rig", "prodct")), ("gone", "keeps", (*tail, "--rig", "gone")),
+                                  ("gone", "hands-on", ("--rig", "gone", *tail)), ("gone", "keeps", ("--rig", "gone", *tail))):
+            with self.subTest(gc=front, args=args):
+                proc, out = self.gc(*args, cwd=self.product, front=front)
+                self.assertEqual(proc.returncode, 1)
+                self.assertIn(f"--rig {name}: no such folder, and no rig of", proc.stderr)
+                self.assertIn("with that name has a folder here", proc.stderr)
+                self.assertEqual(len(proc.stderr.splitlines()), 1, proc.stderr)
+                self.assertFalse((out / "manifest.json").exists())
+
+
+class RigLookupFaultTests(unittest.TestCase):
+    """The rigs come from gc and a worktree's rig from git. Without the first there
+    is no capture; without the second there is one when the store is known."""
+
+    GC = """#!/bin/sh
+case "$*" in
+  *" rig list --json") printf '%s\\n' "$FAKE_ANSWER"; printf "$FAKE_STDERR" >&2; exit "$FAKE_EXIT" ;;
+  *--include-infra*) echo '[]' ;;
+  *) echo '[{"id": "ga-root", "created_at": "2026-07-01T10:00:00Z", "closed_at": "2026-07-01T11:00:00Z"}]' ;;
+esac
+"""
+
+    def setUp(self) -> None:
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.base = pathlib.Path(tmp.name).resolve()
+        self.rig, self.city, self.away = self.base / "rig", self.base / "city", self.base / "away"
+        self.out, self.bin = self.base / "out", self.base / "bin"
+        for d in (self.rig, self.city / ".gc", self.away, self.bin):
+            d.mkdir(parents=True)
+        (self.bin / "gc").write_text(self.GC, encoding="utf-8")
+        (self.bin / "gc").chmod(0o755)
+        self.rows = [{"name": "rig", "path": str(self.rig)}]
+
+    def collect(self, folder, answer=None, code=0, stderr="", path=None):
+        return subprocess.run(
+            [sys.executable, str(SCRIPTS / "profile_collect.py"), ROOT,
+             "--rig", str(folder), "--city", str(self.city), "--out", str(self.out)],
+            capture_output=True, text=True, cwd=self.base,
+            env={"PATH": path or f"{self.bin}:{os.environ.get('PATH', '/usr/bin:/bin')}", "HOME": str(self.base),
+                 "FAKE_ANSWER": json.dumps({"rigs": self.rows}) if answer is None else answer,
+                 "FAKE_STDERR": stderr, "FAKE_EXIT": str(code)})
+
+    def refused(self, proc, *words):
+        self.assertEqual(proc.returncode, 1, proc.stderr)
+        self.assertEqual(len(proc.stderr.splitlines()), 1, proc.stderr)
+        for word in words:
+            self.assertIn(word, proc.stderr)
+        self.assertFalse((self.out / "manifest.json").exists())
+
+    def gaps(self, proc):
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertEqual(proc.stderr, "")
+        return json.loads((self.out / "manifest.json").read_text(encoding="utf-8"))["gaps"]
+
+    def test_a_rig_list_that_fails_is_one_plain_line(self) -> None:
+        lookup = f"cannot read the rigs of {self.city}"
+        self.refused(self.collect(self.rig, code=3, stderr="city.toml: line 4\\nbad key\\n"), lookup, "line 4 bad key")
+        self.refused(self.collect(self.rig, answer="Warning: old city"), lookup, "not JSON")
+        for answer in ("{}", '{"rigs": null}', '{"rigs": {"rig": 1}}', "[]", "null"):
+            with self.subTest(answer=answer):
+                self.refused(self.collect(self.rig, answer=answer), lookup, "no list of rigs")
+        self.refused(self.collect(self.rig, path=str(self.base)), lookup, "No such file or directory: 'gc'")
+
+    def test_a_row_without_a_name_or_a_path_does_not_stop_another_rig(self) -> None:
+        self.rows[:0] = [{"path": str(self.away)}, {"name": "pathless"}, {"name": None, "path": None}, "rig", None]
+        self.assertFalse([g for g in self.gaps(self.collect(self.rig)) if "beads" in g])
+        self.assertEqual(self.collect("rig").returncode, 0)
+        # The rig that has no name cannot be asked for its beads.
+        (self.out / "manifest.json").unlink()
+        self.refused(self.collect(self.away), f"no name for the rig at {self.away}")
+
+    def test_without_git_a_known_store_is_captured_and_the_gaps_name_git(self) -> None:
+        for folder in (self.rig, self.city):
+            with self.subTest(folder=folder.name):
+                gaps = self.gaps(self.collect(folder, path=str(self.bin)))
+                self.assertEqual([g for g in gaps if "git" in g], ["git: [Errno 2] No such file or directory: 'git'"])
+
+    def test_without_git_a_folder_in_no_rig_is_one_plain_line(self) -> None:
+        # It may be a git worktree of a rig, so its store is not known.
+        self.refused(self.collect(self.away, path=str(self.bin)), str(self.away), "No such file or directory: 'git'")
+        (self.bin / "git").write_text("#!/bin/sh\necho 'fatal: detected dubious ownership' >&2\nexit 128\n", encoding="utf-8")
+        (self.bin / "git").chmod(0o755)
+        self.refused(self.collect(self.away), str(self.away), "fatal: detected dubious ownership")
+
+    def test_a_working_folder_that_is_gone_is_one_plain_line(self) -> None:
+        lost = self.base / "lost"
+        lost.mkdir()
+        proc = subprocess.run(
+            ["/bin/sh", "-c", 'rmdir "$PWD" && exec "$0" "$@"', sys.executable, str(SCRIPTS / "profile_collect.py"), ROOT,
+             "--city", str(self.city), "--out", str(self.out)], capture_output=True, text=True, cwd=lost,
+            env={"PATH": f"{self.bin}:{os.environ.get('PATH', '/usr/bin:/bin')}", "HOME": str(self.base),
+                 "FAKE_ANSWER": json.dumps({"rigs": self.rows}), "FAKE_STDERR": "", "FAKE_EXIT": "0"})
+        self.refused(proc, "no --rig, and the working folder is gone")
+
+    def test_a_git_that_refuses_the_folder_is_named_in_the_gaps(self) -> None:
+        gaps = self.gaps(self.collect(self.rig))
+        self.assertEqual(len([g for g in gaps if g.startswith(f"git: {self.rig}: fatal: not a git repository")]), 1, gaps)
+
+    def test_a_lookup_that_runs_into_its_limit(self) -> None:
+        run = subprocess.run
+
+        def main(folder, slow):
+            def limited(cmd, **kw):
+                if cmd[:len(slow)] == slow:
+                    raise subprocess.TimeoutExpired(cmd, kw["timeout"])
+                return run(cmd, **kw)
+            env = {"PATH": f"{self.bin}:{os.environ.get('PATH', '/usr/bin:/bin')}", "HOME": str(self.base),
+                   "FAKE_ANSWER": json.dumps({"rigs": self.rows}), "FAKE_STDERR": "", "FAKE_EXIT": "0"}
+            argv = ["collect", ROOT, "--rig", str(folder), "--city", str(self.city), "--out", str(self.out)]
+            with mock.patch.dict(os.environ, env, clear=True), mock.patch.object(sys, "argv", argv), \
+                    mock.patch.object(collect.subprocess, "run", side_effect=limited), \
+                    contextlib.redirect_stdout(io.StringIO()):
+                collect.main()
+
+        for folder, slow, limit in ((self.rig, ["gc", "--city", str(self.city), "rig", "list"], 300),
+                                    (self.away, ["git", "-C", str(self.away)], 60)):
+            with self.subTest(slow=slow[0]):
+                with self.assertRaises(SystemExit) as ctx:
+                    main(folder, slow)
+                self.assertIn(f"timed out after {limit} seconds", str(ctx.exception))
+                self.assertEqual(len(str(ctx.exception).splitlines()), 1)
+                self.assertFalse((self.out / "manifest.json").exists())
+        main(self.rig, ["git"])
+        gaps = json.loads((self.out / "manifest.json").read_text(encoding="utf-8"))["gaps"]
+        self.assertEqual(len([g for g in gaps if g.startswith("git: ") and "timed out after 60 seconds" in g]), 1, gaps)
 
 
 class UnlimitedCaptureTests(unittest.TestCase):
@@ -549,7 +996,9 @@ class UnlimitedCaptureTests(unittest.TestCase):
                 rows = sessions if "--include-infra" in args else rig
                 return rows if "--limit" in args and args[args.index("--limit") + 1] == "0" else rows[:50]
             argv = ["collect", ROOT, "--rig", tmp + "/rig", "--city", tmp + "/city", "--out", tmp + "/out"]
-            with mock.patch.object(collect, "bd_json", side_effect=fake_bd), mock.patch.object(sys, "argv", argv):
+            with mock.patch.object(collect, "bd_json", side_effect=fake_bd), \
+                    mock.patch.object(collect, "find_rig", return_value=(tmp + "/rig", "rig", tmp + "/rig")), \
+                    mock.patch.object(sys, "argv", argv):
                 collect.main()
             captured = json.loads(pathlib.Path(tmp, "out", "session-beads.json").read_text())
             self.assertEqual(len(captured), 56)
@@ -562,3 +1011,7 @@ class UnlimitedCaptureTests(unittest.TestCase):
         self.assertEqual(captured["source"].get("profile_role"), "context")
         self.assertEqual(captured[ROOT].get("profile_role"), "hierarchy")
         self.assertNotIn("profile_role", source)
+
+
+if __name__ == "__main__":
+    unittest.main()

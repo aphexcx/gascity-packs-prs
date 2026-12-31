@@ -22,8 +22,24 @@ worker's session.
 Without --rig, normal rig routing applies: bead prefix, GC_RIG, and working directory.
 To select a city's own store and disable that routing, put --city before the binding:
   gc --city /path/to/city <binding> provenance summary BEAD
-Do not put --city behind the command, or --city and --rig together before the binding:
-gc 1.6.0 refuses both when they select another city than the caller's.
+A --city or --rig before the binding, used alone, names one store for summary and
+for record: a bead that lies in another store is not found, and nothing is
+recorded for it. With --city before the binding and --rig before record or
+summary, the store is that rig's in that city. For another city than the caller's,
+gc 1.6.0 takes this pair only when that city is registered and no other registered
+city has a rig of that name.
+The command refuses the same flag with two values before it reads anything. A
+newer gc takes the last of two before the binding itself, and the command sees
+that one alone.
+An older gc hands the flag on to the command. A newer one keeps it and says so in
+GC_FRONT_SCOPE (city, rig or city,rig); the command then names GC_CITY_PATH, and
+GC_RIG for a rig, on every nested gc bd call.
+The command refuses a GC_FRONT_SCOPE with any other word than city and rig, an
+empty word or one with a space included, and one that is set while GC_CITY_PATH is
+empty, or lists rig while GC_RIG is empty.
+Do not put --city behind the command: gc 1.6.0 refuses it for another city than the
+caller's. It takes --city and --rig together before the binding as it takes the
+pair above.
 For shipped, staged or ran, pair --artifact with --sha256 and omit --commit.
 Supply the absolute path to a regular file and the SHA-256 of its contents in
 64 lowercase hex digits. For a staged directory, pass the path to SHA256SUMS
