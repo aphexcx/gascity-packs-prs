@@ -88,8 +88,8 @@ func TestAnOldChatsHistoryIsNotHandedOn(t *testing.T) {
 				q.happens(q.in("second", "next"))
 				q.pass(25 * time.Hour)
 				q.want("a day later", "new", "next")
-				if n := len(q.r.s.Stay["second"].Ours); n != 1 {
-					t.Errorf("%d lines have a word of their own, want 1: the last ten minutes'", n)
+				if s := q.r.s.Stay["second"]; len(s.Ours) != 1 || len(s.Turns) != 1 {
+					t.Errorf("%d lines have a word of their own, want 1: the last ten minutes'; %d turns, want the adding alone", len(s.Ours), len(s.Turns))
 				}
 			})
 		})

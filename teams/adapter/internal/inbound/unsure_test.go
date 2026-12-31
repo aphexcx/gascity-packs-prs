@@ -180,10 +180,12 @@ func TestALineThatWasHandedOnKeepsItsRight(t *testing.T) {
 			q.stop()
 			q.start()
 			line = q.edits(line)
+			q.pass(time.Hour)
+			q.happens(q.in("second", "later"))
 			q.pass(25 * time.Hour)
 			q.deletes(line)
 			q.pass(25 * time.Hour)
-			q.want("in the end", "1", "line", "line", "line", "line")
+			q.want("in the end", "1", "line", "line", "line", "later", "line")
 		})
 	}
 }
@@ -251,6 +253,34 @@ func TestTheSecondAddingHasItsOwnReadings(t *testing.T) {
 		q.began = append(q.began, adding)
 		q.pass(25 * time.Hour)
 		q.want("a day later", "1", "2")
+	})
+}
+
+// A line of a known chat is dropped, because Microsoft refuses the list. Minutes
+// later the account is taken out and added again, and a line waits for the event
+// of it. The readings for that one take the dropped line off the count, so they
+// have to hand it on.
+func TestADroppedLineIsNotForgivenAndLost(t *testing.T) {
+	inNewChats(t, func(q *quiet) {
+		q.happens(q.added("joined", q.now))
+		q.happens(q.in("second", "1"))
+		q.pass(time.Hour)
+		q.fail, q.failCode = readNew, 403
+		q.happens(q.in("second", "2"))
+		q.pass(time.Minute)
+		q.fail = ""
+		q.happens(q.in("second", "3"))
+		q.pass(time.Minute)
+		if got := q.r.Status().Rejected; got != 1 || len(q.sent) != 2 {
+			t.Fatalf("%d dropped, gc got %v; the second line should be dropped", got, q.arrived())
+		}
+		q.happens(q.membership("membersDeleted", "removed", nil, "self"))
+		q.pass(2 * time.Minute)
+		q.began = append(q.began, q.in("second", "silent"))
+		q.pass(time.Second)
+		q.happens(q.in("second", "4"))
+		q.pass(25 * time.Hour)
+		q.want("a day later", "1", "3", "2", "4", "silent")
 	})
 }
 

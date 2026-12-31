@@ -111,7 +111,7 @@ func (s stay) in(at time.Time) bool {
 
 func (s stay) place(m message) place {
 	at := m.written()
-	if _, ok := s.Ours[m.ID]; ok || m.told || s.in(at) {
+	if _, ok := s.Ours[m.ID]; ok || s.in(at) {
 		return mine
 	}
 	// A new line can be stamped a little before the event of the adding. Its
@@ -161,16 +161,16 @@ func (s *stay) learn(me string, messages []message) {
 	}
 }
 
-// waits says that a line needs an event that is not there.
-func (s stay) waits(messages []message) bool {
-	return slices.ContainsFunc(messages, func(m message) bool { return !m.event() && s.place(m) == unsure })
+// waits says that one of these lines needs an event that is not there.
+func (s stay) waits(lines []message) bool {
+	return slices.ContainsFunc(lines, func(m message) bool { return s.place(m) == unsure })
 }
 
-// giveUp takes the account to have been in the chat wherever a line needs an
-// event that is not there. That stands, also when the event comes later.
-func (s *stay) giveUp(messages []message) {
-	for _, m := range messages {
-		if m.event() || s.place(m) != unsure {
+// giveUp takes the account to have been in the chat wherever one of these lines
+// needs an event that is not there. That stands, also when it comes later.
+func (s *stay) giveUp(lines []message) {
+	for _, m := range lines {
+		if s.place(m) != unsure {
 			continue
 		}
 		i, t := s.next(m.written()), always

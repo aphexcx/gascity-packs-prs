@@ -563,16 +563,17 @@ func (r *Reader) catchUp(ctx context.Context, chat string, live []message) error
 	}
 	stay := r.stayed(chat)
 	stay.learn(r.me, all)
+	lines := slices.DeleteFunc(slices.Clone(all), message.event)
 	// A chat that no notice told of was found by a look, and is read at once
 	// also without an event. In one that a notice told of, a line can wait.
 	_, met := r.s.Stay[chat]
-	if len(stay.Turns) == 0 && (!met && len(live) == 0 || !stay.waits(all)) {
+	if len(stay.Turns) == 0 && (!met && len(live) == 0 || !stay.waits(lines)) {
 		stay.Turns = []turn{always}
 	}
 	// Microsoft can list the event of an adding later than the lines around it.
 	// A line that needs it waits for the two readings of a new chat, and no
 	// longer: it may be a new one.
-	switch waits := stay.waits(all); {
+	switch waits := stay.waits(lines); {
 	case !waits:
 		stay.Waits = false
 	case !stay.Waits:
@@ -580,17 +581,18 @@ func (r *Reader) catchUp(ctx context.Context, chat string, live []message) error
 		r.twice(chat)
 	case len(r.s.Again[chat]) == 0:
 		stay.Waits = false
-		stay.giveUp(all)
+		stay.giveUp(lines)
 		r.log.Warn("Teams does not say since when the account is in a chat; the lines that waited for it are handed on")
 	}
 	r.s.Stay[chat] = stay
 	_, fresh := r.s.Again[chat]
 	for _, m := range all {
-		// A new chat's list can open later than its first notice comes. What
-		// was refused with it is not lost any more.
+		// The list can open later than the first notice of a new chat or of a
+		// second adding comes. What was refused with it is not lost any more.
 		if key := m.deliveryKey(); fresh && strings.HasPrefix(r.s.Results[key], refusedByGraph) {
 			r.s.Drops[r.s.Results[key]]--
 			r.forget(key)
+			delete(r.s.Trail[chat].Seen, key)
 		}
 		if stay.place(m) == mine {
 			if err := r.deliver(ctx, m); err != nil {
