@@ -2416,6 +2416,25 @@ def _record_never_silent_reply(turn: dict[str, Any], posted_ts: str, thread: str
         print("never-silent: could not record session activity", file=sys.stderr)
 
 
+def room_turn_without_binding(
+    session_name: str, origin_ts: str, turn_ref: str = "",
+) -> dict[str, Any] | None:
+    """This session's verified room turn, when the room binds nobody to its seat.
+
+    ``None`` when the room has a binding for the seat, which then decides alone
+    (:func:`_verify_binding`), and for a turn that only a delegation's own verbs
+    may answer.
+    """
+    turn = (read_turn_ref(session_name, turn_ref) if turn_ref
+            else read_current_turn(session_name))
+    if turn is None or turn["kind"] in ("peer_delegation", "peer_result"):
+        return None
+    _, _, bindings = _load_context()
+    if _session_for_binding(bindings, turn["room"], turn["agent"]) is not None:
+        return None
+    return _verify_pointer(session_name, origin_ts, turn_ref)
+
+
 def post_company_root_reply(
     *, body: str, origin_ts: str, session_name: str, turn_ref: str = "",
 ) -> dict[str, Any]:

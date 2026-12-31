@@ -3,9 +3,14 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"os/exec"
+	"path/filepath"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -439,5 +444,137 @@ func TestClaimTheGatewayGivesBackIsTheLanes(t *testing.T) {
 		if again, _ := r.gw.takeFromMentionOnly(receipt, room, kept); (len(again) == 1) == ours {
 			t.Errorf("ours=%t: the claim is free = %t", ours, len(again) == 1)
 		}
+	}
+}
+
+// slackPosts is a stand-in for Slack that keeps what was posted.
+type slackPosts struct {
+	mu   sync.Mutex
+	seen []recordedSlackPost
+}
+
+func (s *slackPosts) ServeHTTP(w http.ResponseWriter, req *http.Request) {
+	w.Header().Set("Content-Type", "application/json")
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if strings.HasSuffix(req.URL.Path, "/chat.postMessage") {
+		post := recordedSlackPost{auth: req.Header.Get("Authorization")}
+		_ = json.NewDecoder(req.Body).Decode(&post.req)
+		s.seen = append(s.seen, post)
+	}
+	if len(s.seen) == 0 {
+		_, _ = fmt.Fprint(w, `{"ok":true,"messages":[]}`)
+		return
+	}
+	// The answer to the post, and to the look for it that follows.
+	last := s.seen[len(s.seen)-1].req
+	_, _ = fmt.Fprintf(w, `{"ok":true,"ts":"1700000000.900000","messages":[{"ts":"1700000000.900000","thread_ts":%q,"text":%q}]}`, last.ThreadTS, last.Text)
+}
+
+// answer runs the reply command of a reminder as riley's session, with the real
+// programs. The adapter's own handlers stand behind it, and Slack is a stand-in.
+func (r *outsideRoom) answer(reminder string) (posts []recordedSlackPost, output string, err error) {
+	r.t.Helper()
+	at := strings.LastIndex(reminder, "\nReply: ")
+	if at < 0 {
+		r.t.Fatalf("the reminder has no reply line:\n%s", reminder)
+	}
+	line, _, _ := strings.Cut(reminder[at+len("\nReply: "):], "\n")
+	line = strings.TrimSuffix(line, " --body-file <file>")
+	if strings.HasPrefix(line, "--turn-ref ") {
+		line = "gc slack reply-current " + line
+	}
+	words := strings.Fields(line)
+	program := map[string]string{"reply-current": "slack_chat_reply_current.py", "publish-to-channel": "slack_chat_publish_to_channel.py"}[words[2]]
+
+	slack := &slackPosts{}
+	slackSrv := httptest.NewServer(slack)
+	defer slackSrv.Close()
+	withSlackAPIStub(r.t, slackSrv)
+	cfg := r.gw.cfg
+	cfg.companyGateway, cfg.slackBotToken = r.gw, "xoxb-switchboard"
+	cfg.companySecretsDir = writeSecretsTokens(r.t, map[string]string{"riley": "xoxb-riley"})
+	cfg.gcAPIBase = newSessionInfoGCStub(r.t, map[string]map[string]string{"gc-riley": {"id": "gc-riley", "session_name": "riley-main"}}).URL
+	routes := http.NewServeMux()
+	routes.HandleFunc("/publish", handlePublish(cfg, nil, nil, newPublishDedupCache(publishDedupTTL)))
+	routes.HandleFunc("GET /mention-only", handleMentionOnlyList(cfg.mentionOnly))
+	adapter := httptest.NewServer(routes)
+	defer adapter.Close()
+
+	state := filepath.Dir(r.dirPath)
+	cmd := exec.Command("python3", append([]string{filepath.Join("..", "scripts", program), "--body", "done"}, words[3:]...)...)
+	cmd.Env = []string{
+		"PATH=" + os.Getenv("PATH"), "HOME=" + state, "PYTHONDONTWRITEBYTECODE=1",
+		"GC_CITY_NAME=test-city", "GC_CITY_PATH=" + state, "GC_API_BASE_URL=" + adapter.URL,
+		"SLACK_ADAPTER_PUBLISH_URL=" + adapter.URL + "/publish", "SLACK_API_BASE_URL=" + slackSrv.URL,
+		"GC_SESSION_ID=gc-riley", "GC_SESSION_NAME=riley-main", "SLACK_WORKSPACE_ID=" + testTeamID,
+		"GC_SLACK_ADAPTER_ENV=" + filepath.Join(state, "no-env"),
+		"SLACK_COMPANY_DIRECTORY_PATH=" + r.dirPath, "SLACK_COMPANY_BINDINGS_PATH=" + r.bindPath,
+		"SLACK_COMPANY_SECRETS_DIR=" + cfg.companySecretsDir,
+		"SLACK_COMPANY_TURNS_DIR=" + r.turnsDir, "SLACK_COMPANY_INTENTS_DIR=" + r.intentsDir,
+		"SLACK_COMPANY_DELEGATIONS_DIR=" + r.delegationsDir, "SLACK_COMPANY_LOCKS_DIR=" + r.locksDir,
+		"SLACK_COMPANY_INGRESS_DIR=" + r.ingressDir,
+	}
+	out, err := cmd.CombinedOutput()
+	slack.mu.Lock()
+	defer slack.mu.Unlock()
+	return slack.seen, string(out), err
+}
+
+// TestSeatOnTwoRoadsAnswersItsOneCopy: riley is bound for direct messages alone, so
+// no binding of the room lets its session answer there. A person tags riley and the
+// switchboard. The session gets the line once, and the reply command of that copy
+// puts the answer under the line, from riley's own app.
+func TestSeatOnTwoRoadsAnswersItsOneCopy(t *testing.T) {
+	if _, err := exec.LookPath("python3"); err != nil {
+		t.Skip("python3 is required to run the real reply command")
+	}
+	ev := humanMessage(limitTS(0), "<@"+botRiley+"> <@"+companyMOBotUserID+"> look")
+	for _, tc := range []struct {
+		name string
+		give func(*outsideRoom)
+	}{
+		{"both roads side by side", func(r *outsideRoom) {
+			admitCompanyRoomMessage(t, r.companyHarness, ev)
+			admitCompanyRoomAppMention(t, r.companyHarness, ev)
+		}},
+		{"a restart after the gateway's road", func(r *outsideRoom) {
+			r.gw.mentionOnlyLaneStart = func() bool { return false }
+			admitCompanyRoomMessage(t, r.companyHarness, ev)
+			r.wait()
+			r.restart()
+			r.gw.replayMentionOnlyPending()
+			admitCompanyRoomAppMention(t, r.companyHarness, ev)
+		}},
+		{"a restart after the lane's road", func(r *outsideRoom) {
+			laneDoesNotWait(t)
+			for range cap(r.gw.cfg.dispatchSem) { // the gateway has no turn before the restart
+				r.gw.cfg.dispatchSem <- struct{}{}
+			}
+			admitCompanyRoomMessage(t, r.companyHarness, ev)
+			r.wait()
+			for range cap(r.gw.cfg.dispatchSem) {
+				<-r.gw.cfg.dispatchSem
+			}
+			r.restart()
+			r.gw.deliverReceipt(limitOrigin(ev.TS))
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := newTwoRoadsRoom(t)
+			tc.give(r)
+			r.wait()
+			copies := r.gc.sessionCalls()
+			if len(copies) != 1 {
+				t.Fatalf("riley's session has %d copies, want one: %+v", len(copies), copies)
+			}
+			posts, out, err := r.answer(copies[0].body)
+			if err != nil || len(posts) != 1 {
+				t.Fatalf("the reply command of the one copy ends with %v and %d posts:\n%s\nthe copy:\n%s", err, len(posts), out, copies[0].body)
+			}
+			if got := posts[0]; got.auth != "Bearer xoxb-riley" || got.req.Channel != testChannelID || got.req.ThreadTS != ev.TS || got.req.Text != "done" {
+				t.Errorf("the answer is %+v, want riley's own below %s", got, ev.TS)
+			}
+		})
 	}
 }

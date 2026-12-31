@@ -1692,7 +1692,8 @@ is a company member of the room is skipped (its gateway delivery is the
 copy). A seat that the room's roster lacks can get a line on both roads,
 as a tagged agent that Slack has in the channel and as a mention-only
 session. It gets one copy: the gateway's, or the lane's when the gateway
-has not routed the line within 30 seconds.
+has not routed the line within 30 seconds. The reply command of either copy
+works, also when the seat is bound for direct messages only.
 A session bound ambiently to the room is refused for
 `--mentions-only`; after its gc-side membership is removed, re-run with
 `--replace-ambient` to drop the stale entry from the pack config's

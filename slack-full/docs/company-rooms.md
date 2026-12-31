@@ -442,8 +442,9 @@ others.
 
 A tagged seat that is missing from the roster and bound for direct messages only
 gets the turn in that session, but `gc slack reply-current` refuses its reply.
-Bind it to the room to let it answer. This also holds for a seat whose session is
-registered mention-only in the channel: the copy it gets is the gateway's.
+Bind it to the room to let it answer. A session that is also registered
+mention-only in the channel answers without that binding: the same command then
+posts through the adapter, as `--mentions-only` lets the session do there.
 
 Two limits bring two bots that tag each other to an end:
 
@@ -654,7 +655,9 @@ waking the agent; records are create-once and retained for the same seven-day
 window as ingress receipts. The mutable per-session pointer remains only for
 pre-rollout compatibility. Post-rollout `delegate` and `reply-current` fail
 closed without the reminder's `--turn-ref`, then verify the referenced session,
-agent binding, directory room route, and turn kind before posting. Thus another
+agent binding, directory room route, and turn kind before posting. (Where the
+room binds nobody to the seat, a mention-only registration of the session in the
+channel takes the place of the binding for an ordinary reply.) Thus another
 room waking the same named session cannot redirect an in-progress reply or
 delegation; agents never memorize IDs or tokens.
 It durably persists a posting intent before the provider POST

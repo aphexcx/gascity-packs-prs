@@ -2795,3 +2795,91 @@ def test_reply_to_trims_whitespace_before_publishing(monkeypatch):
                     "--reply-to", " 100.000001 ", "--body", "thread this"]) == 0
     assert len(posts) == 1
     assert posts[0]["reply_to_message_id"] == "100.000001"
+
+
+# --------------------------------------------------------------------------
+# A seat on two roads (gp-ohpk8): the roster lacks it, its session is bound for
+# direct messages alone and registered mention-only in the room's channel. It gets
+# one copy of a line, the gateway's, and answers that one.
+# --------------------------------------------------------------------------
+
+_LIVE_REF = "gct-0123456789abcdef0123"
+
+
+def _seat_on_two_roads(monkeypatch, tmp_path, *, room_session="", listed=True, kind="targeted"):
+    """Riley's turn. room_session is whom the room binds to riley, if anybody."""
+    rc, common = _import_modules()
+    outbound = _import_outbound()
+    _setup_company(outbound, tmp_path)
+    rows = [b for b in _BINDINGS["bindings"] if b["agent"] != "riley"]
+    if room_session:
+        rows.append({"room": "orchestrator-team", "agent": "riley", "session": room_session})
+    (tmp_path / ".gc" / "slack" / "company_bindings.json").write_text(
+        json.dumps({"schema_version": 1, "bindings": rows}))
+    turn = _write_turn(outbound, session="riley-main", kind=kind, agent="riley",
+                       ts="1700000000.000500", turn_ref=_LIVE_REF)
+    by_ref = outbound.turns_dir() / "by-ref"
+    by_ref.mkdir()
+    (by_ref / f"{_LIVE_REF}.json").write_text(json.dumps(turn))
+    monkeypatch.setenv("GC_SESSION_ID", "gc-riley")
+    monkeypatch.setenv("GC_SESSION_NAME", "riley-main")
+    posts: list[tuple[str, dict[str, Any]]] = []
+
+    def slack(method, token, payload, *, api_base, timeout):
+        posts.append((token, payload))
+        return 200, {}, {"ok": True, "ts": "1700000000.000800"}
+    monkeypatch.setattr(outbound, "_slack_web_post", slack)
+
+    def adapter(method, url, body=None, *, csrf=True, timeout=30.0):
+        if method == "POST":
+            posts.append((url, body))
+            return {"delivered": True, "message_id": "9.000"}
+        rows = [{"session_id": "gc-riley", "session_name": "riley-main"}]
+        return {"channels": {"C0AAAAAAA": rows}} if listed and "/mention-only?" in url else {}
+    monkeypatch.setattr(common, "_request", adapter)
+    return rc, posts
+
+
+@pytest.mark.parametrize("kind", ["targeted", "thread_ambient", "peer_input"])
+@pytest.mark.parametrize("flags", [
+    [], ["--thread-current", "--session", "gc-other"], ["--no-thread"],
+    ["--conversation-id", "C0AAAAAAA", "--reply-to", "1700000000.000100"],
+])
+def test_seat_on_two_roads_answers_through_the_adapter(
+        monkeypatch: pytest.MonkeyPatch, tmp_path: pathlib.Path,
+        capsys: pytest.CaptureFixture, kind: str, flags: list[str]) -> None:
+    rc, posts = _seat_on_two_roads(monkeypatch, tmp_path, kind=kind)
+    assert rc.main(["--turn-ref", _LIVE_REF, *flags, "--body", "on it"]) == 0
+    [(url, body)] = posts
+    assert url == _MO_ADAPTER_BASE + "/publish"
+    assert body["conversation"]["conversation_id"] == "C0AAAAAAA"
+    assert body["reply_to_message_id"] == "1700000000.000100"
+    # The adapter counts a line as answered by the session that the turn names.
+    assert body["session_id"] == "riley-main"
+    assert json.loads(capsys.readouterr().out)["delivered"] is True
+
+
+@pytest.mark.parametrize("case", [
+    {"listed": False}, {"room_session": "riley-other"}, {"kind": "peer_delegation"}])
+def test_seat_without_that_right_is_refused_as_before(
+        monkeypatch: pytest.MonkeyPatch, tmp_path: pathlib.Path, case: dict[str, Any]) -> None:
+    rc, posts = _seat_on_two_roads(monkeypatch, tmp_path, **case)
+    with pytest.raises(SystemExit) as refused:
+        rc.main(["--turn-ref", _LIVE_REF, "--body", "on it"])
+    assert "is not bound to session" in str(refused.value) or case.get("kind")
+    assert posts == []
+
+
+def test_seat_that_the_room_binds_answers_as_before(
+        monkeypatch: pytest.MonkeyPatch, tmp_path: pathlib.Path) -> None:
+    rc, posts = _seat_on_two_roads(monkeypatch, tmp_path, room_session="riley-main")
+    assert rc.main(["--turn-ref", _LIVE_REF, "--body", "on it"]) == 0
+    assert [token for token, _ in posts] == ["xoxb-riley"]
+
+
+def test_seat_on_two_roads_keeps_the_pin_of_its_turn(
+        monkeypatch: pytest.MonkeyPatch, tmp_path: pathlib.Path) -> None:
+    rc, posts = _seat_on_two_roads(monkeypatch, tmp_path)
+    with pytest.raises(SystemExit, match="does not match the current turn ts"):
+        rc.main(["--turn-ref", _LIVE_REF, "--origin-ts", "1700000000.000400", "--body", "on it"])
+    assert posts == []
