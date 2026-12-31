@@ -549,10 +549,11 @@ func (c *installChecker) armOnce(ctx context.Context) installCheckArmResult {
 }
 
 // startArming runs the startup auth.test check synchronously once and, on a
-// transient failure, spawns a bounded-backoff retry goroutine tied to ctx. It
-// is the only caller of auth.test at start; main() calls it before any handler
-// is built. It also applies the record folder's retention and sends any
-// operator mail an earlier process left unsent, in either mode.
+// transient failure, spawns a bounded-backoff retry goroutine tied to ctx.
+// main() calls it before any handler is built, and right after it the company
+// gateway's startSwitchboard, which asks auth.test too, at every start. It also
+// applies the record folder's retention and sends any operator mail an earlier
+// process left unsent, in either mode.
 func (c *installChecker) startArming(ctx context.Context) {
 	if c == nil {
 		return
