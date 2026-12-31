@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -147,14 +148,14 @@ func TestTwoAuthorsHaveTwoCounts(t *testing.T) {
 
 // slackSays answers auth.test for the switchboard's token, and fails while down.
 type slackSays struct {
-	down  bool
-	asked int
+	down  atomic.Bool
+	asked atomic.Int32
 }
 
 func (s *slackSays) RoundTrip(req *http.Request) (*http.Response, error) {
-	s.asked++
+	s.asked.Add(1)
 	body := `{"ok":true,"team_id":"` + testTeamID + `","user_id":"` + selfSwitchboard + `","bot_id":"B0SWITCH"}`
-	if s.down || !strings.HasSuffix(req.URL.Path, "/auth.test") || req.Header.Get("Authorization") != "Bearer made-up" {
+	if s.down.Load() || !strings.HasSuffix(req.URL.Path, "/auth.test") || req.Header.Get("Authorization") != "Bearer made-up" {
 		body = `{"ok":false,"error":"internal_error"}`
 	}
 	return &http.Response{StatusCode: http.StatusOK, Header: http.Header{}, Body: io.NopCloser(strings.NewReader(body)), Request: req}, nil
@@ -208,7 +209,7 @@ func TestSwitchboardIsKnownWithoutSettingsAndReceipts(t *testing.T) {
 // asking until it knows.
 func TestUnknownSwitchboardIsToldAtTheStart(t *testing.T) {
 	r, slack := newUnsetRoom(t) // outside of the bubble: its server waits on the network
-	slack.down = true
+	slack.down.Store(true)
 	synctest.Test(t, func(t *testing.T) {
 		ctx, cancel := context.WithCancel(t.Context())
 		defer cancel()
@@ -217,20 +218,21 @@ func TestUnknownSwitchboardIsToldAtTheStart(t *testing.T) {
 			t.Errorf("the start does not name the setting:\n%s", log)
 		}
 		time.Sleep(3 * installCheckMaxArmRetry)
-		slack.down = false
+		slack.down.Store(false)
 		time.Sleep(2 * installCheckMaxArmRetry)
 		if got := r.gw.switchboard.Load(); got == nil || *got != (switchboardIDs{App: switchboardApp, User: selfSwitchboard, Bot: "B0SWITCH"}) {
 			t.Fatalf("switchboard = %+v after Slack answered", got)
 		}
-		asked := slack.asked
+		asked := slack.asked.Load()
 		time.Sleep(10 * installCheckMaxArmRetry)
-		if slack.asked != asked {
+		if slack.asked.Load() != asked {
 			t.Error("the adapter asks on although it knows")
 		}
 	})
 	t.Run("a setting names it", func(t *testing.T) {
 		r, slack := newUnsetRoom(t)
-		slack.down, r.gw.cfg.slackAppID = true, switchboardApp
+		slack.down.Store(true)
+		r.gw.cfg.slackAppID = switchboardApp
 		ctx, cancel := context.WithCancel(t.Context())
 		defer cancel()
 		r.gw.startSwitchboard(ctx)
