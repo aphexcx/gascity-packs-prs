@@ -45,7 +45,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `bind-company-agent` and `bind-company-dm`. gc 1.6.0 takes a `--city` behind
   a pack command for its own scope and refuses one that names another city, so
   the old spelling could not bind a session of another city there. It still
-  works on an older gc.
+  works on an older gc. The short forms `--s` to `--sessio` go on meaning
+  `--session` (gp-xs1jk).
 
 - **Names, pictures and handles survive a reboot** (gp-s7ava). With
   `GC_CITY_PATH` set, the identity store and the handle-alias store are now by

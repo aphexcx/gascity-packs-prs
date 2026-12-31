@@ -97,9 +97,11 @@ jobs:
       # GC_VERSION is the one line that says which gc this check runs: an exact
       # release, never @latest, so that a release upstream cannot turn every open
       # pull request red. It moves only by a pull request, whose own run shows what
-      # the new release breaks. v1.6.0 broke 37 of the role prompt tests below: it
-      # refuses a pack command whose --city or --rig selects another city than the
-      # caller's. Those tests now use forms that v1.5.3 and v1.6.0 both take.
+      # the new release breaks. v1.6.0 broke 37 of the role prompt tests below: 32
+      # were calls that name another city than the caller's, which it refuses, four
+      # gave --city or --rig no value, which it refuses in words of its own, and one
+      # was the sling test, whose rig had no store of its own. The tests have been
+      # changed since, to pass on v1.5.3 and on v1.6.0.
       # pack-release-compatibility.yml names the same release for pull requests.
       #
       # Building gc from source takes about three minutes, so the built gc is kept

@@ -163,6 +163,28 @@ def test_the_gc_of_the_check_is_an_exact_release() -> None:
     assert naming == ["Install gc"]
 
 
+def _run_with_a_stand_in_for_go(
+    tmp_path: Path, step: dict, **env: str,
+) -> tuple[list[str], subprocess.CompletedProcess[str]]:
+    """Run the step as it stands. The go it meets installs nothing and writes down what it is asked."""
+    calls = tmp_path / "calls"
+    (tmp_path / "bin").mkdir()
+    go, gc = tmp_path / "go", tmp_path / "bin" / "gc"
+    go.write_text(
+        '#!/bin/sh\nprintf "%s\\n" "$*" >> "$GO_CALLS"\n'
+        'case "$1" in\n  env) echo "$GO_PATH" ;;\n'
+        f'  version) printf "\\tmod\\t{GC_MODULE}\\t%s\\th1:x=\\n" "$BINARY_SAYS" ;;\nesac\n')
+    gc.write_text("#!/bin/sh\n")
+    for program in (go, gc):
+        program.chmod(0o755)
+    ran = subprocess.run(
+        ["bash", "-e", "-c", step["run"]], cwd=tmp_path, capture_output=True, text=True,
+        env={"PATH": f"{tmp_path}{os.pathsep}{os.environ['PATH']}", "GO_CALLS": str(calls),
+             "GO_PATH": str(tmp_path), **env})
+    asked = [call for call in calls.read_text().splitlines() if call.split()[0] not in ("env", "version")]
+    return asked, ran
+
+
 @pytest.mark.parametrize(("restored", "binary_says", "installs", "green"), [
     pytest.param("", "v1.2.3", True, True, id="no kept gc"),
     pytest.param("true", "v1.2.3", False, True, id="a kept gc"),
@@ -172,32 +194,26 @@ def test_the_gc_of_the_check_is_an_exact_release() -> None:
 def test_the_install_step_takes_the_named_release(
     tmp_path: Path, restored: str, binary_says: str, installs: bool, green: bool,
 ) -> None:
-    """The step runs as it stands, with a stand-in for go that writes down what it is asked."""
-    install = _gc_steps()[2]
-    calls = tmp_path / "calls"
-    go = tmp_path / "go"
-    go.write_text(
-        '#!/bin/sh\nprintf "%s\\n" "$*" >> "$GO_CALLS"\n'
-        'case "$1" in\n  env) echo /go ;;\n'
-        f'  version) printf "\\tmod\\t{GC_MODULE}\\t%s\\th1:x=\\n" "$BINARY_SAYS" ;;\nesac\n')
-    go.chmod(0o755)
-    env = {"PATH": f"{tmp_path}{os.pathsep}{os.environ['PATH']}", "GO_CALLS": str(calls),
-           "BINARY_SAYS": binary_says, "GC_VERSION": "v1.2.3", "GC_RESTORED": restored}
-    ran = subprocess.run(["bash", "-e", "-c", install["run"]], cwd=tmp_path, env=env,
-                         capture_output=True, text=True)
-    asked = [call for call in calls.read_text().splitlines() if call.split()[0] not in ("env", "version")]
+    asked, ran = _run_with_a_stand_in_for_go(
+        tmp_path, _gc_steps()[2], BINARY_SAYS=binary_says, GC_VERSION="v1.2.3", GC_RESTORED=restored)
     assert asked == ([f"install {GC_MODULE}/cmd/gc@v1.2.3"] if installs else [])
     assert (ran.returncode == 0) is green, ran.stdout + ran.stderr
 
 
-def test_a_pull_request_meets_one_gc_release_in_every_workflow() -> None:
+def test_a_pull_request_meets_one_gc_release_in_every_workflow(tmp_path: Path) -> None:
     """The release compatibility check runs on pull requests too, and names its release itself."""
     workflow = yaml.safe_load(
         (REPO_ROOT / ".github/workflows/pack-release-compatibility.yml").read_text(encoding="utf-8"))
-    ref = next(step["env"]["GASCITY_REF"] for job in workflow["jobs"].values() for step in job["steps"]
-               if step.get("name") == "Install Gas City")
+    [install] = [step for job in workflow["jobs"].values() for step in job["steps"]
+                 if step.get("name") == "Install Gas City"]
     release = _gc_steps()[0]["env"]["GC_VERSION"]
-    assert f"((github.event_name == 'pull_request' || github.event_name == 'push') && '{release}')" in ref
+    # The whole expression: a value put in front of the release would win over it.
+    assert install["env"] == {"GASCITY_REF": (
+        "${{ github.event.client_payload.gascity_ref || github.event.inputs.gascity_ref || "
+        f"((github.event_name == 'pull_request' || github.event_name == 'push') && '{release}') || 'latest' }}}}")}
+    asked, ran = _run_with_a_stand_in_for_go(tmp_path, install, GASCITY_REF="v1.2.3")
+    assert asked == [f"install {GC_MODULE}/cmd/gc@v1.2.3"]
+    assert ran.returncode == 0, ran.stdout + ran.stderr
 
 
 @pytest.mark.parametrize("gowork_set", [
