@@ -331,12 +331,13 @@ waits, and can arrive before an older one that does.
 
 The wait has an end. After five looks, as a rule four to five minutes after the reply
 came in, it is decided without the post, and an agent whose post is still undecided
-then misses that reply. A sweep at which every place for work is taken counts as a
-look too, and a reply whose wait is over is the first to get a place at the next one.
-Time in which the adapter is down does not count. As long as Slack does not let the
-adapter decide the post, each further untagged reply waits that long too. A post whose
-bot Slack has refused to show, and that names no app or bot user of the directory,
-holds no reply.
+then misses that reply. A sweep that has no free place for a reply that waits so counts
+as a look too, and a reply whose wait is over is the first to get a place at the next
+one. A reply that found no place when it came in begins to wait at the first sweep that
+has one for it. Time in which the adapter is down does not count. As long as Slack does
+not let the adapter decide the post, each further untagged reply waits that long too. A
+post whose bot Slack has refused to show, and that names no app or bot user of the
+directory, holds no reply.
 
 The roster can lack an agent whose bot is already in the channel, for example
 until the next directory import. For such an agent the adapter looks at Slack's

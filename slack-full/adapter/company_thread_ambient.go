@@ -141,10 +141,11 @@ func (g *companyGateway) waitsForPostAbove(dir *CompanyDirectory, r *IngressRece
 // triggerScan starts the deliveries of a scan. A replay chain has one worker (S5), and
 // so have the replies of one thread that wait (waitsForPostAbove): each is decided and
 // posted before the next, so that they arrive in the order in which they were written.
-// Every other receipt has a worker of its own, in store order.
+// Every other receipt has a worker of its own, in store order, if its thread is not one
+// whose wait is over.
 //
-// There can be fewer places than workers, and a post whose bot Slack refuses to show
-// takes one at every scan. So a scan that has no place for a reply that waits counts as
+// There can be fewer places than workers, and a seat's post whose bot Slack refuses to
+// show takes one at every scan. So a scan that has no place for a reply that waits counts as
 // one of its passes, and a thread whose wait is over goes before everything else. All
 // that is undecided in it goes with its replies: a post above them may have found no
 // place either, and is tried before a reply is decided without it.
