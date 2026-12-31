@@ -229,7 +229,9 @@ func TestAServiceKilledAfterTheEndMakesTheNewOneAtItsStart(t *testing.T) {
 }
 
 // The chats' history has what was dropped before: in a chat that the box
-// knows, and in one that began since the day's looks at the list of chats.
+// knows, and in one that began since the day's looks at the list of chats. The
+// automatic look was used before the command, and the command does not give it
+// back.
 func TestDroppedLinesComeInOnceEachInOrder(t *testing.T) {
 	inNewChats(t, func(q *quiet) {
 		q.one = true
@@ -272,8 +274,13 @@ func TestDroppedLinesComeInOnceEachInOrder(t *testing.T) {
 			}
 		}
 		check("a minute later")
+		looks := q.count(list)
 		for _, m := range lines {
 			q.tell(m)
+		}
+		q.pass(time.Minute)
+		if n := q.count(list); n != looks {
+			t.Errorf("%d more looks at the list of chats after notices with the proof", n-looks)
 		}
 		q.pass(26 * time.Hour)
 		check("after late notices and a day")
