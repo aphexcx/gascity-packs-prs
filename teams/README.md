@@ -353,10 +353,11 @@ cycle of the renewal it reads every chat it knows, each from ten minutes
 before its newest line, or from that line itself the first time after an
 update from a version that did not go back. It lists
 the chats once more to find one that began in between, at most once
-between two daily looks and once after each `gc teams resubscribe`. When that list fails, the messages go on and the
-list is tried again after 30 seconds. The chats to read stay on disk until
-each is read, so a failure of gc or Graph delays a message and does not lose
-it. A message that a late notice also names is handed to gc once.
+between two daily looks and once after each `gc teams resubscribe`. When that
+list fails, the messages go on and the list is tried again after 30 seconds.
+The chats to read stay on disk until each is read, so a failure of gc or Graph
+delays a message and does not lose it. A message that a late notice also names
+is handed to gc once.
 
 One case the reader cannot see: the clock was set back while the service was
 off, and the last good call looks less than 45 minutes old although it is

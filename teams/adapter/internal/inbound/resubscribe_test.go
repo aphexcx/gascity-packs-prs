@@ -307,6 +307,16 @@ func TestResubscribeLeavesRoomAtTheIngress(t *testing.T) {
 	if done < 3 || done > 6 {
 		t.Errorf("%d uses in two hours", done)
 	}
+	// Five minutes after the last use both limits hold. The later one is named.
+	named := func(want time.Time) {
+		t.Helper()
+		if got, err := f.resubscribe(); err != nil || got.Ended || !strings.Contains(got.Reason, "from "+want.Format(time.RFC3339)+" on") {
+			t.Errorf("want %v named: %+v, %v", want, got, err)
+		}
+	}
+	f.now = f.now.Add(-5 * time.Minute)
+	named(first.Add(4 * time.Hour))
+	f.now = f.now.Add(5 * time.Minute)
 	f.lifecycle(1, "subscriptionRemoved")
 	f.gone = true
 	f.poll()
@@ -316,13 +326,16 @@ func TestResubscribeLeavesRoomAtTheIngress(t *testing.T) {
 	// That one takes a place too, so the second use has to be over as well.
 	second := first.Add(4*time.Hour + 10*time.Minute)
 	f.now = second.Add(-time.Second)
-	if got, err := f.resubscribe(); err != nil || got.Ended || !strings.Contains(got.Reason, second.Format(time.RFC3339)) {
-		t.Errorf("a second before there is room: %+v, %v", got, err)
+	named(second)
+	for _, at := range []time.Time{second, second.Add(13 * time.Minute)} {
+		f.now = at
+		if got, err := f.resubscribe(); err != nil || !got.Done {
+			t.Errorf("when there is room: %+v, %v", got, err)
+		}
 	}
-	f.now = second
-	if got, err := f.resubscribe(); err != nil || !got.Done {
-		t.Errorf("when there is room: %+v, %v", got, err)
-	}
+	// The next place is free seven minutes from now, and the ten are longer.
+	f.now = f.now.Add(time.Second)
+	named(second.Add(23 * time.Minute))
 }
 
 func TestResubscribeRefusesABoxThatCannotHear(t *testing.T) {

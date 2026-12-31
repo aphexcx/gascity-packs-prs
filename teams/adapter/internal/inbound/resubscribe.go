@@ -78,15 +78,17 @@ func (r *Reader) resubscribe(ctx context.Context) error {
 		r.reply(Resubscribed{Reason: "there is no subscription to end. The service makes a new one by itself"})
 		return nil
 	}
+	var from time.Time // of the two limits the later one is named
+	var why string
 	if since := r.now().Sub(s.Resubscribed); since >= 0 && since < resubscribeAfter {
-		r.reply(Resubscribed{Reason: "the last use was less than ten minutes ago, so nothing was changed. It can be used again from " +
-			s.Resubscribed.Add(resubscribeAfter).Format(time.RFC3339) + " on"})
-		return nil
+		from, why = s.Resubscribed.Add(resubscribeAfter), "the last use was less than ten minutes ago"
 	}
 	old := slices.DeleteFunc(slices.Clone(s.Retiring), func(o retiring) bool { return !r.now().Before(o.Until) })
-	if n := len(old); n >= resubscribeMost {
-		r.reply(Resubscribed{Reason: fmt.Sprintf("the box has had %d new subscriptions within four hours, and the ingress has no room for many more, so nothing was changed. It can be used again from %s on",
-			n, old[n-resubscribeMost].Until.UTC().Format(time.RFC3339))})
+	if n := len(old); n >= resubscribeMost && old[n-resubscribeMost].Until.After(from) {
+		from, why = old[n-resubscribeMost].Until, fmt.Sprintf("the box has had %d new subscriptions within four hours, and the ingress has no room for many more", n)
+	}
+	if why != "" {
+		r.reply(Resubscribed{Reason: why + ", so nothing was changed. It can be used again from " + from.UTC().Format(time.RFC3339) + " on"})
 		return nil
 	}
 	access, err := r.source.Token(ctx)
