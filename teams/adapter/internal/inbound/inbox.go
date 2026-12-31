@@ -43,15 +43,18 @@ var lifecycleFields = []string{"subscriptionId", "subscriptionExpirationDateTime
 // No value from the wire goes into it, and no field name that is not one of
 // the five.
 func (v row) about(raw json.RawMessage) []any {
+	var n notice
+	_ = json.Unmarshal(raw, &n) // what can be read of it is enough
+	list := v.Payload.ValidationTokens
+	listed := len(list) != 0 && string(list) != "null"
 	switch v.Kind {
 	case "lifecycle":
 	case "notification":
-		return []any{"kind", v.Kind}
+		chat, _ := resource(n.Resource)
+		return []any{"kind", v.Kind, "token_list", listed, "names_message", chat != "", "sealed_content", n.EncryptedContent.Data != ""}
 	default:
 		return []any{"kind", "other"}
 	}
-	var n notice
-	_ = json.Unmarshal(raw, &n) // what can be read of it is enough
 	event := "other"
 	for _, known := range []string{"reauthorizationRequired", "subscriptionRemoved", "missed"} {
 		if n.LifecycleEvent == known {
@@ -75,9 +78,7 @@ func (v row) about(raw json.RawMessage) []any {
 			present = append(present, name)
 		}
 	}
-	list := v.Payload.ValidationTokens
-	return []any{"kind", v.Kind, "event", event, "fields", strings.Join(present, " "),
-		"token_list", len(list) != 0 && string(list) != "null", "other_fields", others}
+	return []any{"kind", v.Kind, "event", event, "fields", strings.Join(present, " "), "token_list", listed, "other_fields", others}
 }
 
 func validID(id string) bool { return idPattern.MatchString(id) && id != "." && id != ".." }
@@ -189,16 +190,14 @@ func (r *Reader) handle(ctx context.Context, v row, batch map[string][]message) 
 	// Decode token shape per collection. A malformed field must never
 	// prevent the rest of an inbox page from being read.
 	var tokens []string
-	if raw := v.Payload.ValidationTokens; len(raw) != 0 && json.Unmarshal(raw, &tokens) != nil {
-		for i, item := range v.Payload.Value {
-			r.reject(v.ID, i, "token list shape", v.about(item)...)
-		}
-		return nil
-	}
+	list := v.Payload.ValidationTokens
+	unread := len(list) != 0 && json.Unmarshal(list, &tokens) != nil
 	// A row can stay longer than its tokens live. What was good once stays good.
 	checked := r.s.Checked[v.ID]
 	var fault string
-	if !checked {
+	if unread {
+		fault = "token list shape"
+	} else if !checked {
 		var err error
 		if fault, err = r.validate(ctx, tokens); err != nil {
 			return err
@@ -208,16 +207,26 @@ func (r *Reader) handle(ctx context.Context, v row, batch map[string][]message) 
 		if r.s.Rejected[v.ID][i] {
 			continue
 		}
+		var n notice
+		misshapen := json.Unmarshal(raw, &n) != nil // the fields that can be read are there all the same
+		known := checked || r.matches(n.ClientState)
 		reject := func(reason string) {
-			r.s.Foreign.refused(v, reason)
+			// Without our clientState nothing shows that it was meant for this box.
+			if known && counts(v.Kind, reason) {
+				if reason == tokenTime && r.now().Sub(r.s.LastRead) > away {
+					chat, _ := resource(n.Resource)
+					r.s.Foreign.late(chat, v, i)
+				} else {
+					r.s.Foreign.add(v, i, reason)
+				}
+			}
 			r.reject(v.ID, i, reason, v.about(raw)...)
 		}
-		var n notice
 		switch {
-		case json.Unmarshal(raw, &n) != nil:
+		case misshapen:
 			reject("item shape")
 			continue
-		case !checked && !r.matches(n.ClientState):
+		case !known:
 			reject("clientState")
 			continue
 		case n.TenantID == "":
@@ -227,7 +236,7 @@ func (r *Reader) handle(ctx context.Context, v row, batch map[string][]message) 
 			reject(notOurs)
 			continue
 		// Basic lifecycle collections carry clientState without rich data.
-		case fault != "" && (v.Kind != "lifecycle" || len(tokens) > 0):
+		case fault != "" && (v.Kind != "lifecycle" || unread || len(tokens) > 0):
 			reject(fault)
 			continue
 		}
@@ -242,7 +251,7 @@ func (r *Reader) handle(ctx context.Context, v row, batch map[string][]message) 
 				return err
 			}
 			if m.ID != "" {
-				if r.s.Foreign.taken(v) {
+				if r.s.Foreign.taken(v, i) {
 					r.missed() // the chats' history still has what was thrown away
 				}
 				m.row = v.ID
@@ -582,5 +591,6 @@ func (r *Reader) catchUp(ctx context.Context, chat string, live []message) error
 	}
 	maps.DeleteFunc(seen, func(_ string, at time.Time) bool { return !at.After(from) })
 	r.s.Trail[chat] = trail{From: from, Seen: seen}
+	r.s.Foreign.caughtUp(chat)
 	return r.save()
 }

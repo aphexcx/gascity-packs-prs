@@ -21,12 +21,13 @@ const (
 	theirs = "cccccccc-1111-4222-" + "8333-dddddddddddd"
 )
 
-// The two ways in which a box throws every message away while the sign-in,
-// the enrolment and the subscription are good, as a person sees them.
+// The ways in which a box throws every message away while the sign-in, the
+// enrolment and the subscription are good, as a person sees them.
 func TestABoxThatThrowsItsMessagesAwaySaysSo(t *testing.T) {
 	t.Parallel()
-	var state atomic.Value // the subscription's clientState
-	var acked atomic.Bool
+	var state atomic.Value       // the subscription's clientState
+	var sent, acked atomic.Int32 // one notice of another company, then one of ours; neither has a token
+	sent.Store(1)
 	b := startBox(t, func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path != "/v1.0/subscriptions" {
 			emptyChat(w, r)
@@ -45,13 +46,14 @@ func TestABoxThatThrowsItsMessagesAwaySaysSo(t *testing.T) {
 			io.WriteString(w, `{"notification_url":"https://ingress.invalid/n","lifecycle_url":"https://ingress.invalid/l"}`)
 		case r.URL.Path == "/v1/client-states":
 			io.WriteString(w, `{"ok":true,"count":1}`)
-		case r.URL.Path == "/v1/inbox" && word != "" && !acked.Load() && r.URL.Query().Get("after") == "0":
-			fmt.Fprintf(w, `{"notifications":[{"id":1,"kind":"notification","received_at":%d,"payload":{"value":[{"tenantId":%q,"clientState":%q}]}}],"cursor":1}`,
-				time.Now().Unix(), theirs, word)
+		case r.URL.Path == "/v1/inbox" && word != "" && acked.Load() < sent.Load() && r.URL.Query().Get("after") == "0":
+			id := acked.Load() + 1
+			fmt.Fprintf(w, `{"notifications":[{"id":%d,"kind":"notification","received_at":%d,"payload":{"value":[{"tenantId":%q,"clientState":%q}],"validationTokens":null}}],"cursor":%d}`,
+				id, time.Now().Unix(), []string{theirs, ours}[id-1], word, id)
 		case r.URL.Path == "/v1/inbox":
 			io.WriteString(w, `{"notifications":[],"cursor":0}`)
 		case r.URL.Path == "/v1/inbox/ack":
-			acked.Store(true)
+			acked.Add(1)
 			io.WriteString(w, `{"ok":true}`)
 		case r.URL.Path == "/v1/status":
 			io.WriteString(w, `{"held":0,"dropped":0}`)
@@ -88,10 +90,14 @@ func TestABoxThatThrowsItsMessagesAwaySaysSo(t *testing.T) {
 	}
 	set(ours)
 	b.startIn("not-hearing")
-	const thrown = `Teams notices are thrown away (1 so far, "company not ours"): `
+	const thrown = `1 Teams notice did not name the company that this box is set to ("company not ours") and was dropped, the newest at `
 	says(thrown)
-	eventually(t, "the ack", acked.Load)
+	eventually(t, "the ack", func() bool { return acked.Load() == 1 })
 	b.stop()
 	b.startIn("not-hearing")
 	says(thrown)
+	b.stop()
+	sent.Store(2)
+	b.startIn("not-hearing")
+	says(`1 Teams notice came without Microsoft's proof token ("token missing") and was dropped, and 1 more for other reasons ("company not ours"), the newest at `)
 }

@@ -172,5 +172,6 @@ the examples on cn-chatmessage, cn-resourcedata and cn-lifecycle:
 private key opens `dataKey` (N9). The message text, its sender's display name, its mentions and
 its attachments are inside `data`.
 
-The Worker parses only `clientState`, to apply rule A. It logs none of these fields: its log
+The Worker reads only `clientState`, to apply rule A, and whether `validationTokens` holds a token,
+to count the notifications without one. It logs none of these fields: its log
 lines carry fixed event names and counts.

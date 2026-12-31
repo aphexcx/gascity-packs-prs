@@ -41,9 +41,9 @@ rooms keeps the legacy pipeline unchanged.
   room. Membership does not cause the session to run for every message.
 - **Ambient wake**: a member that receives a human message containing no
   native mention of a company agent.
-- **Thread ambient wake**: a member whose authenticated agent identity has
-  already posted in a thread and therefore receives later untagged human turns
-  in that same thread.
+- **Thread ambient wake**: an agent in the room whose authenticated identity
+  has already posted in a thread, or begun it, and therefore receives later
+  untagged human turns in that same thread.
 - **Mention wake**: a member that receives a message whose native mention
   tokens include that member's registered bot user ID.
 - **Delegation**: a visible, directed company-bot message created with
@@ -307,16 +307,55 @@ mention-eligibility checks. Multiple eligible mentions wake each named
 receiver exactly once. The v0 delegation command emits one target per
 message so requests and results remain individually correlated.
 
-Thread participation is fail-closed and receipt-backed. An agent joins the
-ambient reader set only after a bot-authored reply in that exact
-`(team_id, channel_id, thread_root_ts)` passes the `bots.info` company-author
-corroboration and the agent is a current room member. Unknown bots, raw
-`user`/`app_id` claims, switchboard posts, root channel posts, and arbitrary
-text cannot enroll a participant. Later untagged human replies retain the
-configured room ambient set and add those participants with wake kind
-`thread_ambient`; a native company-agent mention remains exclusive and adds no
-thread readers. The verified author name is stored on the ingress receipt, so
-participation survives adapter restarts and expires with receipt retention.
+Thread participation is receipt-backed. An agent joins the ambient reader set of
+a thread only with a bot-authored post of its own, either a reply in that exact
+`(team_id, channel_id, thread_root_ts)` or the root channel post that begins the
+thread. The post must pass the `bots.info` company-author corroboration. That
+proves who wrote it, not that the agent is in the room: a stored participant may
+be one whose membership was unknown at its post. Unknown bots, raw
+`user`/`app_id` claims, switchboard posts, and arbitrary text cannot enroll a
+participant. Later untagged human replies retain the configured room ambient set
+and add those participants with wake kind `thread_ambient`, each only if it is in
+the room by the saved roster or by Slack's own list; a native company-agent
+mention remains exclusive and adds no thread readers. The verified author name is
+stored on the ingress receipt, so participation survives adapter restarts and
+expires with receipt retention.
+
+The roster can lack an agent whose bot is already in the channel, for example
+until the next directory import. For such an agent the adapter looks at Slack's
+live member list (`conversations.members`):
+
+- **At the agent's post**, the post does not count when the list lacks its bot.
+  When Slack gives no list, the post counts.
+- **At a later untagged reply**, the agent is woken only when the list shows its
+  bot. When the list lacks it, or Slack gives no list, that reply wakes the
+  room's other readers without it, and no later attempt brings that reply to it.
+  The agent stays a participant.
+- **At a person's native mention** of the agent, the look is made only when the
+  message tags no agent that the roster lets be woken. The agent is woken only
+  when the list shows its bot.
+
+A complete list is kept for five minutes and used again, whether it shows the bot
+or lacks it. When Slack gave no list, nothing is kept, and the next message that
+needs one asks again.
+
+One look can take several requests: one for each part of a long list, and one
+repeat when Slack asks the adapter to wait. It makes 20 at most, and a list that
+needs more counts as no list. All the requests of a look end together after 15
+seconds in two places: at the agent's own post, which counts only after the look,
+and at a reply that wakes other readers too, who wait for it. The 15 seconds are
+for the look alone; the delivery comes after it. A mention, or a reply that would
+wake nobody else, has no such limit. There each request may take 15 seconds, and
+the agent gets its turn when the list is complete.
+
+Two cases are left for an agent that the roster lacks, and a directory import that
+puts it on the roster ends both:
+
+- When the list takes longer than 15 seconds, a participant does not get an
+  untagged reply that wakes other readers too. A person's mention of it alone
+  still reaches it.
+- When the list needs more than 20 requests, neither a reply nor a mention
+  reaches the agent.
 
 Plain text such as `riley` is intentionally not adapter-level addressing. A
 thread participant or configured ambient reader receives that turn and applies

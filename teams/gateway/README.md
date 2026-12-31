@@ -123,8 +123,16 @@ route here but enrollment.
   `XXXX-XXXX-XXXX-XXXX` (Crockford base32, 80 bits) and lives 72 hours. One code per city; the
   box trades it once.
 - **`GET /v1/admin/cities`** answers `200 {cities: [{id, name, box_name, created_at,
-  last_received_at, dropped, last_dropped_at, held, held_bytes, credentials, client_states}], stats}`:
-  counts only. It never shows a hook or a credential.
+  last_received_at, dropped, last_dropped_at, tokenless, last_tokenless_at, held, held_bytes,
+  credentials, client_states}], stats}`: counts only. It never shows a hook or a credential.
+  - `tokenless` counts the stored notifications that came without a validation token since the
+    last one that had one: `validationTokens` absent, null, empty, or without a text in it. The
+    box drops these, so a city with a count does not hear. `last_tokenless_at` is the newest
+    one's time, null without a count. A lifecycle notice comes without a token by design and
+    does nothing here.
+  - The count is written after the answer to Graph. A count that cannot be written is lost, and
+    no notification with it. It lies in `stats`, in two rows for a city that has a count
+    (`tokenless:<city id>`, `tokenless_at:<city id>`), so it needed no migration.
 - **`POST /v1/admin/end-credentials {city_id}`** ends every live credential of that one city and
   answers `200 {ended, sockets_closed}`.
   - It takes the id and never a name: two cities can have one name. An id that no city has is
@@ -232,8 +240,9 @@ From each notification, in clear (MEASURE.md, "What the Worker can read in clear
 
 So the Worker sees which chats are active and when, under which tenant. It never sees what was
 said, who said it by name, or what was attached: that is `encryptedContent.data`, which only the
-box's private key opens. The Worker parses only `clientState`, to apply rule A, and logs none of
-these fields.
+box's private key opens. The Worker reads only `clientState`, to apply rule A, and whether
+`validationTokens` holds a token, to count the notifications without one. It logs none of these
+fields.
 
 ## Develop and test
 
