@@ -375,7 +375,8 @@ func (g *companyGateway) freezeCompanyNames(dir *CompanyDirectory, msg CompanyMe
 			msg = g.withBotInfo(msg)
 		}
 		author := g.outsideBot(msg)
-		h.AuthorID = cmp.Or(msg.authorUser(), author.IDs[0])
+		// The post's own user can be the person whose token the app uses (outsideBot).
+		h.AuthorID = cmp.Or(msg.BotProfileUser, author.IDs[0])
 		if h.Names == nil {
 			h.Names = make(map[string]string)
 		}

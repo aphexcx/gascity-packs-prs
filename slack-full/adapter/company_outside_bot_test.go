@@ -371,11 +371,11 @@ func TestOutsideBotIsNamedAlsoOnARedrive(t *testing.T) {
 		name, id, want string
 		msg            CompanyMessage
 	}{
-		{"an outside app", outsideUser, "unlisted bot Example App", CompanyMessage{BotID: outsideBot, AppID: outsideApp, UserID: outsideUser, BotProfileName: "Example App"}},
+		{"an outside app", outsideBot, "unlisted bot Example App", CompanyMessage{BotID: outsideBot, AppID: outsideApp, UserID: outsideUser, BotProfileName: "Example App"}},
 		{"a bot without a name", outsideBot, "unlisted bot " + outsideBot, CompanyMessage{BotID: outsideBot}},
 		{"a webhook without any id", "webhook", "unlisted bot webhook", CompanyMessage{Subtype: "bot_message"}},
 		{"a seat", botRiley, "riley", riley},
-		{"a post that says it is a seat's", botRiley, "unlisted bot " + botRiley, unproven},
+		{"a post that says it is a seat's", "B0RILEY", "unlisted bot " + botRiley, unproven},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			var h companyHydration

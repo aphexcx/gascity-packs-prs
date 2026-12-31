@@ -157,6 +157,46 @@ func TestPersonWhoseTokenAnAppUsesConnectsNothing(t *testing.T) {
 	r.want(tag(limitTS(2), "B0ONE", "", ""), "")
 }
 
+// TestAppsNameNeverStandsForThePersonWhoseTokenItUses: such a post tags a seat and
+// that person, in a thread where the person wrote before. In the seat's reminder the
+// app's line is the app's, and the person's line and tag are the person's.
+func TestAppsNameNeverStandsForThePersonWhoseTokenItUses(t *testing.T) {
+	const person, earlier = "U0HUMAN01", "I will ask around"
+	for _, tc := range []struct {
+		name, profile string // what the post says of its app
+		id            string // where the app's name is kept
+	}{
+		{"the post names the app's bot user", `{"id":"B0ONE","app_id":"A0ONE","user_id":"U0ONE","name":"Example App"}`, "U0ONE"},
+		{"the post names the app alone", `{"id":"B0ONE","app_id":"A0ONE","name":"Example App"}`, "B0ONE"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := newOutsideRoom(t)
+			r.gw.cfg.slackBotToken, r.gw.cfg.userNames = "made-up", newUserNameCache()
+			r.gw.cfg.userNames.put(person, "Ada", time.Now(), time.Hour)
+			r.gw.hydrate = func(CompanyMessage) companyHydration {
+				return companyHydration{RootProvenance: "human", ContextStatus: companyContextAvailable,
+					Root: &companyHydrationRoot{TS: limitTS(0), User: person, Text: earlier}}
+			}
+			ev := tag(limitTS(1), "B0ONE", person, "A0ONE")
+			ev.ThreadTS, ev.Text, ev.BotProfile = limitTS(0), "<@"+botRiley+"> <@"+person+"> asks", json.RawMessage(tc.profile)
+			r.want(ev, "riley")
+			body := r.gc.sessionCalls()[0].body
+			for _, want := range []string{"- unlisted bot Example App (agent, peer_input): ", "@riley @Ada asks", "Ada: " + earlier} {
+				if !strings.Contains(body, want) {
+					t.Errorf("the reminder lacks %q:\n%s", want, body)
+				}
+			}
+			var kept companyHydration
+			if err := json.Unmarshal(r.receipt(ev.TS).Hydration, &kept); err != nil {
+				t.Fatal(err)
+			}
+			if kept.AuthorID != tc.id || kept.Names[person] != "Ada" {
+				t.Errorf("author = %q, names = %v, want the app under %s and the person under the person's own id", kept.AuthorID, kept.Names, tc.id)
+			}
+		})
+	}
+}
+
 // slackSays answers auth.test for the switchboard's token, and fails while down.
 type slackSays struct {
 	down  atomic.Bool
