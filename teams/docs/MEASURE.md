@@ -243,6 +243,16 @@ reader. Paths below are relative to the repository root.
   says “If your app polls to see whether a resource has changed, you can
   only do that once per day.” It also says “You're allowed to GET the
   same resource multiple times a day, as long as it's not polling.”
+  A new chat's opening line can be older than the event that announces the
+  chat. When it has no notice and is not listed at the first reading, the
+  cursor has passed it. So a reading begins ten minutes before the cursor,
+  and the first notice of an unknown chat adds two readings, after 30 seconds
+  and after five minutes. They follow a notice and end there, so they are no
+  polling. The ten minutes and the two waits are this pack's figures: how
+  late Microsoft's list can be was not measured, and the fault was shown
+  with the stand-in alone (2026-12-30). What was seen in the ten minutes is
+  kept by chat, because the 16,384 results are bounded for all chats
+  together and forget a quiet chat's last lines first.
 * F3. For a retired certificate, use the resource's chat and message ids
   to read the message directly from Graph before ack. If Graph repeatedly
   denies access or reports the resource missing, record a terminal drop

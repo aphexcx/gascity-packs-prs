@@ -352,6 +352,29 @@ func (r *Reader) wanted() bool {
 	return s.Began && !s.LastExtra.After(s.LastDaily) && !r.silent(s.Confirmed)
 }
 
+// readBack is how long before its newest version a chat is read again. It is
+// longer than the last of the readings below, so that a lively new chat does
+// not hide its opening line from that one.
+const readBack = 10 * time.Minute
+
+// readAgain is when a new chat is read again after its first notice. The
+// opening line can be written a moment before the event with which Microsoft
+// announces the chat. If its own notice does not come, and Microsoft's list
+// did not have it yet at the first reading, only these two find it.
+var readAgain = []time.Duration{30 * time.Second, 5 * time.Minute}
+
+// again says that a new chat has to be read again now.
+func (r *Reader) again() bool {
+	for _, times := range r.s.Again {
+		for _, at := range times {
+			if !at.After(r.now()) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 // Reserve the daily scan before any network I/O. A new gap within that
 // window can catch up known chats once. Only a time without notices, in which
 // a chat can have begun, adds one more discovery before the next daily one. It
@@ -398,6 +421,14 @@ func (r *Reader) reconcile(ctx context.Context, batch map[string][]message) (map
 			return nil, err
 		}
 	}
+	for id, times := range s.Again {
+		left := slices.DeleteFunc(slices.Clone(times), func(at time.Time) bool { return !at.After(now) })
+		if len(left) < len(times) {
+			s.Again[id], s.Unread[id] = left, true
+		} else if len(left) == 0 && !s.Cursor[id].IsZero() {
+			delete(s.Again, id)
+		}
+	}
 	for id := range s.Unread {
 		if _, ok := batch[id]; !ok {
 			batch[id] = nil
@@ -405,6 +436,13 @@ func (r *Reader) reconcile(ctx context.Context, batch map[string][]message) (map
 	}
 	rows := map[int64]bool{}
 	for chat, live := range batch {
+		// A chat that cannot be read stays without a cursor. It is a new one
+		// only once.
+		if _, ok := s.Again[chat]; !ok && len(live) > 0 && s.Cursor[chat].IsZero() {
+			for _, wait := range readAgain {
+				s.Again[chat] = append(s.Again[chat], now.Add(wait))
+			}
+		}
 		switch err := r.catchUp(ctx, chat, live); err {
 		case nil:
 			delete(s.Kept, chat)
@@ -416,7 +454,7 @@ func (r *Reader) reconcile(ctx context.Context, batch map[string][]message) (map
 			}
 			s.Kept[chat] = true
 			for _, m := range live {
-				if _, done := s.Results[m.deliveryKey()]; !done {
+				if !r.known(chat, m.deliveryKey()) {
 					rows[m.row] = true
 				}
 			}
@@ -432,7 +470,14 @@ func (r *Reader) catchUp(ctx context.Context, chat string, live []message) error
 	if cursor.IsZero() {
 		cursor = r.s.Started
 	}
-	filter := "lastModifiedDateTime gt " + cursor.Add(-time.Millisecond).UTC().Format(time.RFC3339Nano)
+	// A chat without a trail is a new one, or one that an older version read.
+	// That version did not write down which of the last lines it had seen, so
+	// this reading does not go back before the cursor.
+	from := cursor.Add(-time.Millisecond)
+	if t, ok := r.s.Trail[chat]; ok {
+		from = t.From
+	}
+	filter := "lastModifiedDateTime gt " + from.UTC().Format(time.RFC3339Nano)
 	query := url.Values{"$filter": {filter}, "$orderby": {"lastModifiedDateTime desc"}, "$top": {strconv.Itoa(50)}}
 	path := "chats/" + url.PathEscape(chat) + "/messages?" + query.Encode()
 	var all []message
@@ -468,7 +513,7 @@ func (r *Reader) catchUp(ctx context.Context, chat string, live []message) error
 		for _, m := range live {
 			m = named(m)
 			key := m.deliveryKey()
-			if _, recorded := r.s.Results[key]; recorded || m.event() {
+			if r.known(chat, key) || m.event() {
 				// A saved receipt can still be pending. Resume it before ack.
 				// An event of the chat is no lost message.
 				if err := r.deliver(ctx, m); err != nil {
@@ -486,7 +531,14 @@ func (r *Reader) catchUp(ctx context.Context, chat string, live []message) error
 	// The API orders newest first. Stable sorting prefers an equally recent
 	// sealed change (which names its change type) over the list snapshot.
 	slices.SortStableFunc(all, func(a, b message) int { return a.LastModifiedDateTime.Compare(b.LastModifiedDateTime) })
+	_, fresh := r.s.Again[chat]
 	for _, m := range all {
+		// A new chat's list can open later than its first notice comes. What
+		// was refused with it is not lost any more.
+		if key := m.deliveryKey(); fresh && strings.HasPrefix(r.s.Results[key], refusedByGraph) {
+			r.s.Drops[r.s.Results[key]]--
+			r.forget(key)
+		}
 		if err := r.deliver(ctx, named(m)); err != nil {
 			return err
 		}
@@ -495,5 +547,16 @@ func (r *Reader) catchUp(ctx context.Context, chat string, live []message) error
 		}
 	}
 	r.s.Cursor[chat] = cursor
+	if back := cursor.Add(-readBack); back.After(from) {
+		from = back
+	}
+	// What was seen before stays, also when this list did not have it.
+	seen := map[string]time.Time{}
+	maps.Copy(seen, r.s.Trail[chat].Seen)
+	for _, m := range all {
+		seen[m.deliveryKey()] = m.LastModifiedDateTime
+	}
+	maps.DeleteFunc(seen, func(_ string, at time.Time) bool { return !at.After(from) })
+	r.s.Trail[chat] = trail{From: from, Seen: seen}
 	return r.save()
 }

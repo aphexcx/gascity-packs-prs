@@ -120,6 +120,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `delivered: null` with the original key. This includes dropped connections,
   server errors and unreadable receipts on all adapter routes. The command
   never repeats the send.
+- **A refusal that `reply-current` learns from the receipt lookup counts as one**
+  (gp-3vvfl). When gc's answer to a reply in a mention-only room is lost, and the
+  one lookup by the key then says that gc refused it (`failure_kind` "auth"), the
+  reply goes once through the adapter, as after a direct refusal. Before, it was
+  not posted. After any other answer, and after a lost lookup, nothing is sent
+  again.
 
 - **The hourglass goes from every message that was answered** (gp-i9lia). An answer
   in a thread took it off that thread only: four messages at the top of a channel
