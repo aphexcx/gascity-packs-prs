@@ -213,10 +213,11 @@ func (r *Reader) handle(ctx context.Context, v row, batch map[string][]message) 
 		reject := func(reason string) {
 			// Without our clientState nothing shows that it was meant for this box.
 			if known && counts(v.Kind, reason) {
-				r.s.Foreign.add(v, i, reason)
 				if reason == tokenTime && r.now().Sub(r.s.LastRead) > away {
 					chat, _ := resource(n.Resource)
-					r.s.Foreign.late(chat)
+					r.s.Foreign.late(chat, v, i)
+				} else {
+					r.s.Foreign.add(v, i, reason)
 				}
 			}
 			r.reject(v.ID, i, reason, v.about(raw)...)

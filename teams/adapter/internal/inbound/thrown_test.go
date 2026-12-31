@@ -329,6 +329,8 @@ func TestTokensThatEndedWhileTheBoxWasAway(t *testing.T) {
 				f.redSince(1, "token time", received)
 				f.has()
 				f.restart()
+				f.poll()
+				f.redSince(1, "token time", received)
 				f.hears(24 * time.Hour) // with the daily look
 			}
 			f.red(0, "")
@@ -396,13 +398,49 @@ func TestATokenThatEndedOnABoxThatWasThere(t *testing.T) {
 
 	f = setup(t)
 	f.now = f.now.Add(time.Second)
-	f.short(1, chat)
-	f.tokenless(2, "null")
+	f.tokenless(1, "null")
 	received = f.now
+	f.now = f.now.Add(time.Minute)
+	f.short(2, chat)
 	f.now = f.now.Add(2 * time.Hour)
 	f.poll()
 	f.has("1", "2")
 	f.redSince(1, "token missing", received)
+	if st := f.r.Status(); !st.Since.Equal(received) {
+		t.Errorf("since %v, want %v", st.Since, received)
+	}
+}
+
+// Graph refuses the chat, so nobody has the line. The next message that is
+// taken ends the red, as always.
+func TestALateLineOfARefusedChat(t *testing.T) {
+	t.Parallel()
+	f := setup(t)
+	f.now = f.now.Add(time.Second)
+	f.short(1, chat)
+	received := f.now
+	f.now = f.now.Add(2 * time.Hour)
+	f.fail, f.failCode = read, 403
+	f.poll()
+	f.has()
+	f.redSince(1, "token time", received)
+	f.fail = ""
+	f.notice(2, f.message("2"), "created")
+	f.poll()
+	f.has("1", "2")
+	f.red(0, "")
+}
+
+// Go's own clock stands still while a machine sleeps. The time of the last
+// read is held against the clock on the wall, so that a box that slept knows
+// that it was away.
+func TestTheLastReadIsByTheClockOnTheWall(t *testing.T) {
+	f := setup(t)
+	f.r.now = time.Now
+	f.poll()
+	if at := f.r.s.LastRead; at != at.Round(0) {
+		t.Errorf("the last read carries Go's own clock: %v", at)
+	}
 }
 
 // Microsoft can put several notices into one POST. One that is taken behind a

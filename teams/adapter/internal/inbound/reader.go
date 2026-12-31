@@ -41,7 +41,7 @@ type Status struct {
 	Rejected    int       `json:"rejected"`    // not delivered, or a notice that failed a check
 	Stalled     bool      `json:"retrying"`
 	lost        string    // why no message is read, in plain words
-	thrown      thrown
+	thrown      drops
 }
 
 // pause is the longest wait before the next read. A wake can end it sooner.
@@ -125,7 +125,7 @@ func (r *Reader) cycle(ctx context.Context) (err error) {
 		st.Confirmed, st.FailedAt, st.Failure = r.s.Confirmed, r.s.RenewalFailed, r.s.RenewalFailure
 		st.LastNotice, st.LastAck, st.Expires = r.s.LastNotice, r.s.LastAck, r.s.Expires
 		st.Waiting, st.Kept, st.Unconfirmed = len(r.s.Waiting), len(r.s.Kept), r.s.Unconfirmed
-		st.lost, st.thrown = r.lost, r.s.Foreign.copied()
+		st.lost, st.thrown = r.lost, r.s.Foreign.all()
 		st.Rejected = 0
 		for reason, count := range r.s.Drops {
 			// Nobody lost the box's own answers or Teams' system events.
@@ -175,7 +175,7 @@ func (r *Reader) cycle(ctx context.Context) (err error) {
 	if err = r.retire(ctx); err != nil {
 		return err
 	}
-	r.s.LastRead = r.now()
+	r.s.LastRead = r.wall()
 	if err = r.save(); err != nil {
 		return err
 	}
