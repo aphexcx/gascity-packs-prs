@@ -25,7 +25,7 @@ OUTCOMES = ("shipped", "ran", "no-op", "blocked", "abandoned", "staged", "waits"
 GC_BIN = os.environ.get("GC_BIN") or "gc"
 
 
-def front_scope(parser) -> list[str]:
+def front_scope(parser) -> dict[str, str]:
     """Name the city, and the rig, that stood in front of the binding.
 
     A gc that keeps those flags lists them in GC_FRONT_SCOPE ("city", "rig" or
@@ -35,20 +35,19 @@ def front_scope(parser) -> list[str]:
     """
     front = os.environ.get("GC_FRONT_SCOPE", "")
     if not front:
-        return []
+        return {}
     words = front.split(",")
     if set(words) - {"city", "rig"}:
         parser.error(f"GC_FRONT_SCOPE is {front!r}: expected city, rig or city,rig")
     named = [("--city", "GC_CITY_PATH")]  # for a rig too: its name counts in its own city
     if "rig" in words:
         named.append(("--rig", "GC_RIG"))
-    command = []
+    scope = {}
     for option, variable in named:
-        value = os.environ.get(variable, "")
-        if not value:
+        scope[option] = os.environ.get(variable, "")
+        if not scope[option]:
             parser.error(f"GC_FRONT_SCOPE is {front!r} and {variable} is empty")
-        command.extend([option, value])
-    return command
+    return scope
 
 
 def dispatch_arguments(argv: list[str], parser) -> tuple[list[str], list[str]]:
@@ -57,10 +56,11 @@ def dispatch_arguments(argv: list[str], parser) -> tuple[list[str], list[str]]:
     PackRuntimeEnv pins GC_CITY/GC_CITY_PATH, but post-leaf scope flags belong
     to us and GC_RIG may still name the caller's rig. An older gc hands a scope
     flag in front of the binding to us as well. Forward flags explicitly
-    rather than relying on that ambient context. Stop at the subcommand so its
-    values (including scope-looking refs) remain untouched.
+    rather than relying on that ambient context. One flag with two values is
+    refused: gc bd would take the last one without a word. Stop at the subcommand
+    so its values (including scope-looking refs) remain untouched.
     """
-    command = [GC_BIN, *front_scope(parser)]
+    scope = front_scope(parser)
     index = 0
     while index < len(argv):
         token = argv[index]
@@ -75,9 +75,11 @@ def dispatch_arguments(argv: list[str], parser) -> tuple[list[str], list[str]]:
             value = argv[index] if index < len(argv) else ""
         if not value or value.startswith("--"):
             parser.error(f"missing value for {option}")
-        command.extend([option, value])
+        first = scope.setdefault(option, value)
+        if first != value and (option == "--rig" or os.path.realpath(first) != os.path.realpath(value)):
+            parser.error(f"two values for {option}: {first!r} and {value!r}")
         index += 1
-    return argv[index:], command
+    return argv[index:], [GC_BIN, *(word for named in scope.items() for word in named)]
 
 
 def nonempty(value: str) -> str:
