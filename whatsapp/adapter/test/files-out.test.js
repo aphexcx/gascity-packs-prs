@@ -204,6 +204,27 @@ test('caption files use the same allow-list and their text enters the transcript
   assert.equal((await publish(request(file, 'secret', { caption_file: denied }))).status, 400);
   assert.equal(r.gw.uploadCalls.length, 1);
 });
+test('a refusal says which of the two files it means, and its path as it was given', async (t) => {
+  const { r, publish } = await direct(t);
+  const outside = `${r.dir}-outside`; fs.mkdirSync(outside); t.after(() => fs.rmSync(outside, { recursive: true, force: true }));
+  const photo = write(r.dir, 'photo.jpg'), words = write(r.dir, 'caption.txt', Buffer.from('The report'));
+  const far = write(outside, 'caption.txt', Buffer.from('The report')), link = path.join(r.dir, 'link.txt');
+  fs.symlinkSync(far, link);
+  const beyond = 'file refused: resolved path is outside WHATSAPP_OUTBOUND_ROOTS';
+  const denied = 'file refused: a denied directory (.gc/services or .gc/keys)';
+  for (const [file, caption, answer] of [
+    [photo, far, `caption file ${far}: ${beyond}`],
+    [write(outside, 'photo.jpg'), words, `file ${outside}/photo.jpg: ${beyond}`],
+    [photo, link, `caption file ${link}: ${beyond}`],
+    [photo, write(r.dir, '.gc/keys/c.txt', Buffer.from('key')), `caption file ${r.dir}/.gc/keys/c.txt: ${denied}`],
+    [write(r.dir, '.gc/keys/photo.jpg'), words, `file ${r.dir}/.gc/keys/photo.jpg: ${denied}`],
+    [photo, `${r.dir}/gone.txt`, `caption file ${r.dir}/gone.txt: file refused: ENOENT`],
+    [`${r.dir}/gone.jpg`, words, `file ${r.dir}/gone.jpg: file refused: ENOENT`],
+    [photo, write(r.dir, 'long.txt', Buffer.alloc(4097, 'x')), `caption file ${r.dir}/long.txt: file size must be 1..4096 bytes`],
+    [photo, write(r.dir, 'wordy.txt', Buffer.alloc(1025, 'x')), `caption file ${r.dir}/wordy.txt: caption exceeds 1024 characters`],
+  ]) assert.deepEqual(await publish(request(file, 'which', { caption_file: caption })), { status: 400, json: { error: answer } });
+  assert.equal(r.gw.requests.length, 0);
+});
 test('closed window uploads nothing, failed upload sends nothing, retry recovers', async (t) => {
   const { r, publish } = await direct(t), body = request(write(r.dir, 'photo.jpg'));
   r.clock.advance(86400000);
