@@ -311,7 +311,10 @@ To send one file:
 gc whatsapp publish --to <conversation_id> --file <path> --caption-file <path>
 ```
 
-The caption is optional. `--caption "a short caption"` also works; audio
+The caption is optional. For a few plain words `--caption "a short caption"`
+is the short way; words with quotes, a `$` or code go in a caption file, or the
+shell changes them. A caption file must lie inside the city directory, as the
+file itself must: one in `/tmp` is refused, and then nothing is sent. Audio
 cannot have a caption. Use `--caption-file`, not `--text-file`, with a file.
 The limits are 5 MB for a photo, 16 MB for audio or video, and 100 MB for a
 document. JPEG, PNG and static WebP photos, PDF/text/Office documents, AAC,
@@ -326,12 +329,13 @@ to resume an interrupted upload/send without repeating it. When the outcome
 is uncertain, ask the person whether the file came before you send it again
 with a new key.
 
-Files must be inside the city directory or its inbound media store, unless
-the operator configured `WHATSAPP_OUTBOUND_ROOTS`. Secret and credential
-directories stay forbidden even inside those roots. A refusal names why.
-Hard-linked files are refused too. If the adapter cannot verify a file's
-path, copy the file into the city directory and send that copy. Never do that
-with a secret, credential or key file.
+Files and caption files must be inside the city directory or its inbound
+media store, unless the operator configured `WHATSAPP_OUTBOUND_ROOTS`. Secret
+and credential directories stay forbidden even inside those roots. A refusal
+names which of the two files it means, its path and why. Hard-linked files
+are refused too. If the adapter cannot verify a file's path, copy the file
+into the city directory and send that copy. Never do that with a secret,
+credential or key file.
 
 - Never send a secret, credential or key file.
 - Never send a file from one person's conversation into another's unless
