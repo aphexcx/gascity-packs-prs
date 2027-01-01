@@ -3,10 +3,11 @@
 ## Unreleased (dy-szd6au)
 
 - When `gc whatsapp publish --file` is refused, the refusal says which file it means, the
-  file or the caption file, and its path as it was given. Before, a caption file in `/tmp`
-  was refused in words that read as if the file itself lay outside the city directory.
+  file or the caption file, and its path. Before, a caption file in `/tmp` was refused in
+  words that read as if the file itself lay outside the city directory.
 - The skill and the command's help say that a caption file must lie inside the city
-  directory too, and that `--caption` is the short way. The rule itself is unchanged.
+  directory too, and that `--caption` is the short way for a few plain words. The rule
+  itself is unchanged.
 
 ## Unreleased (gp-8ks0n)
 

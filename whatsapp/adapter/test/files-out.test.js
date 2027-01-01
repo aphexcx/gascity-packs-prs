@@ -221,6 +221,7 @@ test('a refusal says which of the two files it means, and its path as it was giv
     [photo, `${r.dir}/gone.txt`, `caption file ${r.dir}/gone.txt: file refused: ENOENT`],
     [`${r.dir}/gone.jpg`, words, `file ${r.dir}/gone.jpg: file refused: ENOENT`],
     [photo, write(r.dir, 'long.txt', Buffer.alloc(4097, 'x')), `caption file ${r.dir}/long.txt: file size must be 1..4096 bytes`],
+    [photo, write(r.dir, 'wordy.txt', Buffer.alloc(1025, 'x')), `caption file ${r.dir}/wordy.txt: caption exceeds 1024 characters`],
   ]) assert.deepEqual(await publish(request(file, 'which', { caption_file: caption })), { status: 400, json: { error: answer } });
   assert.equal(r.gw.requests.length, 0);
 });

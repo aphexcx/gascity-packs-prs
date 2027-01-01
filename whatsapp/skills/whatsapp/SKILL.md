@@ -311,10 +311,11 @@ To send one file:
 gc whatsapp publish --to <conversation_id> --file <path> --caption-file <path>
 ```
 
-The caption is optional. `--caption "a short caption"` is the short way. A
-caption file must lie inside the city directory, as the file itself must: one
-in `/tmp` is refused, and then nothing is sent. Audio cannot have a caption.
-Use `--caption-file`, not `--text-file`, with a file.
+The caption is optional. For a few plain words `--caption "a short caption"`
+is the short way; words with quotes, a `$` or code go in a caption file, or the
+shell changes them. A caption file must lie inside the city directory, as the
+file itself must: one in `/tmp` is refused, and then nothing is sent. Audio
+cannot have a caption. Use `--caption-file`, not `--text-file`, with a file.
 The limits are 5 MB for a photo, 16 MB for audio or video, and 100 MB for a
 document. JPEG, PNG and static WebP photos, PDF/text/Office documents, AAC,
 AMR, MP3, M4A or mono Opus Ogg audio, and MP4/3GP video are supported. The

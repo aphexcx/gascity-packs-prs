@@ -652,7 +652,7 @@ export function createPublisher({
       };
       file = take('file', pub.file, prepareFile);
       caption = pub.caption_file !== undefined ? take('caption file', pub.caption_file, readCaption) : (pub.caption ?? '');
-      if ([...caption].length > 1024) return bad('caption exceeds 1024 characters');
+      if ([...caption].length > 1024) return bad(`${pub.caption_file !== undefined ? `caption file ${pub.caption_file}: ` : ''}caption exceeds 1024 characters`);
       if (file.kind === 'audio' && caption) return bad('WhatsApp audio does not support a caption');
     } catch (err) { return bad(err.message); }
     const descriptor = { name: file.name, size: file.size, sha256: file.sha256, mime: file.mime, kind: file.kind };
