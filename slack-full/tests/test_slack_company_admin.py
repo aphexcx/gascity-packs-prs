@@ -413,6 +413,8 @@ def test_company_status_open_lists_what_is_not_done(monkeypatch, capsys) -> None
     _receipt(mod, "e", minutes=50, **target(posted_at=posted, may_be_in_pane=True, retry_at=planned))
     _receipt(mod, "f", minutes=40, **target(posted_at=posted, request_id="r1"))
     _receipt(mod, "g", minutes=30, **target())
+    # A reply that waited for the post above it: due since its route is known.
+    _receipt(mod, "ga", minutes=25, **target(retry_at=planned, waited=True, attempts=0))
     _receipt(mod, "h", minutes=20, status="received")
     _receipt(mod, "i", minutes=15, status="delivered", mention_only_pending=[
         {"session_id": "m1", "not_there": True}, {"session_id": "m2"}])
@@ -426,7 +428,7 @@ def test_company_status_open_lists_what_is_not_done(monkeypatch, capsys) -> None
     printed = capsys.readouterr().out
     assert "secret" not in printed
     out = json.loads(printed)
-    assert out["count"] == len(out["open"]) == 11
+    assert out["count"] == len(out["open"]) == 12
     assert [(o["receipt"], o["road"], o["session"], o["state"], o["age_minutes"]) for o in out["open"]] == [
         ("in-a", "company", "ollie", "refused, tried again", 90),
         ("in-b", "company", "ollie", "waits behind an older line", 80),
@@ -435,6 +437,7 @@ def test_company_status_open_lists_what_is_not_done(monkeypatch, capsys) -> None
         ("in-e", "company", "ollie", "may stand in the input line", 50),
         ("in-f", "company", "ollie", "accepted, no result yet", 40),
         ("in-g", "company", "ollie", "not posted yet", 30),
+        ("in-ga", "company", "ollie", "not posted yet", 25),
         ("in-h", "company", "", "no session chosen yet", 20),
         ("in-i", "mention-only", "m1", "refused or waiting, tried again", 15),
         ("in-i", "mention-only", "m2", "nobody knows whether it landed", 15),

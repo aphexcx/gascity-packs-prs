@@ -1001,7 +1001,7 @@ func (g *companyGateway) deliverReceiptAt(place *deliveryPlace, origin ReceiptOr
 			}
 			g.rememberThreadParticipant(r)
 		}
-		waits, err := g.waitsForPostAbove(dir, r, msg, decision)
+		waits, keepsPlace, err := g.waitsForPostAbove(dir, r, msg, decision)
 		if err != nil {
 			log.Printf("company: look at the posts above receipt %s: %v", id, err)
 			return deliverError
@@ -1015,13 +1015,11 @@ func (g *companyGateway) deliverReceiptAt(place *deliveryPlace, origin ReceiptOr
 		decision = g.addThreadAmbientWakes(dir, room, r, msg, decision)
 		// A live thread participant can join configured readers. Mention
 		// candidates remain exclusive and only arise on mentioned_no_eligible.
-		admitted, err := g.admitRosterDriftWakes(place, dir, room, decision, msg)
+		overlay, err := g.admitRosterDriftWakes(place, dir, room, decision, msg)
 		if err != nil {
 			log.Printf("company: receipt %s left pending for sweep: %v", id, err)
 			return deliverPending
 		}
-		overlay, settleClaims := g.takeFromMentionOnly(r, room, admitted)
-		defer settleClaims(false)
 		if len(overlay) > 0 {
 			if len(decision.Wakes) == 0 {
 				// The arrival task never probes; on a cold member cache it
@@ -1103,11 +1101,18 @@ func (g *companyGateway) deliverReceiptAt(place *deliveryPlace, origin ReceiptOr
 			cur.RecoveryNextAt = time.Time{}
 			cur.RecoveryReason = ""
 			g.ensureTargets(cur, room, frozen, bindings, now)
+			for key, td := range cur.Targets {
+				if keepsPlace && td.Status == companyTargetPending && td.Attempts == 0 {
+					td.keepPlace()
+					td.RetryAt = now // its first try is due, also for the sweep if this worker fails
+					cur.Targets[key] = td
+				}
+			}
 		}); err != nil {
 			log.Printf("company: claim routing %s: %v", id, err)
 			return deliverError
 		}
-		settleClaims(true)
+		g.noteHeldLines(r, false)
 		releaseTurns()
 		if len(withheld) > 0 {
 			logPeerTurnLimit(r, receiptRootTS(r, msg), authorAgent, withheld)
@@ -1413,25 +1418,6 @@ func (g *companyGateway) freezeWakes(dir *CompanyDirectory, room *CompanyRoom, m
 	return frozen, ""
 }
 
-// isOwnCity reports whether a binding's city is the adapter's own: left empty or named.
-func (g *companyGateway) isOwnCity(city string) bool { return city == "" || city == g.cfg.cityName }
-
-// seatSession is the session that a wake of agent goes to. An existing room
-// binding wins, also for an overlay agent. One without it, which is the rule
-// because the roster lacks the agent, goes by its dm binding: the one session that
-// the agent already runs.
-func (g *companyGateway) seatSession(bindings *CompanyBindings, room *CompanyRoom, agent string, overlay bool) (session, city string, bound bool) {
-	if b, ok := bindings.BindingFor(room.Name, agent); ok {
-		return b.Session, b.City, true
-	}
-	if overlay {
-		if b, ok := g.dmBindStore.Snapshot().BindingFor(agent); ok {
-			return b.Session, b.City, true
-		}
-	}
-	return "", "", false
-}
-
 // ensureTargets adds a TargetDelivery for every frozen wake not already
 // recorded, preserving the state of any target from a prior attempt (a
 // delivered target stays delivered). Bound and unbound targets live under
@@ -1444,7 +1430,20 @@ func (g *companyGateway) ensureTargets(r *IngressReceipt, room *CompanyRoom, wak
 		r.Targets = make(map[string]TargetDelivery, len(wakes))
 	}
 	for _, wt := range wakes {
-		session, targetCity, bound := g.seatSession(bindings, room, wt.Agent.Name, wt.RosterDriftOverlay)
+		var session, targetCity string
+		binding, bound := bindings.BindingFor(room.Name, wt.Agent.Name)
+		if bound {
+			// Existing room bindings win when present, even for an overlay agent.
+			session, targetCity = binding.Session, binding.City
+		} else if wt.RosterDriftOverlay {
+			// An overlay-admitted agent has no room binding for this room by
+			// construction (it is not a declared roster member). Resolve its
+			// canonical per-agent session via dm_bindings — the singleton session
+			// the agent already runs — carrying that binding's city.
+			if db, ok := g.dmBindStore.Snapshot().BindingFor(wt.Agent.Name); ok {
+				session, targetCity, bound = db.Session, db.City, true
+			}
+		}
 		if !bound {
 			key := companyUnboundTargetKeyPrefix + wt.Agent.Name
 			if _, exists := r.Targets[key]; exists {
@@ -2531,11 +2530,11 @@ func (g *companyGateway) readLastRun(company func() error) ([]mentionOnlyReplay,
 }
 
 // recoverPending runs one synchronous Pending() scan and enqueues every
-// eligible non-terminal receipt for delivery. Per-root replay chains
+// eligible non-terminal receipt for delivery (triggerScan). Per-root replay chains
 // (result-bearing receipts and correlation parks) are ordered per S5 and driven
 // sequentially by one worker chain; every other receipt keeps the store's
-// (ReceivedAt, Origin.TS) order and is triggered concurrently, except for replies
-// that wait for the post above them (triggerRest). It
+// (ReceivedAt, Origin.TS) order and is triggered concurrently, except in a thread
+// with replies that wait for the post above them. It
 // applies the same recoveryDue eligibility as the sweep so a restart neither
 // bypasses the S7 backoff nor bumps attempts. It does NOT open the barrier — the
 // caller does that on success — so tests can drive it directly.
@@ -2570,11 +2569,7 @@ func (g *companyGateway) recoverPending() error {
 	for _, rec := range pending {
 		g.noteHeldLines(rec, false)
 	}
-	chains, rest := g.orderPendingForReplay(eligible)
-	for _, c := range chains {
-		g.triggerChain(c)
-	}
-	g.triggerRest(rest)
+	g.triggerScan(eligible)
 	return nil
 }
 
@@ -2645,14 +2640,7 @@ func (g *companyGateway) sweepOnce() {
 		eligible = append(eligible, rec)
 	}
 	g.companyCorrelationParked.Store(int64(parked))
-	// Per-root replay chains (S5) are driven sequentially; every other eligible
-	// receipt keeps store order and is triggered concurrently, except for replies
-	// that wait for the post above them (triggerRest).
-	chains, rest := g.orderPendingForReplay(eligible)
-	for _, c := range chains {
-		g.triggerChain(c)
-	}
-	g.triggerRest(rest)
+	g.triggerScan(eligible)
 	// Terminal-ack sweep-healing (Phase 3b): a terminal receipt stranded on
 	// AckState=="eyes"/"warned" (its terminal ack was rate-limited or the process
 	// crashed between finalize and the ack commit) is healed here, within

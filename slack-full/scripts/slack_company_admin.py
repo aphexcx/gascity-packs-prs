@@ -271,7 +271,8 @@ def _open_target_state(target: dict[str, Any]) -> str:
     if target.get("retry_at"):
         if target.get("detail") == "waiting_behind_an_older_line":
             return "waits behind an older line"
-        return "refused, tried again"
+        if target.get("attempts") != 0:
+            return "refused, tried again"
     return "not posted yet"
 
 

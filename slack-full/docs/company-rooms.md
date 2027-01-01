@@ -326,15 +326,20 @@ undecided, because whom the reply wakes hangs on whether that post counts. This 
 holds for a post that the adapter has not begun on. The reply stays on its receipt
 with the reason `post_above_undecided`, and each sweep looks again. All its readers
 wait, the configured ones too. A newer untagged reply in the thread waits behind it,
-so the two arrive in their order. A reply with a native company-agent mention never
-waits, and can arrive before an older one that does.
+and when the older one is decided it keeps its place at its sessions until it is typed
+or its end is known. So the two arrive in their order, also when gc takes long over the
+older one or a try of it fails. A reply with a native company-agent mention does not
+wait for the post, and can arrive before an older one that does.
 
 The wait has an end. After five looks, as a rule four to five minutes after the reply
 came in, it is decided without the post, and an agent whose post is still undecided
-then misses that reply. Time in which the adapter is down does not count. As long as
-Slack does not let the adapter decide the post, each further untagged reply waits that
-long too. A post whose bot Slack has refused to show, and that names no app or bot
-user of the directory, holds no reply.
+then misses that reply. A sweep that has no free place for a reply that already waits
+counts as a look too, and a reply whose wait is over is the first to get a place at the
+next one. A reply that found no place when it came in begins to wait at the first sweep that
+has one for it. Time in which the adapter is down does not count. As long as Slack does
+not let the adapter decide the post, each further untagged reply waits that long too. A
+post whose bot Slack has refused to show, and that names no app or bot user of the
+directory, holds no reply.
 
 The roster can lack an agent whose bot is already in the channel, for example
 until the next directory import. For such an agent the adapter looks at Slack's
@@ -388,6 +393,11 @@ the room's `members` the agent gets thread replies without a look. A mention nee
 no look only when `mention_wake` has the agent too. In both the turn goes to the
 session that `gc slack bind-company-agent` bound the agent to in this room; its
 direct-message binding serves only an agent that Slack's list let in.
+
+Such an agent's session can get one line twice: when its direct-message binding names
+a session that is also bound to the channel with `--mentions-only`, an untagged reply
+in a thread where it wrote comes by both roads. On the roster and bound in the room,
+the agent gets it once.
 
 Plain text such as `riley` is intentionally not adapter-level addressing. A
 thread participant or configured ambient reader receives that turn and applies

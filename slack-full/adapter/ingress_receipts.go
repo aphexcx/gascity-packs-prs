@@ -251,9 +251,10 @@ type TargetDelivery struct {
 	EarlierSession bool      `json:"earlier_session,omitempty"`
 	PastQueue      string    `json:"past_queue,omitempty"`
 	// Waited: a person's line could not go to the session when it came. It stood
-	// behind an older one, or a try of it did not get it there. From then on it
-	// holds the newer lines until it is typed or its end is known, also while gc has a post of
-	// it (holdsNewerLines). A line that went out at once holds nothing in that
+	// behind an older one, or a try of it did not get it there, or it waited for the
+	// post above it (waitsForPostAbove). From then on it holds the newer lines until it
+	// is typed or its end is known, also while gc has a post of it (holdsNewerLines).
+	// A line that went out at once holds nothing in that
 	// time: most land, and each would add gc's whole answer time to the next.
 	Waited bool `json:"waited,omitempty"`
 	// Agent is the directory agent name for this target, recorded so the
