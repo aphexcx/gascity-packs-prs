@@ -756,11 +756,9 @@ def test_provenance_explicit_scope_missing_value_is_named(
     result = run_gc(gc_test_bin, workspace, 'custom', 'provenance', option)
     # gc 1.6.0 refuses an empty scope flag itself. An older gc hands it on to the
     # recorder, whose own exit 2 gascity/tests/test_worker_provenance.py holds.
-    assert result.returncode in (1, 2), result.stderr
-    name = option.rstrip('=')
-    assert name in result.stderr
-    assert (f'missing value for {name}' in result.stderr
-            or 'empty --city or --rig value' in result.stderr), result.stderr
+    messages = {1: 'empty --city or --rig value', 2: f"missing value for {option.rstrip('=')}"}
+    assert result.returncode in messages, result.stderr
+    assert messages[result.returncode] in result.stderr, (result.returncode, result.stderr)
 
 
 @pytest.mark.parametrize('command', [

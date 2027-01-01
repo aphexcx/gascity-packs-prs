@@ -953,6 +953,14 @@ def cmd_peers(args: argparse.Namespace) -> int:
 
 # --- entry point ----------------------------------------------------------
 
+def _add_session(parser: argparse.ArgumentParser, **options) -> None:
+    # argparse takes a short form only when one option begins with it, and
+    # --session-city begins with these too. Named outright they mean --session.
+    short_forms = ["--session"[:length] for length in range(len("--s"), len("--session"))]
+    action = parser.add_argument("--session", *short_forms, **options)
+    action.option_strings = ["--session"]  # what the usage and the errors name
+
+
 def _add_session_city(parser: argparse.ArgumentParser) -> None:
     # gc reads a --city behind a pack command as its own scope: gc 1.6.0 refuses
     # one that names another city, before this script runs. The old spelling still
@@ -986,7 +994,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_bind.add_argument("--room", default="",
                         help="Directory room name (slug); required without --posts-only")
     p_bind.add_argument("--agent", required=True, help="Directory agent name (slug)")
-    p_bind.add_argument("--session", required=True, help="gc session name to bind")
+    _add_session(p_bind, required=True, help="gc session name to bind")
     _add_session_city(p_bind)
     p_bind.add_argument(
         "--posts-only", action="store_true",
@@ -1000,7 +1008,7 @@ def build_parser() -> argparse.ArgumentParser:
              "binding.",
     )
     p_bind_dm.add_argument("--agent", default="", help="Directory agent name (slug)")
-    p_bind_dm.add_argument("--session", default="", help="gc session name to DM-bind")
+    _add_session(p_bind_dm, default="", help="gc session name to DM-bind")
     _add_session_city(p_bind_dm)
     p_bind_dm.add_argument(
         "--remove", default="", metavar="AGENT",

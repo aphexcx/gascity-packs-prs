@@ -940,6 +940,22 @@ def test_the_old_city_spelling_writes_the_same_row(tmp_path: pathlib.Path, capsy
     assert json.loads(capsys.readouterr().out)["action"] == "unchanged"
 
 
+@pytest.mark.parametrize("command", [
+    ["bind-company-agent", "--room", "orchestrator-team"], ["bind-company-dm"],
+], ids=lambda command: command[0])
+def test_a_short_form_of_session_is_not_ambiguous(tmp_path: pathlib.Path, capsys, command):
+    """--s to --sessio mean --session, although --session-city begins with them too."""
+    mod = _mod()
+    _import_valid(mod, tmp_path)
+    bind = [*command, "--agent", "ollie", "--session-city", "platform"]
+    capsys.readouterr()
+    for short in ("--s", "--se", "--ses", "--sess", "--sessi", "--sessio"):
+        for given in ([short, "ollie-main"], [f"{short}=ollie-backup"]):
+            assert mod.main([*bind, *given]) == 0
+            out = json.loads(capsys.readouterr().out)
+            assert (out["session"], out["city"]) == (given[-1].split("=")[-1], "platform")
+
+
 def test_bind_posts_only(tmp_path: pathlib.Path, capsys):
     """A posts-only row names the app a session posts with, in a list of its
     own: the waking rows keep their bytes, whichever is written first."""
