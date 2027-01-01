@@ -107,7 +107,7 @@ func (o *ingestionObserver) prepareAlertBatch(channel string, unseen []inboundJo
 		encoded, err := json.Marshal(inboundJournalRecord{Phase: "ingestion_batch", TS: o.now(), AlertBatch: &plan})
 		_, body := ingestionAlertMessageWithBudget(candidate, 0)
 		// Reserve space for the completion flag and timestamp formatting.
-		return plan, len(encoded)+256 <= ingestionAlertBatchBudget && len(body) <= ingestionAlertBatchBudget, err
+		return plan, len(encoded)+256 <= ingestionAlertBatchBudget && len(body)+reasonsRoom <= ingestionAlertBatchBudget, err
 	}
 	for _, r := range ingestionAlertRows(unseen) {
 		candidate := append(chosen, r)

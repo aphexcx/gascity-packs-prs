@@ -646,8 +646,9 @@ func sessionReadItsInput(messages []json.RawMessage, settled, now time.Time) boo
 }
 
 // lineInGCQueue reports whether gc keeps the line in its own queue, where it
-// puts a message for a session that is starting or being replaced.
-func lineInGCQueue(cityPath string, match lineMatch) (bool, error) {
+// puts a message for a session that is starting or being replaced. With sessions,
+// only a copy for one of them counts, or one that names none.
+func lineInGCQueue(cityPath string, match lineMatch, sessions ...string) (bool, error) {
 	if cityPath == "" {
 		return false, errors.New("no city path to read gc's queue from")
 	}
@@ -660,6 +661,7 @@ func lineInGCQueue(cityPath string, match lineMatch) (bool, error) {
 	}
 	type item struct {
 		Message string `json:"message"`
+		Session string `json:"session_id"`
 	}
 	var state struct {
 		Pending  []item `json:"pending"`
@@ -669,6 +671,9 @@ func lineInGCQueue(cityPath string, match lineMatch) (bool, error) {
 		return false, fmt.Errorf("gc's queue: %w", err)
 	}
 	for _, it := range append(state.Pending, state.InFlight...) {
+		if len(sessions) > 0 && it.Session != "" && !slices.Contains(sessions, it.Session) {
+			continue
+		}
 		if stands, may := match.in(it.Message); stands || may {
 			return true, nil
 		}

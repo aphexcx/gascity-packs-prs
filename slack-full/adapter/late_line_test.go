@@ -554,7 +554,7 @@ func TestALineCarriedToTheNextConversationIsMarked(t *testing.T) {
 	} {
 		texts := map[string]bool{}
 		for _, age := range []time.Duration{time.Second, 20 * time.Second, 2 * time.Minute, 4 * time.Minute, 40 * time.Minute} {
-			got := renderHandoffCarryBody(config{}, carry, written.Add(age))
+			got := renderHandoffCarryBody(config{}, carry, markSecondCopy, written.Add(age))
 			texts[got] = true
 			before, _, _ := strings.Cut(got, lateLineText)
 			if strings.Count(before, written.Format(time.RFC3339)) != 1 || !strings.Contains(before, " "+lateLineTwice+"\n") || strings.Contains(got, lateLineAdvice) {

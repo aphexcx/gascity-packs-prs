@@ -3230,43 +3230,38 @@ func coalesceBatchDedupKey(batch []pendingChannelInbound) string {
 // pipeline, whose reminder formatter sanitizes the whole Text field
 // (extmsg.SanitizeForSystemReminder).
 func formatCoalescedBlock(cfg config, channel string, batch []pendingChannelInbound) string {
+	return textOfLines(cfg, channel, digestLines(batch))
+}
+
+func digestLines(batch []pendingChannelInbound) (lines []postedLine) {
+	for _, p := range batch {
+		lines = append(lines, postedLineOf(p.inbound, digestLine(p.inbound)))
+	}
+	return lines
+}
+
+// digestHeader is the first line of a digest.
+func digestHeader(cfg config, channel string, lines []postedLine) string {
 	// The anchor claim names the newest HUMAN message: bot-tagged items
 	// (reaction notifications, gp-by3) are excluded from reply-current /
 	// react / upload anchoring by the intake helpers, so a batch whose
 	// newest entry is one must not claim it as the anchor. All-bot
 	// batches fall back to the newest item.
-	anchor := batch[len(batch)-1].inbound
-	for i := len(batch) - 1; i >= 0; i-- {
-		if !batch[i].inbound.Actor.IsBot {
-			anchor = batch[i].inbound
+	anchor := lines[len(lines)-1]
+	for i := len(lines) - 1; i >= 0; i-- {
+		if !lines[i].Actor.IsBot {
+			anchor = lines[i]
 			break
 		}
 	}
-	var b strings.Builder
 	// Reply directly to the root, or start a thread under a top-level
 	// message. Older members use the same rule without a transcript lookup.
-	replyTo := anchor.ReplyToMessageID
+	replyTo := anchor.ThreadTS
 	if replyTo == "" {
-		replyTo = anchor.ProviderMessageID
+		replyTo = anchor.MessageTS
 	}
-	fmt.Fprintf(&b, "[%d messages in %s, coalesced. Reply with --reply-to %s to answer the newest; to answer an older one use --reply-to <its thread ts, else its own ts>]\n",
-		len(batch), neutralizeMarkupBoundaries(channelDisplay(cfg, channel)), neutralizeMarkupBoundaries(replyTo))
-	for _, p := range batch {
-		m := p.inbound
-		sender := m.Actor.DisplayName
-		if sender == "" {
-			sender = m.Actor.ID
-		}
-		b.WriteString("\n")
-		fmt.Fprintf(&b, "[%s] %s", neutralizeMarkupBoundaries(m.ProviderMessageID), neutralizeMarkupBoundaries(sender))
-		if m.ReplyToMessageID != "" && m.ReplyToMessageID != m.ProviderMessageID {
-			fmt.Fprintf(&b, " (in thread %s)", neutralizeMarkupBoundaries(m.ReplyToMessageID))
-		}
-		b.WriteString(": ")
-		b.WriteString(m.Text)
-		b.WriteString("\n")
-	}
-	return strings.TrimSuffix(b.String(), "\n")
+	return fmt.Sprintf("[%d messages in %s, coalesced. Reply with --reply-to %s to answer the newest; to answer an older one use --reply-to <its thread ts, else its own ts>]",
+		len(lines), neutralizeMarkupBoundaries(channelDisplay(cfg, channel)), neutralizeMarkupBoundaries(replyTo))
 }
 
 // deliverCoalescedBatch posts one buffered batch as a single inbound.
@@ -3365,7 +3360,7 @@ func deliverCoalescedBatch(cfg config, channel string, batch []pendingChannelInb
 		helpBlock = replyHelpBlock(cfg, channel)
 	}
 	var text string
-	env.injectionWindows = nil
+	env.injectionWindows, env.injectionLines = nil, nil
 	if cfg.minimalInjection() {
 		minimalCfg := cfg
 		if len(batch) > 1 {
@@ -3379,7 +3374,9 @@ func deliverCoalescedBatch(cfg config, channel string, batch []pendingChannelInb
 			if !p.hasReminderParts() {
 				body = p.inbound.Text
 			}
-			units = append(units, minimalReminder(minimalCfg, p.inbound, body, files, anchor))
+			unit := minimalReminder(minimalCfg, p.inbound, body, files, anchor)
+			units = append(units, unit)
+			env.injectionLines = append(env.injectionLines, postedLineOf(p.inbound, unit))
 			env.injectionWindows = append(env.injectionWindows, injectionWindow{MessageTS: p.inbound.ProviderMessageID, ThreadTS: p.inbound.ReplyToMessageID, Known: true})
 			attachments = append(attachments, p.inbound.Attachments...)
 			trustedPaths = append(trustedPaths, p.inbound.trustedFilePaths...)
@@ -3435,6 +3432,7 @@ func deliverCoalescedBatch(cfg config, channel string, batch []pendingChannelInb
 		// bytes). Only the boilerplate is budget-gated here (gp-9gc):
 		// the how-to re-arms and rides a later, smaller delivery.
 		text = formatCoalescedBlock(cfg, channel, batch)
+		env.injectionLines = digestLines(batch)
 		var attachments []externalAttachment
 		var trustedPaths []string
 		for _, p := range batch {

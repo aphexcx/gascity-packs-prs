@@ -7,6 +7,7 @@ import (
 	"log"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -22,6 +23,7 @@ type injectionWindow struct {
 	Known     bool   `json:"known"`
 	SinceTS   string `json:"since_ts,omitempty"`
 	Skipped   int    `json:"skipped_before_watermark,omitempty"`
+	Fitted    bool   `json:"fitted,omitempty"` // the quotes were cut to the reminder's budget, and which are left is not known
 }
 
 type inboundJournal struct {
@@ -36,8 +38,9 @@ type inboundJournal struct {
 	busyEmoji           string          // cfg.busyReaction
 	busyReacted         map[string]bool // where a session put busyEmoji itself: no cap, a session seldom does
 	preparedBatches     map[string]ingestionAlertBatch
-	coverageDays        map[string]string  // latest self-contained source for each message/target pair
-	attemptWriteHook    func(string) error // crash-boundary injection; nil in production
+	coverageDays        map[string]string    // latest self-contained source for each message/target pair
+	secondCopies        map[string]time.Time // when the last second copy of a line went to a session
+	attemptWriteHook    func(string) error   // crash-boundary injection; nil in production
 	onSessionAct        func(ingestionSessionAct)
 	channelDeliveries   map[string]channelDelivery // the last delivery of each channel
 }
@@ -69,9 +72,13 @@ type inboundJournalRecord struct {
 	Lane               string                   `json:"lane,omitempty"` // the lane that looks for the line itself (laneWatches)
 	DeliveredAt        time.Time                `json:"delivered_at,omitempty"`
 	StartedAt          time.Time                `json:"started_at,omitempty"`
+	PostBeganAt        time.Time                `json:"post_began_at,omitempty,omitzero"` // the adapter's request to gc, before gc's answer
 	Evidence           *ingestionEvidence       `json:"ingestion_evidence,omitempty"`
 	Alerted            bool                     `json:"alerted,omitempty"`
 	Late               bool                     `json:"late,omitempty"`
+	Reason             string                   `json:"reason,omitempty"`         // why the line is held, given up or sent again (lost_line.go)
+	LastWordTold       bool                     `json:"last_word_told,omitempty"` // a mail said that the line gets no second copy any more
+	TextUnseen         string                   `json:"text_unseen,omitempty"`    // an answered line whose text was not seen: its ProofKind before the answer's
 	SessionAct         *ingestionSessionAct     `json:"session_act,omitempty"`
 	AlertBatch         *ingestionAlertBatch     `json:"alert_batch,omitempty"`
 	AlertBatchID       string                   `json:"alert_batch_id,omitempty"`
@@ -79,6 +86,9 @@ type inboundJournalRecord struct {
 	AlertCoverage      []ingestionAlertCoverage `json:"alert_coverage,omitempty"`
 	AlertSelection     []ingestionAlertCoverage `json:"-"` // exact message/target pairs in this mail
 	MailKey            string                   `json:"-"` // from this attempt's sidecar
+	SecondMail         bool                     `json:"-"` // about a line that is given up after a mail about its message
+	TypedAt            time.Time                `json:"-"` // gc's conclusion that it typed a line that its first answer called queued
+	Reasons            []unseenReason           `json:"-"` // of every session, in this mail
 }
 
 func (j *inboundJournal) record(cfg config, msg externalInboundMessage, receipt deliveryReceipt, phase ...string) (inboundJournalRecord, error) {
@@ -87,7 +97,7 @@ func (j *inboundJournal) record(cfg config, msg externalInboundMessage, receipt 
 		return inboundJournalRecord{}, nil
 	}
 	r := inboundJournalRecord{Channel: msg.Conversation.ConversationID, ThreadTS: msg.ReplyToMessageID, MessageTS: msg.ProviderMessageID, Target: msg.ExplicitTarget, Bytes: len(msg.Text), Mode: cfg.injectionMode, ReceiptID: receipt.id, Status: receipt.status, Windows: msg.injectionWindows, HandoffSessions: []string{}}
-	r.StartedAt = msg.injectionStartedAt
+	r.StartedAt, r.PostBeganAt = msg.injectionStartedAt, msg.injectionPostBeganAt
 	r.OriginalReceiptID = msg.originalReceiptID
 	r.IncarnationKey, r.Lane = msg.ackedIncarnationKey, msg.injectionLane
 	r.Provider = msg.Conversation.Provider
@@ -155,7 +165,35 @@ func (j *inboundJournal) record(cfg config, msg externalInboundMessage, receipt 
 // delayed confirmation cannot silently switch a reminder to extmsg proof.
 func (j *inboundJournal) recordDirect(cfg config, msg externalInboundMessage, receipt deliveryReceipt, sessionID, body string, phase ...string) (inboundJournalRecord, error) {
 	msg.Text, msg.injectionDirect = body, true
+	if msg.injectionRoomRetry {
+		return j.record(cfg, msg, receipt.forSession(sessionID), phase...)
+	}
 	return j.record(cfg, msg, receipt.withDirectMember(sessionID), phase...)
+}
+
+// forSession is gc's word on a retry for one session of a room, about that session alone. A
+// good word under another id says nothing of this one: it is still queued, as far as
+// anybody knows (gp-p8br9).
+func (receipt deliveryReceipt) forSession(sessionID string) deliveryReceipt {
+	receipt = receipt.withDirectMember(sessionID)
+	own := slices.DeleteFunc(slices.Clone(receipt.members), func(m deliveryReceiptMember) bool { return m.SessionID != sessionID })
+	if len(own) == 0 {
+		m := deliveryReceiptMember{SessionID: sessionID, Status: receipt.status}
+		if !receiptStatusNegative(receipt.status) {
+			m.Status, m.DeliveredOK, m.DeliveredUnit = "pending", true, "bytes"
+		}
+		own = []deliveryReceiptMember{m}
+	}
+	receipt.members = own
+	return receipt
+}
+
+// clock is the journal's.
+func (j *inboundJournal) clock() time.Time {
+	if j == nil || j.now == nil {
+		return time.Now().UTC()
+	}
+	return j.now().UTC()
 }
 
 func (receipt deliveryReceipt) withDirectMember(sessionID string) deliveryReceipt {
@@ -395,7 +433,7 @@ func selectedInjectionWindows(msg externalInboundMessage, full, lean, rendered s
 		// alone cannot recover exact timestamps; do not report an empty
 		// known window when some context may have reached the recipient.
 		if full != "" {
-			windows[i].Known = false
+			windows[i].Known, windows[i].Fitted = false, true
 		}
 	}
 	return windows

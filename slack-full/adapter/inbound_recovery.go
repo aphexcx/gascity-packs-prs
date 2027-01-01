@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"log"
+	"maps"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -101,6 +102,7 @@ func installInboundRecovery(cfg *config) error {
 		if err := r.enrichFromJournal(cfg.inboundJournal.dir); err != nil {
 			log.Printf("inbound replay: legacy receipt provenance incomplete: %v", err)
 		}
+		r.splitOlderPosts(cfg.inboundJournal)
 		r.followQueued = !ingestionObserverDisabled()
 		r.readQueued = cfg.inboundJournal.queuedProven
 	}
@@ -353,15 +355,16 @@ type recoverySubmission struct {
 	Windows          []injectionWindow      `json:"windows,omitempty"`
 	Direct           bool                   `json:"direct,omitempty"`
 	Started          time.Time              `json:"started,omitempty"`
+	Lines            []postedLine           `json:"lines,omitempty"`
 }
 
 func captureRecoverySubmission(msg externalInboundMessage) *recoverySubmission {
-	return &recoverySubmission{Inbound: msg, Windows: msg.injectionWindows, Direct: msg.injectionDirect, Started: msg.injectionStartedAt, TrustedFilePaths: append([]string(nil), msg.trustedFilePaths...)}
+	return &recoverySubmission{Inbound: msg, Windows: msg.injectionWindows, Direct: msg.injectionDirect, Started: msg.injectionStartedAt, Lines: msg.injectionLines, TrustedFilePaths: append([]string(nil), msg.trustedFilePaths...)}
 }
 
 func (s *recoverySubmission) message() externalInboundMessage {
 	msg := s.Inbound
-	msg.injectionWindows, msg.injectionDirect, msg.injectionStartedAt = s.Windows, s.Direct, s.Started
+	msg.injectionWindows, msg.injectionDirect, msg.injectionStartedAt, msg.injectionLines = s.Windows, s.Direct, s.Started, s.Lines
 	msg.trustedFilePaths = s.TrustedFilePaths
 	return msg
 }
@@ -755,6 +758,7 @@ type inboundRecoveryState struct {
 	Entries      map[string]inboundRecoveryEntry `json:"entries"`
 	Notices      map[string]inboundHoldNotice    `json:"notices"`
 	HandoffCarry map[string]inboundHandoffCarry  `json:"handoff_carry,omitempty"`
+	Deleted      map[string]time.Time            `json:"deleted,omitempty"` // when a message was, by channel and number (deletionKept)
 }
 
 type inboundRecovery struct {
@@ -1191,17 +1195,25 @@ func (r *inboundRecovery) queuedHandoffFor(e inboundRecoveryEntry, receipt deliv
 		return nil
 	}
 	h := &recoveryQueuedHandoff{ReceiptID: receipt.id, Since: now, Open: open, Sessions: observed, Missed: missed, Served: e.servedBy(receipt), ServedAt: now, Full: receipt.counted()}
-	h.observeReceipt(receipt, open)
+	h.observeReceipt(e.rowsOf(receipt), open)
 	if open {
 		h.NextPollAt = now.Add(activeReceiptInterval)
 	}
 	return h
 }
 
+// rowsOf is an answer of gc without the rows that a retry for one session does not go by.
+func (e inboundRecoveryEntry) rowsOf(receipt deliveryReceipt) deliveryReceipt {
+	if e.RoomRetry && len(receipt.members) > 0 {
+		return receipt.forSession(e.AliasSessionID)
+	}
+	return receipt
+}
+
 // servedBy reads gc's word on a copy for one session also when it has no rows.
 func (e inboundRecoveryEntry) servedBy(receipt deliveryReceipt) []string {
 	if e.RoomRetry {
-		receipt = receipt.withDirectMember(e.AliasSessionID)
+		receipt = receipt.forSession(e.AliasSessionID)
 	}
 	return receipt.servedSessions()
 }
@@ -1212,7 +1224,7 @@ func (e inboundRecoveryEntry) handoffMembers(receipt deliveryReceipt, gated, ope
 	}
 	// A direct response can only vouch for the addressed session. Never
 	// turn extra rows on that response into a new round of member sends.
-	observed, _, _ := receipt.withDirectMember(e.AliasSessionID).queuedMembers(gated)
+	observed, _, _ := receipt.forSession(e.AliasSessionID).queuedMembers(gated)
 	if slices.Contains(observed, e.AliasSessionID) {
 		return []string{e.AliasSessionID}, nil
 	}
@@ -1241,6 +1253,9 @@ func (r *inboundRecovery) holdRoomMembersLocked(e inboundRecoveryEntry, missed [
 			Inbound: msg, TrustedFilePaths: e.TrustedFilePaths, RoomRetry: true,
 			AliasSessionID: id, AliasBody: body, CopySHA256: lineDigest(body), TargetSessions: []string{id},
 			OriginalReceiptID: e.OriginalReceiptID, HeldAt: e.HeldAt, NextAttemptAt: r.now(), StallTold: e.StallTold,
+		}
+		if e.Parts != nil { // what its text quotes
+			child.Parts = &recoveryParts{Windows: e.Parts.Windows}
 		}
 		if e.PendingReceiptID != "" {
 			child.PendingReceipt, child.PendingReceiptID = true, e.PendingReceiptID
@@ -1347,6 +1362,17 @@ func (r *inboundRecovery) pollOpenHandoffs(polls map[string]recoveryPollResult) 
 		observed, missed := snapshot.handoffMembers(result.receipt, r.gated, false)
 		failed := concluded && result.receipt.verdict(r.gated) == receiptUnconfirmed && len(missed) == 0 &&
 			len(h.Proven) == 0 && len(h.Missed) == 0
+		if concluded && !failed && r.onConcludedHandoff != nil {
+			// gc's quick answer had not named every session that got the line.
+			unproven := result.receipt
+			if snapshot.RoomRetry {
+				unproven = unproven.forSession(snapshot.AliasSessionID)
+			}
+			unproven.members = slices.DeleteFunc(slices.Clone(unproven.members), func(m deliveryReceiptMember) bool { return slices.Contains(h.Proven, m.SessionID) })
+			if len(unproven.members) > 0 {
+				r.onConcludedHandoff(snapshot, unproven)
+			}
+		}
 		pending, tried := journaled[h.ReceiptID]
 		if !tried && h.PendingJournal != nil {
 			pending = h.PendingJournal
@@ -1390,7 +1416,7 @@ func (r *inboundRecovery) pollOpenHandoffs(polls map[string]recoveryPollResult) 
 		case e.RoomRetry:
 			if concluded && len(observed) > 0 {
 				next.Sessions, next.Missed = observed, nil
-				next.observeReceipt(result.receipt, false)
+				next.observeReceipt(e.rowsOf(result.receipt), false)
 			}
 		case over:
 			// A delayed lookup repeats the original partial byte count.
@@ -1664,6 +1690,14 @@ func (r *inboundRecovery) redact(channel, ts string) {
 	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	now := r.now()
+	maps.DeleteFunc(r.state.Deleted, func(_ string, at time.Time) bool { return !now.Before(at.Add(deletionKept)) })
+	if key := originKey(channel, ts); r.state.Deleted[key].IsZero() {
+		if r.state.Deleted == nil {
+			r.state.Deleted = map[string]time.Time{}
+		}
+		r.state.Deleted[key] = now
+	}
 	for key, e := range r.state.Entries {
 		if e.Inbound.Conversation.ConversationID != channel || e.Inbound.ProviderMessageID != ts {
 			continue
@@ -1677,6 +1711,10 @@ func (r *inboundRecovery) redact(channel, ts string) {
 		r.state.Entries[key] = e
 	}
 	for key, carry := range r.state.HandoffCarry {
+		if deleted := func(l postedLine) bool { return l.MessageTS == ts }; carry.Channel == channel && slices.ContainsFunc(carry.PostLines, deleted) {
+			carry.PostLines, carry.Shortened = slices.DeleteFunc(slices.Clone(carry.PostLines), deleted), true
+			r.state.HandoffCarry[key] = carry
+		}
 		if carry.Channel != channel || carry.MessageTS != ts {
 			continue
 		}
@@ -2395,7 +2433,7 @@ func (r *inboundRecovery) tick(startup bool) {
 				if receipt.submission != nil {
 					e.submitted(receipt.submission)
 				}
-				e.TargetSessions = receiptSessions(receipt)
+				e.TargetSessions = receiptSessions(e.rowsOf(receipt))
 				if !sent && r.journal != nil {
 					// This ordinary poll first revealed the queue. It has
 					// the same durability requirement as an open hand-off.

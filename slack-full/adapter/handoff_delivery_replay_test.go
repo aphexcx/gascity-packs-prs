@@ -31,6 +31,9 @@ type fakeHandoffCity struct {
 	nextEntrySeq        int
 	clock               func() time.Time
 	autoAppendNewConv   bool
+	pane                string             // the end of the session's pane, as gc shows it
+	directAnswer        func(n int) string // to the nth direct post: "" the usual receipt, "refused", "no answer", or a body
+	transcriptReads     int
 }
 
 func newFakeHandoffCity(sessionBead, initialConv string, clock func() time.Time) *fakeHandoffCity {
@@ -111,6 +114,25 @@ func (f *fakeHandoffCity) handler() http.Handler {
 			}
 			f.mu.Lock()
 			f.sessionDirectPosts = append(f.sessionDirectPosts, req.Message)
+			answer := ""
+			if f.directAnswer != nil {
+				answer = f.directAnswer(len(f.sessionDirectPosts))
+			}
+			switch answer {
+			case "":
+			case "refused":
+				f.mu.Unlock()
+				http.Error(w, `{"detail":"conflict: a prompt waits for its answer"}`, http.StatusConflict)
+				return
+			case "no answer":
+				f.mu.Unlock()
+				panic(http.ErrAbortHandler) // the connection closes
+			default:
+				f.mu.Unlock()
+				w.Header().Set("Content-Type", "application/json")
+				fmt.Fprint(w, answer)
+				return
+			}
 			conv := f.activeConv
 			f.nextEntrySeq++
 			entryID := fmt.Sprintf("direct-%s-%d", conv, f.nextEntrySeq)
@@ -135,6 +157,7 @@ func (f *fakeHandoffCity) handler() http.Handler {
 
 		case r.Method == http.MethodGet && strings.HasSuffix(r.URL.Path, "/session/"+f.sessionBead+"/transcript"):
 			f.mu.Lock()
+			f.transcriptReads++
 			conv := f.activeConv
 			msgs := append([]json.RawMessage(nil), f.transcripts[conv]...)
 			f.mu.Unlock()
@@ -149,7 +172,10 @@ func (f *fakeHandoffCity) handler() http.Handler {
 
 		case r.Method == http.MethodGet && strings.HasSuffix(r.URL.Path, "/session/"+f.sessionBead):
 			w.Header().Set("Content-Type", "application/json")
-			fmt.Fprintf(w, `{"id":%q,"alias":"mayor","session_name":"mayor"}`, f.sessionBead)
+			f.mu.Lock()
+			pane := f.pane
+			f.mu.Unlock()
+			_ = json.NewEncoder(w).Encode(map[string]string{"id": f.sessionBead, "alias": "mayor", "session_name": "mayor", "last_output": pane})
 
 		default:
 			http.NotFound(w, r)

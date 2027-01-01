@@ -389,6 +389,7 @@ func postWithPeerRecovery(cfg config, base externalInboundMessage, items []peerC
 	env := base
 	env.Text, items = peerRecovery(cfg, channel, base.Text, items)
 	attachRecoveredPeers(&env, items)
+	env.injectionLines = riderLines(base, items)
 	receipt, err := post(env)
 	if !permanentDeliveryFailure(err) || len(items) == 0 {
 		return env, items, receipt, err
