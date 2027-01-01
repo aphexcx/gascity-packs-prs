@@ -37,7 +37,7 @@ def _isolate_env(monkeypatch: pytest.MonkeyPatch, tmp_path: pathlib.Path, empty_
     monkeypatch.setenv("SLACK_WORKSPACE_ID", "T0TESTWS")
     monkeypatch.setenv("GC_SESSION_ID", "jg-mayor-1")
     monkeypatch.delenv("GC_SESSION_NAME", raising=False)
-    monkeypatch.delenv("GC_SLACK_ADAPTER_ENV", raising=False)
+    monkeypatch.setenv("GC_SLACK_ADAPTER_ENV", str(tmp_path / "no-such-env"))
     monkeypatch.delenv("SLACK_MENTION_ONLY_BINDINGS_FILE", raising=False)
 
 

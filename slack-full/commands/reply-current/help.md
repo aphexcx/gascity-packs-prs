@@ -51,9 +51,12 @@ a code span, or pass --raw to skip this guard.
 Receipt: on success the command prints a terse JSON receipt — delivered
 flag, message_id, conversation_id, and thread_ts when threaded (gp-9e7).
 After a lost gc response, reply-current checks the receipt once by idempotency_key.
-In a mention-only room, a receipt with delivered=false and failure_kind "auth"
-then sends the reply once through the adapter, as a direct refusal by gc does.
-No other answer, and no lost lookup, starts a second send.
+In a mention-only room, after a receipt with delivered=false and failure_kind
+"auth", the command itself makes at most one direct send through the adapter,
+as after a direct refusal by gc. gc may have handed the reply to the adapter
+once before. No other receipt, and no lost lookup, starts a direct send.
+A refusal for want of a binding leaves no receipt: if gc's answer is lost,
+delivery stays unknown.
 Direct adapter sends have no receipt lookup. If the response is lost or
 unreadable, the command reports unknown delivery with the original key.
 If delivered is null (failure_kind "unknown"), the reply may have landed,

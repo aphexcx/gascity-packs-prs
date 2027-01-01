@@ -18,6 +18,7 @@ def test_accepted_publish_receipt(monkeypatch, capsys, tmp_path, script, shape, 
     monkeypatch.setenv("GC_CITY_NAME", "test-city")
     monkeypatch.setenv("GC_CITY_PATH", str(tmp_path))
     monkeypatch.setenv("SLACK_WORKSPACE_ID", "TTEST")
+    monkeypatch.setenv("GC_SLACK_ADAPTER_ENV", str(tmp_path / "no-such-env"))
     common = importlib.import_module("slack_intake_common")
     cli = importlib.reload(importlib.import_module("slack_chat_" + script))
     metadata = {"receipt_store": "test-warning"}
