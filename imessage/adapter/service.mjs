@@ -34,12 +34,12 @@ export async function request(url, body) {
   return value;
 }
 
-export function gcClient(api, city, prefix) {
+export function gcClient(api, city) {
   const url = cityRoot(api, city) + '/extmsg';
   return {
     register: () => request(url + '/adapters', {
       name: 'imessage-adapter', provider: 'imessage', account_id: 'line',
-      callback_url: api.replace(/\/$/, '') + prefix,
+      callback_url: cityRoot(api, city) + '/svc/imessage',
       reply_instructions: 'Use gc imessage reply-current --to {message_ts} --key KEY --body-file FILE with the required founder reference.',
       capabilities: { SupportsChildConversations: false, SupportsAttachments: true },
     }),

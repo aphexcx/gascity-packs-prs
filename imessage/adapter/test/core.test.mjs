@@ -473,6 +473,51 @@ test('floor, recovery and history stay bounded to opened chats, edits dedup, sto
   assert.equal(f.alerts.length, 1);
 });
 
+for (const [why, patch] of Object.entries({
+  stop: { event: 'edit', revision: 'rev', mutation: true, text: ' Stop ' },
+  service: { service: 'SMS' },
+  members: { members: ['external-test'] },
+  kind: { kind: 'group' },
+})) {
+  test('a closed chat names the entry that closed it, its event and its cause: ' + why, async t => {
+    const { f, a } = await setup(t);
+    f.tick();
+    f.row({ text: 'private words', ...patch });
+    await a.poll();
+    const { chats, journal } = f.read('state');
+    const [c] = Object.values(chats);
+    const { state, chat, event, why: cause } = journal[c.closed.by];
+    assert.deepEqual([c.open, c.closed.at, c.closed.why], [false, f.now(), why]);
+    assert.deepEqual([state, chat, event, cause], ['done', 'direct', patch.event ?? 'message', why]);
+    // A reply needs the guid.
+    assert.equal('guid' in journal[c.closed.by], false);
+    assert.doesNotMatch(JSON.stringify([chats, journal]), /private words| Stop /);
+    // A later stop finds the chat closed. It is not the cause, but its own entry says what it was.
+    f.tick();
+    f.row({ text: 'stop' });
+    await a.poll();
+    assert.deepEqual(Object.values(f.read('state').chats)[0].closed, c.closed);
+    assert.equal(Object.values(f.read('state').journal).at(-1).why, 'stop');
+    // An open chat names no closing, whoever opened it. The entry keeps its cause.
+    f.row();
+    await a.poll();
+    assert.deepEqual(a.list(), [{ chat: 'direct', kind: 'dm' }]);
+    assert.equal('closed' in Object.values(f.read('state').chats)[0], false);
+    assert.equal(f.read('state').journal[c.closed.by].why, why);
+  });
+}
+
+test('a close by command is told from a stop, and an open by command removes it', async t => {
+  const { f, a } = await setup(t);
+  const [entry] = Object.values(f.read('state').journal);
+  assert.deepEqual([entry.event, 'why' in entry], ['message', false]);
+  await a.close('direct');
+  const closed = () => Object.values(f.read('state').chats)[0].closed;
+  assert.deepEqual(closed(), { at: f.now(), by: 'operator', why: 'close' });
+  await a.open('direct', 'reference');
+  assert.equal(closed(), undefined);
+});
+
 test('proof is on demand after warmup, reply follows the recorded id, status and alerts redact', async t => {
   const { f, a } = await setup(t);
   await assert.rejects(a.send({ proof: true, key: 'proof' }), /warm/);

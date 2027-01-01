@@ -10,8 +10,10 @@ export async function run(env = process.env) {
   check(path.isAbsolute(socket), 'configuration');
   const { dir, city, api } = gcSettings(base);
   // gc names its city in the prefix. Another name would post this line's messages elsewhere.
-  if (!prefix.startsWith('/v0/city/' + city + '/')) throw new Refusal('gc.json names another city.');
-  const gc = gcClient(api, city, prefix);
+  const [, segment] = /^\/v0\/city\/([^/]+)\/svc\/imessage\/?$/.exec(prefix) ?? [];
+  if (!segment) throw new Refusal('GC_SERVICE_URL_PREFIX is not the path of this service.');
+  if (decodeURIComponent(segment) !== city) throw new Refusal('gc.json names another city.');
+  const gc = gcClient(api, city);
   const disk = storage(dir);
   const { reader, sender, fault } = macDoor(dir, disk);
   const adapter = createAdapter({ dir, city, reader, sender, gc });

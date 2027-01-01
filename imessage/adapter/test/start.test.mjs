@@ -126,6 +126,28 @@ test('the service starts on what gc gives it and on gc.json, and a doctor row re
   } finally { await service.stop(); }
 });
 
+// gc's registry takes no such name today, and gc would not escape it. The start depends on neither.
+for (const [form, prefix] of [
+  ['escaped', '/v0/city/fixture%20place/svc/imessage'],
+  ['as it is', '/v0/city/fixture place/svc/imessage'],
+  ['escaped, with a final slash', '/v0/city/fixture%20place/svc/imessage/'],
+]) {
+  test('a city name with a space starts the service, the prefix holds it ' + form, async t => {
+    const c = await city(t);
+    c.settings({ city: 'fixture place', api: c.api });
+    const service = start({ ...c.service, GC_SERVICE_URL_PREFIX: prefix });
+    try {
+      const { call, body } = await until(service, () => {
+        assert.ok(c.asked.length);
+        return c.asked[0];
+      });
+      assert.equal(call, 'POST /v0/city/fixture%20place/extmsg/adapters');
+      // gc adds /publish to this address.
+      assert.equal(JSON.parse(body).callback_url, c.api + '/v0/city/fixture%20place/svc/imessage');
+    } finally { await service.stop(); }
+  });
+}
+
 test('each doctor row prints its colour on what gc gives a doctor script and on gc.json', async t => {
   const c = await city(t, { canned: rows });
   for (const name of ['platform', 'store', 'scripting', 'account', 'wire', 'activity', 'backlog', 'caps']) {
@@ -177,3 +199,25 @@ test('a gc.json of another city, or one that others can read, refuses the start'
     [1, 'iMessage service refused startup. Check private settings, pin and socket.\n']);
   assert.deepEqual([fs.existsSync(c.socket), c.asked.length], [false, 0]);
 });
+
+for (const [name, prefix] of [
+  ['fixture/svc', mount],
+  ['fixture%20place', '/v0/city/fixture%20place/svc/imessage'],
+]) {
+  test('a gc.json that only looks like the city in the prefix refuses the start: ' + name, async t => {
+    const c = await city(t);
+    c.settings({ city: name, api: c.api });
+    assert.deepEqual(await refusal({ ...c.service, GC_SERVICE_URL_PREFIX: prefix }),
+      [1, 'iMessage service refused startup. gc.json names another city.\n']);
+    assert.deepEqual([fs.existsSync(c.socket), c.asked.length], [false, 0]);
+  });
+}
+
+for (const prefix of ['/v0/city/fixture/svc/other', mount + '/more', '/v0/city/fixture/', '/svc/imessage']) {
+  test('a prefix that is not the path of this service refuses the start: ' + prefix, async t => {
+    const c = await city(t);
+    assert.deepEqual(await refusal({ ...c.service, GC_SERVICE_URL_PREFIX: prefix }),
+      [1, 'iMessage service refused startup. GC_SERVICE_URL_PREFIX is not the path of this service.\n']);
+    assert.deepEqual([fs.existsSync(c.socket), c.asked.length], [false, 0]);
+  });
+}

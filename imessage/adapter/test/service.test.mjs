@@ -72,7 +72,7 @@ test('gc client sends native envelopes and pending receipt reads', async t => {
     paths.push(req.url);
     res.end('{"delivery":{"status":"delivered"}}');
   }));
-  const gc = gcClient(api, 'fixture', '/svc/imessage');
+  const gc = gcClient(api, 'fixture');
   await gc.register();
   await gc.post({ text: 'fixture' });
   await gc.receipt('pending');
