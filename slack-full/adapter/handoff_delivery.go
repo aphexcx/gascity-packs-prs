@@ -50,7 +50,8 @@ type inboundHandoffCarry struct {
 	NotPosted          string                 `json:"not_posted,omitempty"`            // why it did not
 	Refusals           int                    `json:"refusals,omitempty"`
 	PostLines          []postedLine           `json:"post_lines,omitempty"` // of a post of several, without those that were deleted since
-	Part               *carriedPart           `json:"part,omitempty"`       // the last second copy, when it did not have them all
+	Shortened          bool                   `json:"shortened,omitempty"`  // one of them was
+	Part               *carriedPart           `json:"part,omitempty"`       // the last second copy, when it was not the post itself
 }
 
 // transcriptConversationInfo summarizes conversation identity, readiness,
@@ -523,6 +524,9 @@ func (r *inboundRecovery) rememberHandoffCarry(cfg config, msg externalInboundMe
 	if msg.Conversation.ConversationID == "" || msg.ProviderMessageID == "" {
 		return
 	}
+	if directSession != "" && msg.injectionRoomRetry {
+		receipt = receipt.forSession(directSession)
+	}
 	sessions := receiptHandoffSessions(receipt)
 	if directSession != "" && len(sessions) == 0 && ((receiptStatusPositive(receipt.status) && !receipt.shortfall()) || receipt.landedUnconfirmed()) {
 		sessions = []string{directSession}
@@ -560,6 +564,8 @@ func (r *inboundRecovery) rememberHandoffCarry(cfg config, msg externalInboundMe
 		for i := range lines {
 			lines[i].Shown = redactAttachmentText(lines[i].Shown, msg)
 		}
+	} else if len(msg.injectionWindows) > 1 && proofKind == "extmsg" {
+		lines = linesOfPost(cleanMsg.Text, msg.injectionWindows) // an older adapter posted it
 	}
 
 	// A deletion that came while the post was on its way found nothing here to change.
@@ -614,7 +620,7 @@ func (r *inboundRecovery) rememberRecoveryHandoffCarry(cfg config, e inboundReco
 	if e.Submission != nil {
 		msg = e.Submission.message()
 	}
-	msg.originalReceiptID = e.OriginalReceiptID
+	msg.originalReceiptID, msg.injectionRoomRetry = e.OriginalReceiptID, e.RoomRetry
 	if e.AliasSessionID != "" {
 		body := e.AliasBody
 		if body == "" {
@@ -634,8 +640,9 @@ func (r *inboundRecovery) dropDeleted(msg externalInboundMessage, lines []posted
 	for _, l := range lines {
 		messages = append(messages, l.MessageTS)
 	}
+	gone := r.deletedIn(msg.Conversation.ConversationID)
 	for _, ts := range messages {
-		if r.coalescer.isDeleted(msg.Conversation.ConversationID, ts) {
+		if gone[ts] {
 			r.redact(msg.Conversation.ConversationID, ts)
 		}
 	}
@@ -958,15 +965,17 @@ func (o *ingestionObserver) maybeCarryAcrossHandoff(ctx context.Context, r inbou
 	convChanged := carry.ObservedConvID != "" && info.convID != carry.ObservedConvID
 	startedAfterDelivery := carry.ObservedConvID == "" && !info.earliestTS.IsZero() && info.earliestTS.After(r.handedOff())
 	next := convChanged || startedAfterDelivery
-	owed, left := carry.open(o.cfg, r)
-	if !left {
-		return whyNothingLeft, false
+	gone := recovery.deletedIn(r.Channel)
+	owed, over := carry.open(o.cfg, r, gone)
+	if over != "" {
+		return over, false
 	}
 	if voice := owed.voice(); voice == voiceReaction || !next && voice != voicePerson {
 		return whyNoPerson, false // a reaction rides behind a line, so that it never wakes a session alone
 	}
 	if !next || unknown {
-		if why, send := o.mayBeLost(ctx, r, owed, session, info, messages); !send {
+		var send bool
+		if owed, why, send = o.mayBeLost(ctx, r, carry, owed, session, info, messages); !send {
 			return why, why == ""
 		}
 	}
@@ -994,7 +1003,7 @@ func (o *ingestionObserver) maybeCarryAcrossHandoff(ctx context.Context, r inbou
 	// is no post. Nor is there one when a line was deleted during the look.
 	deleted := false
 	if err := recovery.changeHandoffCarry(r, func(c *inboundHandoffCarry) {
-		if deleted = c.Inbound.Text != carry.Inbound.Text || len(c.PostLines) != len(carry.PostLines); deleted {
+		if deleted = c.Inbound.Text != carry.Inbound.Text || !maps.Equal(recovery.deletedLocked(r.Channel), gone); deleted {
 			return
 		}
 		c.RedeliveredConvID, c.RedeliveredAt, c.NextPostAt, c.Posting, c.Part = info.convID, now, time.Time{}, true, owed.Part

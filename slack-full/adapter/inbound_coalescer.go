@@ -1095,15 +1095,6 @@ func (c *inboundCoalescer) isDeletedLocked(channel, ts string, now time.Time) bo
 	return ok && now.Sub(at) <= deletionTombstoneTTL
 }
 
-func (c *inboundCoalescer) isDeleted(channel, ts string) bool {
-	if c == nil {
-		return false
-	}
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	return c.isDeletedLocked(channel, ts, time.Now())
-}
-
 // applyDeletionTombstones rewrites every non-reaction entry in batch
 // whose ts carries a live tombstone. Used by the paths that re-handle
 // entries OUTSIDE the pending buffer — permanent-failure isolation and

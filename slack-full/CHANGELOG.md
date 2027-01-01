@@ -45,9 +45,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   (gp-ylvkc). Three minutes after the hand-off the adapter looks where the first copy
   is. When it waits with its own words, there is no second one, however long it waits.
   When nobody can tell, the line is held for half an hour at most. Else the session gets
-  one marked second copy. Of a post of several lines it has those that were neither
-  deleted nor answered since. A post without a person's line and a line that is almost two
-  hours old get none.
+  one marked second copy. Each line of a post of several is judged alone, and the copy has
+  those that were neither deleted nor answered nor shown since. It has no quotation of a
+  deleted message either. A retry for one session of a room stays with that session. A post
+  without a person's line and a line that is almost two hours old get none.
   The `delivered_unseen` mail and the journal's new `reason` say for each session when the
   line was handed off and why it is held or was given up, and a line that is given up
   after it was mailed as held gets one more mail. A copy is on record as about to be sent

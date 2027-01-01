@@ -103,10 +103,13 @@ func putMark(text, mark string, written time.Time) string {
 // lateMarkLine matches a mark as the adapter writes it: a whole line, in a digest
 // behind the line's own "[ts] sender: ". A sender's name and a line's text can
 // hold the same words, and those count: without them two lines can look like one.
-var lateMarkLine = regexp.MustCompile(`(?m)^(\[\d+\.\d+\] [^\n]*: )?(?:` + regexp.QuoteMeta(lateLineMark) +
+var lateMarkLine = regexp.MustCompile(`(?m)^(\[\d+\.\d+\] [^\n]*: )?` + lateMarkWords + `(?:\n|\z)`)
+
+// lateMarkWords matches the words of a mark alone.
+var lateMarkWords = `(?:` + regexp.QuoteMeta(lateLineMark) +
 	`(?:It was written at \S+, (?:more than )?\d+ [a-z]+ ago\. (?:` + regexp.QuoteMeta(lateLineAdvice) + `|` + secondCopyMark + `)` +
 	`|When it was written is not known\. The adapter gave it up at \S+\.)` +
-	`|` + regexp.QuoteMeta(triedAgainMark) + ` \S+Z\. ` + secondCopyMark + `)(?:\n|\z)`)
+	`|` + regexp.QuoteMeta(triedAgainMark) + ` \S+Z\. ` + secondCopyMark + `)`
 
 var secondCopyMark = regexp.QuoteMeta(lateLineTwice) + `(?: ` + regexp.QuoteMeta(lateLineFirst) + `)?`
 

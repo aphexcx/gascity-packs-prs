@@ -346,6 +346,7 @@ func (j *inboundJournal) ingestionStateLocked(pruningAt time.Time) (map[string]i
 		}
 	}
 	started := make(map[string]time.Time)
+	began := make(map[string]time.Time) // the post's request
 	held := make(map[string]bool)
 	concluded := make(map[string]bool)
 	queued := make(map[string][]string) // by line, the sessions that gc's answers to the post queued it for
@@ -463,6 +464,7 @@ func (j *inboundJournal) ingestionStateLocked(pruningAt time.Time) (map[string]i
 			identity := ingestionKey(r, "")
 			start := earlierIngestionTime(r.StartedAt, earlierIngestionTime(r.DeliveredAt, r.TS))
 			started[identity] = earlierIngestionTime(started[identity], start)
+			began[identity] = earlierIngestionTime(began[identity], r.PostBeganAt)
 			if r.Phase == "accepted" && r.ReceiptID != "" && receiptStatusPending(r.Status) {
 				held[identity] = true
 			}
@@ -577,7 +579,7 @@ func (j *inboundJournal) ingestionStateLocked(pruningAt time.Time) (map[string]i
 		return nil, nil, time.Time{}, err
 	}
 	for key, r := range rows {
-		r.StartedAt = started[ingestionKey(r, "")]
+		r.StartedAt, r.PostBeganAt = started[ingestionKey(r, "")], began[ingestionKey(r, "")]
 		r.AlertCoverage = mergeIngestionCoverage(r.AlertCoverage, coverage[ingestionKey(r, "")])
 		if len(r.AlertCoverage) > 0 {
 			r.AlertVersion = ingestionAlertCoverageVersion

@@ -1573,6 +1573,7 @@ type externalInboundMessage struct {
 	injectionLane        string // see inboundJournalRecord.Lane
 	injectionRoomRetry   bool
 	injectionStartedAt   time.Time
+	injectionPostBeganAt time.Time
 	injectionWindows     []injectionWindow
 	injectionLeanWindows []injectionWindow
 	injectionLines       []postedLine // of a post of several
@@ -7646,7 +7647,7 @@ func renderAliasDispatch(cfg config, msg externalInboundMessage, handle string) 
 // session. Returns gc's delivery receipt (zero-valued when gc emits none)
 // and whether gc ACCEPTED the injection.
 func sendAliasDispatch(cfg config, sessionID, handle, body string, journalMessages ...externalInboundMessage) (result deliveryReceipt, accepted bool) {
-	started := time.Now().UTC()
+	started, began := time.Now().UTC(), cfg.inboundJournal.clock()
 	var observationError error
 	defer func() {
 		if !accepted || len(journalMessages) == 0 {
@@ -7656,7 +7657,7 @@ func sendAliasDispatch(cfg config, sessionID, handle, body string, journalMessag
 			return
 		}
 		msg := journalMessages[0]
-		msg.injectionStartedAt = started
+		msg.injectionStartedAt, msg.injectionPostBeganAt = started, began
 		cfg.inboundJournal.recordDirect(cfg, msg, result, sessionID, body)
 		if cfg.inboundRecovery != nil && result.landedUnconfirmed() {
 			cfg.inboundJournal.recordDirect(cfg, msg, result, sessionID, body, "concluded")
@@ -7904,6 +7905,7 @@ func postInboundWithReceipt(cfg config, msg externalInboundMessage) (receipt del
 		}
 	}()
 	msg = redactInboundMessage(msg)
+	msg.injectionPostBeganAt = cfg.inboundJournal.clock()
 	body, _ := json.Marshal(map[string]any{
 		"message": msg,
 	})

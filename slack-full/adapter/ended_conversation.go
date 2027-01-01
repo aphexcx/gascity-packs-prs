@@ -228,6 +228,19 @@ func answeredAfter(entries []json.RawMessage, given func(entry json.RawMessage) 
 // in the folder of its working directory. The end of a long one is enough: the
 // line was given to it shortly before it ended.
 func endedConversation(projects, conversation string) (found [][]json.RawMessage) {
+	for _, kept := range keptConversations(projects, conversation) {
+		found = append(found, kept.entries)
+	}
+	return found
+}
+
+// keptConversation is a conversation's own file. whole is false when only its end was read.
+type keptConversation struct {
+	entries []json.RawMessage
+	whole   bool
+}
+
+func keptConversations(projects, conversation string) (found []keptConversation) {
 	if projects == "" || conversation == "" || strings.ContainsAny(conversation, `/\`) {
 		return nil
 	}
@@ -242,7 +255,8 @@ func endedConversation(projects, conversation string) (found [][]json.RawMessage
 			log.Printf("a conversation that is over cannot be read, its lines go to the next one: %v", err)
 			continue
 		}
-		found = append(found, entries)
+		info, err := os.Stat(path) // it only grows
+		found = append(found, keptConversation{entries, err == nil && info.Size() <= ingestionReadLimit})
 	}
 	return found
 }

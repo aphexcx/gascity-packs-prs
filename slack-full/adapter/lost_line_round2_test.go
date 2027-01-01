@@ -394,12 +394,12 @@ func TestLostLineIsHeldByAWaitingRecordAlone(t *testing.T) {
 		records []record
 		copies  int
 	}{
-		"it is from before the hand-off":  {[]record{{"enqueue", true, second(-600)}}, 1},
-		"the line was taken out":          {[]record{{"enqueue", true, second(2)}, {"remove", true, second(5)}}, 1},
-		"the queue is empty since":        {[]record{{"enqueue", true, second(2)}, {"dequeue", false, second(5)}, {"dequeue", false, second(6)}}, 1},
-		"something was taken out":         {[]record{{"enqueue", true, second(2)}, {"dequeue", false, second(5)}}, 0},
-		"the line was put in again":       {[]record{{"enqueue", true, second(2)}, {"remove", true, second(5)}, {"enqueue", true, second(6)}}, 0},
-		"a record right before the reply": {[]record{{"enqueue", true, second(-1)}}, 0},
+		"it is from before the hand-off": {[]record{{"enqueue", true, second(-600)}}, 1},
+		"the line was taken out":         {[]record{{"enqueue", true, second(2)}, {"remove", true, second(5)}}, 1},
+		"the queue is empty since":       {[]record{{"enqueue", true, second(2)}, {"dequeue", false, second(5)}, {"dequeue", false, second(6)}}, 1},
+		"something was taken out":        {[]record{{"enqueue", true, second(2)}, {"dequeue", false, second(5)}}, 0},
+		"the line was put in again":      {[]record{{"enqueue", true, second(2)}, {"remove", true, second(5)}, {"enqueue", true, second(6)}}, 0},
+		"it is from right before it":     {[]record{{"enqueue", true, second(-1)}}, 1},
 	} {
 		t.Run(name, func(t *testing.T) {
 			r := newLostLineRig(t, "room")

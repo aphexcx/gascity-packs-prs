@@ -227,22 +227,45 @@ shows neither the text nor a reaction nor a reply, the adapter looks for the fir
 | Where the first copy is | What the adapter does |
 | --- | --- |
 | It waits with its own words: for the session's next tool call, in gc's queue for this session, or on a record of the session's own queue | No second copy. The adapter has no bound of its own for this: the line waits as long as that queue keeps it |
-| Some other text that the session was given has the line's number and all its words, by letters and digits | No second copy |
-| Nobody can tell: the session's own queue cannot be read (another agent than Claude Code, or no file of the conversation here), gc's queue cannot be read, a pasted text stands in the session's input line, the conversation is on its way out, or the line has fewer than 12 letters and digits and another text names its number | The line is held. When that is over, or 30 minutes after the hand-off, the second copy goes out |
+| The session was given the line in a text that does not prove it: the line as the post shows it, or a text that has the line's number and all its words, by letters and digits | No second copy |
+| Nobody can tell: the session's own queue cannot be read (another agent than Claude Code, or no file of the conversation here) or not from its beginning (the file has more than 32 MB), gc's queue cannot be read, a pasted text stands in the session's input line, the conversation is on its way out, or the line has fewer than 12 letters and digits and another text names its number | The line is held. When that is over, or 30 minutes after the hand-off, the second copy goes out |
 | Nowhere | The second copy goes out at once, to this session alone |
 
-The marks of a late copy, message numbers, and what gc and the adapter write around a line
-are not its words. A record of the session's queue counts from the hand-off on, until the
-record that takes the line out. A record that names no text (`dequeue`) does not say what
-was taken out, so after one the line waits until the whole queue is empty. The adapter
-counts that only in a conversation's file of less than 16 MB, because of a larger one it
-may not have the beginning. When the session's last turn ended a minute ago and none
-began since, no record holds a line.
+The marks of a late copy and what gc and the adapter write around a line are not its
+words, but a number that its sender wrote is. The line's own number does not count where
+it stands as the thread, the target of a reaction or the message to reply to of another
+line.
 
-Several lines can go out as one post. The second copy has those that are still open, each
-as the post showed it, and the number of the newest of them. A line that was deleted or
-answered since is not in it. When no line is left, none goes out. A single line that was
-deleted goes out as the notice of its deletion.
+A record of the session's queue counts from the moment in which the adapter began its
+post (`post_began_at` in the journal), until the record that takes the line out. A record
+that names no text (`dequeue`) does not say what was taken out, so after one the line waits
+until the whole queue is empty, and then no more, whatever goes in later. Only a file that
+is read from its beginning tells when that was. Of one with more than 32 MB the adapter
+reads the end. A line that has a record there is held for 30 minutes after the hand-off at
+most, and then its copy goes out although the first one may still wait. When the session's
+last turn ended a minute ago and none began since, no record holds a line.
+
+Several lines can go out as one post. Each is judged by its own number and its own words.
+The second copy goes out when one of them is nowhere. It has the lines that are still open,
+and the number of the newest of them. A line that was deleted or answered since is not in
+it, and neither is one that the session was given in another text. One that only waits goes
+along, because no other copy follows. When no line is left, none goes out. A single line
+that was deleted goes out as the notice of its deletion. A post that an older adapter
+stored has no list of its lines, and the adapter reads them out of its text, by their
+numbers. When the older adapter had deleted that text already, no copy goes out, and the
+mail says that the text is gone.
+
+The adapter quotes other messages in front of a line or in it: the first line of a thread's
+parent, the messages of the thread before it, and the beginning of a message that has a
+reaction. When such a message was deleted, the second copy goes without the quotation. The
+messages of a thread go all together, and the thread's number stays. What the sender wrote
+stays as it is, also the same words. For this the adapter keeps the numbers of deleted
+messages, without a text, for 26 hours in the hold queue's state.
+
+A line that gc missed for one session of a room goes to that session again by itself. It
+stays that session's, whatever id gc's conclusion names: no other session gets a second
+copy of it. When gc's conclusion speaks of another id alone, the line counts as queued for
+the addressed session, and has 30 minutes.
 
 No second copy goes to the same conversation in these cases, and the mail says which it is:
 

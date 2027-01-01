@@ -567,7 +567,8 @@ this already: look before you act on it.` instead. It says so before three minut
 too, and then begins with `This message was written at <time>.` A second copy for the
 same conversation adds `The first copy can still come: it is this same message.`: the
 adapter sends one when gc called a person's line delivered, the session shows nothing of
-it for three minutes, and the line waits in no queue that the adapter can see
+it for three minutes, and the line waits in no queue that the adapter can see. When
+nobody can tell where the line is, that is after half an hour
 (`docs/inbound-ingestion.md`, "The second copy"). The age is named in
 steps (3, 10 and 30 minutes, then hours and days), so the text rarely changes
 between two tries: gc finishes its own stuck paste only when the next post has the

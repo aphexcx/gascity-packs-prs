@@ -74,6 +74,7 @@ const (
 	whyLeaving     = "its conversation is on its way out, the next one gets it"
 	whyInputLine   = "a pasted text stands in the session's input line"
 	whyQueueUnread = "the session's own input queue cannot be read"
+	whyQueueCut    = "the beginning of the session's own input queue cannot be read, its conversation is too long"
 	whyGCUnread    = "gc's queue cannot be read"
 	whyFewWords    = "the line has too few words to tell it from another text in the session that names it"
 )
@@ -123,132 +124,208 @@ type lostLineState struct {
 }
 
 // mayBeLost decides about a line whose conversation is the one that was given the first
-// copy: send says that a second one goes there now. Without it, why says what keeps the
-// line, "" when it is not time to say anything.
-func (o *ingestionObserver) mayBeLost(ctx context.Context, r inboundJournalRecord, carry inboundHandoffCarry, session string, info transcriptConversationInfo, messages []json.RawMessage) (why string, send bool) {
+// copy: send says that a second one goes there now, with what is left of the post. Each line
+// is judged alone. One that the session was given is not in the copy, and one that is
+// nowhere brings it on. A line beside it that only waits goes along: a conversation gets one
+// second copy, and a line twice is better than one never. Without send, why says what keeps
+// the post, "" when it is not time to say anything. first is the post as it went out.
+func (o *ingestionObserver) mayBeLost(ctx context.Context, r inboundJournalRecord, first, owed inboundHandoffCarry, session string, info transcriptConversationInfo, messages []json.RawMessage) (left inboundHandoffCarry, why string, send bool) {
 	key, now := ingestionKey(r, r.TargetSessions[0]), o.now()
 	if r.laneWatches() || now.Before(r.handedOff().Add(ingestionWindowFor(r))) {
-		return "", false
+		return owed, "", false
 	}
 	if o.cfg.inboundRecovery.sends(r.Channel, r.MessageTS, session) {
-		return whyHoldQueue, false
-	}
-	if o.cfg.inboundRecovery.sentOtherwise(r, info.convID) {
-		return whyOtherCopy, false
+		return owed, whyHoldQueue, false
 	}
 	if last := o.lost[key]; now.Before(last.next) {
-		return last.why, false
-	}
-	line := wordsOfLine(r, carry)
-	given, named := line.givenIn(messages)
-	if why = whyItsWords; !given {
-		why = o.whereFirstCopyIs(ctx, r, session, info, line, named, sessionIdle(messages, now))
+		return owed, last.why, false
 	}
 	if o.lost == nil {
 		o.lost = map[string]lostLineState{}
 	}
-	o.lost[key] = lostLineState{next: now.Add(lostLineLook), why: why}
-	return why, why == "" && !o.arrivedMeanwhile(ctx, r, session, line)
+	defer func() { o.lost[key] = lostLineState{next: now.Add(lostLineLook), why: why} }()
+
+	copied := o.cfg.inboundRecovery.sentOtherwise(r, info.convID)
+	open := slices.DeleteFunc(slices.Clone(owed.lines()), func(l postedLine) bool { return copied[l.MessageTS] })
+	if !slices.ContainsFunc(open, postedLine.person) {
+		return owed, whyOtherCopy, false
+	}
+	looks := looksFor(r, first, owed)
+	since := earlierIngestionTime(r.StartedAt, r.DeliveredAt).Add(-30 * time.Second)
+	given, named := givenIn(messages, looks, since)
+	open = slices.DeleteFunc(open, func(l postedLine) bool { return given[l.MessageTS] })
+	if !slices.ContainsFunc(open, postedLine.person) {
+		return owed, whyItsWords, false
+	}
+	maps.DeleteFunc(looks, func(ts string, _ shownLine) bool {
+		return !slices.ContainsFunc(open, func(l postedLine) bool { return l.MessageTS == ts && l.person() })
+	})
+	if why = o.whereFirstCopyIs(ctx, r, session, info, looks, named, sessionIdle(messages, now)); why != "" || o.arrivedMeanwhile(ctx, r, session, looks, since) {
+		return owed, why, false
+	}
+	if len(open) < len(owed.lines()) {
+		owed = owed.with(o.cfg, open)
+	}
+	return owed, "", true
 }
 
-// lineWords finds one line in the texts of its session. The second copy may not double
-// the words, so where they stand is enough, also in a text that does not prove the line:
-// ingestionMatches is strict about whose text it is. Only letters and digits count,
-// because a paste can lose a space or a sign. The line's number, the marks of a late copy
-// and what the adapter and gc write around every line are not its words.
-type lineWords struct {
-	rows  []inboundJournalRecord // of the post, and of the part of it that is looked for
-	since time.Time              // the hand-off
-	words []string               // of each line of the post
-	few   bool
+// person reports a line that a person wrote.
+func (l postedLine) person() bool { return !l.Actor.IsBot }
+
+// shownLine finds one line in a text of its session. The second copy may not double the
+// words, so where they stand is enough, also in a text that does not prove the line:
+// ingestionMatches is strict about whose text it is. Two things say that a text has it:
+//
+//   - the line as the post shows it, with every sign and the number that the adapter or gc
+//     put to it, but without regard to blanks, line breaks and the marks of a late copy;
+//   - the line's number, where it is no other line's thread, target or reply, together with
+//     what its sender wrote. Only letters and digits count there, because a paste can lose a
+//     space or a sign. A line of fewer than fewWords cannot be told so.
+type shownLine struct {
+	ts     string
+	shown  []string       // as the post shows it, and as a second copy does
+	words  string         // what its sender wrote, "" when that is too little to tell it by
+	others *regexp.Regexp // its number as another line's reminder has it
 }
 
-func wordsOfLine(r inboundJournalRecord, carry inboundHandoffCarry) lineWords {
-	l := lineWords{rows: []inboundJournalRecord{r, carry.Part.row(r)}, since: earlierIngestionTime(r.StartedAt, r.DeliveredAt).Add(-30 * time.Second)}
-	texts := []string{redactInboundMessage(carry.Inbound).Text}
-	if len(carry.PostLines) > 0 {
-		texts = nil
-		for _, line := range carry.PostLines {
-			texts = append(texts, line.Shown)
+func looksFor(r inboundJournalRecord, posts ...inboundHandoffCarry) map[string]shownLine {
+	windows := map[string]injectionWindow{}
+	for _, w := range ingestionMessageWindows(r) {
+		windows[w.MessageTS] = w
+	}
+	looks := map[string]shownLine{}
+	for _, post := range posts {
+		for _, l := range post.lines() {
+			look, seen := looks[l.MessageTS]
+			if !seen {
+				look = shownLine{ts: l.MessageTS, words: lettersOnly(l.ownWords(windows[l.MessageTS])),
+					others: regexp.MustCompile(`(?:in thread|thread=|reply-to|--thread-ts|at ts)\s*` + regexp.QuoteMeta(l.MessageTS))}
+				if countWords(look.words) < fewWords {
+					look.words = ""
+				}
+			}
+			own := l.Shown
+			if len(post.PostLines) > 0 {
+				own = ingestionSanitize(own) // as gc does with the post
+			}
+			if own = withoutBlanks(own); l.form() != plainLine {
+				look.shown = append(look.shown, own)
+			} else { // gc puts the number behind it
+				for _, env := range extmsgEnvelopes {
+					look.shown = append(look.shown, own+withoutBlanks(env.footer(l.MessageTS, "")))
+				}
+			}
+			looks[l.MessageTS] = look
 		}
 	}
-	count := 0
-	for _, text := range texts {
-		words := writtenWords(ingestionSanitize(text))
-		l.words, count = append(l.words, words), count+utf8.RuneCountInString(words)
-	}
-	l.few = count < fewWords
-	return l
+	return looks
 }
 
-// in reports that a text has the line. named says that it can have it: the text names a
-// line of so few words that only a proof tells it from what somebody else wrote.
-func (l lineWords) in(text string) (has, named bool) {
-	if !strings.Contains(text, l.rows[len(l.rows)-1].MessageTS) {
+// in reports that a text has the line. named says that it can have it: the text has the
+// number of a line of so few words that nobody can tell.
+func (l shownLine) in(text string) (has, named bool) {
+	if !strings.Contains(text, l.ts) {
 		return false, false
 	}
-	if l.few {
-		has = slices.ContainsFunc(l.rows, func(r inboundJournalRecord) bool {
-			return ingestionMatchesQueued(text, r) || ingestionMatchesDeferred(text, r)
-		})
-		return has, !has
+	solid := withoutBlanks(text)
+	if slices.ContainsFunc(l.shown, func(shown string) bool { return strings.Contains(solid, shown) }) {
+		return true, false
 	}
-	written := writtenWords(text)
-	return !slices.ContainsFunc(l.words, func(words string) bool { return !strings.Contains(written, words) }), false
+	if l.words == "" {
+		return false, true
+	}
+	return strings.Contains(l.others.ReplaceAllString(text, ""), l.ts) && hasWords(lettersOnly(text), l.words), false
 }
 
-// givenIn looks for the line in what the session was given since the hand-off.
-func (l lineWords) givenIn(messages []json.RawMessage) (has, named bool) {
+// givenIn looks for lines in what the session was given since then.
+func givenIn(messages []json.RawMessage, looks map[string]shownLine, since time.Time) (has, named map[string]bool) {
+	has, named = map[string]bool{}, map[string]bool{}
 	for _, raw := range messages {
 		in, ok := readTranscriptInput(raw)
-		if !ok || in.At.Before(l.since) {
+		if !ok || in.At.Before(since) {
 			continue
 		}
 		for _, text := range slices.Concat(in.Texts, in.Rendered, in.Hook, in.ToolContext) {
-			is, may := l.in(text)
-			has, named = has || is, named || may
+			for ts, look := range looks {
+				is, may := look.in(text)
+				has[ts], named[ts] = has[ts] || is, named[ts] || may
+			}
 		}
 	}
 	return has, named
 }
 
-// reminderFrame matches what stands around a line and is not somebody's text: gc's two
-// envelopes and its queue block, the forms by handle and for one session, and the headers
-// of a line and of a post of several.
-var reminderFrame = regexp.MustCompile(`(?m)</?system-reminder>|^(?:` + strings.Join([]string{
-	`(?:New message in shared conversation \S+|[A-Z]\w* \S+):$`,
-	`(?:Message id: |ts=)\d+\.\d+(?: \((?:in thread |thread=)\d+\.\d+\))?$`,
-	`You have (?:a|\d+) deferred reminders? that (?:was|were) queued until a safe boundary:$`,
-	`Handle them after this turn\.$`,
-	`- \[[^\]\n]*\] ?$`,
-	`- [^\n]*? \((?:human|agent)\): `,
-	`\[[^\n]*; ts=\d+\.\d+\]$`,
-	`\[\d+ messages in [^\n]*\]$`,
-	`\[\d+\.\d+\] [^\n]*?: `,
-	`Message text:$`,
-	`(?:Slack address-by-handle: |Slack \S+ delivery: |React to this message with |To reply in |This bypasses your local |Reply: |reply-to |Context: gc slack read | +gc slack | +--)[^\n]*$`,
-}, "|") + `)`)
+// anyMark matches the mark of a late copy anywhere, also where a paste lost its blanks.
+var anyMark = regexp.MustCompile(strings.NewReplacer(" ", `\s*`, `\S+`, `[\dTZ:+-]+`).Replace(lateMarkWords))
 
-var slackNumber = regexp.MustCompile(`\d{10}\.\d{6}`)
-
-// writtenWords are the letters and digits of a text that somebody wrote.
-func writtenWords(text string) string {
-	return lettersOnly(slackNumber.ReplaceAllString(stripLateMarks(reminderFrame.ReplaceAllString(text, "")), ""))
+// withoutBlanks is a text with every sign, but no blanks, marks and reminder tags.
+func withoutBlanks(text string) string {
+	return strings.Map(func(r rune) rune {
+		if unicode.IsSpace(r) || unicode.IsControl(r) {
+			return -1
+		}
+		return r
+	}, strings.NewReplacer("<system-reminder>", "", "</system-reminder>", "").Replace(anyMark.ReplaceAllString(text, " ")))
 }
 
-// sentOtherwise reports that a conversation got a second copy of the same message for
-// another of its rows: one message can go to a session as the room's line and by its
-// handle.
-func (r *inboundRecovery) sentOtherwise(rec inboundJournalRecord, conversation string) bool {
-	own := ingestionKey(rec, rec.TargetSessions[0])
+// lettersOnly are the letters and digits of a text, without the marks of a late copy. A
+// point stands between two numbers, so that they do not become one.
+func lettersOnly(text string) string {
+	var b strings.Builder
+	last, apart := ' ', false
+	for _, r := range anyMark.ReplaceAllString(text, " ") {
+		if !unicode.IsLetter(r) && !unicode.IsDigit(r) {
+			apart = true
+			continue
+		}
+		if apart && unicode.IsDigit(last) && unicode.IsDigit(r) {
+			b.WriteByte('.')
+		}
+		b.WriteRune(r)
+		last, apart = r, false
+	}
+	return b.String()
+}
+
+func countWords(words string) int {
+	return utf8.RuneCountInString(words) - strings.Count(words, ".")
+}
+
+// hasWords reports that a text has a line's words, and that a number at their beginning or
+// their end does not go on in it. Both are as lettersOnly makes them.
+func hasWords(text, words string) bool {
+	number := func(r rune) bool { return unicode.IsDigit(r) || r == '.' }
+	first, _ := utf8.DecodeRuneInString(words)
+	last, _ := utf8.DecodeLastRuneInString(words)
+	for from := 0; ; {
+		at := strings.Index(text[from:], words)
+		if at < 0 {
+			return false
+		}
+		at += from
+		before, _ := utf8.DecodeLastRuneInString(text[:at])
+		after, _ := utf8.DecodeRuneInString(text[at+len(words):])
+		if !(number(first) && number(before)) && !(number(last) && number(after)) {
+			return true
+		}
+		from = at + 1
+	}
+}
+
+// sentOtherwise are the numbers of the lines of a post that a conversation got a second copy
+// of for another row: one message can go to a session as the room's line and by its handle.
+func (r *inboundRecovery) sentOtherwise(rec inboundJournalRecord, conversation string) map[string]bool {
+	own, copied := ingestionKey(rec, rec.TargetSessions[0]), map[string]bool{}
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	for key, c := range r.state.HandoffCarry {
-		if key != own && c.Channel == rec.Channel && c.MessageTS == rec.MessageTS && c.TargetSession == rec.TargetSessions[0] && c.RedeliveredConvID == conversation {
-			return true
+		if key != own && c.Channel == rec.Channel && c.TargetSession == rec.TargetSessions[0] && c.RedeliveredConvID == conversation {
+			for _, ts := range c.copied() {
+				copied[ts] = true
+			}
 		}
 	}
-	return false
+	return copied
 }
 
 // notTaken reports that gc said it did not type a copy, or was not there.
@@ -301,15 +378,6 @@ func whyUnseen(rows []inboundJournalRecord, room int) string {
 	return b.String() + "\n"
 }
 
-func lettersOnly(text string) string {
-	return strings.Map(func(r rune) rune {
-		if unicode.IsLetter(r) || unicode.IsDigit(r) {
-			return r
-		}
-		return -1
-	}, text)
-}
-
 // matchesRow recognizes the line of a journal row in a text that waits for a session.
 func matchesRow(r inboundJournalRecord) lineMatch {
 	never := func(string) bool { return false }
@@ -318,11 +386,12 @@ func matchesRow(r inboundJournalRecord) lineMatch {
 	}}
 }
 
-// whereFirstCopyIs says why no second copy of a line goes to its session now, "" when
+// whereFirstCopyIs says why no second copy of a post goes to its session now, "" when
 // one does. A line moves from gc's messages for a tool call to gc's queue, from there
 // to the session and into its transcript, never back. It is looked for in that order.
-// named says that a text in the transcript can be the line, and idle that no turn runs.
-func (o *ingestionObserver) whereFirstCopyIs(ctx context.Context, r inboundJournalRecord, session string, info transcriptConversationInfo, line lineWords, named, idle bool) string {
+// looks are for the lines that the session was not given. named are those that a text in the
+// transcript can have, and idle says that no turn runs.
+func (o *ingestionObserver) whereFirstCopyIs(ctx context.Context, r inboundJournalRecord, session string, info transcriptConversationInfo, looks map[string]shownLine, named map[string]bool, idle bool) string {
 	match, unsure := matchesRow(r), ""
 	if sessions, err := sessionsBeforeToolCall(o.cfg.cityPath, match); err != nil {
 		unsure = whyGCUnread
@@ -337,17 +406,32 @@ func (o *ingestionObserver) whereFirstCopyIs(ctx context.Context, r inboundJourn
 	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
 	pane := inputLineClear(ctx, o.cfg.gcAPIBase, o.cfg.cityName, session)
-	waits, queueNames, readable := o.inSessionQueue(info.convID, line)
+	began := r.PostBeganAt.Truncate(time.Millisecond) // the records have no more
+	if began.IsZero() {
+		began = earlierIngestionTime(r.StartedAt, r.DeliveredAt).Add(-30 * time.Second) // of an older adapter
+	}
+	queue := o.inSessionQueue(info.convID, looks, began)
+	waiting, unclear := 0, 0
+	for ts := range looks {
+		switch {
+		case queue.waits[ts] && !idle: // a session at rest has given its queue out, and the record is of one that is gone
+			waiting++
+		case named[ts] || queue.named[ts]:
+			unclear++
+		}
+	}
 	switch {
-	case waits && !idle: // a session at rest has given its queue out, and the record is of one that is gone
+	case waiting == len(looks):
 		return whySessionQueue
 	case info.endingFor(info.convID):
 		unsure = whyLeaving
 	case pane != nil && !errors.Is(pane, errPaneUnread) && !errors.Is(pane, errNoInputLine):
 		unsure = whyInputLine
-	case !readable:
+	case !queue.readable:
 		unsure = whyQueueUnread
-	case named || queueNames:
+	case queue.cut && !idle:
+		unsure = whyQueueCut
+	case waiting+unclear == len(looks):
 		unsure = whyFewWords
 	}
 	if unsure != "" && o.now().Before(r.handedOff().Add(ingestionQueuedWindow)) {
@@ -380,17 +464,31 @@ func sessionIdle(messages []json.RawMessage, now time.Time) bool {
 	return !ended.IsZero() && now.Sub(ended) >= companyTurnEndGrace
 }
 
-// inSessionQueue looks for a line in the records that Claude Code writes of a
+// queueLook is what the records of a conversation's input queue say of the lines of a post.
+type queueLook struct {
+	waits, named map[string]bool // named: an entry can be the line
+	readable     bool            // there is a record at all: else the agent is another one, or its files are not here
+	cut          bool            // the beginning is missing, and nobody can tell what waits
+}
+
+// inSessionQueue looks for lines in the records that Claude Code writes of a
 // conversation's input queue. gc's transcript leaves them out, the conversation's own
-// file has them. A line waits from its "enqueue", since the hand-off, to its "remove". A
-// "dequeue" does not say what it took, so after one the line waits until the queue is
-// empty. named says that an entry can be the line. readable is false when there is no
-// record at all: the agent is another one, or its files are not here.
-func (o *ingestionObserver) inSessionQueue(conversation string, line lineWords) (waits, named, readable bool) {
-	for _, entries := range endedConversation(o.cfg.claudeProjectsDir, conversation) {
-		copies, all, size := 0, 0, 0
-		for _, raw := range entries {
-			size += len(raw)
+// file has them. A line waits from its "enqueue", since the adapter began its post, to its
+// "remove". A "dequeue" does not say what it took, so after one the line waits until the
+// queue is empty. Only a file that is read from its beginning tells when that was.
+func (o *ingestionObserver) inSessionQueue(conversation string, looks map[string]shownLine, began time.Time) queueLook {
+	look := queueLook{waits: map[string]bool{}, named: map[string]bool{}}
+	for _, kept := range keptConversations(o.cfg.claudeProjectsDir, conversation) {
+		copies, all := map[string]int{}, 0
+		var begins time.Time // of what was read
+		for _, raw := range kept.entries {
+			if begins.IsZero() {
+				var e struct {
+					Timestamp time.Time `json:"timestamp"`
+				}
+				_ = json.Unmarshal(raw, &e)
+				begins = e.Timestamp
+			}
 			if !bytes.Contains(raw, []byte(`"queue-operation"`)) {
 				continue
 			}
@@ -403,34 +501,42 @@ func (o *ingestionObserver) inSessionQueue(conversation string, line lineWords) 
 			if json.Unmarshal(raw, &e) != nil || e.Type != "queue-operation" {
 				continue
 			}
-			readable = true
-			has, may := false, false
-			if !e.Timestamp.Before(line.since) {
-				has, may = line.in(ingestionJSONString(e.Content))
-			}
-			named = named || may
+			look.readable = true
 			change := map[string]int{"enqueue": 1, "dequeue": -1, "remove": -1}[e.Operation]
-			if all += change; has {
-				copies += change
+			all = max(0, all+change)
+			if text := ingestionJSONString(e.Content); text != "" && !e.Timestamp.Before(began) {
+				for ts, l := range looks {
+					has, may := l.in(text)
+					look.named[ts] = look.named[ts] || may
+					if has {
+						copies[ts] = max(0, copies[ts]+change)
+					}
+				}
+			}
+			if all == 0 && kept.whole {
+				clear(copies)
 			}
 		}
-		// The beginning of a file over the limit is missing, and with it entries that wait.
-		empty := all <= 0 && size < ingestionReadLimit/2
-		waits = waits || copies > 0 && !empty
+		stands := false
+		for ts, n := range copies {
+			stands = stands || n > 0
+			look.waits[ts] = look.waits[ts] || n > 0 && kept.whole
+		}
+		look.cut = look.cut || !kept.whole && (stands || begins.After(began))
 	}
-	return waits, named, readable
+	return look
 }
 
 // arrivedMeanwhile looks once more, after the look at the queues: what was in none of
 // them can have gone from one into the transcript just then.
-func (o *ingestionObserver) arrivedMeanwhile(ctx context.Context, r inboundJournalRecord, session string, line lineWords) bool {
+func (o *ingestionObserver) arrivedMeanwhile(ctx context.Context, r inboundJournalRecord, session string, looks map[string]shownLine, since time.Time) bool {
 	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
 	messages, err := o.fetch(ctx, session)
 	if err != nil || ingestionTranscriptProof(messages, r) != nil {
 		return true // the next pass settles it, or looks again
 	}
-	if has, _ := line.givenIn(messages); has {
+	if has, _ := givenIn(messages, looks, since); slices.Contains(slices.Collect(maps.Values(has)), true) {
 		return true
 	}
 	proof, missing, err := o.cfg.inboundJournal.sessionActProof(r)

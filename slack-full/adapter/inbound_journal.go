@@ -7,6 +7,7 @@ import (
 	"log"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -22,6 +23,7 @@ type injectionWindow struct {
 	Known     bool   `json:"known"`
 	SinceTS   string `json:"since_ts,omitempty"`
 	Skipped   int    `json:"skipped_before_watermark,omitempty"`
+	Fitted    bool   `json:"fitted,omitempty"` // the quotes were cut to the reminder's budget, and which are left is not known
 }
 
 type inboundJournal struct {
@@ -70,6 +72,7 @@ type inboundJournalRecord struct {
 	Lane               string                   `json:"lane,omitempty"` // the lane that looks for the line itself (laneWatches)
 	DeliveredAt        time.Time                `json:"delivered_at,omitempty"`
 	StartedAt          time.Time                `json:"started_at,omitempty"`
+	PostBeganAt        time.Time                `json:"post_began_at,omitempty,omitzero"` // the adapter's request to gc, before gc's answer
 	Evidence           *ingestionEvidence       `json:"ingestion_evidence,omitempty"`
 	Alerted            bool                     `json:"alerted,omitempty"`
 	Late               bool                     `json:"late,omitempty"`
@@ -94,7 +97,7 @@ func (j *inboundJournal) record(cfg config, msg externalInboundMessage, receipt 
 		return inboundJournalRecord{}, nil
 	}
 	r := inboundJournalRecord{Channel: msg.Conversation.ConversationID, ThreadTS: msg.ReplyToMessageID, MessageTS: msg.ProviderMessageID, Target: msg.ExplicitTarget, Bytes: len(msg.Text), Mode: cfg.injectionMode, ReceiptID: receipt.id, Status: receipt.status, Windows: msg.injectionWindows, HandoffSessions: []string{}}
-	r.StartedAt = msg.injectionStartedAt
+	r.StartedAt, r.PostBeganAt = msg.injectionStartedAt, msg.injectionPostBeganAt
 	r.OriginalReceiptID = msg.originalReceiptID
 	r.IncarnationKey, r.Lane = msg.ackedIncarnationKey, msg.injectionLane
 	r.Provider = msg.Conversation.Provider
@@ -162,7 +165,35 @@ func (j *inboundJournal) record(cfg config, msg externalInboundMessage, receipt 
 // delayed confirmation cannot silently switch a reminder to extmsg proof.
 func (j *inboundJournal) recordDirect(cfg config, msg externalInboundMessage, receipt deliveryReceipt, sessionID, body string, phase ...string) (inboundJournalRecord, error) {
 	msg.Text, msg.injectionDirect = body, true
+	if msg.injectionRoomRetry {
+		return j.record(cfg, msg, receipt.forSession(sessionID), phase...)
+	}
 	return j.record(cfg, msg, receipt.withDirectMember(sessionID), phase...)
+}
+
+// forSession is gc's word on a retry for one session of a room, about that session alone. A
+// good word under another id says nothing of this one: it is still queued, as far as
+// anybody knows (gp-p8br9).
+func (receipt deliveryReceipt) forSession(sessionID string) deliveryReceipt {
+	receipt = receipt.withDirectMember(sessionID)
+	own := slices.DeleteFunc(slices.Clone(receipt.members), func(m deliveryReceiptMember) bool { return m.SessionID != sessionID })
+	if len(own) == 0 {
+		m := deliveryReceiptMember{SessionID: sessionID, Status: receipt.status}
+		if !receiptStatusNegative(receipt.status) {
+			m.Status, m.DeliveredOK, m.DeliveredUnit = "pending", true, "bytes"
+		}
+		own = []deliveryReceiptMember{m}
+	}
+	receipt.members = own
+	return receipt
+}
+
+// clock is the journal's.
+func (j *inboundJournal) clock() time.Time {
+	if j == nil || j.now == nil {
+		return time.Now().UTC()
+	}
+	return j.now().UTC()
 }
 
 func (receipt deliveryReceipt) withDirectMember(sessionID string) deliveryReceipt {
@@ -402,7 +433,7 @@ func selectedInjectionWindows(msg externalInboundMessage, full, lean, rendered s
 		// alone cannot recover exact timestamps; do not report an empty
 		// known window when some context may have reached the recipient.
 		if full != "" {
-			windows[i].Known = false
+			windows[i].Known, windows[i].Fitted = false, true
 		}
 	}
 	return windows
