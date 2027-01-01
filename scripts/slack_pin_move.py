@@ -22,12 +22,13 @@ may have dialled Slack and opened the first one's state files.
 THE GATE. In the folder that is to come up, the file gc starts is a small script. While an adapter of the other folder runs
 it ends with 75; else it becomes the real adapter, which lies beside it as gc-slack-adapter.build.ready (a name the pack's
 .gitignore covers). `move` puts the real adapter in the script's place once it is up.
-WHERE IT DOES NOT GO. Later commits of the pack start an installed gc-slack-adapter first, if the service's settings name one,
-and the gate does not stand before that one. The tool moves to such a commit only from another such commit whose own program
-runs, on a machine where no installed one is on PATH.
+WHERE IT DOES NOT GO. Later commits of the pack start an installed gc-slack-adapter first, if the service's settings or its PATH
+name one, and the gate does not stand before that one. The tool reads no settings. So between two such commits `move` and `back`
+let gc restart the service once BEFORE they touch the pin (Slack is deaf for about a second more), and go on only when it took
+the program of its own folder. Between such a commit and an earlier one the tool does not move: nothing would show it there.
 
 `move` and `back` may be run again: a second run goes on from what the files and the running adapter show. They end by
-themselves, as a rule within a minute; --minutes bounds the two long waits.
+themselves, as a rule within a minute; --minutes bounds each of the two long waits, for the old adapter's end and for gc's reload.
 Every refusal starts with STOP. Exit 0 = good, 1 = a check failed, 2 = STOP, 3 = the test line is not shown yet, not finished.
 """
 import argparse
@@ -50,7 +51,7 @@ import time
 REPO = "https://github.com/aphexcx/gascity-packs"
 CLONE = REPO + ".git"  # gc's folder name is made from this and the commit
 PACK, SERVICE, EXE = "slack-full", "slack", "gc-slack-adapter"
-READY = ".build.ready"
+READY, CHOSEN = ".build.ready", ".build.chosen"
 GO_PLACES = ("/opt/homebrew/bin/go", "/usr/local/go/bin/go", "/usr/local/bin/go", "/usr/bin/go")
 # all that a program started from here gets of this shell's variables (a proxy's address: no way to GitHub without it)
 PASSED = ("PATH", "HOME", "USER", "LOGNAME", "SHELL", "TMPDIR", "LANG", "GC_HOME", "XDG_RUNTIME_DIR", "XDG_CONFIG_HOME",
@@ -58,8 +59,9 @@ PASSED = ("PATH", "HOME", "USER", "LOGNAME", "SHELL", "TMPDIR", "LANG", "GC_HOME
           "http_proxy", "https_proxy", "no_proxy", "HTTP_PROXY", "HTTPS_PROXY", "NO_PROXY")
 FLAGS = ("company_barrier_ready", "company_store_ready", "company_directory_loaded", "company_bindings_loaded",
          "company_dm_bindings_loaded")
-GATE = """#!/bin/bash
-# slack_pin_move.py: the adapter of this folder starts only when none of the folder below runs.
+OURS = "#!/bin/bash\n# slack_pin_move.py: "
+GATE = OURS + """the adapter of this folder starts only when none of the folder below runs.
+: > "$0%s"  # the launcher came to this folder's own program
 other=%s
 all=$(/bin/ps -axwwo command=) && [ -n "$all" ] || { echo "slack_pin_move gate: held, ps gave nothing" >&2; exit 75; }
 printf '%%s\\n' "$all" | grep -xF -- "$other" >/dev/null
@@ -167,6 +169,29 @@ def lock_rows(text):
     return [((re.search(r'(?m)^commit = "([0-9a-f]{40})"', p) or [None, "none"])[1], p.strip()) for p in rows]
 
 
+def named(text):
+    """[(source, the entry's text)] of every entry of a TOML file that names a slack-full, each inline table by itself."""
+    out = []
+    for table in re.split(r"(?m)^(?=[ \t]*\[)", re.sub(r"(?m)^[ \t]*#.*", "", text)):
+        inline = [l for l in table.split("\n") if re.search(r"=[ \t]*\{", l)]
+        for entry in inline + ["\n".join(l for l in table.split("\n") if l not in inline)]:
+            out += [(src, entry) for src in re.findall(r"""["']([^"'\s]*/%s/?(?:#[^"'\s]*)?)["']""" % PACK, entry)]
+    return out
+
+
+def points(path, sha):
+    """Does an entry of this file point slack-full at sha, by its source, its version or its commit? gc goes by the last two
+    first. Stop when an entry names this repository's pack without a commit in its source: what it points at would not be seen."""
+    entries = named(read(path))
+    if any(sha in entry for _, entry in entries):
+        return True
+    for src, _ in entries:
+        if REPO.split("github.com/")[1] in src.lower() and not re.fullmatch(
+                "%s/tree/[0-9a-f]{40}/%s" % (re.escape(REPO), PACK), src):
+            raise Stop("%s names %s in a form this tool does not know: %s" % (path, PACK, src))
+    return False
+
+
 def when(text):
     """The seconds of a time as gc and the adapter write it (UTC, whole seconds); 0 for anything else, and for gc's empty time."""
     try:
@@ -205,6 +230,32 @@ def may_start_an_installed_one(text_of):
     return "GC_SLACK_ADAPTER_BIN" in launcher or bool(re.search(r"(type -P|command -v|which) +%s\b" % EXE, launcher))
 
 
+def shows_reload(lines, done):
+    """Do the lines of gc's log hold the reload that `move` saw end, whole and in one piece? gc writes its plan, the sessions of
+    the plan, the line with the new revision, then how many sessions the soft reload accepted. When gc's own watcher had taken
+    the files before (gc's answer: no_change), the line with the revision stands before the plan, and none stands after it."""
+    rev, last, plan = done["revision"][:12], None, None
+    for l in lines:
+        begins = re.match(r"reload plan: \d+ service\(s\), (\d+) session\(s\)$", l)
+        applied = re.search(r"\b(?:Config|Orders) reloaded: .*\((?:config )?rev ([0-9a-f]+)\)$", l)
+        accepted = re.search(r"soft reload: accepted config drift on (\d+) session\(s\)", l)
+        if begins:
+            plan, before, revs, shown = int(begins[1]), last, [], []
+        elif applied:
+            last = applied[1]
+            if plan is not None:
+                revs.append(last)
+        elif plan is not None and re.match(r"  session \S+: ", l):  # two spaces: gc writes "session lifecycle: ..." too
+            shown.append(l.strip())
+        elif plan is not None and accepted:
+            how = "applied" if rev in revs else "no_change" if before == rev and not revs else None
+            if how and done.get("outcome") in (None, how) and done.get("accepted") in (None, int(accepted[1])) and (
+                    len(shown) == plan and all(any(l.startswith(s) for l in shown) for s in done["sessions"])):
+                return True
+            plan = None
+    return False
+
+
 def health_faults(now, before):
     """What is worse than it should be; before is the old adapter's page at the start of the move, or None."""
     bad = []
@@ -236,6 +287,7 @@ class PinMove:
         self.files = (self.toml, self.lock, os.path.join(a.city, "city.toml"))
         self.home = os.path.join(a.city, ".gc", "slack-pin-move")
         self.quit, self.reloaded = threading.Event(), threading.Event()
+        self.edit = None  # the end of the names of the copies that this run made
         self.door = None  # the folder in which gc makes the sockets of this city's services, once an adapter has shown it
 
     # --- where things are ------------------------------------------------------------------------------------------
@@ -265,9 +317,9 @@ class PinMove:
         rc, _, said = self.gc_json(*args, **kw)
         return rc, said
 
-    def service_state(self):
+    def service_state(self, timeout=120):
         """What gc's running controller calls the service; "ready" when the adapter it started answers."""
-        rc, got, said = self.gc_json("service", "list", "--json", timeout=120)
+        rc, got, said = self.gc_json("service", "list", "--json", timeout=timeout)
         states = [s.get("state") for s in got.get("services", []) if s.get("service_name") == SERVICE]
         return states[0] if rc == 0 and got.get("live") and len(states) == 1 else said[-300:] or "nothing"
 
@@ -279,12 +331,13 @@ class PinMove:
 
     def adapters(self):
         """{pid: (start in UTC, program)} of every running Slack adapter out of this cache, and of one from elsewhere that gc
-        gave a socket of this city. Without ww ps cuts a line at the width of the terminal, and the adapter would not be seen."""
-        out = {}
+        gave a socket of this city. Without ww ps cuts a line at the width of the terminal, and the adapter would not be seen.
+        A gate is none: it may become one, with its socket, between the two looks here, and would count as one from elsewhere."""
+        out, gates = {}, ["/bin/bash " + self.binary(sha) for sha in (self.old, self.new)]
         for line in run(["ps", "-axwwo", "pid=,lstart=,command="], env={"LC_ALL": "C", "TZ": "UTC"}).split("\n"):
             m = re.match(r"\s*(\d+)\s+(\S+ +\S+ +\d+ +[\d:]+ +\d+)\s+(/.*\S)\s*$", line)
-            if m and m[3].endswith("/" + EXE) and (m[3].startswith(self.a.cache + "/") or self.door and self.door in map(
-                    os.path.dirname, self.sockets(m[1]))):
+            if m and m[3].endswith("/" + EXE) and m[3] not in gates and (
+                    m[3].startswith(self.a.cache + "/") or self.door and self.door in map(os.path.dirname, self.sockets(m[1]))):
                 out[int(m[1])] = (m[2], m[3])
         return out
 
@@ -317,22 +370,30 @@ class PinMove:
 
     # --- the folder ------------------------------------------------------------------------------------------------
     def gate_text(self, sha):
-        return GATE % (shlex.quote(self.binary(self.other(sha))), READY)
+        return GATE % (CHOSEN, shlex.quote(self.binary(self.other(sha))), READY)
+
+    def gated(self, sha):
+        return os.path.isfile(self.binary(sha)) and is_script(self.binary(sha))
 
     def gate(self, sha):
-        """Put the gate into sha's folder; the real adapter stays beside it."""
+        """Put the gate into sha's folder; the real adapter, when there is one, stays beside it."""
         b = self.binary(sha)
-        if is_script(b):
-            return
-        os.link(b, without(b + READY))
+        if self.gated(sha):
+            if not read(b).startswith(OURS):
+                raise Stop("the script at %s is not this tool's gate" % b)
+        elif os.path.isfile(b):
+            os.link(b, without(b + READY))
         write_new(without(b + ".build.gate"), self.gate_text(sha), 0o755)
         os.replace(b + ".build.gate", b)
 
     def ungate(self, sha):
         b = self.binary(sha)
-        if is_script(b):
+        without(b + CHOSEN)
+        if self.gated(sha) and os.path.exists(b + READY):
             os.link(b + READY, without(b + ".build.swap"))
             os.replace(b + ".build.swap", b)
+        elif self.gated(sha) and read(b).startswith(OURS):  # there was no program behind it
+            os.unlink(b)
 
     def checkout(self, folder, sha):
         """Is folder a clean checkout of sha? gc refuses one at another commit or with an unknown file in it."""
@@ -350,6 +411,8 @@ class PinMove:
         if os.path.isfile(b) and is_script(b):
             if read(b) != self.gate_text(sha):
                 raise Stop("the script at %s is not this tool's gate for these two commits" % b)
+            if not os.access(b, os.X_OK):  # the launcher would build another program, and that one waits for nobody
+                raise Stop("the gate at %s lost its mode%s" % (b, ", and build gives it back" if sha == self.new else ""))
             real = b + READY
         if not (os.path.isfile(real) and os.access(real, os.X_OK)):
             raise Stop("no built adapter at %s" % real)
@@ -375,17 +438,49 @@ class PinMove:
             sha[:8], os.path.getsize(real), ", behind the gate" if real.endswith(READY) else "",
             "" if stamp else ", with no stamp of its commit: build keeps a stamped one for the way back")
 
-    def launchers(self, text_of_new):
-        """Stop when the new commit's launcher may start another adapter than its folder's own. The adapter's settings, which
-        would tell, are not read; that the old one runs out of its folder under the same rule is the sign that they name none."""
-        folder = os.path.join(self.folder(self.old), PACK)
-        old = may_start_an_installed_one(lambda name: read(os.path.join(folder, name)))
-        if may_start_an_installed_one(text_of_new):
-            found = shutil.which(EXE)
-            if found or not old:
-                raise Stop("the launcher of %s starts an installed %s first, where the adapter's settings or the service's PATH "
-                           "name one%s; this tool gates only the folder's own and does not move there" % (
-                               self.new[:8], EXE, " (%s is one)" % found if found else ""))
+    def looks_first(self, sha):
+        """Does the launcher in sha's folder look for an installed adapter before its folder's own?"""
+        return may_start_an_installed_one(lambda name: read(os.path.join(self.folder(sha), PACK, name)))
+
+    def one_sided(self, first, not_first):
+        return Stop("the launcher of %s starts an installed %s first, where the adapter's settings or the service's PATH name one, "
+                    "and the launcher of %s does not. Before the pin moves nothing shows which one gc would start at %s, so this "
+                    "tool does not move between the two" % (first[:8], EXE, not_first[:8], first[:8]))
+
+    def launchers(self, new):
+        """Stop when this tool does not move between the two launchers. new: does the new one look for an installed one first?"""
+        if self.looks_first(self.old) != new:  # also when only the old one does: the way back must be as sure as the move
+            raise self.one_sided(*((self.new, self.old) if new else (self.old, self.new)))
+        found = new and shutil.which(EXE)
+        if found:
+            raise Stop("the launcher of %s starts an installed %s first, and %s is one; this tool gates only the folder's own and "
+                       "does not move there" % (self.new[:8], EXE, found))
+
+    def takes_its_own(self, to):
+        """The last look before the pin moves to a commit whose launcher looks for an installed adapter first. gc starts the
+        service once more where the pin still stands, with the settings and the PATH of this moment, and the gate notes that it
+        was called. Stop when it was not. The program behind the gate need not work: the way back must not depend on it."""
+        if not self.looks_first(to):
+            return
+        frm = self.other(to)
+        here = [s for s in (frm, to) if os.path.isdir(os.path.dirname(self.binary(s)))]
+        if frm in here and not self.looks_first(frm):
+            raise self.one_sided(to, frm)
+        bare = [s for s in here if not self.gated(s)]
+        try:
+            for sha in here:
+                self.gate(sha)
+                without(self.binary(sha) + CHOSEN)
+            rc, said = self.gc("service", "restart", SERVICE, timeout=120)
+            say("gc service restart %s, to see which adapter it takes, before the pin moves, ended %d: %s" % (SERVICE, rc, said[-200:]))
+            if not any(os.path.exists(self.binary(s) + CHOSEN) for s in here):
+                raise Stop("gc's service %s did not come to the adapter of its folder. As a rule the adapter's settings or the "
+                           "service's PATH then name an installed %s, and that one is started; gc calls the service %s now. The pin "
+                           "has not moved. Take the installed one out, let gc restart the service, then run this again" % (
+                               SERVICE, EXE, self.service_state()))
+        finally:
+            for sha in bare:
+                self.ungate(sha)
 
     # --- check -----------------------------------------------------------------------------------------------------
     def one_healthy(self, sha, before=None):
@@ -421,7 +516,7 @@ class PinMove:
         print("PASS the pin: pack.toml lines %s and one row of packs.lock are at %s" % (" and ".join(
             str(n) for n, (x, y) in enumerate(zip(text.split("\n"), moved(text, self.old, self.new).split("\n")), 1)
             if x != y), self.old[:8]))
-        if "%s/%s" % (self.old, PACK) in read(self.files[2]):
+        if points(self.files[2], self.old):
             raise Stop("city.toml pins %s at %s too; this tool moves the pin of pack.toml alone" % (PACK, self.old[:8]))
         print("PASS the old folder: %s, %s" % (self.folder(self.old), self.checked(self.folder(self.old), self.old)))
         pid, start, page = self.one_healthy(self.old)
@@ -439,9 +534,12 @@ class PinMove:
             git(tmp, "remote", "add", "origin", CLONE)
             git(tmp, "fetch", "--quiet", "--depth", "1", "--filter=blob:none", "origin", self.new, timeout=300)
             tree = git(tmp, "rev-parse", "%s:%s" % (self.new, PACK))
-            self.launchers(lambda name: git(tmp, "show", "%s:%s/%s" % (self.new, PACK, name)))
-        print("PASS GitHub shows %s; its %s is %s the old one's, and starts its folder's own adapter" % (
-            self.new[:8], PACK, "the same as" if tree == git(self.folder(self.old), "rev-parse", "HEAD:" + PACK) else "not byte for byte"))
+            looks = may_start_an_installed_one(lambda name: git(tmp, "show", "%s:%s/%s" % (self.new, PACK, name)))
+            self.launchers(looks)
+        print("PASS GitHub shows %s; its %s is %s the old one's, and starts %s" % (
+            self.new[:8], PACK, "the same as" if tree == git(self.folder(self.old), "rev-parse", "HEAD:" + PACK) else "not byte for byte",
+            "an installed adapter first: move restarts the service once, before the pin moves, to see that it takes the folder's own"
+            if looks else "its folder's own adapter"))
         print("PASS Go: %s" % run([self.go(), "version"]))
         state, final = "NEXT", self.folder(self.new)
         said = "is not there yet: run build"
@@ -481,7 +579,7 @@ class PinMove:
         if not os.path.isdir(self.folder(self.old)):
             raise Stop("gc's folder of the old commit is not at %s: another cache, or another gc" % self.folder(self.old))
         for path in self.files:
-            if "%s/%s" % (self.new, PACK) in read(path):
+            if points(path, self.new):
                 raise Stop("%s points at %s of %s already: build is for before the move" % (path, PACK, self.new[:8]))
         if self.of(self.new):
             raise Stop("an adapter out of %s runs already, so something points at it" % final)
@@ -497,6 +595,10 @@ class PinMove:
         said = ""
         if os.path.exists(final):
             self.checkout(final, self.new)
+            b = self.binary(self.new)
+            if self.gated(self.new) and read(b) == self.gate_text(self.new) and not os.access(b, os.X_OK):
+                os.chmod(b, 0o755)
+                say("the gate at %s has its mode again" % b)
             try:
                 said = "BUILT already: %s, %s" % (final, self.checked(final, self.new))
             except Stop as e:
@@ -590,7 +692,7 @@ class PinMove:
                 if time.time() - gone > 180:
                     raise Stop("no adapter from %s came up in three minutes" % to[:8])
                 if asked < 6 and time.time() - last > 3:
-                    if not asked or self.service_state() != "ready":  # the first start asks nothing first: Slack is deaf
+                    if self.service_state() != "ready":  # one that gc started itself, and that runs, is not started again
                         asked, served = asked + 1, None
                         rc, said = self.gc("service", "restart", SERVICE, timeout=120)
                         last = time.time()
@@ -626,13 +728,13 @@ class PinMove:
         while True:
             try:
                 pid = self.one_healthy(to, before)[0]
-                state = self.service_state()
+                state = self.service_state(max(1, end - time.time()))
                 if state == "ready" and self.of(to) == [pid]:
                     return "one adapter runs, process %d, from %s" % (pid, to[:8])
                 why = "gc calls the service %s" % state
-            except (Stop, OSError, http.client.HTTPException) as e:
+            except (Stop, OSError, http.client.HTTPException, subprocess.TimeoutExpired) as e:
                 why = str(e)
-            if time.time() > end:
+            if time.time() >= end:
                 raise Stop("after gc's last step: %s" % why)
             time.sleep(0.5)
 
@@ -669,6 +771,7 @@ class PinMove:
     def write_pin(self, to, end):
         text = read(self.toml)
         new = moved(text, self.other(to), to)
+        self.edit = end
         for f in self.files:
             write_new(f + end, read(f), os.stat(f).st_mode & 0o777)
         if read(self.toml) != text:
@@ -680,24 +783,35 @@ class PinMove:
         say("the pin is at %s; pack.toml, packs.lock and city.toml are kept as *%s" % (to[:8], end))
 
     def as_they_were(self):
-        """One line that names the three files' copies from before the move, when they are there."""
-        kept = [f + self.record().get("backup", "?") for f in self.files]
-        return "\nThe files from before the move: %s" % ", ".join(kept) if all(map(os.path.exists, kept)) else ""
+        """The lines that name the three files' copies: those from before the move, and apart from them those that this run made."""
+        end, out = self.record().get("backup"), ""
+        for what, e in (("the move", end), ("this run's own edit of the pin", self.edit if self.edit != end else None)):
+            there = [f + e for f in self.files if e and os.path.exists(f + e)]
+            if there:
+                out += "\nThe files from before %s: %s" % (what, ", ".join(there))
+                if len(there) < len(self.files):
+                    out += "\nNot there: %s" % ", ".join(f + e for f in self.files if f + e not in there)
+        return out
 
     def reload(self):
-        """gc reload --soft until gc says it is done. gc busy, or out of time, is asked again: its own round would take the pin
-        without the soft flag, and a reload that ran out of time may still go on."""
-        end = time.time() + self.a.minutes * 60
-        for n in range(1, 61):
-            rc, got, said = self.gc_json("reload", "--soft", "--json", "--timeout", "10m")
+        """gc reload --soft until gc says it is done, for --minutes in all. gc busy, or out of time, is asked again: its own round
+        would take the pin without the soft flag, and a reload that ran out of time may still go on."""
+        end, n, last = time.time() + self.a.minutes * 60, 0, "gc was not asked"
+        while end - time.time() >= 5:
+            n, left = n + 1, end - time.time()
+            try:  # gc ends its own wait a little before, so that it can still say what it knows
+                rc, got, said = self.gc_json("reload", "--soft", "--json", "--timeout", "%ds" % (left - 2), timeout=left)
+            except subprocess.TimeoutExpired:
+                rc, got, said = 1, {"outcome": "timeout"}, "no answer in %d s" % left
             sessions = ["session %s: %s" % (c.get("name"), c.get("action")) for c in got.get("changes") or [] if c.get("kind") != "service"]
             say("gc reload --soft, try %d, ended %d: %s" % (n, rc, "\n  ".join([got.get("message") or said[-1500:]] + sessions)))
             if rc == 0 and got.get("outcome") in ("applied", "no_change") and got.get("revision"):
-                return {"revision": got["revision"], "sessions": sessions}
-            if time.time() > end:
-                break
-            time.sleep(3)
-        raise Stop("no finished soft reload of gc in %d tries" % n)
+                return {"revision": got["revision"], "outcome": got["outcome"], "accepted": got.get("accepted_drift_count"),
+                        "sessions": sessions}
+            last = ("the last one may still go on inside gc, whose log tells when it is done" if got.get("outcome") == "timeout"
+                    else "gc refused the last one")
+            time.sleep(max(0, min(3, end - time.time())))
+        raise Stop("no finished soft reload of gc in %d minutes, %d tries; %s" % (self.a.minutes, n, last))
 
     def shift(self, to):
         os.makedirs(self.home, exist_ok=True)
@@ -713,21 +827,25 @@ class PinMove:
         pin, lock = self.files_at()
         rec, end = self.record(), self.copies_end()
         ready = self.checked(self.folder(to), to) if to == self.new else ""
-        if to == self.new and pin == self.old:  # a first move, not the rest of one that was cut off
+        first = to == self.new and pin == self.old  # a first move, not the rest of one that was cut off
+        if first:
             if lock != [self.old]:
                 raise Stop("packs.lock is at %s, not at %s" % (", ".join(c[:8] for c in lock) or "nothing", self.old[:8]))
             page = self.one_healthy(self.old)[2]
             self.checked(self.folder(self.old), self.old)
-            self.launchers(lambda name: read(os.path.join(self.folder(to), PACK, name)))
+            self.launchers(self.looks_first(to))
             self.keep_old()
-            rec = {"old": self.old, "new": self.new, "health": page, "log": self.log_mark(), "backup": end}
-            self.write_record(rec)
         else:
             say("the pin stands at %s, packs.lock at %s, running: %s" % (pin[:8], ", ".join(c[:8] for c in lock) or "nothing", (
                 "; ".join("%d from %s" % (p, c.split("/")[-4][:8]) for p, (_, c) in self.adapters().items()) or "none")))
-            if rec and to == self.new:  # also when this run fails: what Slack sent before it says nothing of it
-                self.write_record(dict(rec, since=int(time.time())))
         say(ready or self.restore_old())
+        if pin != to:
+            self.takes_its_own(to)
+        if first:
+            rec = {"old": self.old, "new": self.new, "health": page, "log": self.log_mark(), "backup": end}
+            self.write_record(rec)
+        elif rec and to == self.new:  # also when this run fails: what Slack sent before it says nothing of it
+            self.write_record(dict(rec, since=int(time.time())))
         self.door = self.door or rec.get("health", {}).get("door")
         if not self.of(to):
             self.gate(to)
@@ -774,7 +892,10 @@ class PinMove:
                        "place of `move`.%s" % (e, self.as_they_were()))
 
     def back(self):
-        return self.shift(self.old) + self.as_they_were()
+        try:
+            return self.shift(self.old) + self.as_they_were()
+        except (Stop, OSError, ValueError, subprocess.SubprocessError) as e:
+            raise Stop("%s%s" % (e, self.as_they_were()))
 
     # --- readback --------------------------------------------------------------------------------------------------
     def readback(self):
@@ -828,6 +949,7 @@ class PinMove:
         # The adapter keeps the time of its last event on the disk: one from before its start is no sign that it hears.
         after = max(calendar.timegm(time.strptime(start)), rec.get("since", 0), when(rec.get("health", {}).get("last")))
         last, line = when(page["last"]), self.a.answered
+        what = "Write one line where the assistant reads, see its answer in Slack, then"
         hears = last > after
         print("%s Slack reaches the adapter: its last event %s, %s after %s (the last move, or the adapter's start)" % (
             "PASS" if hears else "WAIT", "came in at %s" % utc(last) if last else "is not known", "which is" if hears else "none yet",
@@ -839,13 +961,16 @@ class PinMove:
         elif line <= after:
             why = "the one you name was written at %s, not after %s" % (utc(line), utc(after))
         elif line > last:
-            why = "the one you name was written at %s, and nothing came in since" % utc(line)
+            why = "the one you name was written at %s, and the adapter's page shows no event at or after that second" % utc(line)
+            what = ("The page counts only what comes in by the Slack app that this adapter itself listens with, and no direct message "
+                    "to an assistant that has a Slack app of its own. If your line was answered, do not send it again there. See "
+                    "that this machine's clock is right, write one line in a channel where the adapter's own app is, see its "
+                    "answer, then")
         else:
             print("PASS your test line: written at %s, and answered by your word (--answered); the tool itself has not seen the "
                   "answer" % utc(line))
             return ""
-        print("WAIT your test line: %s. Write one line where the assistant reads, see its answer in Slack, then run readback again "
-              "with --answered 'LINK', the link of your line" % why)
+        print("WAIT your test line: %s. %s run readback again with --answered 'LINK', the link of that line" % (why, what))
         return "%s: that the assistant answered a line of yours from after %s" % (
             "Shown: Slack reaches the adapter. Not shown" if hears else "Not shown: that Slack reaches the adapter. Not shown", utc(after))
 
@@ -857,22 +982,18 @@ class PinMove:
             return line(False, name, "no record of %s between these two commits" % ("a finished move" if rec else "a move"))
         if log is None:
             return line(False, name, "%s was begun again since; the lines are in %s.archive-*.gz" % (self.a.log, self.a.log))
-        lines = [l.strip() for l in log.split("\n")]
-        planned = [int(n) for n in re.findall(r"(?m)^reload plan: \d+ service\(s\), (\d+) session\(s\)$", log)]
-        sessions = re.findall(r"(?m)^  (session \S+: .*)$", log)  # two spaces: gc writes "session lifecycle: ..." too
-        against = [l for l in lines if "Draining session" in l or "soft reload: failed to accept" in l] + [
+        lines = [l.rstrip() for l in log.split("\n")]
+        sessions = [l.strip() for l in lines if re.match(r"  session \S+: ", l)]
+        against = [l.strip() for l in lines if "Draining session" in l or "soft reload: failed to accept" in l] + [
             l for l in sessions if ": accept" not in l]
-        missing = [what for what, there in (
-            ("the end of the reload to rev %s" % done["revision"][:12], any(
-                "Config reloaded" in l and "(rev %s)" % done["revision"][:12] in l for l in lines)),
-            ("the acceptance of a soft reload", "soft reload: accepted config drift on" in log),
-            ("a reload plan with all its sessions", planned and sum(planned) == len(sessions) and all(
-                any(l.startswith(s) for l in sessions) for s in done["sessions"]))) if not there]
-        line(not against and not missing, name, "%d session lines, %d of them not accepted or Draining%s%s" % (
-            len(sessions), len(against), "".join("\n  " + l for l in against), "".join("\n  not in the log: " + m for m in missing)))
+        whole = shows_reload(lines, done)
+        line(not against and whole, name, "%d session lines, %d of them not accepted or Draining%s%s" % (
+            len(sessions), len(against), "".join("\n  " + l for l in against), "" if whole else
+            "\n  not in the log, whole and in one piece: the reload to rev %s that `move` saw end (gc's answer: %s), with its plan, every "
+            "session of it, the revision and the acceptance" % (done["revision"][:12], done.get("outcome", "not kept"))))
         for l in lines:
             if "Config reloaded" in l or "accepted config drift" in l:
-                print("  " + l[:200])
+                print("  " + l.strip()[:200])
 
 
 def main(argv=None):
@@ -884,7 +1005,8 @@ def main(argv=None):
     ap.add_argument("--gc", required=True, help="the gc the city runs on")
     ap.add_argument("--go", help="Go; else the one on PATH")
     ap.add_argument("--log", help="the log of gc's supervisor; else supervisor.log two folders above the cache")
-    ap.add_argument("--minutes", type=int, default=15, help="how long to wait for the running adapter's end, and for gc's reload")
+    ap.add_argument("--minutes", type=int, default=15, help="how long to wait at most for the running adapter's end, and "
+                    "for gc's reload with all its tries")
     ap.add_argument("--answered", metavar="LINK", help="for readback, your own word that the assistant answered your test line: the "
                     "link of that line, as Slack's Copy link gives it, in quotes")
     ap.add_argument("command", choices=["check", "build", "move", "readback", "back"])
