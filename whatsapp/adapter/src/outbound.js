@@ -644,11 +644,17 @@ export function createPublisher({
       if (pub.caption !== undefined && pub.caption_file !== undefined) return bad('use caption or caption_file, not both');
       if (pub.caption !== undefined && typeof pub.caption !== 'string') return bad('caption must be text');
       const roots = outboundRoots({ cityDir, mediaDir, configured: outboundRootConfig });
-      file = prepareFile(pub.file, { roots });
-      caption = pub.caption_file !== undefined ? readCaption(pub.caption_file, { roots }) : (pub.caption ?? '');
+      // Both files stand under one rule, so a refusal says which one it means.
+      const take = (what, name, read) => {
+        try { return read(name, { roots }); } catch (err) {
+          throw new Error(`${what} ${name}: ${err.code ? `file refused: ${err.code}` : err.message}`);
+        }
+      };
+      file = take('file', pub.file, prepareFile);
+      caption = pub.caption_file !== undefined ? take('caption file', pub.caption_file, readCaption) : (pub.caption ?? '');
       if ([...caption].length > 1024) return bad('caption exceeds 1024 characters');
       if (file.kind === 'audio' && caption) return bad('WhatsApp audio does not support a caption');
-    } catch (err) { return bad(err.code ? `file refused: ${err.code}` : err.message); }
+    } catch (err) { return bad(err.message); }
     const descriptor = { name: file.name, size: file.size, sha256: file.sha256, mime: file.mime, kind: file.kind };
     const text = fileTranscript(descriptor, caption);
     const textSha = sha256Hex(JSON.stringify([conversationId, descriptor, caption]));

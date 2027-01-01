@@ -33,8 +33,10 @@ gc whatsapp publish --update --to <conversation_id> --text "today's update"
   100 MB. MB here is 1,000,000 bytes. Files cannot accompany `--update`,
   `--text` or `--text-file` (use `--caption-file` instead).
 - `--caption` / `--caption-file`: optional caption, up to 1,024 characters.
-  Audio has no captions. Caption files follow the same path rule as media.
-  Paths are resolved by the adapter and must be inside `WHATSAPP_OUTBOUND_ROOTS`
+  Audio has no captions. `--caption` is the short way. A caption file must lie
+  inside the city directory too: one in `/tmp` is refused, though a
+  `--text-file` may lie there. A refusal names which of the two files it means.
+  Both paths are resolved by the adapter and must be inside `WHATSAPP_OUTBOUND_ROOTS`
   (default city directory and inbound media store). `.gc/services`, `.gc/keys`,
   `secrets`, `.ssh`, `.config`, and names ending `.env`/`.pem` or starting `id_`
   are always forbidden, including through symlinks. Never send secrets or
