@@ -290,3 +290,44 @@ func TestWaitingReplyHoldsNoLineOfAnotherChannel(t *testing.T) {
 		cfg.eventWG.Wait()
 	})
 }
+
+// The same for a line that tags riley in another company room, which goes by the order of
+// the gateway and not by that of the lane.
+func TestWaitingReplyHoldsNoLineOfAnotherRoom(t *testing.T) {
+	const (
+		root  = "1700000001.188000"
+		post  = "1700000002.188000"
+		reply = "1700000003.188000"
+		other = "1700000004.188000"
+		room  = "C0BBBBBBB"
+	)
+	gc := newFakeGC(t)
+	synctest.Test(t, func(t *testing.T) {
+		h := twoBindingsHarness(t, gc, false, false)
+		h.gw.authors = fakeAuthorResolver{transient: map[string]bool{"B0RILEY": true}}
+		df, bf := baseDirectoryFile(), baseBindingsFile()
+		df.Rooms[0].Members, df.Rooms[0].MentionWake, df.Rooms[0].AmbientWake = []string{"ollie"}, []string{"ollie"}, nil
+		df.Rooms = append(df.Rooms, CompanyRoom{Name: "other-team", TeamID: testTeamID, ChannelID: room, Members: []string{"riley"}, MentionWake: []string{"riley"}})
+		bf.Bindings = []CompanyBinding{bf.Bindings[0], {Room: "other-team", Agent: "riley", Session: "riley-main"}}
+		for path, data := range map[string][]byte{h.dirPath: marshalDirectory(t, df), h.bindPath: marshalBindings(t, bf)} {
+			if err := os.WriteFile(path, data, 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if err := h.dirStore.Load(h.dirPath); err != nil {
+			t.Fatal(err)
+		}
+		if err := h.bindStore.Load(h.bindPath, h.dirStore.Snapshot()); err != nil {
+			t.Fatal(err)
+		}
+		h.admitAndGoOn(t, rileyThreadPost(post, root, "on it"))
+		h.admitAndGoOn(t, replyIn(root, reply, "any update?"))
+		tag := humanMessage(other, "<@"+botRiley+"> ELSEWHERE")
+		tag.Channel = room
+		h.admitAndGoOn(t, tag)
+		_, r := h.turns(t, reply)
+		if got := linesTo(gc, "riley-main", "ELSEWHERE"); len(got) != 1 || r.Reason != companyReasonPostAbove {
+			t.Errorf("the line of the other room arrived %d times while the reply stands at %s %q, want once and %q", len(got), r.Status, r.Reason, companyReasonPostAbove)
+		}
+	})
+}

@@ -143,10 +143,11 @@ func (g *companyGateway) waitsForPostAbove(dir *CompanyDirectory, r *IngressRece
 }
 
 // triggerScan starts the deliveries of a scan. A replay chain has one worker (S5), and
-// so has a thread with replies that wait (waitsForPostAbove): all that is undecided in it
-// is decided and posted one after the other, so that the replies arrive in the order in
-// which they were written, also behind one that found no place when it came in. Every
-// other receipt has a worker of its own, in store order.
+// so has a thread with replies that wait (waitsForPostAbove): all else that is undecided
+// in it is decided and posted one after the other, so that the replies arrive in the
+// order in which they were written, also behind one that found no place when it came in.
+// A tagged reply that found none goes in that order too, and can come a sweep later for
+// it. Every other receipt has a worker of its own, in store order.
 //
 // There can be fewer places than workers, and a seat's post whose bot Slack refuses to
 // show takes one at every scan. So a scan that has no place for a thread counts as a pass

@@ -398,7 +398,8 @@ func TestRepliesThatWaitKeepTheirOrder(t *testing.T) {
 }
 
 // A reply that has waited has its route now, and does not get to the session at once. A
-// newer reply of the thread does not pass it, and each session gets both, once.
+// newer reply of the thread does not pass it, and each session gets both, once. When the
+// older one ends without landing, the newer one goes on.
 func TestNewerReplyDoesNotPassOneThatWaited(t *testing.T) {
 	const (
 		root   = "1700000001.136000"
@@ -414,6 +415,7 @@ func TestNewerReplyDoesNotPassOneThatWaited(t *testing.T) {
 		files   time.Duration // the first's files take this long to fetch
 		gc      time.Duration // gc takes this long over the first
 		slow    int32         // this write of the sweep that brings them takes a second
+		refused bool          // gc refuses the first for good, and it ends without landing
 	}{
 		{name: "its delivery fails once", later: time.Second, fails: true},
 		{name: "gc takes long over it, and a sweep comes in between", later: time.Second, gc: 90 * time.Second},
@@ -422,6 +424,7 @@ func TestNewerReplyDoesNotPassOneThatWaited(t *testing.T) {
 		{name: "it found no place when it came in, and the second write is slow", later: time.Second, noPlace: true, slow: 2},
 		{name: "it found no place when it came in, and gc takes long over it", later: time.Second, noPlace: true, gc: 90 * time.Second},
 		{name: "its files are fetched when the newer one comes in", later: time.Minute, files: 5 * time.Second},
+		{name: "gc refuses it for good", later: time.Second, refused: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			gc := newFakeGC(t)
@@ -431,11 +434,14 @@ func TestNewerReplyDoesNotPassOneThatWaited(t *testing.T) {
 				h.useInProcess(gc)
 				inner := h.gw.postClient.Transport
 				slow := &http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
-					if tc.gc > 0 && r.Method == http.MethodPost {
+					if r.Method == http.MethodPost {
 						body, _ := io.ReadAll(r.Body)
 						r.Body = io.NopCloser(bytes.NewReader(body))
 						if bytes.Contains(body, []byte("FIRST")) {
 							time.Sleep(tc.gc)
+							if tc.refused {
+								return &http.Response{StatusCode: http.StatusUnprocessableEntity, Header: http.Header{}, Request: r, Body: io.NopCloser(strings.NewReader("no"))}, nil
+							}
 						}
 					}
 					return inner.RoundTrip(r)
@@ -488,9 +494,13 @@ func TestNewerReplyDoesNotPassOneThatWaited(t *testing.T) {
 				if fault {
 					t.Error("nothing failed: this case shows nothing")
 				}
+				want := []string{"FIRST", "SECOND"}
+				if tc.refused {
+					want = want[1:]
+				}
 				for _, session := range []string{"ollie-main", "riley-main"} {
-					if got := linesTo(gc, session, "FIRST", "SECOND"); !slices.Equal(got, []string{"FIRST", "SECOND"}) {
-						t.Errorf("%s got %v, want the first and then the second, once each", session, got)
+					if got := linesTo(gc, session, "FIRST", "SECOND"); !slices.Equal(got, want) {
+						t.Errorf("%s got %v, want %v", session, got, want)
 					}
 				}
 			})
